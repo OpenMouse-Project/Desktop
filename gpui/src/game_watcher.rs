@@ -25,13 +25,13 @@ pub(crate) struct GameWatcher {
 }
 
 impl GameWatcher {
-    pub(crate) fn start(cx: &Context<AppView>) -> Self {
+    /// Watches `catalog`, taking its installed and running flags as already known.
+    pub(crate) fn start(catalog: Vec<Game>, cx: &Context<AppView>) -> Self {
+        let installable = catalog.clone();
         let processes = cx.spawn(async move |view, cx| {
             let mut tracker = cx
                 .background_executor()
-                .spawn(async {
-                    RunningTracker::new(games::load_catalog(), cfg!(target_os = "macos"))
-                })
+                .spawn(async move { RunningTracker::new(catalog, cfg!(target_os = "macos")) })
                 .await;
             loop {
                 let started = Instant::now();
@@ -68,7 +68,7 @@ impl GameWatcher {
         let installations = cx.spawn(async move |view, cx| {
             let mut tracker = cx
                 .background_executor()
-                .spawn(async { InstallationTracker::new(games::load_catalog()) })
+                .spawn(async move { InstallationTracker::new(installable) })
                 .await;
             loop {
                 let started = Instant::now();
@@ -190,6 +190,7 @@ impl ProcessMatches {
     fn new(catalog: Vec<Game>, macos: bool) -> Self {
         let mut executables: HashMap<String, Vec<usize>> = HashMap::new();
         let mut game_ids = Vec::with_capacity(catalog.len());
+        let running: Vec<bool> = catalog.iter().map(|game| game.running).collect();
         for (index, game) in catalog.into_iter().enumerate() {
             for executable in game.executables {
                 let name = executable_basename(&executable).to_ascii_lowercase();
@@ -220,7 +221,7 @@ impl ProcessMatches {
         Self {
             game_ids,
             executables,
-            running: vec![false; count],
+            running,
             next_running: vec![false; count],
             name_buffer: String::new(),
         }
@@ -311,6 +312,7 @@ mod tests {
             executables: vec![executable.into()],
             installed: false,
             running: false,
+            custom: false,
         }
     }
 
@@ -427,6 +429,16 @@ mod tests {
         assert!(apply_updates(&mut catalog, &tracker.updates()));
         assert!(!catalog[0].installed && catalog[0].running);
         assert!(tracker.updates().is_empty());
+    }
+
+    #[test]
+    fn a_restarted_watcher_notices_a_close_but_not_a_second_start() {
+        let mut running = game("mine", "mine.exe");
+        running.running = true;
+        let mut matcher = ProcessMatches::new(vec![running.clone()], false);
+        assert!(poll(&mut matcher, &["mine.exe"]).is_empty());
+        let mut matcher = ProcessMatches::new(vec![running], false);
+        assert_eq!(poll(&mut matcher, &[])[0].running, Some(false));
     }
 
     #[test]

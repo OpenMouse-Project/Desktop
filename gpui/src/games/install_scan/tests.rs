@@ -79,6 +79,7 @@ fn game(steam: Option<u32>, epic: Option<&str>, riot: Option<&str>) -> Game {
         executables: Vec::new(),
         installed: false,
         running: false,
+        custom: false,
     }
 }
 

@@ -228,6 +228,11 @@ impl AppView {
         let border = cx.theme().border;
         let name = self.game_name(game_id);
         let target = self.profile_target();
+        let custom = self.games.iter().any(|g| g.id == game_id && g.custom);
+        let icon = custom
+            .then(|| crate::games::custom::icon_path(game_id))
+            .flatten()
+            .filter(|path| path.is_file());
 
         let header = h_flex()
             .gap_3()
@@ -243,6 +248,7 @@ impl AppView {
                         cx.notify();
                     })),
             )
+            .children(icon.map(|path| img(path).size(px(40.)).flex_none()))
             .child(
                 div()
                     .flex()
@@ -260,7 +266,11 @@ impl AppView {
             for (i, tile) in self.devices.tiles.iter().enumerate() {
                 let key = tile.key.clone();
                 let has_profile = self.profiles.get(game_id, &tile.key).is_some_and(|p| p.is_meaningful());
-                let label = if tile.name.is_empty() { "Unknown device".to_string() } else { tile.name.clone() };
+                let label = match (tile.name.as_str(), tile.display_brand.as_str()) {
+                    ("", "") => "Unknown device".to_string(),
+                    ("", brand) => format!("{brand} device"),
+                    (name, _) => name.to_string(),
+                };
                 row = row.child(self.chip(
                     format!("pf-device-{}", tile.key),
                     if has_profile { format!("{label} ●") } else { label },
@@ -288,6 +298,8 @@ impl AppView {
                 .into_any_element()
         };
 
+        // Filled in when the device has settings a profile can change.
+        let mut actions: Vec<AnyElement> = Vec::new();
         let body: AnyElement = match target.and_then(|i| self.devices.tiles.get(i)) {
             None => div()
                 .text_sm()
@@ -425,8 +437,12 @@ impl AppView {
                                             .flex()
                                             .flex_col()
                                             .gap_0p5()
-                                            .child(div().text_sm().text_color(fg).child("Apply when the game launches"))
-                                            .child(div().text_xs().text_color(muted).child("Your previous settings come back when the game closes.")),
+                                            .child(div().text_sm().text_color(fg).child(if custom { "Apply when it opens" } else { "Apply when the game launches" }))
+                                            .child(div().text_xs().text_color(muted).child(if custom {
+                                                "Your previous settings come back when it closes."
+                                            } else {
+                                                "Your previous settings come back when the game closes."
+                                            })),
                                     )
                                     .child(
                                         Switch::new("profile-auto")
@@ -437,24 +453,28 @@ impl AppView {
                                             })),
                                     ),
                             )
-                            .child(
-                                h_flex()
-                                    .gap_2()
-                                    .child(
-                                        Button::new("profile-apply").label("Apply now").on_click(cx.listener(move |this, _, _, cx| {
-                                            if applying.is_meaningful() {
-                                                this.apply_profile(&gid_apply, &dev_apply, applying.clone(), false, cx);
-                                            } else {
-                                                this.show_toast("This profile doesn't change anything yet.", true, cx);
-                                            }
-                                        })),
-                                    )
-                                    .child(
-                                        Button::new("profile-clear").ghost().label("Clear profile").on_click(cx.listener(move |this, _, _, cx| {
-                                            this.ask_before_clearing_profile(&gid_clear, &dev_clear, cx);
-                                        })),
-                                    ),
-                            );
+                            ;
+                        actions.push(
+                            Button::new("profile-apply")
+                                .label("Apply now")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if applying.is_meaningful() {
+                                        this.apply_profile(&gid_apply, &dev_apply, applying.clone(), false, cx);
+                                    } else {
+                                        this.show_toast("This profile doesn't change anything yet.", true, cx);
+                                    }
+                                }))
+                                .into_any_element(),
+                        );
+                        actions.push(
+                            Button::new("profile-clear")
+                                .ghost()
+                                .label("Clear profile")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.ask_before_clearing_profile(&gid_clear, &dev_clear, cx);
+                                }))
+                                .into_any_element(),
+                        );
                     }
                     col.into_any_element()
                 }
@@ -475,8 +495,10 @@ impl AppView {
             .gap_4()
             .overflow_y_scrollbar()
             .child(header)
+            .children(self.render_custom_details(game_id, cx))
             .child(picker)
             .child(body)
+            .children(self.render_profile_actions(actions, game_id, cx))
             .into_any_element()
     }
 }

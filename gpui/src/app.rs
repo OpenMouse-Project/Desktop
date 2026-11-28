@@ -15,11 +15,13 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::time::Duration;
 
+mod app_picker;
 mod appearance;
 mod ascii;
 mod chrome;
 mod controls;
 mod crash;
+mod custom_games;
 mod device_io;
 mod device_page;
 mod device_state;
@@ -31,8 +33,10 @@ mod settings_page;
 mod updates;
 mod widgets;
 
+use app_picker::AppPicker;
 use appearance::*;
 use chrome::*;
+use custom_games::NameEditor;
 use device_page::*;
 use device_state::*;
 use profile_ui::*;
@@ -110,6 +114,11 @@ pub struct AppView {
     toast_seq: u64,
     /// A risky change waiting for the user's answer.
     confirm: Option<Confirm>,
+    /// The name box on a custom game's profile page.
+    name_editor: Option<NameEditor>,
+    /// The open "add a game or app" panel, and how many have been opened.
+    app_picker: Option<AppPicker>,
+    picker_round: u64,
     /// A crash report from an earlier run that has not been offered yet.
     crash_report: Option<std::path::PathBuf>,
     /// The Updates page's virtualized list (only the rows on screen are built).
@@ -225,8 +234,8 @@ impl AppView {
             }
         });
 
-        let games = games::load_catalog();
-        let game_watcher = crate::game_watcher::GameWatcher::start(cx);
+        let games = games::load_all();
+        let game_watcher = crate::game_watcher::GameWatcher::start(games.clone(), cx);
         let mut view = Self {
             page: Page::Overview,
             sidebar_collapsed: false,
@@ -243,6 +252,9 @@ impl AppView {
             toast: None,
             toast_seq: 0,
             confirm: None,
+            name_editor: None,
+            app_picker: None,
+            picker_round: 0,
             crash_report: crate::logging::unseen_report(),
             updates_list: ListState::new(crate::changelog::entries().len() + UPDATES_LEADING_ROWS, ListAlignment::Top, px(400.)),
             update_available: None,
@@ -302,6 +314,9 @@ impl Default for AppView {
             toast: None,
             toast_seq: 0,
             confirm: None,
+            name_editor: None,
+            app_picker: None,
+            picker_round: 0,
             crash_report: None,
             updates_list: ListState::new(crate::changelog::entries().len() + UPDATES_LEADING_ROWS, ListAlignment::Top, px(400.)),
             update_available: None,
@@ -506,6 +521,7 @@ impl AppView {
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_control_sliders(window, cx);
+        self.ensure_name_editor(window, cx);
         // Kit's Root paints the translucent semantic background once.
         // Keep the app shell clear so overlapping layers do not compound alpha.
         let clear = Hsla {
@@ -516,6 +532,7 @@ impl Render for AppView {
         let ascii = self.render_ascii_background(window, cx);
         let crash_notice = self.render_crash_notice(cx);
         let confirm = self.render_confirm(cx);
+        let app_picker = self.render_app_picker(window, cx);
         // The sidebar's tint and divider run the window's full height, behind
         // the title bar too; the sidebar itself is transparent over it.
         let sidebar_backdrop = div()
@@ -551,6 +568,7 @@ impl Render for AppView {
                 ),
         )
         .children(crash_notice)
+        .children(app_picker)
         .children(confirm)
     }
 }

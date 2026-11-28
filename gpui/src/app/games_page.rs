@@ -2,6 +2,25 @@
 
 use super::*;
 
+const CARD_W: f32 = 148.;
+const ART_H: f32 = 200.;
+/// The name strip under a card's art.
+const FOOTER_H: f32 = 32.;
+
+/// A small label readable over any cover art.
+fn badge(text: &'static str, accent: Hsla, cx: &App) -> Div {
+    div()
+        .px_1p5()
+        .py_0p5()
+        .rounded_md()
+        .border_1()
+        .border_color(Hsla { a: 0.6, ..accent })
+        .bg(Hsla { a: 0.92, ..cx.theme().sidebar })
+        .text_xs()
+        .text_color(cx.theme().foreground)
+        .child(text)
+}
+
 impl AppView {
     /// Games page: a header with live counts, then the installed/running
     /// games and the rest of the catalog as grids of poster cards. Cached art
@@ -37,7 +56,7 @@ impl AppView {
                     .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).text_color(fg).child("Games"))
                     .child(div().text_sm().text_color(muted).child(subtitle)),
             )
-            .child(self.render_game_section(cx, "Installed & running", "Pick a game to give it its own mouse profile.", &installed, false))
+            .child(self.render_game_section(cx, "Installed & running", "Pick a game or app to give it its own mouse profile.", &installed, false))
             .child(self.render_game_section(cx, "More games", "Not found on this PC. Profiles you set up still apply once they are installed.", &rest, true))
             .into_any_element()
     }
@@ -50,7 +69,8 @@ impl AppView {
         games: &[&Game],
         muted: bool,
     ) -> AnyElement {
-        if games.is_empty() {
+        // The first section stays when empty: it holds the "add" tile.
+        if games.is_empty() && muted {
             return div().into_any_element();
         }
         let fg = cx.theme().foreground;
@@ -87,20 +107,57 @@ impl AppView {
             )
             .child(div().h(px(1.)).w_full().bg(Hsla { a: 0.7, ..border }))
             .child(
-                div().flex().flex_row().flex_wrap().gap_4().children(
-                    games
-                        .iter()
-                        .map(|game| self.render_game_card(cx, game, muted)),
-                ),
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap_4()
+                    .children(games.iter().map(|game| self.render_game_card(cx, game, muted)))
+                    .children((!muted).then(|| self.render_add_card(cx))),
             )
+            .into_any_element()
+    }
+
+    /// The tile after the last installed game that adds one of your own.
+    fn render_add_card(&self, cx: &mut Context<Self>) -> AnyElement {
+        let accent = cx.theme().primary;
+        let fg = cx.theme().foreground;
+        let muted = cx.theme().muted_foreground;
+        div()
+            .id("add-custom-game")
+            .cursor_pointer()
+            .on_click(cx.listener(|this, _, _, cx| this.open_app_picker(cx)))
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap_3()
+            .w(px(CARD_W))
+            .h(px(ART_H + FOOTER_H))
+            .flex_shrink_0()
+            .rounded_xl()
+            .border_1()
+            .border_dashed()
+            .border_color(cx.theme().border)
+            .bg(Hsla { a: 0.03, ..fg })
+            .hover(move |card| card.bg(Hsla { a: 0.08, ..fg }).border_color(Hsla { a: 0.55, ..accent }))
+            .child(
+                div()
+                    .size(px(40.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .bg(Hsla { a: 0.14, ..accent })
+                    .child(Icon::new(IconName::Plus).size(px(20.)).text_color(accent)),
+            )
+            .child(div().text_xs().text_color(muted).child("Add game or app"))
             .into_any_element()
     }
 
     /// One poster card: art on top, then the name and status badges. A running
     /// game gets an accent outline; games not installed are dimmed.
     pub(super) fn render_game_card(&self, cx: &mut Context<Self>, game: &Game, muted: bool) -> AnyElement {
-        const CARD_W: f32 = 148.;
-        const ART_H: f32 = 200.;
         let fg = cx.theme().foreground;
         let accent = cx.theme().primary;
         let border = cx.theme().border;
@@ -109,7 +166,22 @@ impl AppView {
         // (`with_http_client` is web-backend-only), so URLs would stay blank.
         // `card_art_path` prefers the 400 px copy prefetch caches: GPUI never
         // evicts decoded images, so full-size covers cost ~58 MB for the page.
+        // A custom entry shows its program's icon instead of cover art.
+        let icon = game
+            .custom
+            .then(|| crate::games::custom::icon_path(&game.id))
+            .flatten()
+            .filter(|path| path.is_file());
         let art = match crate::games::card_art_path(game) {
+            _ if icon.is_some() => div()
+                .w_full()
+                .h(px(ART_H))
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(Hsla { a: 0.10, ..accent })
+                .children(icon.map(|path| img(path).size(px(72.))))
+                .into_any_element(),
             Some(path) => div()
                 .w_full()
                 .h(px(ART_H))
@@ -154,37 +226,27 @@ impl AppView {
             .bg(Hsla { a: 0.04, ..fg })
             .hover(move |card| card.bg(Hsla { a: 0.08, ..fg }).border_color(Hsla { a: 0.55, ..accent }))
             .opacity(if muted && !game.running { 0.6 } else { 1.0 })
-            .child(art)
+            // State sits on the art, so every card is the same simple shape.
+            .child(
+                div().relative().child(art).child(
+                    h_flex()
+                        .absolute()
+                        .top(px(6.))
+                        .left(px(6.))
+                        .gap_1()
+                        .when(game.running, |row| row.child(badge("Running", accent, cx)))
+                        .when(has_profile, |row| row.child(badge("Profile", accent, cx))),
+                ),
+            )
             .child(
                 div()
-                    .flex()
-                    .flex_col()
-                    .gap_1p5()
-                    .p_2p5()
-                    .child(
-                        div()
-                            .w_full()
-                            .min_w_0()
-                            .h(px(32.))
-                            .overflow_hidden()
-                            .text_xs()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(fg)
-                            .child(game.name.clone()),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .flex_wrap()
-                            .gap_1()
-                            .h(px(20.))
-                            .when(game.running, |row| row.child(accent_badge("Running", accent, fg)))
-                            .when(game.installed && !game.running, |row| {
-                                row.child(Tag::secondary().small().child("Installed"))
-                            })
-                            .when(has_profile, |row| row.child(accent_badge("Profile", accent, fg))),
-                    ),
+                    .px_2p5()
+                    .py_2()
+                    .text_xs()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(fg)
+                    .truncate()
+                    .child(game.name.clone()),
             )
             .into_any_element()
     }

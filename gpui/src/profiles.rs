@@ -170,6 +170,11 @@ impl Profiles {
         }
     }
 
+    /// Forgets every device's profile for a game.
+    pub fn remove_game(&mut self, game_id: &str) {
+        self.0.remove(game_id);
+    }
+
     pub fn clear(&mut self, game_id: &str, device: &str) {
         if let Some(per) = self.0.get_mut(game_id) {
             per.remove(device);

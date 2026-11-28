@@ -30,6 +30,7 @@ pub(super) struct Confirm {
 pub(super) enum Pending {
     Control { key: String, id: String, value: Value },
     ClearProfile { game: String, device: String },
+    RemoveGame(String),
 }
 
 impl AppView {
@@ -213,6 +214,16 @@ impl AppView {
         cx.notify();
     }
 
+    pub(super) fn ask_before_removing_game(&mut self, game: &str, cx: &mut Context<Self>) {
+        self.confirm = Some(Confirm {
+            title: "Remove from your list?".into(),
+            detail: format!("{} and its profiles will be deleted. The program itself stays.", self.game_name(game)),
+            proceed: "Remove",
+            then: Pending::RemoveGame(game.to_string()),
+        });
+        cx.notify();
+    }
+
     fn answer_confirm(&mut self, yes: bool, cx: &mut Context<Self>) {
         let Some(confirm) = self.confirm.take() else { return };
         cx.notify();
@@ -228,6 +239,7 @@ impl AppView {
                     self.show_toast("That device is no longer selected. Nothing was changed.", true, cx);
                 }
             }
+            Pending::RemoveGame(game) => self.remove_custom_game(&game, cx),
             Pending::ClearProfile { game, device } => {
                 self.profiles.clear(&game, &device);
                 self.profiles.save();

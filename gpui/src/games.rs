@@ -7,7 +7,9 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod custom;
 mod install_scan;
+pub mod running_apps;
 
 /// One catalog entry, mirroring the TS `Game` interface.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -28,6 +30,9 @@ pub struct Game {
     pub installed: bool,
     #[serde(skip)]
     pub running: bool,
+    /// Added by the user (see [`custom`]).
+    #[serde(skip)]
+    pub custom: bool,
 }
 
 impl Game {
@@ -225,6 +230,17 @@ pub fn load_catalog() -> Vec<Game> {
 /// callers must run this off the UI thread. Missing launchers clear old state.
 pub fn mark_installed(games: &mut [Game]) {
     install_scan::mark_installed(games);
+    // No launcher knows about these.
+    for game in games.iter_mut().filter(|g| g.custom) {
+        game.installed = true;
+    }
+}
+
+/// The catalog followed by the user's own entries.
+pub fn load_all() -> Vec<Game> {
+    let mut games = load_catalog();
+    games.extend(custom::load().iter().map(custom::Entry::to_game));
+    games
 }
 
 #[cfg(test)]
@@ -287,6 +303,7 @@ mod tests {
             executables: vec![],
             installed: false,
             running: false,
+            custom: false,
         };
         assert_eq!(game.art_url().as_deref(), Some("https://example.com/a.jpg"));
     }
