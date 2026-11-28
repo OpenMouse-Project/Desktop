@@ -45,6 +45,9 @@ pub struct Interface {
 pub struct Candidate {
     pub info: Interface,
     pub brands: Vec<String>,
+    /// `keyboard`, or empty for a mouse.
+    #[serde(default)]
+    pub kind: String,
 }
 
 /// Where the visible mouse sits in its artwork, pre-normalised by the shared
@@ -453,6 +456,13 @@ impl HidService {
         })
     }
 
+    /// One keyboard operation (see `js/keyboards.ts`): reading or changing
+    /// keys, actuation or lighting.
+    pub fn keyboard(&self, key: &str, op: &str, args: Value) -> oneshot::Receiver<Result<Value, String>> {
+        let args = serde_json::json!({ "key": key, "action": op, "args": args });
+        self.call("keyboard", Some(args.to_string()), |json| serde_json::from_str(&json).map_err(|e| e.to_string()))
+    }
+
     /// `useProfile` (value: the profile's sector) or `mode` (value: "Onboard" / "Host").
     pub fn onboard_action(&self, key: &str, action: &str, value: Value) -> oneshot::Receiver<Result<Value, String>> {
         let args = serde_json::json!({ "key": key, "action": action, "value": value });
@@ -709,7 +719,7 @@ fn install_host<'js>(
                     // HID calls block (and some wait on the device), so they run
                     // off the runtime thread; the promise resolves when done.
                     let (done, wait) = oneshot::channel();
-                    let pinned = matches!(command.as_str(), "hid_list_interfaces" | "hid_open");
+                    let pinned = matches!(command.as_str(), "hid_list_interfaces" | "hid_vendors_with_usage" | "hid_open");
                     let job = move || {
                         let _ = done.send(dispatch(&api, &registry, &sink, &command, &args));
                     };
@@ -763,6 +773,10 @@ fn dispatch(
                 .map(|a| a.iter().filter_map(Value::as_u64).map(|v| v as u16).collect())
                 .unwrap_or_default();
             json(&core::hid_list_interfaces(api, vendor_ids)?)
+        }
+        "hid_vendors_with_usage" => {
+            let number = |name: &str| args.get(name).and_then(Value::as_u64).unwrap_or(0) as u16;
+            json(&core::hid_vendors_with_usage(api, number("usagePage"), number("usage"))?)
         }
         "hid_open" => {
             let (v, p) = ids()?;

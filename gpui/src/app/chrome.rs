@@ -136,7 +136,7 @@ impl AppView {
                     match page {
                         Page::Overview => this.devices.open = None,
                         Page::Games => this.profile_editor = None,
-                        Page::Plugins => this.discord_plugin_open = false,
+                        Page::Plugins => this.plugin_open = None,
                         _ => {}
                     }
                     this.page = page;

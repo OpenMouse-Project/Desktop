@@ -76,6 +76,10 @@ pub(super) enum DeviceTab {
     Advanced,
     /// The mouse's own stored profiles (Logitech).
     Profiles,
+    /// A keyboard's per-key actuation and rapid trigger.
+    Actuation,
+    /// A keyboard's key assignments.
+    Keys,
 }
 
 impl DeviceTab {
@@ -88,11 +92,14 @@ impl DeviceTab {
             DeviceTab::Receiver => "Receiver",
             DeviceTab::Advanced => "Advanced",
             DeviceTab::Profiles => "Profiles",
+            DeviceTab::Actuation => "Actuation",
+            DeviceTab::Keys => "Keys",
         }
     }
 }
 
 pub(super) struct Tile {
+    pub(super) keyboard: bool,
     pub(super) key: String,
     pub(super) name: String,
     /// The registry's label for the driver; what gating and write routing use.
@@ -115,7 +122,17 @@ pub(super) enum TileStatus {
     Failed(String),
 }
 
+/// What this app can change on a keyboard.
+#[derive(Debug, Clone, Copy, Default, serde::Deserialize)]
+#[serde(default)]
+pub(super) struct KeyboardFeatures {
+    pub(super) actuation: bool,
+    pub(super) remap: bool,
+    pub(super) lighting: bool,
+}
+
 pub(super) struct DeviceReadout {
+    pub(super) keyboard: KeyboardFeatures,
     /// Y-axis DPI, when the mouse reports one (it can differ from `dpi`).
     pub(super) dpi_y: Option<f64>,
     /// The mouse can hold X and Y sensitivity apart.
@@ -154,6 +171,10 @@ impl DeviceReadout {
         };
         let ui_flag = |k: &str| s.get("ui").and_then(|u| u.get(k)).and_then(|v| v.as_bool()).unwrap_or(false);
         Self {
+            keyboard: s
+                .get("keyboardFeatures")
+                .and_then(|f| serde_json::from_value(f.clone()).ok())
+                .unwrap_or_default(),
             dpi_y: num("dpiY"),
             separate_axes: s.get("supportsSeparateDpiAxes").and_then(|v| v.as_bool()).unwrap_or(false),
             polling_read_only: ui_flag("pollingReadOnly"),

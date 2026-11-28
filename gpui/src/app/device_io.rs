@@ -48,7 +48,7 @@ impl AppView {
                     .map(|c| {
                         match old.iter().position(|t| t.key == c.info.key) {
                             Some(i) => old.swap_remove(i),
-                            None => v.new_tile(&c.info.key, &c.info.product_string, c.brands.first()),
+                            None => v.new_tile(c),
                         }
                     })
                     .collect();
@@ -76,7 +76,7 @@ impl AppView {
                     .ok()
                     .flatten();
                 let Some((name, has_art)) = current else { continue };
-                if has_art {
+                if has_art || c.kind == "keyboard" {
                     continue;
                 }
                 Self::load_art(&service, &c.info.key, &name, &view, cx).await;
@@ -165,6 +165,7 @@ impl AppView {
         self.devices.expanded = None;
         self.devices.stage_picked = None;
         self.devices.magnetic_both = None;
+        self.keyboard.reset();
         self.devices.onboard = None;
         self.devices.write_error = None;
         self.devices.queued.clear();
@@ -693,11 +694,13 @@ impl AppView {
         }))
     }
 
-    /// Every connected device with its readout, in list order.
+    /// Every connected mouse with its readout, in list order. Keyboards are left
+    /// out: game profiles, presence and battery history are for mice.
     pub(super) fn connected_devices(&self) -> Vec<(String, &DeviceReadout)> {
         self.devices
             .tiles
             .iter()
+            .filter(|t| !t.keyboard)
             .filter_map(|t| match &t.status {
                 TileStatus::Connected(r) => Some((t.key.clone(), r)),
                 _ => None,

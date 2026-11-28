@@ -4,10 +4,11 @@
 
 import "./globals";
 import "./wlmouse-apply";
+import { connectKeyboard, describeKeyboard, listKeyboards, keyboardOp, writeKeyboard } from "./keyboards";
 import { DepthStream, openTravel } from "./depth-stream";
 import { napeEditedLayer, readNapeLayer } from "./nape-controls";
 import { ALL_STAGE_SUPPORT, driverSetters, stageSupport } from "./dpi-stages";
-import { isMockKey, mockBrand, mockCandidates, mockDepths, mockOnboard, mockOnboardAction, mockStatus } from "./mock";
+import { isMockKey, mockBrand, mockKeyboard, mockKeyboardOp, mockCandidates, mockDepths, mockOnboard, mockOnboardAction, mockStatus } from "./mock";
 import { artBounds, deviceImageFilename, deviceImage } from "./native-hid/device-images";
 import * as logitechWrite from "./native-hid/logitech-actions";
 import * as genericWrite from "./native-hid/write";
@@ -36,6 +37,15 @@ const mockWanted = (): string => String((globalThis as any).__mock ?? "");
   async listCandidates(): Promise<string> {
     // A trailing "!" on OPENMOUSE_MOCK (e.g. "ulx!") lists only the fakes.
     const candidates = mockWanted().endsWith("!") ? [] : await listCandidateInterfaces();
+    if (!mockWanted().endsWith("!")) {
+      // Mice come first, and a failure to look for keyboards leaves them listed.
+      const mice = new Set(candidates.map((candidate) => candidate.info.key));
+      const keyboards = await listKeyboards(mice).catch((error) => {
+        console.error("listing keyboards failed:", String(error));
+        return [];
+      });
+      candidates.push(...(keyboards as any[]));
+    }
     candidates.push(...(mockCandidates(mockWanted()) as any[]));
     lastList = new Map(candidates.map((candidate) => [candidate.info.key, candidate]));
     return JSON.stringify(candidates);
@@ -79,11 +89,22 @@ const mockWanted = (): string => String((globalThis as any).__mock ?? "");
     await travel.stop();
     return "{}";
   },
+  /** Keys, actuation and lighting of a keyboard. */
+  async keyboard(argsJson: string): Promise<string> {
+    const { key, action, args } = JSON.parse(argsJson) as { key: string; action: string; args: any };
+    const candidate = lastList.get(key);
+    if (!candidate) throw new Error(`Unknown interface ${key}; list candidates first.`);
+    if (isMockKey(key)) return JSON.stringify(mockKeyboardOp(action, args));
+    return JSON.stringify(await keyboardOp(candidate.info, action, args));
+  },
   async connect(key: string): Promise<string> {
     await travel.stop(key);
     const candidate = lastList.get(key);
     if (!candidate) throw new Error(`Unknown interface ${key}; list candidates first.`);
     const mock = isMockKey(key);
+    if ((candidate as any).kind === "keyboard") {
+      return JSON.stringify(mock ? describeKeyboard(key, "Wuque Studio", mockKeyboard()) : await connectKeyboard(candidate.info));
+    }
     const device = mock ? { key, brand: mockBrand(key), driver: "Mock", status: mockStatus(key) as any } : await connectToInterface(candidate.info);
     const caps = mock ? ({ sleepTimeouts: null, lowPowerThresholds: null, debounceMaxMs: null, debounceOptions: null, dpiMax: 26000 } as any) : deviceCapabilities(candidate.info);
     // Fallback DPI limits and presets per brand, as DevicePerformanceTab.tsx has
@@ -179,6 +200,9 @@ const mockWanted = (): string => String((globalThis as any).__mock ?? "");
     const candidate = lastList.get(key);
     if (!candidate) throw new Error(`Unknown interface ${key}; list candidates first.`);
     await travel.stop(key);
+    if ((candidate as any).kind === "keyboard") {
+      return JSON.stringify(isMockKey(key) ? value : await writeKeyboard(candidate.info, action, value));
+    }
     const w = brand === "Logitech" ? logitechWrite : genericWrite;
     const info = candidate.info;
     if (isMockKey(key) && !action.startsWith("control:")) return JSON.stringify(value);

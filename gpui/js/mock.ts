@@ -18,11 +18,47 @@ export const mockCandidates = (wanted: string) => [
     info: { key: "mock:mag", vendorId: 0x373b, productId: 0x1000, productString: "Magnetic mouse (mock)", manufacturerString: "Lamzu", collections: [] },
     brands: ["Lamzu"],
   }] : []),
+  ...(wanted.includes("kb") ? [{
+    info: { key: "mock:kb", vendorId: 0x1ca6, productId: 0x1b10, productString: "Keyboard (mock)", manufacturerString: "Wuque Studio", collections: [] },
+    brands: ["Wuque Studio"],
+    kind: "keyboard",
+  }] : []),
   ...(wanted.includes("x3") ? [{
     info: { key: "mock:x3", vendorId: 0x046d, productId: 0xc0a9, productString: "PRO X 3 Superstrike (mock)", manufacturerString: "Logitech", collections: [] },
     brands: ["Logitech"],
   }] : []),
 ];
+
+export const mockKeyboard = () => ({
+  brand: "Wuque Studio",
+  name: "Mock keyboard",
+  connectionType: "Wired",
+  firmwareVersion: "1.0.0.0",
+  serial: "KB-0001",
+  activeProfile: 0,
+  pollingRateHz: 1000,
+  supportedPollingRates: [1000, 4000, 8000],
+});
+
+
+/** A made-up two-row board for the keyboard pages. Nothing is remembered. */
+export const mockKeyboardOp = (op: string, args: any): unknown => {
+  const actuation = { travel: 1.5, rtPress: 0.3, rtRelease: 0.3, deadPress: 0.2, deadRelease: 0.2 };
+  const key = (row: number, col: number, x: number, w: number, code: number, label: string) =>
+    ({ row, col, x, y: row, w, code, label, standard: code, standardLabel: label, actuation });
+  if (op === "keys") {
+    return {
+      layer: args.layer, layers: 4, width: 4,
+      keys: [key(0, 0, 0, 1, 20, "Q"), key(0, 1, 1, 1, 26, "W"), key(0, 2, 2, 2, 8, "E"), key(1, 0, 0, 4, 44, "Space")],
+      categories: [{ name: "Keys", keys: [{ code: 4, label: "A" }, { code: 5, label: "B" }] }],
+    };
+  }
+  if (op === "setActuation") return args.keys.map(([row, col]: number[]) => ({ row, col, actuation: { ...actuation, ...args.patch } }));
+  if (op === "setKey") return { row: args.row, col: args.col, code: args.code, label: args.code === 4 ? "A" : "B" };
+  if (op === "lighting") return { on: true, effect: 1, brightness: 80, speed: 40, colour: 7, palette: [[255, 0, 0], [0, 255, 0]] };
+  if (op === "setLighting") return { ...args, palette: [[255, 0, 0], [0, 255, 0]] };
+  return true;
+};
 
 /** A slow press and release on each button, for looking at the travel graph. */
 export const mockDepths = () => {

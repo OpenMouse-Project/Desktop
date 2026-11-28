@@ -241,7 +241,7 @@ impl AppView {
         tile.status = TileStatus::Connected(new);
         self.reset_sliders(key);
         if !differs.is_empty() {
-            let text = format!("The mouse reports a different value for {}. The page shows what it has.", differs.join(", "));
+            let text = format!("The device reports a different value for {}. The page shows what it has.", differs.join(", "));
             crate::logging::log(&format!("[device] read back differs: {}", differs.join(", ")));
             self.write_failed_text(key, text, cx);
         }

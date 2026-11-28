@@ -1,0 +1,120 @@
+//! OBS follows the physical mouse last moved, clicked or scrolled. No pointer
+//! coordinates or button history are retained; only its USB identity is kept.
+use std::sync::Mutex;
+static LAST: Mutex<Option<String>> = Mutex::new(None);
+
+pub fn last_key() -> Option<String> { LAST.lock().ok()?.clone() }
+pub const SUPPORTED: bool = cfg!(windows);
+
+fn device_key(path: &str) -> Option<String> {
+    let path = path.to_ascii_lowercase();
+    let component = |prefix: &str| {
+        let start = path.find(prefix)? + prefix.len();
+        u16::from_str_radix(path.get(start..start + 4)?, 16).ok()
+    };
+    Some(format!("{:04x}:{:04x}", component("vid_")?, component("pid_")?))
+}
+
+#[cfg(windows)]
+pub use win::Monitor;
+#[cfg(not(windows))]
+pub struct Monitor;
+#[cfg(not(windows))]
+impl Monitor { pub fn start() -> std::io::Result<Self> { Ok(Self) } }
+
+#[cfg(windows)]
+mod win {
+    use super::*;
+    use std::{cell::RefCell, collections::HashMap, mem::size_of, ptr::null_mut};
+    use windows_sys::Win32::{Foundation::*, System::LibraryLoader::GetModuleHandleW, UI::{Input::*, WindowsAndMessaging::*}};
+
+    thread_local! { static NAMES: RefCell<HashMap<usize, Option<String>>> = RefCell::new(HashMap::new()); }
+    pub struct Monitor { window: usize, worker: Option<std::thread::JoinHandle<()>> }
+    impl Monitor {
+        pub fn start() -> std::io::Result<Self> {
+            if let Ok(mut last) = LAST.lock() { *last = None; }
+            let (tx, rx) = std::sync::mpsc::sync_channel(1);
+            let worker = std::thread::Builder::new().name("obs-active-mouse".into()).spawn(move || unsafe {
+                let name: Vec<u16> = "OpenMouse.Obs.MouseActivity\0".encode_utf16().collect();
+                let instance = GetModuleHandleW(std::ptr::null());
+                let class = WNDCLASSW { lpfnWndProc: Some(window_proc), hInstance: instance, lpszClassName: name.as_ptr(), ..Default::default() };
+                if RegisterClassW(&class) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS {
+                    let _ = tx.send(Err(std::io::Error::last_os_error())); return;
+                }
+                let window = CreateWindowExW(0, name.as_ptr(), name.as_ptr(), 0, 0, 0, 0, 0, HWND_MESSAGE, null_mut(), instance, std::ptr::null());
+                if window.is_null() { let _ = tx.send(Err(std::io::Error::last_os_error())); return; }
+                let device = RAWINPUTDEVICE { usUsagePage: 1, usUsage: 2, dwFlags: RIDEV_INPUTSINK | RIDEV_DEVNOTIFY, hwndTarget: window };
+                if RegisterRawInputDevices(&device, 1, size_of::<RAWINPUTDEVICE>() as u32) == 0 {
+                    let error = std::io::Error::last_os_error(); DestroyWindow(window); let _ = tx.send(Err(error)); return;
+                }
+                if tx.send(Ok(window as usize)).is_err() { DestroyWindow(window); return; }
+                let mut message = MSG::default();
+                while GetMessageW(&mut message, null_mut(), 0, 0) > 0 { TranslateMessage(&message); DispatchMessageW(&message); }
+                let remove = RAWINPUTDEVICE { dwFlags: RIDEV_REMOVE, hwndTarget: null_mut(), ..device };
+                RegisterRawInputDevices(&remove, 1, size_of::<RAWINPUTDEVICE>() as u32);
+            })?;
+            match rx.recv() {
+                Ok(Ok(window)) => Ok(Self { window, worker: Some(worker) }),
+                Ok(Err(error)) => { let _ = worker.join(); Err(error) },
+                Err(_) => { let _ = worker.join(); Err(std::io::Error::other("Mouse activity monitor stopped")) },
+            }
+        }
+    }
+    impl Drop for Monitor {
+        fn drop(&mut self) {
+            unsafe { PostMessageW(self.window as HWND, WM_CLOSE, 0, 0); }
+            if let Some(worker) = self.worker.take() { let _ = worker.join(); }
+            if let Ok(mut last) = LAST.lock() { *last = None; }
+        }
+    }
+    unsafe fn name_for(device: HANDLE) -> Option<String> {
+        let mut length = 0;
+        if GetRawInputDeviceInfoW(device, RIDI_DEVICENAME, null_mut(), &mut length) == u32::MAX || length == 0 || length > 4096 { return None; }
+        let mut name = vec![0u16; length as usize + 1];
+        if GetRawInputDeviceInfoW(device, RIDI_DEVICENAME, name.as_mut_ptr().cast(), &mut length) == u32::MAX { return None; }
+        device_key(&String::from_utf16_lossy(&name[..length as usize]))
+    }
+    unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        match message {
+            WM_INPUT => {
+                let mut input = RAWINPUT::default();
+                let mut length = size_of::<RAWINPUT>() as u32;
+                let read = GetRawInputData(lparam as HRAWINPUT, RID_INPUT, (&mut input as *mut RAWINPUT).cast(), &mut length, size_of::<RAWINPUTHEADER>() as u32);
+                if read != u32::MAX && read >= size_of::<RAWINPUTHEADER>() as u32 && input.header.dwType == RIM_TYPEMOUSE && !input.header.hDevice.is_null() {
+                    let mouse = input.data.mouse;
+                    // Empty reports and injected events do not switch devices.
+                    if mouse.lLastX != 0 || mouse.lLastY != 0 || mouse.Anonymous.Anonymous.usButtonFlags != 0 {
+                        let key = NAMES.with(|names| names.borrow_mut().entry(input.header.hDevice as usize).or_insert_with(|| name_for(input.header.hDevice)).clone());
+                        if let Ok(mut last) = LAST.lock() { *last = Some(key.unwrap_or_default()); }
+                    }
+                }
+            }
+            WM_INPUT_DEVICE_CHANGE if wparam == GIDC_REMOVAL as usize => {
+                let removed = NAMES.with(|names| names.borrow_mut().remove(&(lparam as usize))).flatten();
+                if let Ok(mut last) = LAST.lock() { if removed.as_ref() == last.as_ref() { *last = None; } }
+            }
+            WM_CLOSE => { DestroyWindow(window); return 0; }
+            WM_DESTROY => { PostQuitMessage(0); return 0; }
+            _ => {},
+        }
+        DefWindowProcW(window, message, wparam, lparam)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn identifies_composite_mouse_paths_without_confusing_interface_numbers() {
+        assert_eq!(device_key(r"\\?\HID#VID_36A7&PID_A860&MI_00#instance"), Some("36a7:a860".into()));
+        assert_eq!(device_key(r"\\?\HID#vid_3367&pid_1964&mi_01&col02#instance"), Some("3367:1964".into()));
+        assert_eq!(device_key("ROOT#RDP_MOU"), None);
+        assert_eq!(device_key("VID_ZZZZ&PID_1234"), None);
+    }
+    #[cfg(windows)]
+    #[test]
+    fn mouse_monitor_can_release_and_register_again() {
+        drop(Monitor::start().expect("start raw mouse listener"));
+        drop(Monitor::start().expect("restart raw mouse listener"));
+    }
+}

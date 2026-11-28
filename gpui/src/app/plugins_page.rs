@@ -22,16 +22,45 @@ fn verified(cx: &App) -> Div {
         .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(accent).child("Verified by OpenMouse"))
 }
 
-fn discord_mark(cx: &App) -> Div {
-    div()
-        .size(px(44.))
-        .flex_none()
-        .rounded_lg()
-        .bg(Hsla { a: 0.14, ..cx.theme().primary })
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(img(super::chrome::themed_discord(cx.theme().primary)).w(px(24.)).h(px(18.)))
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Plugin {
+    Obs,
+    Discord,
+}
+
+impl Plugin {
+    const ALL: [Plugin; 2] = [Plugin::Obs, Plugin::Discord];
+
+    fn name(self) -> &'static str {
+        match self {
+            Plugin::Obs => "OBS overlay",
+            Plugin::Discord => "Discord Rich Presence",
+        }
+    }
+
+    fn about(self) -> &'static str {
+        match self {
+            Plugin::Obs => "Show the mouse you're using on stream, with its DPI, polling rate and battery.",
+            Plugin::Discord => "Show your mouse and current game in your Discord status.",
+        }
+    }
+
+    fn mark(self, cx: &App) -> Div {
+        let accent = cx.theme().primary;
+        let glyph = match self {
+            Plugin::Obs => Icon::new(IconName::MonitorPlay).size(px(22.)).text_color(accent).into_any_element(),
+            Plugin::Discord => img(super::chrome::themed_discord(accent)).w(px(24.)).h(px(18.)).into_any_element(),
+        };
+        div()
+            .size(px(44.))
+            .flex_none()
+            .rounded_lg()
+            .bg(Hsla { a: 0.14, ..accent })
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(glyph)
+    }
 }
 
 fn heading(title: &'static str, description: &'static str, cx: &App) -> Div {
@@ -45,11 +74,12 @@ fn heading(title: &'static str, description: &'static str, cx: &App) -> Div {
         .child(div().text_xs().text_color(cx.theme().muted_foreground).child(description))
 }
 
-const DISCORD_ABOUT: &str = "Show your mouse and current game in your Discord status.";
-
 impl AppView {
     pub(super) fn render_plugins(&self, cx: &mut Context<Self>) -> AnyElement {
-        let body = if self.discord_plugin_open { self.render_discord_plugin(cx) } else { self.render_plugin_tiles(cx) };
+        let body = match self.plugin_open {
+            Some(plugin) => self.render_plugin(plugin, cx),
+            None => self.render_plugin_tiles(cx),
+        };
         div()
             .size_full()
             .overflow_y_scrollbar()
@@ -57,14 +87,18 @@ impl AppView {
             .into_any_element()
     }
 
-    /// Off, trying, or connected.
-    fn discord_state(&self, cx: &App) -> Div {
-        let (text, colour) = if !self.settings.discord_presence {
-            ("Off", cx.theme().muted_foreground)
-        } else if self.presence.is_connected() {
-            ("Connected", cx.theme().primary)
-        } else {
-            ("Waiting for Discord", cx.theme().muted_foreground)
+    /// Off, trying, or working.
+    fn plugin_state(&self, plugin: Plugin, cx: &App) -> Div {
+        let (on, working) = match plugin {
+            Plugin::Obs => (self.settings.obs_overlay, self.obs.is_running()),
+            Plugin::Discord => (self.settings.discord_presence, self.presence.is_connected()),
+        };
+        let (text, colour) = match (on, working, plugin) {
+            (false, ..) => ("Off", cx.theme().muted_foreground),
+            (true, true, Plugin::Obs) => ("Running", cx.theme().primary),
+            (true, true, Plugin::Discord) => ("Connected", cx.theme().primary),
+            (true, false, Plugin::Obs) => ("Couldn't start", cx.theme().danger),
+            (true, false, Plugin::Discord) => ("Waiting for Discord", cx.theme().muted_foreground),
         };
         h_flex()
             .gap_2()
@@ -75,17 +109,23 @@ impl AppView {
 
     fn render_plugin_tiles(&self, cx: &mut Context<Self>) -> Div {
         let accent = cx.theme().primary;
-        let tile = panel(cx)
-            .w(px(340.))
-            .child(h_flex().gap_3().items_start().child(discord_mark(cx)).child(heading("Discord Rich Presence", DISCORD_ABOUT, cx)))
-            .child(h_flex().items_center().justify_between().child(verified(cx)).child(self.discord_state(cx)))
-            .id("plugin-discord")
-            .cursor_pointer()
-            .hover(move |tile| tile.border_color(accent))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.discord_plugin_open = true;
-                cx.notify();
-            }));
+        let mut tiles = h_flex().flex_wrap().gap_4().items_stretch();
+        for plugin in Plugin::ALL {
+            tiles = tiles.child(
+                panel(cx)
+                    .w(px(340.))
+                    .justify_between()
+                    .child(h_flex().gap_3().items_start().child(plugin.mark(cx)).child(heading(plugin.name(), plugin.about(), cx)))
+                    .child(h_flex().items_center().justify_between().child(verified(cx)).child(self.plugin_state(plugin, cx)))
+                    .id(plugin.name())
+                    .cursor_pointer()
+                    .hover(move |tile| tile.border_color(accent))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.plugin_open = Some(plugin);
+                        cx.notify();
+                    })),
+            );
+        }
         div()
             .child(
                 div()
@@ -95,10 +135,10 @@ impl AppView {
                     .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child("Plugins"))
                     .child(div().text_sm().text_color(cx.theme().muted_foreground).child("Optional integrations. Choose one to set it up.")),
             )
-            .child(h_flex().flex_wrap().gap_4().child(tile))
+            .child(tiles)
     }
 
-    fn render_discord_plugin(&self, cx: &mut Context<Self>) -> Div {
+    fn render_plugin(&self, plugin: Plugin, cx: &mut Context<Self>) -> Div {
         let top = h_flex()
             .justify_between()
             .child(
@@ -108,7 +148,7 @@ impl AppView {
                     .icon(IconName::ArrowLeft)
                     .label("Plugins")
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.discord_plugin_open = false;
+                        this.plugin_open = None;
                         cx.notify();
                     })),
             )
@@ -120,25 +160,32 @@ impl AppView {
                     .label("openmouse.app")
                     .on_click(cx.listener(|_, _, _, cx| cx.open_url(SITE_URL))),
             );
-
-        let mut card = settings_card(cx)
+        let card = settings_card(cx)
             .child(
                 h_flex()
                     .gap_3()
                     .items_center()
-                    .child(discord_mark(cx))
-                    .child(heading("Discord Rich Presence", DISCORD_ABOUT, cx))
+                    .child(plugin.mark(cx))
+                    .child(heading(plugin.name(), plugin.about(), cx))
                     .child(verified(cx)),
             )
-            .child(settings_divider(cx))
-            .child(self.render_switch_row(
-                "discord-switch",
-                IconName::MessageCircle,
-                "Enable",
-                "Needs Discord running. Stays on, and connects the next time Discord starts.",
-                self.settings.discord_presence,
-                cx,
-            ));
+            .child(settings_divider(cx));
+        let card = match plugin {
+            Plugin::Obs => self.render_obs_plugin(card, cx),
+            Plugin::Discord => self.render_discord_plugin(card, cx),
+        };
+        div().child(top).child(card)
+    }
+
+    fn render_discord_plugin(&self, mut card: Div, cx: &mut Context<Self>) -> Div {
+        card = card.child(self.render_switch_row(
+            "discord-switch",
+            IconName::MessageCircle,
+            "Enable",
+            "Needs Discord running. Stays on, and connects the next time Discord starts.",
+            self.settings.discord_presence,
+            cx,
+        ));
         if self.settings.discord_presence {
             card = card
                 .child(settings_divider(cx))
@@ -168,9 +215,9 @@ impl AppView {
                 ))
                 .child(settings_divider(cx))
                 .child(self.discord_preview(cx))
-                .child(div().pl(px(ROW_INDENT)).child(self.discord_state(cx)));
+                .child(div().pl(px(ROW_INDENT)).child(self.plugin_state(Plugin::Discord, cx)));
         }
-        div().child(top).child(card)
+        card
     }
 
     /// The status as Discord lays it out.

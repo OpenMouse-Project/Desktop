@@ -1,0 +1,171 @@
+// Keyboards, found and read through `@openmouse/keyboard-protocol`. Every board
+// shows what it says about itself; Wuque Studio ones can also be changed (see
+// keyboard-wuque.ts).
+//
+// A driver is only offered a board whose report collections it claims: there is
+// no guessing by vendor, so nothing unknown is ever opened. Any vendor can ship
+// VIA, so those are found by VIA's own collection.
+
+import { invoke } from "@tauri-apps/api/core";
+import { VIA_USAGE, VIA_USAGE_PAGE } from "@openmouse/keyboard-protocol/via";
+import { WUQUE_FEATURES, wuqueOp } from "./keyboard-wuque";
+import { DEVICE_DRIVERS, type DeviceDriver } from "@openmouse/keyboard-protocol/drivers/registry";
+import { SUPPORTED_HID_FILTERS } from "@openmouse/keyboard-protocol/drivers/vendors";
+import { listHidInterfaces, TauriHidDevice, type HidInterfaceInfo } from "./native-hid/tauri-hid-device";
+import { withHidOpenLock } from "./native-hid/hid-open-lock";
+
+export interface KeyboardCandidate {
+  info: HidInterfaceInfo;
+  brands: string[];
+  kind: "keyboard";
+}
+
+type Filter = { vendorId?: number; productId?: number; usagePage?: number; usage?: number };
+const filters = SUPPORTED_HID_FILTERS as Filter[];
+
+/** Longest a board may take to describe itself. */
+const READ_TIMEOUT_MS = 20000;
+
+const RATES: Record<string, number> = {
+  r8khz: 8000, r4khz: 4000, r2khz: 2000, r1khz: 1000, r500hz: 500, r250hz: 250, r125hz: 125,
+};
+
+function deviceFor(info: HidInterfaceInfo): TauriHidDevice {
+  // The board's own entry first; VIA's, which names no vendor, otherwise.
+  const filter = filters.find(
+    (f) => f.vendorId === info.vendorId && (f.productId === undefined || f.productId === info.productId),
+  ) ?? filters.find((f) => f.vendorId === undefined);
+  const preferred = filter?.usagePage !== undefined && filter.usage !== undefined
+    ? { usagePage: filter.usagePage, usage: filter.usage }
+    : undefined;
+  return new TauriHidDevice(info, preferred);
+}
+
+function driverFor(info: HidInterfaceInfo): DeviceDriver | undefined {
+  const device = deviceFor(info);
+  return DEVICE_DRIVERS.find((driver) => {
+    try {
+      return driver.supports(device);
+    } catch {
+      return false;
+    }
+  });
+}
+
+/** The keyboards plugged in, leaving out anything already listed as a mouse. */
+export async function listKeyboards(taken: Set<string>): Promise<KeyboardCandidate[]> {
+  const via = await invoke<number[]>("hid_vendors_with_usage", { usagePage: VIA_USAGE_PAGE, usage: VIA_USAGE });
+  const vendors = [...new Set([...filters.flatMap((f) => (f.vendorId === undefined ? [] : [f.vendorId])), ...via])];
+  const found: KeyboardCandidate[] = [];
+  for (const info of await listHidInterfaces(vendors)) {
+    if (taken.has(info.key)) continue;
+    const driver = driverFor(info);
+    if (driver) found.push({ info, brands: [driver.brand], kind: "keyboard" });
+  }
+  return found;
+}
+
+/** Opens the board, does one thing with its driver, and closes it again. */
+async function withKeyboard<T>(info: HidInterfaceInfo, work: (client: any, brand: string) => Promise<T>): Promise<T> {
+  return withHidOpenLock(info.key, async () => {
+    const driver = driverFor(info);
+    const client = driver?.create(deviceFor(info)) as any;
+    if (!driver || !client) throw new Error("No keyboard driver claims this device.");
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        (async () => {
+          await client.open();
+          return work(client, driver.brand);
+        })(),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error("The keyboard took too long to answer.")), READ_TIMEOUT_MS);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+      await client.close().catch(() => undefined);
+    }
+  });
+}
+
+/** The current rate and the ones on offer, where this app can set them. */
+async function polling(client: any): Promise<{ pollingRateHz: number | null; supportedPollingRates: number[] }> {
+  if (typeof client.readReportRates !== "function" || typeof client.writeReportRate !== "function") {
+    return { pollingRateHz: null, supportedPollingRates: [] };
+  }
+  const names: (string | null)[] = await client.readReportRates();
+  const current: string | null = await client.readReportRate();
+  return {
+    pollingRateHz: (current && RATES[current]) || null,
+    supportedPollingRates: names.flatMap((name) => (name && RATES[name]) || []).sort((a, b) => a - b),
+  };
+}
+
+/** A board's status in the shape the app's pages read. */
+export function describeKeyboard(key: string, brand: string, status: any) {
+  const info = status.wuque?.device?.info;
+  const facts: [string, string | null | undefined][] = [
+    ["Serial number", status.serial ?? info?.sn],
+    ["App version", info?.appVersion],
+    ["Circuit board version", info?.pcbVersion],
+    ["Layout", status.layout],
+    ["Active profile", status.activeProfile == null ? null : String(Number(status.activeProfile) + 1 || status.activeProfile)],
+  ];
+  if (status.via) {
+    facts.push(["VIA protocol", String(status.via.protocolVersion)]);
+    facts.push(["Layers", status.via.layerCount == null ? null : String(status.via.layerCount)]);
+  }
+  const controls = facts
+    .filter(([, value]) => value)
+    .map(([label, value], i) => ({ id: `kb.info.${i}`, label, kind: "info", current: String(value) }));
+  const version = status.firmwareVersion;
+  return {
+    key,
+    brand,
+    driver: "Keyboard",
+    displayBrand: status.brand || brand,
+    status: {
+      ...status,
+      firmware: version ? [version] : status.firmware ?? [],
+      keyboardFeatures: brand === "Wuque Studio" ? WUQUE_FEATURES : null,
+    },
+    controls: null,
+    tabs: {
+      performance: [],
+      buttons: [],
+      advanced: controls.length ? [{ title: "Keyboard", controls }] : [],
+      lighting: null,
+    },
+  };
+}
+
+export async function connectKeyboard(info: HidInterfaceInfo) {
+  return withKeyboard(info, async (client, brand) => {
+    const status = await client.readStatus();
+    return describeKeyboard(info.key, brand, { ...status, ...(await polling(client)) });
+  });
+}
+
+/** Keys, actuation and lighting, where this app can change them. */
+export async function keyboardOp(info: HidInterfaceInfo, op: string, args: any): Promise<unknown> {
+  return withKeyboard(info, async (client, brand) => {
+    if (brand !== "Wuque Studio") throw new Error("This app can't change that on this keyboard yet.");
+    return wuqueOp(client, op, args);
+  });
+}
+
+/** Writes a keyboard setting and resolves to what the board then reports. */
+export async function writeKeyboard(info: HidInterfaceInfo, action: string, value: unknown): Promise<unknown> {
+  if (action !== "pollingRate") throw new Error("This app can't change that on a keyboard yet.");
+  return withKeyboard(info, async (client) => {
+    const name = Object.keys(RATES).find((key) => RATES[key] === Number(value));
+    if (!name || typeof client.writeReportRate !== "function") {
+      throw new Error(`This keyboard can't be set to ${value} Hz here.`);
+    }
+    if (!(await client.writeReportRate(name))) throw new Error("The keyboard did not accept the polling rate.");
+    const { pollingRateHz } = await polling(client);
+    if (pollingRateHz !== Number(value)) throw new Error(`The keyboard still reports ${pollingRateHz ?? "no"} Hz.`);
+    return pollingRateHz;
+  });
+}

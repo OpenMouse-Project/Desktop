@@ -89,6 +89,7 @@ impl AppView {
                     r.battery = Some(percent);
                     r.charging = readout.charging;
                     v.battery.record(&key, Instant::now(), percent);
+                    v.refresh_obs();
                     cx.notify();
                 });
                 if updated.is_err() {

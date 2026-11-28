@@ -106,6 +106,7 @@ impl AppView {
         let error = match switch_id {
             "startup-switch" => self.startup_error.clone(),
             "discord-switch" => self.discord_error.clone(),
+            "obs-switch" => self.obs_error.clone(),
             _ => None,
         };
         let switch = Switch::new(switch_id)
@@ -122,6 +123,21 @@ impl AppView {
                 } else if switch_id == "discord-stats" {
                     this.settings.discord_show_stats = *enabled;
                     this.refresh_presence(cx);
+                } else if switch_id.starts_with("obs-") {
+                    let s = &mut this.settings;
+                    match switch_id {
+                        "obs-switch" => s.obs_overlay = *enabled,
+                        "obs-dpi" => s.obs_show_dpi = *enabled,
+                        "obs-polling" => s.obs_show_polling = *enabled,
+                        "obs-battery" => s.obs_show_battery = *enabled,
+                        "obs-art" => s.obs_show_art = *enabled,
+                        _ => s.obs_show_brand = *enabled,
+                    }
+                    if switch_id == "obs-switch" {
+                        this.set_obs(*enabled);
+                    } else {
+                        this.refresh_obs();
+                    }
                 } else if switch_id == "save-sound" {
                     this.settings.save_sound = *enabled;
                     if *enabled {

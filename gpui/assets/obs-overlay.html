@@ -1,0 +1,242 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>OpenMouse overlay</title>
+<!--
+  Served by OpenMouse (src/obs.rs) for an OBS Browser Source.
+  What the card shows, and its theme, come from the plugin's settings in
+  OpenMouse (the `show` object in /state). Query parameters on the URL override
+  them per source, e.g. two scenes with different cards:
+    ?theme=card|light|minimal|compact|stacked
+    ?art=0 ?brand=0 ?dpi=0 ?polling=0 ?battery=0   hide that part
+    ?stats=0                                       hide DPI, polling and battery
+    ?preview=1                                     a backdrop, for a browser tab
+-->
+<style>
+  :root {
+    --card: rgba(18, 18, 20, 0.82);
+    --ink: #f4f4f5;
+    --muted: rgba(244, 244, 245, 0.62);
+    --chip: rgba(255, 255, 255, 0.08);
+    --accent: #4ade80;
+  }
+  :root[data-theme="light"] {
+    --card: rgba(255, 255, 255, 0.92);
+    --ink: #18181b;
+    --muted: rgba(24, 24, 27, 0.6);
+    --chip: rgba(0, 0, 0, 0.06);
+    --accent: #16a34a;
+  }
+  /* Stands in for a stream behind the card when looking at it in a browser. */
+  :root.preview body {
+    min-height: 100vh;
+    background: linear-gradient(135deg, #3b4252, #1c1f26);
+  }
+  html, body {
+    margin: 0;
+    background: transparent;
+    font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+    color: var(--ink);
+    overflow: hidden;
+  }
+  .card {
+    display: inline-flex;
+    align-items: center;
+    gap: 18px;
+    margin: 12px;
+    padding: 14px 22px 14px 14px;
+    border-radius: 18px;
+    background: var(--card);
+    opacity: 0;
+    transform: translateY(8px);
+    transition: opacity 0.35s ease, transform 0.35s ease;
+  }
+  .card.shown { opacity: 1; transform: none; }
+  .art {
+    width: 84px;
+    height: 84px;
+    object-fit: contain;
+    filter: drop-shadow(0 6px 10px rgba(0, 0, 0, 0.35));
+  }
+  .art[hidden] { display: none; }
+  .brand {
+    font-size: 13px;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+  .name { font-size: 22px; font-weight: 700; line-height: 1.2; }
+  .stats { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
+  .stats:empty { display: none; }
+  .brand[hidden] { display: none; }
+  .chip {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 5px;
+    padding: 3px 10px;
+    border-radius: 999px;
+    background: var(--chip);
+    font-size: 14px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+  }
+  .chip small { font-size: 11px; font-weight: 600; color: var(--muted); }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); align-self: center; }
+
+  /* Minimal: nothing behind the words, which a shadow keeps readable. */
+  [data-theme="minimal"] .card {
+    background: none;
+    padding: 6px 8px;
+    gap: 14px;
+    text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9), 0 0 12px rgba(0, 0, 0, 0.5);
+  }
+  [data-theme="minimal"] .art { width: 56px; height: 56px; }
+  [data-theme="minimal"] .brand { display: none; }
+  [data-theme="minimal"] .name { font-size: 19px; font-weight: 600; }
+  [data-theme="minimal"] .stats { margin-top: 2px; gap: 0; }
+  [data-theme="minimal"] .chip { background: none; padding: 0; }
+  [data-theme="minimal"] .chip + .chip::before { content: "·"; margin: 0 7px; color: var(--muted); }
+  [data-theme="minimal"] .dot { margin-right: 2px; }
+
+  /* Compact: one slim line. */
+  [data-theme="compact"] .card { gap: 10px; padding: 6px 8px 6px 10px; border-radius: 999px; }
+  [data-theme="compact"] .art { width: 34px; height: 34px; }
+  [data-theme="compact"] .card > div { display: flex; align-items: center; gap: 12px; }
+  [data-theme="compact"] .brand { display: none; }
+  [data-theme="compact"] .name { font-size: 16px; white-space: nowrap; }
+  [data-theme="compact"] .stats { margin-top: 0; gap: 6px; flex-wrap: nowrap; }
+  [data-theme="compact"] .chip { font-size: 13px; padding: 2px 9px; white-space: nowrap; }
+
+  /* Stacked: a tall card with a large picture, for a side column. */
+  [data-theme="stacked"] .card {
+    flex-direction: column;
+    gap: 8px;
+    width: 260px;
+    padding: 18px;
+    text-align: center;
+  }
+  [data-theme="stacked"] .art { width: 180px; height: 180px; }
+  [data-theme="stacked"] .stats { justify-content: center; }
+
+
+  /* The credit, in every theme. */
+  .powered {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    margin-top: 8px;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--muted);
+    white-space: nowrap;
+  }
+  /* Height only, so the mouse keeps its shape. */
+  .powered img { height: 18px; width: auto; }
+  .powered b { color: var(--ink); }
+  [data-theme="minimal"] .powered { margin-top: 4px; }
+  [data-theme="compact"] .powered { margin: 0 4px 0 0; padding-left: 10px; border-left: 1px solid var(--chip); }
+  [data-theme="stacked"] .powered { justify-content: center; margin-top: 12px; }
+</style>
+</head>
+<body>
+<div class="card" id="card">
+  <img class="art" id="art" alt="" hidden>
+  <div>
+    <div class="brand" id="brand"></div>
+    <div class="name" id="name"></div>
+    <div class="stats" id="stats"></div>
+    <div class="powered"><img src="/logo" alt="">Powered by <b>OpenMouse</b></div>
+  </div>
+</div>
+<script>
+  const params = new URLSearchParams(location.search);
+  // A URL parameter wins over the app's setting for that part.
+  function option(name, fromApp) {
+    const value = params.get(name);
+    if (value === "0" || value === "false") return false;
+    if (value === "1" || value === "true") return true;
+    if (params.get("stats") === "0" && ["dpi", "polling", "battery"].includes(name)) return false;
+    return fromApp !== false;
+  }
+
+  document.documentElement.classList.toggle("preview", params.get("preview") === "1");
+  const card = document.getElementById("card");
+
+  // Each theme is drawn to fit its box here, then scaled to the source's size,
+  // so a larger source gives a sharper card instead of empty space. OBS draws
+  // the page at exactly that size: stretching a small source blurs it.
+  const SIZES = { card: [600, 180], light: [600, 180], minimal: [600, 110], compact: [800, 80], stacked: [320, 410] };
+  function fit() {
+    const [width, height] = SIZES[document.documentElement.dataset.theme] || SIZES.card;
+    card.style.zoom = Math.min(innerWidth / width, innerHeight / height) || 1;
+  }
+  addEventListener("resize", fit);
+  const art = document.getElementById("art");
+  let artVersion = null;
+
+  function chip(value, unit) {
+    const el = document.createElement("span");
+    el.className = "chip";
+    el.append(String(value));
+    if (unit) {
+      const small = document.createElement("small");
+      small.textContent = unit;
+      el.append(small);
+    }
+    return el;
+  }
+
+  function render(s) {
+    if (!s.name) {
+      card.classList.remove("shown");
+      return;
+    }
+    const show = s.show || {};
+    document.documentElement.dataset.theme = params.get("theme") || show.theme || "card";
+    // A browser tab is far bigger than a source, so the preview stays as drawn.
+    if (params.get("preview") !== "1") fit();
+    const brand = document.getElementById("brand");
+    brand.textContent = s.brand || "";
+    brand.hidden = !option("brand", show.brand) || !s.brand;
+    document.getElementById("name").textContent = s.name;
+
+    if (option("art", show.art) && s.art_version != null) {
+      if (s.art_version !== artVersion) {
+        artVersion = s.art_version;
+        art.src = "/art?v=" + artVersion;
+      }
+      art.hidden = false;
+    } else {
+      art.hidden = true;
+    }
+
+    const stats = document.getElementById("stats");
+    stats.replaceChildren();
+    if (option("dpi", show.dpi) && s.dpi != null) stats.append(chip(Math.round(s.dpi), "DPI"));
+    if (option("polling", show.polling) && s.polling_hz != null) {
+      stats.append(chip(Math.round(s.polling_hz), "Hz"));
+    }
+    if (option("battery", show.battery) && s.battery != null) {
+      const b = chip(Math.round(s.battery) + "%", s.charging ? "charging" : "battery");
+      if (s.charging) b.prepend(Object.assign(document.createElement("span"), { className: "dot" }));
+      stats.append(b);
+    }
+    card.classList.add("shown");
+  }
+
+  async function poll() {
+    try {
+      const response = await fetch("/state", { cache: "no-store" });
+      render(await response.json());
+    } catch {
+      // OpenMouse closed or the overlay was switched off: hide until it is back.
+      card.classList.remove("shown");
+    }
+    setTimeout(poll, 500);
+  }
+  poll();
+</script>
+</body>
+</html>

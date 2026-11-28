@@ -29,7 +29,9 @@ mod device_overview;
 mod device_page;
 mod device_state;
 mod games_page;
+mod keyboard_panel;
 mod magnetic_panel;
+mod obs_plugin;
 mod overview;
 mod plugins_page;
 mod profile_ui;
@@ -136,9 +138,13 @@ pub struct AppView {
     curve_editor: Option<CurveEditor>,
     receiver: ReceiverPanel,
     travel: LiveTravel,
+    keyboard: keyboard_panel::KeyboardPanel,
     battery: battery::BatteryLog,
-    /// The Plugins page shows Discord's settings rather than the tiles.
-    discord_plugin_open: bool,
+    /// The plugin whose page is open on the Plugins page; the tiles otherwise.
+    plugin_open: Option<plugins_page::Plugin>,
+    /// The OBS overlay's local server, and why it last failed to start.
+    obs: crate::obs::ObsServer,
+    obs_error: Option<String>,
     /// The open "add a game or app" panel, and how many have been opened.
     app_picker: Option<AppPicker>,
     picker_round: u64,
@@ -283,8 +289,11 @@ impl AppView {
             curve_editor: None,
             receiver: Default::default(),
             travel: Default::default(),
+            keyboard: Default::default(),
             battery: Default::default(),
-            discord_plugin_open: false,
+            plugin_open: None,
+            obs: Default::default(),
+            obs_error: None,
             app_picker: None,
             picker_round: 0,
             crash_report: crate::logging::unseen_report(),
@@ -316,6 +325,10 @@ impl AppView {
         view.scan_devices(cx);
         view.watch_devices(cx);
         view.watch_battery(cx);
+        if view.settings.obs_overlay {
+            view.set_obs(true);
+        }
+        view.watch_active_mouse(cx);
         view
     }
 
@@ -351,8 +364,11 @@ impl Default for AppView {
             curve_editor: None,
             receiver: Default::default(),
             travel: Default::default(),
+            keyboard: Default::default(),
             battery: Default::default(),
-            discord_plugin_open: false,
+            plugin_open: None,
+            obs: Default::default(),
+            obs_error: None,
             app_picker: None,
             picker_round: 0,
             crash_report: None,
@@ -406,6 +422,8 @@ impl AppView {
     /// newest request, because Discord rate-limits activity updates). A no-op
     /// while presence is off or not connected.
     fn refresh_presence(&mut self, cx: &mut Context<Self>) {
+        // Every device or game change lands here, so the OBS overlay follows too.
+        self.refresh_obs();
         if !self.settings.discord_presence {
             return;
         }

@@ -1,4 +1,5 @@
 pub mod activity;
+pub mod active_mouse;
 pub mod app;
 pub mod audio;
 pub mod changelog;
@@ -10,6 +11,7 @@ pub mod hid;
 mod hotplug;
 pub mod logging;
 pub mod native_window;
+pub mod obs;
 pub mod overlay;
 pub mod presence_text;
 pub mod proc;

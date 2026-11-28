@@ -268,8 +268,8 @@ impl AppView {
         } else {
             let message = match (&devices.error, devices.scanning) {
                 (Some(error), _) => format!("Could not scan for devices: {error}"),
-                (None, true) => "Looking for mice…".to_string(),
-                (None, false) => "No supported mouse found. Plug one in and it will appear here.".to_string(),
+                (None, true) => "Looking for devices…".to_string(),
+                (None, false) => "No supported mouse or keyboard found. Plug one in and it will appear here.".to_string(),
             };
             div()
                 .p_6()

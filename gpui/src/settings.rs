@@ -95,11 +95,30 @@ struct StoredSettings {
     /// Key of the mouse last opened, to come back to.
     #[serde(default)]
     last_device: Option<String>,
+    /// Serve the mouse in use to OBS as a Browser Source (Plugins page).
+    #[serde(default)]
+    obs_overlay: bool,
+    /// What the overlay's card shows, and whether it is the light one.
+    #[serde(default = "default_true")]
+    obs_show_art: bool,
+    #[serde(default = "default_true")]
+    obs_show_brand: bool,
+    #[serde(default = "default_true")]
+    obs_show_dpi: bool,
+    #[serde(default = "default_true")]
+    obs_show_polling: bool,
+    #[serde(default = "default_true")]
+    obs_show_battery: bool,
+    #[serde(default = "default_obs_theme")]
+    obs_theme: String,
     /// By device key.
     #[serde(default)]
     known_devices: BTreeMap<String, KnownDevice>,
 }
 
+fn default_obs_theme() -> String {
+    "card".to_string()
+}
 fn default_true() -> bool {
     true
 }
@@ -139,6 +158,13 @@ impl Default for StoredSettings {
             link_left_right: None,
             last_device: None,
             known_devices: BTreeMap::new(),
+            obs_overlay: false,
+            obs_show_art: true,
+            obs_show_brand: true,
+            obs_show_dpi: true,
+            obs_show_polling: true,
+            obs_show_battery: true,
+            obs_theme: default_obs_theme(),
         }
     }
 }
@@ -171,6 +197,13 @@ pub struct Settings {
     pub link_left_right: Option<bool>,
     pub last_device: Option<String>,
     pub known_devices: BTreeMap<String, KnownDevice>,
+    pub obs_overlay: bool,
+    pub obs_show_art: bool,
+    pub obs_show_brand: bool,
+    pub obs_show_dpi: bool,
+    pub obs_show_polling: bool,
+    pub obs_show_battery: bool,
+    pub obs_theme: String,
 }
 
 impl Default for Settings {
@@ -230,6 +263,13 @@ impl Settings {
             link_left_right: stored.link_left_right,
             last_device: stored.last_device,
             known_devices: stored.known_devices,
+            obs_overlay: stored.obs_overlay,
+            obs_show_art: stored.obs_show_art,
+            obs_show_brand: stored.obs_show_brand,
+            obs_show_dpi: stored.obs_show_dpi,
+            obs_show_polling: stored.obs_show_polling,
+            obs_show_battery: stored.obs_show_battery,
+            obs_theme: stored.obs_theme,
         }
     }
 
@@ -261,6 +301,13 @@ impl Settings {
             link_left_right: self.link_left_right,
             last_device: self.last_device.clone(),
             known_devices: self.known_devices.clone(),
+            obs_overlay: self.obs_overlay,
+            obs_show_art: self.obs_show_art,
+            obs_show_brand: self.obs_show_brand,
+            obs_show_dpi: self.obs_show_dpi,
+            obs_show_polling: self.obs_show_polling,
+            obs_show_battery: self.obs_show_battery,
+            obs_theme: self.obs_theme.clone(),
         };
         if let Ok(text) = serde_json::to_string_pretty(&stored) {
             let _ = std::fs::write(path, text);

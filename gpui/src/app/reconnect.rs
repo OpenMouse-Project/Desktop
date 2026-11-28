@@ -60,12 +60,15 @@ impl AppView {
     }
 
     /// A tile for a device just found, under the name its mouse gave before.
-    pub(super) fn new_tile(&self, key: &str, product: &str, brand: Option<&String>) -> Tile {
+    pub(super) fn new_tile(&self, candidate: &crate::hid::Candidate) -> Tile {
+        let key = candidate.info.key.as_str();
+        let product = &candidate.info.product_string;
         let known = self.settings.known_devices.get(key);
-        let brand = brand.cloned().unwrap_or_default();
+        let brand = candidate.brands.first().cloned().unwrap_or_default();
         Tile {
+            keyboard: candidate.kind == "keyboard",
             key: key.to_string(),
-            name: known.map_or_else(|| product.to_string(), |k| k.name.clone()),
+            name: known.map_or_else(|| product.clone(), |k| k.name.clone()),
             display_brand: known.map_or_else(|| brand.clone(), |k| k.brand.clone()),
             brand,
             art: None,

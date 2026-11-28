@@ -107,7 +107,10 @@ fn cached(chime: Chime) -> &'static [u8] {
 
 /// Plays the chime without waiting for it to finish. Returns whether the system
 /// took it; a failure is never worth surfacing — it's feedback, not function.
+#[track_caller]
 pub fn play(chime: Chime) -> bool {
+    // So "what was that sound?" can be answered from the log.
+    crate::logging::log(&format!("[sound] {chime:?} chime, from {}", std::panic::Location::caller()));
     let bytes = cached(chime);
     #[cfg(target_os = "macos")]
     return macos::play(bytes);

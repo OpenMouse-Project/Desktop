@@ -38,13 +38,21 @@ automatically, but each control has to be wired in by hand.
 
 ### Keyboards
 
-`@openmouse/keyboard-protocol` 1.8.0 is installed, but the app does not import
-it yet.
+Keyboards come from `@openmouse/keyboard-protocol` 1.8.0. Each shows what it
+reports about itself. Wuque Studio boards can also change polling rate, per-key
+actuation and rapid trigger sensitivity, key assignments and lighting (checked on
+a BABAO60 HE).
 
-- [ ] Detect keyboards using its driver registry
-- [ ] Add keyboard cards and pages to the UI
-- [ ] Build shared controls: actuation, rapid trigger, key remapping, layers,
-  lighting, profiles and macros, as each driver allows
+- [x] Detect keyboards using its driver registry
+- [x] Detect VIA boards (not yet tried on one)
+- [x] Add keyboard cards and pages to the UI
+- [ ] Build shared controls, as each driver allows:
+  - [x] Actuation, rapid trigger sensitivity, key remapping, layers and
+    lighting (Wuque Studio)
+  - [ ] Switching rapid trigger on and off, which needs the Wuque mode values
+  - [ ] Profiles, macros and advanced keys
+  - [ ] The same for other brands, including VIA remapping (needs each board's
+    definition file)
 - [ ] Support each driver:
   - [ ] Wooting
   - [ ] Razer
@@ -58,7 +66,7 @@ it yet.
   - [ ] Wuque Studio
   - [ ] Kochi
   - [ ] VIA
-- [ ] Add keyboard mocks and tests
+- [x] Add keyboard mocks and tests
 
 ### Desktop app updates
 

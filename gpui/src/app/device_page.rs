@@ -64,6 +64,11 @@ impl AppView {
 
         let content: AnyElement = match &tile.status {
             TileStatus::Connected(r) if self.devices.tab == DeviceTab::Overview => self.render_device_overview(&tile.key, r, cx),
+            TileStatus::Connected(_)
+                if tile.keyboard && matches!(self.devices.tab, DeviceTab::Actuation | DeviceTab::Keys | DeviceTab::Lighting) =>
+            {
+                self.render_keyboard(cx)
+            }
             TileStatus::Connected(r) if self.devices.tab != DeviceTab::Performance => self.render_extra_tab(r, cx),
             TileStatus::Connected(r) => {
                 let mut col = div().flex().flex_col().gap_3().flex_1().min_w_0().max_w(px(720.));
@@ -304,9 +309,19 @@ impl AppView {
             ),
             _ => (false, false, false, false),
         };
+        let features = match &tile.status {
+            TileStatus::Connected(r) if tile.keyboard => r.keyboard,
+            _ => Default::default(),
+        };
+        // The key pages take the whole width; the picture makes way for them.
+        let wide = tile.keyboard && matches!(self.devices.tab, DeviceTab::Actuation | DeviceTab::Keys | DeviceTab::Lighting);
         let tabs: Vec<DeviceTab> = [
             (DeviceTab::Overview, true),
-            (DeviceTab::Performance, true),
+            // A keyboard's polling rate is on its Overview.
+            (DeviceTab::Performance, !tile.keyboard),
+            (DeviceTab::Actuation, features.actuation),
+            (DeviceTab::Keys, features.remap),
+            (DeviceTab::Lighting, features.lighting),
             (DeviceTab::Buttons, has_buttons),
             (DeviceTab::Lighting, has_lighting),
             (DeviceTab::Receiver, has_receiver),
@@ -324,6 +339,11 @@ impl AppView {
                 cx,
                 move |this, cx| {
                     this.devices.tab = tab;
+                    if features.actuation && matches!(tab, DeviceTab::Actuation | DeviceTab::Keys | DeviceTab::Lighting) {
+                        // Selections mean different things on each of these.
+                        this.keyboard.clear_selection();
+                        this.load_keyboard_tab(tab, cx);
+                    }
                     // Logitech's stored profiles back both tabs; read them once.
                     if has_profiles
                         && matches!(tab, DeviceTab::Profiles | DeviceTab::Buttons)
@@ -394,7 +414,7 @@ impl AppView {
                         h_flex()
                             .gap_6()
                             .items_start()
-                            .child(
+                            .when(!wide, |row| row.child(
                                 div()
                                     .flex()
                                     .flex_col()
@@ -405,7 +425,7 @@ impl AppView {
                                     .when_some(firmware, |this, fw| {
                                         this.child(div().text_xs().text_color(muted).child(fw))
                                     }),
-                            )
+                            ))
                             // Tabs sit directly over the controls they switch.
                             .child(
                                 div()
@@ -414,7 +434,7 @@ impl AppView {
                                     .gap_3()
                                     .flex_1()
                                     .min_w_0()
-                                    .max_w(px(720.))
+                                    .max_w(px(if wide { 900. } else { 720. }))
                                     .child(h_flex().child(tab_bar))
                                     .child(content),
                             ),

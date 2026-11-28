@@ -625,6 +625,21 @@ fn with_hid_api<T>(
     f(guard.as_mut().expect("just initialized above"))
 }
 
+/// The vendors with a connected interface on this collection, for firmware any
+/// vendor may ship (VIA). Only lists devices; nothing is opened.
+pub fn hid_vendors_with_usage(api_handle: &HidApiHandle, usage_page: u16, usage: u16) -> Result<Vec<u16>, String> {
+    with_hid_api(api_handle, |api| {
+        let mut vendors: Vec<u16> = api
+            .device_list()
+            .filter(|info| info.usage_page() == usage_page && info.usage() == usage)
+            .map(|info| info.vendor_id())
+            .collect();
+        vendors.sort_unstable();
+        vendors.dedup();
+        Ok(vendors)
+    })
+}
+
 // hid_list_interfaces and hid_open stay synchronous (blocking the main
 // thread) deliberately, unlike every other command below: they're the two
 // that touch `HidApi` itself — `HidApi::new()`/`refresh_devices()`/
@@ -700,7 +715,8 @@ pub fn hid_list_interfaces(
                 }
             }
             // Store extra paths in a global so hid_open can retrieve them
-            EXTRA_WINDOWS_PATHS.lock().clear();
+            // Another listing's vendors (mice, then keyboards) keep theirs.
+            EXTRA_WINDOWS_PATHS.lock().retain(|(vid, _), _| !vendor_ids.contains(vid));
             for ((vid, pid), paths) in extra_paths {
                 EXTRA_WINDOWS_PATHS
                     .lock()
@@ -1071,6 +1087,17 @@ fn describe_hidpp_error(report_id: u8, data: &[u8]) -> Option<String> {
     ))
 }
 
+/// A read, as WebHID would hand it over: the report id apart from the data. A
+/// numbered report arrives with its id first; one from an interface without
+/// report ids is all data (hidapi adds nothing), and its id is 0. Where the
+/// descriptor is unknown, the first byte is taken to be the id.
+fn split_report(layout: &ReportLayout, read: &[u8]) -> (u8, Vec<u8>) {
+    match read.split_first() {
+        Some((&id, rest)) if !layout.unnumbered_input() => (id, rest.to_vec()),
+        _ => (0, read.to_vec()),
+    }
+}
+
 fn spawn_reader(
     sink: ReportSink,
     key: String,
@@ -1127,14 +1154,7 @@ fn spawn_reader(
                 Ok(length) => {
                     note_activity();
                     read_errors = 0;
-                    // Some backends prefix numbered reports with the report
-                    // id, some don't — assume they do (report id in
-                    // buffer[0]), matching the equivalent ambiguity the
-                    // Node adapter and the Rust Pulsar driver both handle
-                    // the same way. Drivers here match responses by their
-                    // own payload content, not strictly by report id.
-                    let report_id = buffer[0];
-                    let data = buffer[1..length].to_vec();
+                    let (report_id, data) = split_report(&split.layout, &buffer[..length]);
                     // CONFIRMED on real hardware: macOS delivers the same
                     // physical report to every open split's handle, not just
                     // the one collection that actually declares it — every
@@ -1726,6 +1746,20 @@ mod tests {
     /// (Endgame's 1040 bytes) and ERROR_GEN_FAILURE when it is shorter
     /// (WLMouse's 64-byte config report), so the descriptor's own length wins
     /// whenever the interface declares the report.
+    /// A Wuque keyboard's replies have no report id: taking the first byte as one
+    /// shifted every reply, so the driver recognised none of them.
+    #[test]
+    fn reports_without_ids_keep_every_byte() {
+        // Vendor page, one 8-byte input report, no Report ID item.
+        let plain = [0x06, 0xb0, 0xff, 0x09, 0x01, 0xa1, 0x01, 0x09, 0x02, 0x75, 0x08, 0x95, 0x08, 0x81, 0x02, 0xc0];
+        let (_, layout) = parse_report_descriptor(&plain).unwrap();
+        assert_eq!(split_report(&layout, &[2, 5, 1]), (0, vec![2, 5, 1]));
+        // Numbered reports, and unknown descriptors, lead with the id.
+        let (_, numbered) = parse_report_descriptor(&egg_style_descriptor()).unwrap();
+        assert!(!numbered.unnumbered_input());
+        assert_eq!(split_report(&ReportLayout::default(), &[0x11, 1, 2]), (0x11, vec![1, 2]));
+    }
+
     #[test]
     fn feature_reads_are_sized_from_the_descriptor() {
         let (_, layout) = parse_report_descriptor(&egg_style_descriptor()).unwrap();
