@@ -1,0 +1,208 @@
+//! A device's Overview tab: the settings changed most, what the mouse says
+//! about itself, and its battery over this session. Only what the mouse reports
+//! is shown.
+
+use super::*;
+use super::widgets::panel;
+
+impl AppView {
+    pub(super) fn render_device_overview(&self, key: &str, r: &DeviceReadout, cx: &mut Context<Self>) -> AnyElement {
+        let fg = cx.theme().foreground;
+        let muted = cx.theme().muted_foreground;
+        let mut col = div().flex().flex_col().gap_3().flex_1().min_w_0().max_w(px(720.));
+        if let Some(game) = self.locked_game() {
+            col = col.child(div().text_sm().text_color(muted).child(format!(
+                "Locked while {game} is running — these are your game profile's settings, and they're editable again once the game closes."
+            )));
+        }
+        if let Some(quick) = self.render_quick_settings(r, cx) {
+            col = col.child(quick);
+        }
+
+        let mut facts: Vec<(&str, String)> = Vec::new();
+        if let Some(connection) = &r.connection {
+            facts.push(("Connection", connection.clone()));
+        }
+        if let Some(battery) = r.battery {
+            let charging = if r.charging { " · charging" } else { "" };
+            facts.push(("Battery", format!("{battery:.0}%{charging}")));
+        }
+        if let Some(mode) = &r.mode {
+            facts.push(("Memory mode", mode.clone()));
+        }
+        for version in &r.firmware {
+            facts.push(("Firmware", version.clone()));
+        }
+        if !facts.is_empty() {
+            let mut card = panel(cx).child(card_title("Device", cx));
+            for (i, (name, value)) in facts.into_iter().enumerate() {
+                if i > 0 {
+                    card = card.child(super::device_page::divider(cx));
+                }
+                card = card.child(
+                    h_flex()
+                        .justify_between()
+                        .gap_4()
+                        .text_sm()
+                        .child(div().text_color(muted).child(name))
+                        .child(div().text_color(fg).child(value)),
+                );
+            }
+            col = col.child(card);
+        }
+
+        if r.battery.is_some() {
+            col = col.child(self.render_battery_graph(key, r.charging, cx));
+        }
+
+        if self.devices.writing.is_some() && self.settings.instant_apply {
+            col = col.child(div().text_sm().text_color(muted).child(self.progress_label("Applying…")));
+        }
+        if let Some(error) = &self.devices.write_error {
+            col = col.child(div().text_sm().text_color(cx.theme().danger).child(format!("Could not apply: {error}")));
+        }
+        col.into_any_element()
+    }
+
+    /// Sensitivity, polling rate, lift-off and surface in one card; none if the
+    /// mouse offers nothing of them.
+    fn render_quick_settings(&self, r: &DeviceReadout, cx: &mut Context<Self>) -> Option<Div> {
+        let fg = cx.theme().foreground;
+        let staged = &self.devices.staged;
+        let mut rows: Vec<Div> = Vec::new();
+
+        // A mouse with editable DPI stages picks one; others set a number.
+        let stages = r.tabs.performance.iter().flat_map(|s| &s.controls);
+        let has_stages = stages.clone().any(|c| c.id.starts_with("perf.stage.x."));
+        if has_stages {
+            if let Some(picker) = stages.clone().find(|c| c.id == "perf.dpiStage") {
+                rows.push(div().child(self.render_control(picker, cx)));
+            }
+        } else if let (Some(current), Some(c)) = (r.dpi.filter(|d| *d > 0.0), &r.controls) {
+            let (min, max, step) = (c.dpi.min, c.dpi.max, c.dpi.step.max(1.0));
+            let shown = staged.dpi.unwrap_or(current);
+            let cur_y = r.dpi_y.unwrap_or(current);
+            let set = move |this: &mut Self, x: f64, cx: &mut Context<Self>| {
+                let y = this.devices.unlinked_axes.then(|| this.devices.staged.dpi_y.unwrap_or(cur_y));
+                this.edit_dpi(x, y, cx);
+            };
+            let nudge = |id: &'static str, label: &'static str, by: f64, cx: &mut Context<Self>| {
+                Button::new(id).compact().label(label).on_click(cx.listener(move |this, _, _, cx| {
+                    let from = this.devices.staged.dpi.unwrap_or(current);
+                    set(this, (from + by).clamp(min, max), cx);
+                }))
+            };
+            let stepper = h_flex()
+                .gap_3()
+                .items_center()
+                .child(nudge("overview-dpi-down", "−", -step, cx))
+                .child(
+                    div()
+                        .min_w(px(96.))
+                        .text_center()
+                        .text_2xl()
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(fg)
+                        .child(format!("{shown:.0}")),
+                )
+                .child(nudge("overview-dpi-up", "+", step, cx));
+            let mut presets = segmented(cx);
+            for preset in c.dpi_presets.iter().copied().filter(|p| *p >= min && *p <= max).take(6) {
+                presets = presets.child(self.chip(
+                    format!("overview-dpi-{preset}"),
+                    format!("{preset:.0}"),
+                    (shown - preset).abs() < 0.5,
+                    cx,
+                    move |this, cx| set(this, preset, cx),
+                ));
+            }
+            rows.push(quick_row("Sensitivity (DPI)", div().flex().flex_col().gap_2().child(stepper).child(h_flex().child(presets)), cx));
+        }
+
+        if !r.polling_rates.is_empty() {
+            let shown = staged.polling.or(r.polling_hz.map(|hz| hz as u32));
+            let read_only = r.polling_read_only;
+            let mut chips = segmented(cx);
+            for rate in r.polling_rates.iter().copied() {
+                chips = chips.child(self.chip(
+                    format!("overview-poll-{rate}"),
+                    format!("{rate} Hz"),
+                    shown == Some(rate),
+                    cx,
+                    move |this, cx| {
+                        if !read_only {
+                            this.edit("pollingRate", serde_json::json!(rate), cx)
+                        }
+                    },
+                ));
+            }
+            rows.push(quick_row("Polling rate", h_flex().child(chips.when(read_only, |c| c.opacity(0.45))), cx));
+        }
+
+        let lod: Vec<String> = r.lod_options.iter().filter(|o| !(r.hide_lod_low && o.as_str() == "Low")).cloned().collect();
+        if !lod.is_empty() {
+            let shown = staged.lod.clone().or_else(|| r.lod.clone());
+            // Ignored by the mouse while surface tracking is off.
+            let disabled = r.lod_requires_surface && staged.surface.as_deref().or(r.surface.as_deref()) == Some("Off");
+            let mut chips = segmented(cx);
+            for option in lod {
+                let picked = option.clone();
+                chips = chips.child(self.chip(
+                    format!("overview-lod-{option}"),
+                    option.clone(),
+                    shown.as_deref() == Some(option.as_str()),
+                    cx,
+                    move |this, cx| {
+                        if !disabled {
+                            this.edit("liftOff", serde_json::json!(picked), cx)
+                        }
+                    },
+                ));
+            }
+            rows.push(quick_row("Lift-off distance", h_flex().child(chips.when(disabled, |c| c.opacity(0.45))), cx));
+        }
+
+        // The list of modes is fixed; only a mouse reporting one has the setting.
+        if let (Some(current), Some(c)) = (&r.surface, &r.controls) {
+            let shown = staged.surface.clone().unwrap_or_else(|| current.clone());
+            let mut chips = segmented(cx);
+            for mode in c.surface_modes.iter().cloned() {
+                chips = chips.child(self.chip(
+                    format!("overview-surface-{mode}"),
+                    mode.clone(),
+                    shown == mode,
+                    cx,
+                    move |this, cx| this.edit("surface", serde_json::json!(mode), cx),
+                ));
+            }
+            if !c.surface_modes.is_empty() {
+                rows.push(quick_row("Gaming surface", h_flex().child(chips), cx));
+            }
+        }
+
+        if rows.is_empty() {
+            return None;
+        }
+        let mut card = panel(cx).child(card_title("Quick settings", cx));
+        for (i, row) in rows.into_iter().enumerate() {
+            if i > 0 {
+                card = card.child(super::device_page::divider(cx));
+            }
+            card = card.child(row);
+        }
+        Some(card)
+    }
+}
+
+pub(super) fn card_title(title: &'static str, cx: &App) -> Div {
+    div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(cx.theme().foreground).child(title)
+}
+
+fn quick_row(label: &'static str, control: Div, cx: &App) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(div().text_xs().text_color(cx.theme().muted_foreground).child(label))
+        .child(control)
+}

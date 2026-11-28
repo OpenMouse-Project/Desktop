@@ -6,7 +6,7 @@
 use super::*;
 
 /// Lines content up with a row's text: the icon tile plus the gap after it.
-const ROW_INDENT: f32 = 44.0;
+pub(super) const ROW_INDENT: f32 = 44.0;
 
 /// An icon in its tile; section headings use the accent colour.
 fn settings_icon(icon: IconName, heading: bool, cx: &App) -> Div {
@@ -28,7 +28,7 @@ fn settings_icon(icon: IconName, heading: bool, cx: &App) -> Div {
 }
 
 /// The bordered surface that holds one section's settings.
-fn settings_card(cx: &App) -> Div {
+pub(super) fn settings_card(cx: &App) -> Div {
     div()
         .flex()
         .flex_col()
@@ -87,14 +87,14 @@ fn settings_row(icon: IconName, title: &'static str, description: &'static str, 
         )
 }
 
-fn settings_divider(cx: &App) -> Div {
+pub(super) fn settings_divider(cx: &App) -> Div {
     div().h(px(1.)).w_full().bg(cx.theme().border)
 }
 
 impl AppView {
     /// A [`settings_row`] with a [`Switch`]. `switch_id` selects which setting
     /// it drives.
-    fn render_switch_row(
+    pub(super) fn render_switch_row(
         &self,
         switch_id: &'static str,
         icon: IconName,
@@ -220,11 +220,10 @@ impl AppView {
             .checked(self.settings.panel_blur > 0.0)
             .on_change(cx.listener(|this, enabled: &bool, window, cx| {
                 this.settings.panel_blur = if *enabled { MAX_BLUR } else { 0.0 };
-                window.set_background_appearance(if *enabled {
-                    WindowBackgroundAppearance::Blurred
-                } else {
-                    WindowBackgroundAppearance::Transparent
-                });
+                window.set_background_appearance(crate::native_window::backdrop(
+                    this.settings.panel_blur,
+                    this.settings.window_opacity,
+                ));
                 this.settings.save();
                 cx.notify();
             }));
@@ -252,16 +251,22 @@ impl AppView {
                 format!("{:.0}%", self.settings.window_opacity),
                 cx,
             ))
-            .child(settings_divider(cx))
-            .child(
-                settings_row(
-                    IconName::Blend,
-                    "Background blur",
-                    "Soften the desktop behind the window. The system controls blur strength.",
-                    cx,
+            // Nothing shows through an opaque window, so there is nothing to blur.
+            .when(self.settings.window_opacity < 100.0, |card| {
+                card.child(settings_divider(cx)).child(
+                    settings_row(
+                        IconName::Blend,
+                        "Background blur",
+                        if cfg!(windows) {
+                            "Soften the desktop behind the window. Dragging the window may stutter."
+                        } else {
+                            "Soften the desktop behind the window. The system controls blur strength."
+                        },
+                        cx,
+                    )
+                    .child(blur),
                 )
-                .child(blur),
-            )
+            })
             .when(show_vibrancy, |card| {
                 card.child(settings_divider(cx)).child(self.render_effect_slider(
                     IconName::Sparkles,
@@ -275,74 +280,14 @@ impl AppView {
     }
 
     fn render_general_card(&self, cx: &mut Context<Self>) -> Div {
-        let mut card = settings_card(cx)
-            .child(self.render_switch_row(
-                "startup-switch",
-                IconName::Power,
-                "Launch on startup",
-                "Open OpenMouse automatically when you log in.",
-                self.settings.launch_on_startup,
-                cx,
-            ))
-            .child(settings_divider(cx))
-            .child(self.render_switch_row(
-                "discord-switch",
-                IconName::MessageCircle,
-                "Discord Rich Presence",
-                "Show OpenMouse in your Discord status. Requires Discord to be running.",
-                self.settings.discord_presence,
-                cx,
-            ));
-        if !self.settings.discord_presence {
-            return card;
-        }
-        // What the status shows, indented under the switch it belongs to.
-        let (details, state) = self.presence_text();
-        let options = div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .pl(px(ROW_INDENT))
-            .child(self.render_switch_row(
-                "discord-device",
-                IconName::Mouse,
-                "Connected mouse",
-                "Your mouse's name, e.g. PRO X SUPERLIGHT 2c.",
-                self.settings.discord_show_device,
-                cx,
-            ))
-            .child(self.render_switch_row(
-                "discord-game",
-                IconName::Gamepad2,
-                "Current game",
-                "\"Playing …\" while a game from your library is running.",
-                self.settings.discord_show_game,
-                cx,
-            ))
-            .child(self.render_switch_row(
-                "discord-stats",
-                IconName::Gauge,
-                "Live stats",
-                "Your mouse's current DPI and polling rate.",
-                self.settings.discord_show_stats,
-                cx,
-            ))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_0p5()
-                    .p_3()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .child(div().text_xs().text_color(cx.theme().muted_foreground).child("Your status will read"))
-                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(cx.theme().foreground).child("OpenMouse Desktop"))
-                    .child(div().text_sm().text_color(cx.theme().foreground).child(details))
-                    .children((!state.is_empty()).then(|| div().text_sm().text_color(cx.theme().foreground).child(state))),
-            );
-        card = card.child(options);
-        card
+        settings_card(cx).child(self.render_switch_row(
+            "startup-switch",
+            IconName::Power,
+            "Launch on startup",
+            "Open OpenMouse automatically when you log in.",
+            self.settings.launch_on_startup,
+            cx,
+        ))
     }
 
     fn render_devices_card(&self, cx: &mut Context<Self>) -> Div {
@@ -476,7 +421,7 @@ impl AppView {
                     .child(settings_section(
                         IconName::SlidersHorizontal,
                         "General",
-                        "Startup and integration preferences.",
+                        "How the app starts.",
                         general,
                         cx,
                     ))

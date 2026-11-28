@@ -7,8 +7,6 @@ use std::time::Instant;
 
 /// How much history the graphs show.
 const WINDOW: Duration = Duration::from_secs(3);
-/// How often new readings are collected: about once a frame.
-const POLL: Duration = Duration::from_millis(16);
 const HEIGHT: f32 = 120.0;
 
 /// What the graphs need to know about a mouse with live travel.
@@ -92,7 +90,10 @@ impl AppView {
         self.travel.samples.clear();
         self.travel.failed = None;
         let service = self.hid_service();
-        cx.spawn(async move |view, cx| loop {
+        cx.spawn(async move |view, cx| {
+          // Held while the graphs are up: see `crate::fine_timer`.
+          let _precise = crate::fine_timer::FineTimer::start();
+          loop {
             if !matches!(view.update(cx, |v: &mut Self, _| v.travel_wanted().as_ref() == Some(&key)), Ok(true)) {
                 service.stop_button_depth();
                 let _ = view.update(cx, |v: &mut Self, _| v.travel.reading = None);
@@ -121,10 +122,12 @@ impl AppView {
             if !matches!(go_on, Ok(true)) {
                 return;
             }
-            let wait = view
-                .update(cx, |v: &mut Self, _| if v.travel.failed.is_some() { Duration::from_secs(1) } else { POLL })
-                .unwrap_or(POLL);
-            cx.background_executor().timer(wait).await;
+            // Each call returns when a reading is in, so ask again straight
+            // away; only a failing device is given a rest.
+            if matches!(view.update(cx, |v: &mut Self, _| v.travel.failed.is_some()), Ok(true)) {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+            }
+          }
         })
         .detach();
     }
@@ -139,7 +142,7 @@ impl AppView {
             let trigger = travel.triggers[side];
             let top = travel.top();
             // Across: how long ago. Down: how far the button is pressed.
-            let points: Vec<(f32, f32)> = self
+            let mut points: Vec<(f32, f32)> = self
                 .travel
                 .samples
                 .iter()
@@ -148,6 +151,9 @@ impl AppView {
                     (1.0 - age.min(1.0), travel.scaled(depths[side]) / top)
                 })
                 .collect();
+            if let Some(&(_, depth)) = points.last() {
+                points.push((1.0, depth));
+            }
             let latest = self.travel.samples.back().map(|(_, d)| travel.scaled(d[side]));
             let pressed = matches!((latest, trigger), (Some(now), Some(at)) if now >= at);
             let reading = match latest {

@@ -129,13 +129,14 @@ impl AppView {
         let accent = cx.theme().primary;
 
         let mut nav = div().flex().flex_col().gap_1();
-        for (id, page) in [("nav-overview", Page::Overview), ("nav-games", Page::Games), ("nav-supported", Page::Supported)] {
+        for (id, page) in [("nav-overview", Page::Overview), ("nav-games", Page::Games), ("nav-plugins", Page::Plugins), ("nav-supported", Page::Supported)] {
             nav = nav.child(self.nav_row(id, page.icon(), page.label(), self.page == page, collapsed, cx).on_click(
                 cx.listener(move |this, _, _, cx| {
                     // Choosing the page you are on goes back to its top level.
                     match page {
                         Page::Overview => this.devices.open = None,
                         Page::Games => this.profile_editor = None,
+                        Page::Plugins => this.discord_plugin_open = false,
                         _ => {}
                     }
                     this.page = page;

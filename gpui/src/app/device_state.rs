@@ -67,6 +67,7 @@ impl Staged {
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 pub(super) enum DeviceTab {
     #[default]
+    Overview,
     Performance,
     Buttons,
     Lighting,
@@ -80,6 +81,7 @@ pub(super) enum DeviceTab {
 impl DeviceTab {
     pub(super) fn label(self) -> &'static str {
         match self {
+            DeviceTab::Overview => "Overview",
             DeviceTab::Performance => "Performance",
             DeviceTab::Buttons => "Buttons",
             DeviceTab::Lighting => "Lighting",

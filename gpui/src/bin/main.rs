@@ -86,11 +86,10 @@ fn main() {
         // `apply_choice` refreshes every window itself; the view's
         // `settings` already carries the same choice/vibrancy.
         let _ = cx.update_window(handle, |_, window, cx| {
-            window.set_background_appearance(if stored.panel_blur > 0.0 {
-                WindowBackgroundAppearance::Blurred
-            } else {
-                WindowBackgroundAppearance::Transparent
-            });
+            window.set_background_appearance(openmouse_gpui::native_window::backdrop(
+                stored.panel_blur,
+                stored.window_opacity,
+            ));
             openmouse_gpui::theme::apply_choice(
                 theme,
                 wallpaper,

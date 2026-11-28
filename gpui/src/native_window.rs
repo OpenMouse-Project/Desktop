@@ -5,6 +5,17 @@
 //! `set_window_opacity(1.0)` keeps text and controls at full compositor opacity.
 //! AppKit chooses the material's blur radius; there is no public radius API.
 
+/// What the window sits on. Blur is only asked for when something can show
+/// through: Windows' acrylic blur makes dragging a window stutter, which is not
+/// worth paying while an opaque window hides it.
+pub fn backdrop(blur: f32, opacity_percent: f32) -> gpui_kit::WindowBackgroundAppearance {
+    if blur > 0.0 && opacity_percent < 100.0 {
+        gpui_kit::WindowBackgroundAppearance::Blurred
+    } else {
+        gpui_kit::WindowBackgroundAppearance::Transparent
+    }
+}
+
 #[cfg(windows)]
 mod win;
 #[cfg(windows)]

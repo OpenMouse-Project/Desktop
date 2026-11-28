@@ -12,6 +12,8 @@ type Session = {
   key: string;
   samples: Sample[];
   touched: number;
+  /** Resolves the call waiting for the next reading. */
+  arrived?: () => void;
   release: () => void;
   ready: Promise<void>;
   done: Promise<void>;
@@ -20,18 +22,28 @@ type Open = (key: string, sample: (left: number, right: number) => void) => Prom
 
 /** A session nobody has asked about for this long is closed. */
 const IDLE_MS = 1500;
+/** The longest a call waits for a reading before returning none. */
+const WAIT_MS = 100;
 
 export class DepthStream {
   private session?: Session;
   constructor(private open: Open) {}
 
-  /** The samples since the last call, opening the device if need be. */
+  /** The samples since the last call, as soon as there is at least one,
+   * opening the device if need be. */
   async drain(key: string): Promise<Array<{ ageMs: number; depths: Depths }>> {
     if (this.session && this.session.key !== key) await this.stop();
     if (!this.session) this.start(key);
     const session = this.session!;
     session.touched = Date.now();
     await session.ready;
+    if (!session.samples.length) {
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, WAIT_MS);
+        session.arrived = () => { clearTimeout(timer); resolve(); };
+      });
+      session.arrived = undefined;
+    }
     const now = Date.now();
     return session.samples.splice(0).map((s) => ({ ageMs: now - s.time, depths: s.depths }));
   }
@@ -53,6 +65,7 @@ export class DepthStream {
           if (!Number.isFinite(left) || !Number.isFinite(right)) return;
           session.samples.push({ time: Date.now(), depths: [left, right] });
           if (session.samples.length > 256) session.samples.shift();
+          session.arrived?.();
         });
         ready();
         watchdog = setInterval(() => { if (Date.now() - session.touched > IDLE_MS) release(); }, 500);

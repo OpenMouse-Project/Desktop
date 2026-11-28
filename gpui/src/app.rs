@@ -18,17 +18,20 @@ use std::time::Duration;
 mod app_picker;
 mod appearance;
 mod ascii;
+mod battery;
 mod chrome;
 mod controls;
 mod crash;
 mod curve_panel;
 mod custom_games;
 mod device_io;
+mod device_overview;
 mod device_page;
 mod device_state;
 mod games_page;
 mod magnetic_panel;
 mod overview;
+mod plugins_page;
 mod profile_ui;
 mod receiver_panel;
 mod safety;
@@ -61,6 +64,7 @@ const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub enum Page {
     Overview,
     Games,
+    Plugins,
     Supported,
     Settings,
     /// Version and release notes; opened from the sidebar footer, not the nav list.
@@ -72,6 +76,7 @@ impl Page {
         match self {
             Page::Overview => "Overview",
             Page::Games => "Games",
+            Page::Plugins => "Plugins",
             Page::Supported => "Supported mice",
             Page::Settings => "Settings",
             Page::Updates => "Updates",
@@ -82,6 +87,7 @@ impl Page {
         match self {
             Page::Overview => IconName::LayoutDashboard,
             Page::Games => IconName::Gamepad2,
+            Page::Plugins => IconName::Blocks,
             Page::Supported => IconName::BookOpen,
             Page::Settings => IconName::Settings,
             Page::Updates => IconName::CircleArrowUp,
@@ -129,6 +135,9 @@ pub struct AppView {
     curve_editor: Option<CurveEditor>,
     receiver: ReceiverPanel,
     travel: LiveTravel,
+    battery: battery::BatteryLog,
+    /// The Plugins page shows Discord's settings rather than the tiles.
+    discord_plugin_open: bool,
     /// The open "add a game or app" panel, and how many have been opened.
     app_picker: Option<AppPicker>,
     picker_round: u64,
@@ -209,13 +218,17 @@ impl AppView {
         let sub_opacity = cx.subscribe_in(
             &opacity_slider,
             window,
-            |this: &mut Self, _state, event, _window, cx| {
+            |this: &mut Self, _state, event, window, cx| {
                 let value = match event {
                     SliderEvent::Change(value) | SliderEvent::Release(value) => value,
                 };
                 this.settings.window_opacity = value.end();
                 crate::theme::set_surface_opacity(value.end() / 100.0, cx);
                 if matches!(event, SliderEvent::Release(_)) {
+                    window.set_background_appearance(crate::native_window::backdrop(
+                        this.settings.panel_blur,
+                        this.settings.window_opacity,
+                    ));
                     this.settings.save();
                 }
                 cx.notify();
@@ -269,6 +282,8 @@ impl AppView {
             curve_editor: None,
             receiver: Default::default(),
             travel: Default::default(),
+            battery: Default::default(),
+            discord_plugin_open: false,
             app_picker: None,
             picker_round: 0,
             crash_report: crate::logging::unseen_report(),
@@ -299,6 +314,7 @@ impl AppView {
         }
         view.scan_devices(cx);
         view.watch_devices(cx);
+        view.watch_battery(cx);
         view
     }
 
@@ -334,6 +350,8 @@ impl Default for AppView {
             curve_editor: None,
             receiver: Default::default(),
             travel: Default::default(),
+            battery: Default::default(),
+            discord_plugin_open: false,
             app_picker: None,
             picker_round: 0,
             crash_report: None,
@@ -360,6 +378,11 @@ impl AppView {
     /// What Rich Presence should say right now, from the settings and state:
     /// the game being played (top line) and the mouse and its stats (second line).
     fn presence_text(&self) -> (String, String) {
+        self.presence_text_with(None)
+    }
+
+    /// The same, with `sample_game` standing in while no game is running.
+    fn presence_text_with(&self, sample_game: Option<&str>) -> (String, String) {
         let s = &self.settings;
         // Stats come from the first mouse-like connected device (one with a DPI).
         let device = self.connected_devices().into_iter().find(|(_, r)| r.dpi.is_some());
@@ -370,7 +393,7 @@ impl AppView {
         crate::presence_text::compose(
             crate::presence_text::Share { game: s.discord_show_game, device: s.discord_show_device, stats: s.discord_show_stats },
             &crate::presence_text::Facts {
-                running_game: self.games.iter().find(|g| g.running).map(|g| g.name.as_str()),
+                running_game: self.games.iter().find(|g| g.running).map(|g| g.name.as_str()).or(sample_game),
                 device_name: name,
                 dpi: device.as_ref().and_then(|(_, r)| r.dpi),
                 polling_hz: device.as_ref().and_then(|(_, r)| if r.polling_read_only && r.polling_rates.is_empty() { None } else { r.polling_hz }),
@@ -499,6 +522,9 @@ impl AppView {
         }
         if self.page == Page::Updates {
             return self.render_updates(cx);
+        }
+        if self.page == Page::Plugins {
+            return self.render_plugins(cx);
         }
         if self.page == Page::Games {
             if let Some(id) = self.profile_editor.clone() {

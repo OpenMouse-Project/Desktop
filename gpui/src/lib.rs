@@ -5,6 +5,7 @@ pub mod changelog;
 pub mod autostart;
 mod game_watcher;
 pub mod games;
+mod fine_timer;
 pub mod hid;
 mod hotplug;
 pub mod logging;

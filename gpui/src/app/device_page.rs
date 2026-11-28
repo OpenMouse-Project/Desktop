@@ -64,6 +64,7 @@ impl AppView {
         let section = |title: &str, cx: &App| panel(cx).child(heading(title));
 
         let content: AnyElement = match &tile.status {
+            TileStatus::Connected(r) if self.devices.tab == DeviceTab::Overview => self.render_device_overview(&tile.key, r, cx),
             TileStatus::Connected(r) if self.devices.tab != DeviceTab::Performance => self.render_extra_tab(r, cx),
             TileStatus::Connected(r) => {
                 let mut col = div().flex().flex_col().gap_3().flex_1().min_w_0().max_w(px(720.));
@@ -305,6 +306,7 @@ impl AppView {
             _ => (false, false, false, false),
         };
         let tabs: Vec<DeviceTab> = [
+            (DeviceTab::Overview, true),
             (DeviceTab::Performance, true),
             (DeviceTab::Buttons, has_buttons),
             (DeviceTab::Lighting, has_lighting),

@@ -174,7 +174,7 @@ impl AppView {
         self.devices.selected = index;
         self.devices.staged = Staged::default();
         self.devices.unlinked_axes = false;
-        self.devices.tab = DeviceTab::Performance;
+        self.devices.tab = DeviceTab::Overview;
         self.devices.expanded = None;
         self.devices.stage_picked = None;
         self.devices.magnetic_both = None;
@@ -681,6 +681,7 @@ impl AppView {
                     Err(_) => tile.status = TileStatus::Failed("device runtime stopped".into()),
                 }
                 if connected_now {
+                    v.sample_battery(&key);
                     v.sync_running_profiles(cx);
                 }
                 v.refresh_presence(cx);
