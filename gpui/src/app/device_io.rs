@@ -260,8 +260,8 @@ impl AppView {
                 v.devices.onboard_loading = false;
                 match result {
                     Ok(Ok(list)) => v.devices.onboard = Some(list),
-                    Ok(Err(error)) => v.devices.write_error = Some(error),
-                    Err(_) => v.devices.write_error = Some("device runtime stopped".into()),
+                    Ok(Err(error)) => v.write_failed(&key, &error, cx),
+                    Err(_) => v.write_failed(&key, "device runtime stopped", cx),
                 }
                 cx.notify();
             });
@@ -273,7 +273,7 @@ impl AppView {
     /// also puts the mouse in Onboard mode, which is the only mode that runs
     /// them). Neither writes flash.
     pub(super) fn onboard_action(&mut self, action: &'static str, value: serde_json::Value, cx: &mut Context<Self>) {
-        if self.devices.writing.is_some() {
+        if self.busy(cx) {
             return;
         }
         let Some(tile) = self.devices.tiles.get(self.devices.selected) else { return };
@@ -303,9 +303,10 @@ impl AppView {
                         // Which profile is running changed; read the list again.
                         v.load_onboard_profiles(cx);
                     }
-                    Ok(Err(error)) => v.devices.write_error = Some(error),
-                    Err(_) => v.devices.write_error = Some("device runtime stopped".into()),
+                    Ok(Err(error)) => v.write_failed(&key, &error, cx),
+                    Err(_) => v.write_failed(&key, "device runtime stopped", cx),
                 }
+                v.read_back(&key, Vec::new(), cx);
                 cx.notify();
             });
         })
@@ -315,7 +316,17 @@ impl AppView {
     /// Writes one Buttons/Advanced control (always immediate, as in the Tauri
     /// app) and shows the value that was sent once the mouse accepts it.
     pub(super) fn set_control(&mut self, id: String, value: serde_json::Value, cx: &mut Context<Self>) {
-        if self.devices.writing.is_some() || (id.starts_with("perf.") && self.blocked_by_profile(cx)) {
+        if self.busy(cx) || (id.starts_with("perf.") && self.blocked_by_profile(cx)) {
+            return;
+        }
+        if !self.ask_before_control(&id, &value, cx) {
+            self.write_control(id, value, cx);
+        }
+    }
+
+    /// [`Self::set_control`] once nothing stands in the way.
+    pub(super) fn write_control(&mut self, id: String, value: serde_json::Value, cx: &mut Context<Self>) {
+        if self.busy(cx) {
             return;
         }
         let Some(tile) = self.devices.tiles.get(self.devices.selected) else { return };
@@ -336,8 +347,10 @@ impl AppView {
             let result = service.write(&key, &brand, &format!("control:{id}"), value.clone()).await;
             let _ = view.update(cx, |v: &mut Self, cx| {
                 v.devices.writing = None;
+                let mut expected = Vec::new();
                 match result {
                     Ok(Ok(applied)) => {
+                        expected.push(Expected { action: format!("control:{id}"), value: value.clone() });
                         // A control that reshapes the page (a switch gaining analog settings) returns the new layout.
                         let new_tabs = applied.get("tabs").and_then(|t| serde_json::from_value::<crate::hid::Tabs>(t.clone()).ok());
                         if let Some(tile) = v.devices.tiles.iter_mut().find(|t| t.key == key) {
@@ -373,9 +386,10 @@ impl AppView {
                             }
                         }
                     }
-                    Ok(Err(error)) => v.devices.write_error = Some(error),
-                    Err(_) => v.devices.write_error = Some("device runtime stopped".into()),
+                    Ok(Err(error)) => v.write_failed(&key, &error, cx),
+                    Err(_) => v.write_failed(&key, "device runtime stopped", cx),
                 }
+                v.read_back(&key, expected, cx);
                 cx.notify();
             });
         })
@@ -401,7 +415,8 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         apply(&mut self.devices.staged.light);
-        if self.settings.instant_apply {
+        // While busy, an instant edit stays staged rather than being lost.
+        if self.settings.instant_apply && !self.busy(cx) {
             let value = self.effective_lighting(spec);
             self.devices.staged.light = LightEdit::default();
             self.write_setting("lighting", value, cx);
@@ -411,7 +426,7 @@ impl AppView {
 
     /// Writes one setting and shows the value the mouse confirmed.
     pub(super) fn write_setting(&mut self, action: &'static str, value: serde_json::Value, cx: &mut Context<Self>) {
-        if self.devices.writing.is_some() {
+        if self.busy(cx) {
             return;
         }
         let Some(tile) = self.devices.tiles.get(self.devices.selected) else { return };
@@ -425,6 +440,7 @@ impl AppView {
             let result = service.write(&key, &brand, action, value).await;
             let _ = view.update(cx, |v: &mut Self, cx| {
                 v.devices.writing = None;
+                let mut expected = Vec::new();
                 match result {
                     Ok(Ok(applied)) => {
                         v.patch_readout(&key, action, &applied);
@@ -432,10 +448,12 @@ impl AppView {
                             v.patch_dpi_y(&key, y);
                         }
                         v.refresh_presence(cx);
+                        expected.push(Expected { action: action.to_string(), value: applied });
                     }
-                    Ok(Err(error)) => v.devices.write_error = Some(error),
-                    Err(_) => v.devices.write_error = Some("device runtime stopped".into()),
+                    Ok(Err(error)) => v.write_failed(&key, &error, cx),
+                    Err(_) => v.write_failed(&key, "device runtime stopped", cx),
                 }
+                v.read_back(&key, expected, cx);
                 cx.notify();
             });
         })
@@ -446,7 +464,7 @@ impl AppView {
     /// what the mouse confirmed. Stops at the first failure and keeps the rest
     /// staged so nothing is silently dropped.
     pub(super) fn apply_staged(&mut self, cx: &mut Context<Self>) {
-        if self.devices.writing.is_some() || self.devices.staged.is_empty() {
+        if self.devices.staged.is_empty() || self.busy(cx) {
             return;
         }
         let Some(tile) = self.devices.tiles.get(self.devices.selected) else { return };
@@ -526,7 +544,9 @@ impl AppView {
                 if done.lod.is_some() { s.lod = None; }
                 if done.surface.is_some() { s.surface = None; }
                 if done.light != LightEdit::default() { s.light = LightEdit::default(); }
-                v.devices.write_error = failure;
+                if let Some(error) = &failure {
+                    v.write_failed(&key, error, cx);
+                }
                 for (action, applied) in &applied_values {
                     v.patch_readout(&key, action, applied);
                     if *action == "dpi" {
@@ -536,6 +556,11 @@ impl AppView {
                     }
                 }
                 v.refresh_presence(cx);
+                let expected = applied_values
+                    .into_iter()
+                    .map(|(action, value)| Expected { action: action.to_string(), value })
+                    .collect();
+                v.read_back(&key, expected, cx);
                 cx.notify();
             });
         })

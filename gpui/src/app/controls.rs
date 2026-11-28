@@ -283,7 +283,7 @@ impl AppView {
             "Saved to the mouse's memory. Choose a different action for a button to remap it.",
         ));
         if self.devices.writing.is_some() {
-            col = col.child(note("Saving…"));
+            col = col.child(note(self.progress_label("Saving…")));
         }
         if let Some(error) = &self.devices.write_error {
             col = col.child(div().text_sm().text_color(cx.theme().danger).child(format!("Could not save: {error}")));
@@ -401,7 +401,7 @@ impl AppView {
                                 row.child(
                                     Button::new(SharedString::from(format!("use-profile-{sector}")))
                                         .compact()
-                                        .label(if busy { "Switching…" } else { "Use" })
+                                        .label(if busy { self.progress_label("Switching…") } else { "Use" })
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.onboard_action("useProfile", serde_json::json!(sector), cx)
                                         })),
@@ -556,7 +556,7 @@ impl AppView {
         }
 
         if busy && self.settings.instant_apply {
-            col = col.child(div().text_sm().text_color(muted).child("Applying…"));
+            col = col.child(div().text_sm().text_color(muted).child(self.progress_label("Applying…")));
         }
         if let Some(error) = &self.devices.write_error {
             col = col.child(div().text_sm().text_color(cx.theme().danger).child(format!("Could not apply: {error}")));

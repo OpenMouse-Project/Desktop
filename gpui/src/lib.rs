@@ -18,5 +18,6 @@ pub mod settings;
 pub mod supported_devices;
 pub mod theme;
 pub mod update_check;
+mod write_safety;
 #[cfg(windows)]
 mod wallpaper_win;

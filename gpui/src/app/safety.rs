@@ -1,0 +1,317 @@
+//! Safe device writes: reporting failures, reading the mouse back afterwards,
+//! and asking before risky changes (the judgements are in `crate::write_safety`).
+
+use super::*;
+use crate::write_safety::{self, same_value};
+use serde_json::Value;
+
+/// How long after the last write to read the mouse back, so a run of quick
+/// edits is read once.
+const SETTLE: Duration = Duration::from_millis(800);
+
+/// The value `Devices::writing` holds while the mouse is being read back.
+pub(super) const CHECKING: &str = "check";
+
+/// A change that was written and should now be what the mouse reports.
+pub(super) struct Expected {
+    /// `dpi`, `pollingRate`, `liftOff`, `surface`, `lighting` or `control:<id>`.
+    pub(super) action: String,
+    pub(super) value: Value,
+}
+
+/// Something waiting for the user to say yes.
+pub(super) struct Confirm {
+    title: String,
+    detail: String,
+    proceed: &'static str,
+    then: Pending,
+}
+
+pub(super) enum Pending {
+    Control { key: String, id: String, value: Value },
+    ClearProfile { game: String, device: String },
+}
+
+impl AppView {
+    /// Refuses an edit while another is being saved or checked, and says so
+    /// instead of dropping it silently.
+    pub(super) fn busy(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.devices.writing.is_none() {
+            return false;
+        }
+        // A slider that moved for the refused edit goes back to the real value.
+        if let Some(tile) = self.devices.tiles.get(self.devices.selected) {
+            let key = tile.key.clone();
+            self.reset_sliders(&key);
+        }
+        let doing = if self.devices.writing.as_deref() == Some(CHECKING) { "checking" } else { "saving" };
+        self.show_toast(format!("Still {doing} the last change. Try again in a moment."), true, cx);
+        true
+    }
+
+    /// What to say while the device is occupied: `writing`, or that the mouse
+    /// is being read back.
+    pub(super) fn progress_label(&self, writing: &'static str) -> &'static str {
+        if self.devices.writing.as_deref() == Some(CHECKING) {
+            "Checking…"
+        } else {
+            writing
+        }
+    }
+
+    /// Shows a failed write on the device's page, or as a message if the user
+    /// has moved elsewhere.
+    pub(super) fn write_failed(&mut self, key: &str, error: &str, cx: &mut Context<Self>) {
+        let problem = write_safety::problem(error);
+        let on_its_page = self.page == Page::Overview && self.devices.open.as_deref() == Some(key);
+        if on_its_page {
+            self.devices.write_error = Some(problem);
+            return;
+        }
+        let name = self.devices.tiles.iter().find(|t| t.key == key).map(|t| t.name.clone());
+        let text = match name {
+            Some(name) => format!("{name}: {problem}"),
+            None => problem,
+        };
+        self.show_toast(text, true, cx);
+    }
+
+    /// Drops a device's cached sliders so they are rebuilt from its values.
+    fn reset_sliders(&mut self, key: &str) {
+        let prefix = format!("{key}/");
+        self.control_sliders.retain(|id, _| !id.starts_with(&prefix));
+        self.slider_live.retain(|id, _| !id.starts_with(&prefix));
+    }
+
+    /// Reads the mouse back a moment after a write, successful or not, so the
+    /// page shows what the device really has. `expected` is what a successful
+    /// write should have left there.
+    pub(super) fn read_back(&mut self, key: &str, expected: Vec<Expected>, cx: &mut Context<Self>) {
+        // Made-up devices have nothing to read.
+        if key.starts_with("mock:") {
+            return;
+        }
+        let round = {
+            let round = self.devices.write_rounds.entry(key.to_string()).or_default();
+            *round += 1;
+            *round
+        };
+        let key = key.to_string();
+        cx.spawn(async move |view, cx| {
+            cx.background_executor().timer(SETTLE).await;
+            // A newer write reads back for itself; an unfinished one will too.
+            let service = view.update(cx, |v: &mut Self, cx| {
+                if v.devices.write_rounds.get(&key) != Some(&round) || v.devices.writing.is_some() {
+                    return None;
+                }
+                v.devices.writing = Some(CHECKING.into());
+                cx.notify();
+                v.hid_service().into()
+            });
+            let Ok(Some(service)) = service else { return };
+            let read = service.connect(&key).await;
+            let _ = view.update(cx, |v: &mut Self, cx| {
+                if v.devices.writing.as_deref() == Some(CHECKING) {
+                    v.devices.writing = None;
+                }
+                match read {
+                    Ok(Ok(device)) => v.show_read_back(&key, device, &expected, cx),
+                    other => {
+                        let error = match other {
+                            Ok(Err(error)) => error,
+                            _ => "device runtime stopped".to_string(),
+                        };
+                        crate::logging::log(&format!("[device] could not read back after a write: {error}"));
+                        // A failed write already says why; do not replace that.
+                        if !expected.is_empty() && v.devices.write_error.is_none() {
+                            v.devices.write_error = Some(
+                                "Saved, but the mouse couldn't be read back, so this page may be out of date.".into(),
+                            );
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn show_read_back(
+        &mut self,
+        key: &str,
+        device: crate::hid::ConnectedDevice,
+        expected: &[Expected],
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tile) = self.devices.tiles.iter_mut().find(|t| t.key == key) else { return };
+        let TileStatus::Connected(old) = &tile.status else { return };
+        let mut new = DeviceReadout::from_status(&device.status, device.controls.clone(), device.tabs.unwrap_or_default());
+        // A Logitech mouse answers with the old polling rate just after a live
+        // change (see `patch_readout`): keep the confirmed one.
+        let stale_polling = tile.brand == "Logitech" && expected.iter().any(|e| e.action == "pollingRate");
+        if stale_polling {
+            new.polling_hz = old.polling_hz;
+        }
+        // Write-only lighting cannot be read; what was sent is all that is known.
+        if old.tabs.lighting.as_ref().is_some_and(|l| l.write_only) {
+            new.tabs.lighting = old.tabs.lighting.clone();
+        }
+        let differs: Vec<String> = expected
+            .iter()
+            .filter(|e| !(stale_polling && e.action == "pollingRate"))
+            .filter_map(|e| mismatch(&new, e))
+            .collect();
+        tile.status = TileStatus::Connected(new);
+        self.reset_sliders(key);
+        if !differs.is_empty() {
+            let text = format!("The mouse reports a different value for {}. The page shows what it has.", differs.join(", "));
+            crate::logging::log(&format!("[device] read back differs: {}", differs.join(", ")));
+            self.write_failed_text(key, text, cx);
+        }
+        self.refresh_presence(cx);
+    }
+
+    fn write_failed_text(&mut self, key: &str, text: String, cx: &mut Context<Self>) {
+        if self.page == Page::Overview && self.devices.open.as_deref() == Some(key) {
+            self.devices.write_error = Some(text);
+        } else {
+            self.show_toast(text, true, cx);
+        }
+    }
+
+    /// Asks before a risky control write. True if it now waits for an answer.
+    pub(super) fn ask_before_control(&mut self, id: &str, value: &Value, cx: &mut Context<Self>) -> bool {
+        let Some(tile) = self.devices.tiles.get(self.devices.selected) else { return false };
+        let TileStatus::Connected(r) = &tile.status else { return false };
+        let control = r
+            .tabs
+            .performance
+            .iter()
+            .chain(&r.tabs.buttons)
+            .chain(&r.tabs.advanced)
+            .flat_map(|s| &s.controls)
+            .find(|c| c.id == id);
+        let (label, current) = control.map_or(("", Value::Null), |c| (c.label.as_str(), c.current.clone()));
+        let Some(warning) = write_safety::warning(id, label, &current, value) else { return false };
+        self.confirm = Some(Confirm {
+            title: warning.title.into(),
+            detail: warning.detail.into(),
+            proceed: warning.proceed,
+            then: Pending::Control { key: tile.key.clone(), id: id.to_string(), value: value.clone() },
+        });
+        cx.notify();
+        true
+    }
+
+    pub(super) fn ask_before_clearing_profile(&mut self, game: &str, device: &str, cx: &mut Context<Self>) {
+        self.confirm = Some(Confirm {
+            title: "Clear this profile?".into(),
+            detail: format!("The saved settings for {} on this device will be deleted.", self.game_name(game)),
+            proceed: "Clear profile",
+            then: Pending::ClearProfile { game: game.to_string(), device: device.to_string() },
+        });
+        cx.notify();
+    }
+
+    fn answer_confirm(&mut self, yes: bool, cx: &mut Context<Self>) {
+        let Some(confirm) = self.confirm.take() else { return };
+        cx.notify();
+        if !yes {
+            return;
+        }
+        match confirm.then {
+            Pending::Control { key, id, value } => {
+                // The device may have been unplugged while the question was up.
+                if self.devices.tiles.get(self.devices.selected).is_some_and(|t| t.key == key) {
+                    self.write_control(id, value, cx);
+                } else {
+                    self.show_toast("That device is no longer selected. Nothing was changed.", true, cx);
+                }
+            }
+            Pending::ClearProfile { game, device } => {
+                self.profiles.clear(&game, &device);
+                self.profiles.save();
+            }
+        }
+    }
+
+    /// The question, over a dimmed window that takes no other clicks.
+    pub(super) fn render_confirm(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let confirm = self.confirm.as_ref()?;
+        let buttons = h_flex()
+            .gap_2()
+            .justify_end()
+            .child(
+                Button::new("confirm-cancel")
+                    .ghost()
+                    .label("Cancel")
+                    .on_click(cx.listener(|this, _, _, cx| this.answer_confirm(false, cx))),
+            )
+            .child(
+                Button::new("confirm-proceed")
+                    .primary()
+                    .label(confirm.proceed)
+                    .on_click(cx.listener(|this, _, _, cx| this.answer_confirm(true, cx))),
+            );
+        Some(
+            div()
+                .absolute()
+                .top(px(0.))
+                .left(px(0.))
+                .size_full()
+                .occlude()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(Hsla { h: 0.0, s: 0.0, l: 0.0, a: 0.55 })
+                .child(
+                    div()
+                        .w(px(420.))
+                        .max_w_full()
+                        .mx_4()
+                        .flex()
+                        .flex_col()
+                        .gap_3()
+                        .p_5()
+                        .rounded_lg()
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .bg(cx.theme().sidebar)
+                        .shadow_lg()
+                        .text_color(cx.theme().foreground)
+                        .child(div().text_base().font_weight(FontWeight::SEMIBOLD).child(confirm.title.clone()))
+                        .child(div().text_sm().text_color(cx.theme().muted_foreground).child(confirm.detail.clone()))
+                        .child(buttons),
+                )
+                .into_any_element(),
+        )
+    }
+}
+
+/// The name of the setting, if the mouse does not report what was written.
+fn mismatch(readout: &DeviceReadout, expected: &Expected) -> Option<String> {
+    let wrote = &expected.value;
+    let number = |n: Option<f64>| n.map(Value::from);
+    let text = |t: &Option<String>| t.clone().map(Value::from);
+    let (name, read) = match expected.action.as_str() {
+        "dpi" => ("DPI".to_string(), number(readout.dpi)),
+        "pollingRate" => ("polling rate".to_string(), number(readout.polling_hz)),
+        "liftOff" => ("lift-off distance".to_string(), text(&readout.lod)),
+        "surface" => ("surface mode".to_string(), text(&readout.surface)),
+        other => {
+            let id = other.strip_prefix("control:")?;
+            let control = readout
+                .tabs
+                .performance
+                .iter()
+                .chain(&readout.tabs.buttons)
+                .chain(&readout.tabs.advanced)
+                .flat_map(|s| &s.controls)
+                .find(|c| c.id == id)?;
+            (control.label.clone(), Some(control.current.clone()))
+        }
+    };
+    // A value the mouse does not report cannot be checked.
+    let read = read.filter(|read| !read.is_null())?;
+    (!same_value(wrote, &read)).then_some(name)
+}

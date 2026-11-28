@@ -25,6 +25,8 @@ pub(super) struct Devices {
     pub(super) expanded: Option<String>,
     /// Label of the write in flight (disables further edits meanwhile).
     pub(super) writing: Option<String>,
+    /// Writes made to each device, so only the latest one reads it back.
+    pub(super) write_rounds: std::collections::HashMap<String, u64>,
     pub(super) write_error: Option<String>,
 }
 

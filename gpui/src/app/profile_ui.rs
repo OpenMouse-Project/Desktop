@@ -185,9 +185,16 @@ impl AppView {
                         v.refresh_presence(cx);
                         cx.notify();
                     }
-                    Ok(Err(error)) => v.announce(format!("Couldn't apply \"{name}\" profile: {error}"), true, overlay, cx),
-                    Err(_) => v.announce(format!("Couldn't apply \"{name}\" profile: device runtime stopped"), true, overlay, cx),
+                    Ok(Err(error)) => {
+                        let problem = crate::write_safety::problem(&error);
+                        v.announce(format!("Couldn't apply \"{name}\" profile. {problem}"), true, overlay, cx);
+                    }
+                    Err(_) => {
+                        let problem = crate::write_safety::problem("device runtime stopped");
+                        v.announce(format!("Couldn't apply \"{name}\" profile. {problem}"), true, overlay, cx);
+                    }
                 }
+                v.read_back(&key, Vec::new(), cx);
             });
         })
         .detach();
@@ -444,9 +451,7 @@ impl AppView {
                                     )
                                     .child(
                                         Button::new("profile-clear").ghost().label("Clear profile").on_click(cx.listener(move |this, _, _, cx| {
-                                            this.profiles.clear(&gid_clear, &dev_clear);
-                                            this.profiles.save();
-                                            cx.notify();
+                                            this.ask_before_clearing_profile(&gid_clear, &dev_clear, cx);
                                         })),
                                     ),
                             );

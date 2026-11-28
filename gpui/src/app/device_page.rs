@@ -256,7 +256,7 @@ impl AppView {
                 }
 
                 if busy && instant {
-                    col = col.child(div().text_sm().text_color(muted).child("Applying…"));
+                    col = col.child(div().text_sm().text_color(muted).child(self.progress_label("Applying…")));
                 }
                 if let Some(error) = &self.devices.write_error {
                     col = col.child(div().text_sm().text_color(cx.theme().danger).child(format!("Could not apply: {error}")));
@@ -359,7 +359,7 @@ impl AppView {
                     .child(
                         Button::new("apply-changes")
                             .compact()
-                            .label(if busy { "Applying…" } else { "Apply Changes" })
+                            .label(if busy { self.progress_label("Applying…") } else { "Apply Changes" })
                             .on_click(cx.listener(|this, _, _, cx| this.apply_staged(cx))),
                     ),
             );

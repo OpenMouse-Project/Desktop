@@ -95,9 +95,10 @@ the installer with its SHA-256.
 
 ### Safe device writes
 
-- [ ] Show an error when a write fails or is unsupported
-- [ ] Re-read the setting after a write, so the UI shows what the device has
-- [ ] Ask for confirmation before resets
+- [x] Show an error when a write fails or is unsupported
+- [x] Re-read the setting after a write, so the UI shows what the device has
+- [x] Ask for confirmation before resets and other risky changes
+- [ ] Check writes and read-backs on real hardware, brand by brand
 
 ### Report my device
 

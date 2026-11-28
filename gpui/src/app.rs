@@ -26,6 +26,7 @@ mod device_state;
 mod games_page;
 mod overview;
 mod profile_ui;
+mod safety;
 mod settings_page;
 mod updates;
 mod widgets;
@@ -35,6 +36,7 @@ use chrome::*;
 use device_page::*;
 use device_state::*;
 use profile_ui::*;
+use safety::*;
 use updates::*;
 use widgets::*;
 
@@ -106,6 +108,8 @@ pub struct AppView {
     profile_device: Option<String>,
     toast: Option<Toast>,
     toast_seq: u64,
+    /// A risky change waiting for the user's answer.
+    confirm: Option<Confirm>,
     /// A crash report from an earlier run that has not been offered yet.
     crash_report: Option<std::path::PathBuf>,
     /// The Updates page's virtualized list (only the rows on screen are built).
@@ -238,6 +242,7 @@ impl AppView {
             profile_device: None,
             toast: None,
             toast_seq: 0,
+            confirm: None,
             crash_report: crate::logging::unseen_report(),
             updates_list: ListState::new(crate::changelog::entries().len() + UPDATES_LEADING_ROWS, ListAlignment::Top, px(400.)),
             update_available: None,
@@ -296,6 +301,7 @@ impl Default for AppView {
             profile_device: None,
             toast: None,
             toast_seq: 0,
+            confirm: None,
             crash_report: None,
             updates_list: ListState::new(crate::changelog::entries().len() + UPDATES_LEADING_ROWS, ListAlignment::Top, px(400.)),
             update_available: None,
@@ -509,6 +515,7 @@ impl Render for AppView {
         let toast = self.render_toast(cx);
         let ascii = self.render_ascii_background(window, cx);
         let crash_notice = self.render_crash_notice(cx);
+        let confirm = self.render_confirm(cx);
         // The sidebar's tint and divider run the window's full height, behind
         // the title bar too; the sidebar itself is transparent over it.
         let sidebar_backdrop = div()
@@ -544,5 +551,6 @@ impl Render for AppView {
                 ),
         )
         .children(crash_notice)
+        .children(confirm)
     }
 }
