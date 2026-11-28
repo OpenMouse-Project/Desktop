@@ -3,6 +3,7 @@
 // bundled unmodified, behind two JSON-in/JSON-out functions for Rust.
 
 import "./globals";
+import "./wlmouse-apply";
 import { DepthStream, openTravel } from "./depth-stream";
 import { napeEditedLayer, readNapeLayer } from "./nape-controls";
 import { ALL_STAGE_SUPPORT, driverSetters, stageSupport } from "./dpi-stages";

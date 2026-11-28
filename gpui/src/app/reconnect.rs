@@ -1,0 +1,118 @@
+//! Which mouse the app picks up by itself, at launch and when one is plugged in:
+//! the one last opened, or else the first that answers.
+
+use super::*;
+
+/// The devices to try, in order. `devices` is each tile's key and whether it is
+/// connected; a device already connecting or connected is not tried again.
+/// While some mouse is connected, only the last-used one is worth going after.
+fn order(devices: &[(&str, bool)], last: Option<&str>) -> Vec<String> {
+    let anything_connected = devices.iter().any(|(_, connected)| *connected);
+    let waiting = devices.iter().filter(|(_, connected)| !connected).map(|(key, _)| *key);
+    let preferred = waiting.clone().filter(|key| Some(*key) == last);
+    let others = waiting.filter(|key| Some(*key) != last && !anything_connected);
+    preferred.chain(others).map(str::to_string).collect()
+}
+
+impl AppView {
+    /// Connects and selects a mouse without opening its page. Nothing happens
+    /// while a device page is open, as the selection belongs to that page.
+    pub(super) fn reconnect(&mut self, cx: &mut Context<Self>) {
+        if self.devices.open.is_some() {
+            return;
+        }
+        let devices: Vec<(&str, bool)> = self
+            .devices
+            .tiles
+            .iter()
+            .filter(|t| !matches!(t.status, TileStatus::Connecting))
+            .map(|t| (t.key.as_str(), matches!(t.status, TileStatus::Connected(_))))
+            .collect();
+        let order = order(&devices, self.settings.last_device.as_deref());
+        if order.is_empty() {
+            return;
+        }
+        cx.spawn(async move |view, cx| {
+            for key in order {
+                let attempt = view.update(cx, |v: &mut Self, cx| {
+                    if v.devices.open.is_some() {
+                        return None;
+                    }
+                    v.connect_task(&key, false, cx)
+                });
+                let Ok(Some(attempt)) = attempt else { return };
+                if attempt.await {
+                    return;
+                }
+            }
+            // Nothing answered: leave the last-used mouse selected.
+            let _ = view.update(cx, |v: &mut Self, cx| {
+                let last = v.settings.last_device.as_deref();
+                if let Some(i) = v.devices.tiles.iter().position(|t| Some(t.key.as_str()) == last) {
+                    if v.devices.open.is_none() {
+                        v.devices.selected = i;
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// A tile for a device just found, under the name its mouse gave before.
+    pub(super) fn new_tile(&self, key: &str, product: &str, brand: Option<&String>) -> Tile {
+        let known = self.settings.known_devices.get(key);
+        let brand = brand.cloned().unwrap_or_default();
+        Tile {
+            key: key.to_string(),
+            name: known.map_or_else(|| product.to_string(), |k| k.name.clone()),
+            display_brand: known.map_or_else(|| brand.clone(), |k| k.brand.clone()),
+            brand,
+            art: None,
+            status: TileStatus::Idle,
+        }
+    }
+
+    /// Keeps the name a connected mouse reports, for the next time it is listed.
+    pub(super) fn remember_name(&mut self, key: &str) {
+        let Some(tile) = self.devices.tiles.iter().find(|t| t.key == key).filter(|t| !t.name.is_empty()) else {
+            return;
+        };
+        let known = crate::settings::KnownDevice { name: tile.name.clone(), brand: tile.display_brand.clone() };
+        if self.settings.known_devices.get(key) != Some(&known) {
+            self.settings.known_devices.insert(key.to_string(), known);
+            self.settings.save();
+        }
+    }
+
+    /// Remembers the mouse to come back to.
+    pub(super) fn remember_device(&mut self, key: &str) {
+        if self.settings.last_device.as_deref() != Some(key) {
+            self.settings.last_device = Some(key.to_string());
+            self.settings.save();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::order;
+
+    const IDLE: [(&str, bool); 3] = [("a", false), ("b", false), ("c", false)];
+
+    #[test]
+    fn the_last_used_mouse_comes_first() {
+        assert_eq!(order(&IDLE, Some("b")), ["b", "a", "c"]);
+        // Unplugged, or nothing remembered: list order.
+        assert_eq!(order(&IDLE, Some("gone")), ["a", "b", "c"]);
+        assert_eq!(order(&IDLE, None), ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn a_working_connection_is_left_unless_the_last_used_returns() {
+        let one_up = [("a", true), ("b", false), ("c", false)];
+        assert_eq!(order(&one_up, Some("c")), ["c"]);
+        assert!(order(&one_up, Some("a")).is_empty());
+        assert!(order(&one_up, None).is_empty());
+    }
+}

@@ -71,13 +71,11 @@ impl AppView {
         let staged = &self.devices.staged;
         let mut rows: Vec<Div> = Vec::new();
 
-        // A mouse with editable DPI stages picks one; others set a number.
-        let stages = r.tabs.performance.iter().flat_map(|s| &s.controls);
-        let has_stages = stages.clone().any(|c| c.id.starts_with("perf.stage.x."));
-        if has_stages {
-            if let Some(picker) = stages.clone().find(|c| c.id == "perf.dpiStage") {
-                rows.push(div().child(self.render_control(picker, cx)));
-            }
+        // A mouse with several DPI stages picks one; others, including one
+        // holding a single stage, set a number.
+        let picker = r.tabs.performance.iter().flat_map(|s| &s.controls).find(|c| c.id == "perf.dpiStage");
+        if let Some(picker) = picker {
+            rows.push(div().child(self.render_control(picker, cx)));
         } else if let (Some(current), Some(c)) = (r.dpi.filter(|d| *d > 0.0), &r.controls) {
             let (min, max, step) = (c.dpi.min, c.dpi.max, c.dpi.step.max(1.0));
             let shown = staged.dpi.unwrap_or(current);

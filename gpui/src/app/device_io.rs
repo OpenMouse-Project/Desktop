@@ -48,14 +48,7 @@ impl AppView {
                     .map(|c| {
                         match old.iter().position(|t| t.key == c.info.key) {
                             Some(i) => old.swap_remove(i),
-                            None => Tile {
-                                key: c.info.key.clone(),
-                                name: c.info.product_string.clone(),
-                                brand: c.brands.first().cloned().unwrap_or_default(),
-                                display_brand: c.brands.first().cloned().unwrap_or_default(),
-                                art: None,
-                                status: TileStatus::Idle,
-                            },
+                            None => v.new_tile(&c.info.key, &c.info.product_string, c.brands.first()),
                         }
                     })
                     .collect();
@@ -88,14 +81,7 @@ impl AppView {
                 }
                 Self::load_art(&service, &c.info.key, &name, &view, cx).await;
             }
-            let _ = view.update(cx, |v: &mut Self, cx| {
-                if let Some(tile) = v.devices.tiles.first() {
-                    if matches!(tile.status, TileStatus::Idle) {
-                        let key = tile.key.clone();
-                        v.connect_tile(&key, false, cx);
-                    }
-                }
-            });
+            let _ = view.update(cx, |v: &mut Self, cx| v.reconnect(cx));
         })
         .detach();
     }
@@ -170,6 +156,7 @@ impl AppView {
     /// Opens a device's settings page, connecting it first if needed.
     pub(super) fn open_device(&mut self, key: &str, cx: &mut Context<Self>) {
         let Some(index) = self.devices.tiles.iter().position(|t| t.key == key) else { return };
+        self.remember_device(key);
         self.devices.open = Some(key.to_string());
         self.devices.selected = index;
         self.devices.staged = Staged::default();
@@ -637,9 +624,17 @@ impl AppView {
 
     /// Opens one device, finds the driver that answers and reads its status.
     pub(super) fn connect_tile(&mut self, key: &str, quiet: bool, cx: &mut Context<Self>) {
-        let Some(index) = self.devices.tiles.iter().position(|t| t.key == key) else { return };
+        if let Some(attempt) = self.connect_task(key, quiet, cx) {
+            attempt.detach();
+        }
+    }
+
+    /// The same, as a task saying whether the device answered; none if there is
+    /// nothing to do. Dropping the task cancels it.
+    pub(super) fn connect_task(&mut self, key: &str, quiet: bool, cx: &mut Context<Self>) -> Option<Task<bool>> {
+        let index = self.devices.tiles.iter().position(|t| t.key == key)?;
         if matches!(self.devices.tiles[index].status, TileStatus::Connecting) {
-            return;
+            return None;
         }
         // A refresh after a write keeps showing the old readout until the new
         // one lands, so the page does not flash "Connecting…".
@@ -651,8 +646,9 @@ impl AppView {
         let service = self.hid_service();
         service.set_prefs(self.settings.link_left_right);
         let key = key.to_string();
-        cx.spawn(async move |view, cx| {
+        Some(cx.spawn(async move |view, cx| {
             let connected = service.connect(&key).await;
+            let answered = matches!(connected, Ok(Ok(_)));
             let mut new_name = None;
             let _ = view.update(cx, |v: &mut Self, cx| {
                 let mut connected_now = false;
@@ -681,6 +677,7 @@ impl AppView {
                     Err(_) => tile.status = TileStatus::Failed("device runtime stopped".into()),
                 }
                 if connected_now {
+                    v.remember_name(&key);
                     v.sample_battery(&key);
                     v.sync_running_profiles(cx);
                 }
@@ -692,8 +689,8 @@ impl AppView {
             if let Some(name) = new_name {
                 Self::load_art(&service, &key, &name, &view, cx).await;
             }
-        })
-        .detach();
+            answered
+        }))
     }
 
     /// Every connected device with its readout, in list order.

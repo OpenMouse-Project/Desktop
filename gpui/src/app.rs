@@ -34,6 +34,7 @@ mod overview;
 mod plugins_page;
 mod profile_ui;
 mod receiver_panel;
+mod reconnect;
 mod safety;
 mod settings_page;
 mod stage_panel;

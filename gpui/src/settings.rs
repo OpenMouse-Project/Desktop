@@ -8,6 +8,7 @@
 //! surface. Saves are synchronous small-file writes on explicit user action
 //! (release/apply), matching the Tauri `save*` call sites.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -24,6 +25,14 @@ pub const MIN_OPACITY: f32 = 40.0;
 pub const MAX_BLUR: f32 = 80.0;
 /// Vibrancy ceiling in percent (same as the Settings slider max).
 pub const MAX_VIBRANCY: f32 = 200.0;
+
+/// What a device called itself the last time it answered. A receiver only
+/// reports its own name until the mouse behind it has been read.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct KnownDevice {
+    pub name: String,
+    pub brand: String,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct StoredSettings {
@@ -83,6 +92,12 @@ struct StoredSettings {
     /// two sides already match).
     #[serde(default)]
     link_left_right: Option<bool>,
+    /// Key of the mouse last opened, to come back to.
+    #[serde(default)]
+    last_device: Option<String>,
+    /// By device key.
+    #[serde(default)]
+    known_devices: BTreeMap<String, KnownDevice>,
 }
 
 fn default_true() -> bool {
@@ -122,6 +137,8 @@ impl Default for StoredSettings {
             dynamic_vibrancy: default_vibrancy(),
             last_notified_update_version: None,
             link_left_right: None,
+            last_device: None,
+            known_devices: BTreeMap::new(),
         }
     }
 }
@@ -152,6 +169,8 @@ pub struct Settings {
     pub dynamic_vibrancy: f32,
     pub last_notified_update_version: Option<String>,
     pub link_left_right: Option<bool>,
+    pub last_device: Option<String>,
+    pub known_devices: BTreeMap<String, KnownDevice>,
 }
 
 impl Default for Settings {
@@ -209,6 +228,8 @@ impl Settings {
             dynamic_vibrancy: stored.dynamic_vibrancy.clamp(0.0, MAX_VIBRANCY),
             last_notified_update_version: stored.last_notified_update_version,
             link_left_right: stored.link_left_right,
+            last_device: stored.last_device,
+            known_devices: stored.known_devices,
         }
     }
 
@@ -238,6 +259,8 @@ impl Settings {
             dynamic_vibrancy: self.dynamic_vibrancy,
             last_notified_update_version: self.last_notified_update_version.clone(),
             link_left_right: self.link_left_right,
+            last_device: self.last_device.clone(),
+            known_devices: self.known_devices.clone(),
         };
         if let Ok(text) = serde_json::to_string_pretty(&stored) {
             let _ = std::fs::write(path, text);

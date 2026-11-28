@@ -35,7 +35,6 @@ impl AppView {
                 Button::new("device-back")
                     .ghost()
                     .icon(IconName::ArrowLeft)
-                    .tooltip("Back to devices")
                     .accessibility_label("Back to devices")
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.devices.open = None;

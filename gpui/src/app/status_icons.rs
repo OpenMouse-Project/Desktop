@@ -5,74 +5,35 @@ use super::*;
 /// At or below these, the battery is shown as a warning, then as nearly empty.
 const LOW: f64 = 40.0;
 const CRITICAL: f64 = 20.0;
-const BODY_W: f32 = 40.0;
-const BODY_H: f32 = 18.0;
 
-/// A battery filled to its level, with the percentage across it.
+/// The battery as a tinted pill: a symbol for roughly how full, then the figure.
 pub(super) fn battery(percent: f64, charging: bool, cx: &App) -> Div {
     let percent = percent.clamp(0.0, 100.0);
-    let dark = cx.theme().background.l < 0.5;
-    let colour: Hsla = rgb(if !charging && percent <= CRITICAL {
-        0xd9423f
-    } else if !charging && percent <= LOW {
-        0xb87708
+    let (icon, on_dark, on_light) = if charging {
+        (IconName::BatteryCharging, 0x4ade80, 0x15803d)
+    } else if percent <= CRITICAL {
+        (IconName::BatteryLow, 0xf87171, 0xb91c1c)
+    } else if percent <= LOW {
+        (IconName::BatteryLow, 0xfbbf24, 0xa16207)
+    } else if percent <= 75.0 {
+        (IconName::BatteryMedium, 0x4ade80, 0x15803d)
     } else {
-        0x2e9b57
-    })
-    .into();
-    // White reads on the solid fill and on its dim track; a light theme gets a
-    // paler fill so that dark text does.
-    let fill = Hsla { a: if dark { 1.0 } else { 0.45 }, ..colour };
-    let text = if dark { gpui_kit::white() } else { cx.theme().foreground };
+        (IconName::BatteryFull, 0x4ade80, 0x15803d)
+    };
+    // Bright ink on a dark theme, deep ink on a light one.
+    let ink: Hsla = rgb(if cx.theme().background.l < 0.5 { on_dark } else { on_light }).into();
     h_flex()
         .items_center()
-        .gap_1()
-        .child(
-            h_flex()
-                .items_center()
-                .gap(px(1.))
-                .child(
-                    div()
-                        .relative()
-                        .w(px(BODY_W))
-                        .h(px(BODY_H))
-                        .rounded(px(5.))
-                        .overflow_hidden()
-                        .bg(Hsla { a: if dark { 0.32 } else { 0.16 }, ..colour })
-                        .child(
-                            div()
-                                .absolute()
-                                .top_0()
-                                .bottom_0()
-                                .left_0()
-                                .w(px(BODY_W * percent as f32 / 100.0))
-                                .bg(fill),
-                        )
-                        .child(
-                            div()
-                                .absolute()
-                                .top_0()
-                                .left_0()
-                                .size_full()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_size(px(11.))
-                                .line_height(px(BODY_H))
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(text)
-                                .child(format!("{percent:.0}")),
-                        ),
-                )
-                // The terminal on the end, filled only when the battery is.
-                .child(div().w(px(2.)).h(px(7.)).rounded_r(px(2.)).bg(if percent >= 99.0 {
-                    fill
-                } else {
-                    Hsla { a: 0.45, ..colour }
-                })),
-        )
-        .child(div().text_xs().child("%"))
-        .children(charging.then(|| Icon::new(IconName::Zap).size(px(14.)).text_color(colour)))
+        .gap_1p5()
+        .px_2()
+        .py_0p5()
+        .rounded_full()
+        .bg(Hsla { a: 0.14, ..ink })
+        .text_xs()
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(ink)
+        .child(Icon::new(icon).size(px(15.)).text_color(ink))
+        .child(format!("{percent:.0}%"))
 }
 
 /// The link, as an icon and its name. `kind` is what the driver reports.

@@ -208,20 +208,23 @@ impl AppView {
                         ("Asleep or out of range — wake it, then click to retry".to_string(), cx.theme().danger)
                     }
                     TileStatus::Failed(_) => ("Couldn't connect — click to retry".to_string(), cx.theme().danger),
-                    TileStatus::Connected(r) => {
-                        let mut parts = Vec::new();
-                        if let Some(b) = r.battery {
-                            parts.push(format!("{b:.0}%{}", if r.charging { " ⚡" } else { "" }));
-                        }
-                        if let Some(c) = &r.connection {
-                            parts.push(c.clone());
-                        }
-                        if parts.is_empty() {
-                            parts.push("Connected".to_string());
-                        }
-                        (parts.join("  ·  "), muted)
-                    }
+                    // Shown as icons instead, below.
+                    TileStatus::Connected(_) => ("Connected".to_string(), muted),
                 };
+                // The same link and battery pictures as the device's own page; a
+                // fixed height keeps the artwork level across cards.
+                let mut facts = h_flex().h(px(24.)).gap_3().items_center().text_sm().text_color(status_color);
+                match &t.status {
+                    TileStatus::Connected(r) if r.connection.is_some() || r.battery.is_some() => {
+                        if let Some(c) = &r.connection {
+                            facts = facts.child(super::status_icons::connection(c, cx));
+                        }
+                        if let Some(b) = r.battery {
+                            facts = facts.child(super::status_icons::battery(b, r.charging, cx));
+                        }
+                    }
+                    _ => facts = facts.child(status_line),
+                }
                 grid = grid.child(
                     div()
                         .id(SharedString::from(format!("tile-{}", t.key)))
@@ -250,7 +253,7 @@ impl AppView {
                                     t.name.clone()
                                 }),
                         )
-                        .child(div().text_sm().text_color(status_color).child(status_line))
+                        .child(facts)
                         .child(div().w_full().p_3().flex().justify_center().child(self.device_art(t, art_side, 1.3)))
                         .on_click(cx.listener(move |this, _, _, cx| this.open_device(&key, cx))),
                 );
