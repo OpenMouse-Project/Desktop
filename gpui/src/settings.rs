@@ -55,6 +55,9 @@ struct StoredSettings {
     /// A short chime with each game notification.
     #[serde(default = "default_true")]
     overlay_sound: bool,
+    /// A short chime when a change reaches the device.
+    #[serde(default = "default_true")]
+    save_sound: bool,
     /// Corner of the screen the game overlay toast uses.
     #[serde(default = "default_corner")]
     overlay_corner: String,
@@ -109,6 +112,7 @@ impl Default for StoredSettings {
             instant_apply: false,
             overlay_enabled: true,
             overlay_sound: true,
+            save_sound: true,
             overlay_corner: default_corner(),
             dynamic_hex: None,
             theme: default_theme(),
@@ -138,6 +142,7 @@ pub struct Settings {
     pub instant_apply: bool,
     pub overlay_enabled: bool,
     pub overlay_sound: bool,
+    pub save_sound: bool,
     pub overlay_corner: OverlayCorner,
     pub theme: ThemeChoice,
     /// User-picked accent; `None` follows the active theme's own accent.
@@ -195,6 +200,7 @@ impl Settings {
             instant_apply: stored.instant_apply,
             overlay_enabled: stored.overlay_enabled,
             overlay_sound: stored.overlay_sound,
+            save_sound: stored.save_sound,
             overlay_corner: OverlayCorner::parse(&stored.overlay_corner),
             theme: theme_from_str(&stored.theme),
             accent: stored.accent.map(|[r, g, b]| (r, g, b)),
@@ -223,6 +229,7 @@ impl Settings {
             instant_apply: self.instant_apply,
             overlay_enabled: self.overlay_enabled,
             overlay_sound: self.overlay_sound,
+            save_sound: self.save_sound,
             overlay_corner: self.overlay_corner.as_str().to_string(),
             theme: theme_to_str(self.theme).to_string(),
             accent: self.accent.map(|(r, g, b)| [r, g, b]),

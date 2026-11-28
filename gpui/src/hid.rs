@@ -184,6 +184,15 @@ pub struct OnboardProfiles {
     pub actions: Vec<String>,
 }
 
+/// One reading of the two primary buttons' travel, as a share of full travel
+/// (0–100), `age_ms` before it was collected.
+#[derive(Debug, Clone, Copy, Deserialize)]
+pub struct DepthSample {
+    #[serde(rename = "ageMs")]
+    pub age_ms: f64,
+    pub depths: [f32; 2],
+}
+
 /// A Logitech onboard profile, as decoded by the shared protocol library.
 #[derive(Debug, Clone, Deserialize)]
 pub struct OnboardProfile {
@@ -293,6 +302,57 @@ pub struct Tabs {
     pub advanced: Vec<Section>,
     #[serde(default)]
     pub lighting: Option<LightingSpec>,
+    /// A configurable receiver's own settings.
+    #[serde(default)]
+    pub receiver: Vec<Section>,
+    /// Magnetic primary buttons, drawn as one panel.
+    #[serde(default)]
+    pub magnetic: Option<MagneticPanel>,
+}
+
+/// An inclusive range of a magnetic setting's levels.
+#[derive(Debug, Clone, Copy, Deserialize)]
+pub struct MagneticRange {
+    pub min: i64,
+    pub max: i64,
+}
+
+/// One magnetic button's settings.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct MagneticButton {
+    /// `magnetic` or `optical`, on mice with both.
+    pub switch_type: Option<String>,
+    pub trigger_point: Option<i64>,
+    /// None while the release follows the actuation point.
+    pub release_point: Option<i64>,
+    pub rapid_trigger: Option<i64>,
+    pub rapid_trigger_enabled: bool,
+}
+
+/// What `js/magnetic-controls.ts` describes.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct MagneticPanel {
+    pub brand: String,
+    pub buttons: Vec<MagneticButton>,
+    pub trigger: Option<MagneticRange>,
+    pub release: Option<MagneticRange>,
+    pub rapid: Option<MagneticRange>,
+    pub rapid_unit: Option<String>,
+    pub can_choose_switch: bool,
+    pub calibration_needed: bool,
+    pub live_depth: bool,
+}
+
+impl Tabs {
+    /// Every control on every tab.
+    pub fn controls(&self) -> impl Iterator<Item = &ControlSpec> {
+        [&self.performance, &self.buttons, &self.advanced, &self.receiver]
+            .into_iter()
+            .flatten()
+            .flat_map(|section| &section.controls)
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -370,6 +430,18 @@ impl HidService {
         self.call("deviceImage", Some(args), |json| {
             serde_json::from_str(&json).map_err(|e| e.to_string())
         })
+    }
+
+    /// Magnetic button travel since the last call. Asking keeps the device's
+    /// stream open; it closes by itself shortly after the asking stops.
+    pub fn button_depth(&self, key: &str) -> oneshot::Receiver<Result<Vec<DepthSample>, String>> {
+        self.call("buttonDepth", Some(key.to_string()), |json| {
+            serde_json::from_str(&json).map_err(|e| e.to_string())
+        })
+    }
+
+    pub fn stop_button_depth(&self) {
+        drop(self.call("stopButtonDepth", None, |_| Ok(())));
     }
 
     /// The Logitech mouse's stored (onboard) profiles. Read on demand — a full

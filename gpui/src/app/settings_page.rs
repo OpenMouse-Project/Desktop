@@ -122,6 +122,11 @@ impl AppView {
                 } else if switch_id == "discord-stats" {
                     this.settings.discord_show_stats = *enabled;
                     this.refresh_presence(cx);
+                } else if switch_id == "save-sound" {
+                    this.settings.save_sound = *enabled;
+                    if *enabled {
+                        crate::audio::play(crate::audio::Chime::Success);
+                    }
                 } else if switch_id == "overlay-sound" {
                     this.settings.overlay_sound = *enabled;
                     if *enabled {
@@ -341,6 +346,14 @@ impl AppView {
     }
 
     fn render_devices_card(&self, cx: &mut Context<Self>) -> Div {
+        let sound = self.render_switch_row(
+            "save-sound",
+            IconName::Volume2,
+            "Sound when a change is saved",
+            "A short, quiet chime once your mouse has accepted a change.",
+            self.settings.save_sound,
+            cx,
+        );
         settings_card(cx).child(self.render_switch_row(
             "instant-apply-switch",
             IconName::Zap,
@@ -349,6 +362,8 @@ impl AppView {
             self.settings.instant_apply,
             cx,
         ))
+        .child(settings_divider(cx))
+        .child(sound)
     }
 
     fn render_notifications_card(&self, cx: &mut Context<Self>) -> Div {
@@ -363,7 +378,7 @@ impl AppView {
         if !self.settings.overlay_enabled {
             return card;
         }
-        let mut corners = h_flex().gap_2().flex_wrap();
+        let mut corners = segmented(cx);
         for corner in crate::native_window::OverlayCorner::ALL {
             corners = corners.child(self.chip(
                 format!("corner-{}", corner.as_str()),

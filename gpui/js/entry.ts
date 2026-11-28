@@ -3,7 +3,10 @@
 // bundled unmodified, behind two JSON-in/JSON-out functions for Rust.
 
 import "./globals";
-import { isMockKey, mockBrand, mockCandidates, mockOnboard, mockOnboardAction, mockStatus } from "./mock";
+import { DepthStream, openTravel } from "./depth-stream";
+import { napeEditedLayer, readNapeLayer } from "./nape-controls";
+import { ALL_STAGE_SUPPORT, driverSetters, stageSupport } from "./dpi-stages";
+import { isMockKey, mockBrand, mockCandidates, mockDepths, mockOnboard, mockOnboardAction, mockStatus } from "./mock";
 import { artBounds, deviceImageFilename, deviceImage } from "./native-hid/device-images";
 import * as logitechWrite from "./native-hid/logitech-actions";
 import * as genericWrite from "./native-hid/write";
@@ -18,6 +21,14 @@ import { connectToInterface, listCandidateInterfaces, type CandidateInterface } 
 let lastList = new Map<string, CandidateInterface>();
 const lastStatus = new Map<string, any>();
 const lastCaps = new Map<string, any>();
+/** What this app has set on each device, for settings a mouse cannot report. */
+const written = new Map<string, Record<string, unknown>>();
+const writtenTo = (key: string) => written.get(key) ?? written.set(key, {}).get(key)!;
+const travel = new DepthStream(async (key, sample) => {
+  const info = lastList.get(key)?.info;
+  if (!info) throw new Error("The mouse isn't connected.");
+  return openTravel(info)(sample);
+});
 const mockWanted = (): string => String((globalThis as any).__mock ?? "");
 
 (globalThis as any).__api = {
@@ -57,7 +68,18 @@ const mockWanted = (): string => String((globalThis as any).__mock ?? "");
     }
     return JSON.stringify({ filename, url: deviceImage(key, name), art });
   },
+  /** Magnetic button travel since the last call; keeps the stream alive. */
+  async buttonDepth(key: string): Promise<string> {
+    if (isMockKey(key)) return JSON.stringify(mockDepths());
+    if (!lastStatus.get(key)?.magneticButtons?.liveDepth) return "[]";
+    return JSON.stringify(await travel.drain(key));
+  },
+  async stopButtonDepth(): Promise<string> {
+    await travel.stop();
+    return "{}";
+  },
   async connect(key: string): Promise<string> {
+    await travel.stop(key);
     const candidate = lastList.get(key);
     if (!candidate) throw new Error(`Unknown interface ${key}; list candidates first.`);
     const mock = isMockKey(key);
@@ -74,6 +96,20 @@ const mockWanted = (): string => String((globalThis as any).__mock ?? "");
       step: attackShark ? 50 : razer ? 100 : DPI_STEP,
     });
     const presets = attackShark ? [400, 800, 1600, 3200, 6400, 12800, 22000] : razer ? [400, 800, 1600, 3200, 6400, 8000] : DPI_PRESETS;
+    // What the stage editor needs to know about this device (see dpi-stages.ts).
+    Object.assign(device.status, {
+      stageSupport: mock ? ALL_STAGE_SUPPORT : stageSupport(candidate.info, device.driver),
+      dpiLimits: bounds,
+      driverName: device.driver,
+      methods: mock ? [] : driverSetters(candidate.info, device.driver),
+      written: writtenTo(key),
+    });
+    // The Nape layer being edited, which reading the status does not include.
+    const methods: string[] = (device.status as any).methods;
+    if (methods.includes("readLayerKeymap")) {
+      const layer = napeEditedLayer(device.status, writtenTo(key));
+      (device.status as any).napeKeymap = await readNapeLayer(candidate.info, layer).catch(() => null);
+    }
     lastStatus.set(key, device.status);
     lastCaps.set(key, caps);
     return JSON.stringify({
@@ -90,6 +126,7 @@ const mockWanted = (): string => String((globalThis as any).__mock ?? "");
   /** Logitech onboard profiles, read on demand (a full pass is ~80 round trips). */
   async onboardProfiles(argsJson: string): Promise<string> {
     const { key } = JSON.parse(argsJson) as { key: string };
+    await travel.stop(key);
     if (isMockKey(key)) return JSON.stringify(mockOnboard(LOGITECH_BUTTON_ACTIONS as string[]));
     const candidate = lastList.get(key);
     if (!candidate) throw new Error(`Unknown interface ${key}; list candidates first.`);
@@ -100,6 +137,7 @@ const mockWanted = (): string => String((globalThis as any).__mock ?? "");
   /** Switch the running onboard profile (volatile, no flash write) or Onboard/Host mode. */
   async onboardAction(argsJson: string): Promise<string> {
     const { key, action, value } = JSON.parse(argsJson) as { key: string; action: "useProfile" | "mode"; value: any };
+    await travel.stop(key);
     if (isMockKey(key)) return JSON.stringify(mockOnboardAction(action, value));
     const candidate = lastList.get(key);
     if (!candidate) throw new Error(`Unknown interface ${key}; list candidates first.`);
@@ -118,6 +156,7 @@ const mockWanted = (): string => String((globalThis as any).__mock ?? "");
   /** A game profile, applied in one device session (the Tauri app's own applyGameProfile). Resolves to the values that were applied. */
   async applyProfile(argsJson: string): Promise<string> {
     const { key, profile } = JSON.parse(argsJson) as { key: string; profile: any };
+    await travel.stop(key);
     const candidate = lastList.get(key);
     if (!candidate) throw new Error(`Unknown interface ${key}; list candidates first.`);
     const applied: Record<string, unknown> = {};
@@ -138,6 +177,7 @@ const mockWanted = (): string => String((globalThis as any).__mock ?? "");
     };
     const candidate = lastList.get(key);
     if (!candidate) throw new Error(`Unknown interface ${key}; list candidates first.`);
+    await travel.stop(key);
     const w = brand === "Logitech" ? logitechWrite : genericWrite;
     const info = candidate.info;
     if (isMockKey(key) && !action.startsWith("control:")) return JSON.stringify(value);
@@ -149,7 +189,7 @@ const mockWanted = (): string => String((globalThis as any).__mock ?? "");
       // A few controls decide which others are shown (a Starlight X switch in
       // TMR mode gains its analog settings, a magnetic button's rapid trigger its
       // sensitivity); their write returns the new layout.
-      if (id.startsWith("slx.mode") || id === "slx.link" || id === "hits.link" || id.startsWith("mag.rtOn.")) return JSON.stringify({ tabs: describeControls(brand, status, lastCaps.get(key)) });
+      if (id.startsWith("slx.mode") || id === "slx.link" || id === "hits.link" || id === "perf.stageCount" || id.startsWith("mag.") || id.startsWith("x.nape.") || id.endsWith(".curve") || id.endsWith("/mode")) return JSON.stringify({ tabs: describeControls(brand, status, lastCaps.get(key)) });
       return JSON.stringify(value);
     }
     if (action === "lighting") {

@@ -18,22 +18,21 @@ its controls, and to let the app update itself.
 `@openmouse/protocol` 0.62.0 has 109 driver entries. The app picks them up
 automatically, but each control has to be wired in by hand.
 
-- [ ] Wire up the missing controls. 95 of 618 driver setting methods are never
-  referenced by the app. The counts come from matching method names, so some may
-  be aliases or internal methods; check each before building it.
-
-  | Driver | Missing | Examples |
-  |---|---|---|
-  | SteelSeries | 19 | zone colour, LED effects, sleep and dim timers |
-  | Finalmouse | 8 | profile names and data, LED settings |
-  | Keychron | 8 | keycodes, encoder, lift-off scale |
-  | Hitscan | 7 | tracking mode, SPDT, click timings |
-  | Endgame Gear | 6 | sensor angle, max sensor FPS |
-  | Logitech | 6 | DPI stages per profile, bunny hopping |
-  | ATK | 5 | button assignments, macros |
-
-- [ ] Cover the smaller gaps (1–3 each), mostly DPI stage colour, per-axis DPI
-  and macros
+- [x] Edit DPI stages (value, X and Y, count, colour, active stage) on the 48
+  drivers that can write them; six write-only SteelSeries drivers stay read-only
+- [x] Wire up the settings that need no editor of their own: 32 of 618 driver
+  setting methods have no control
+- [ ] The 32 left over:
+  - [ ] Macro and key editors (ATK, Ajazz, K'snake, LEOBOG,
+    WALLHACK, Xiaomi)
+  - [ ] Names and profile contents (Logitech, Finalmouse)
+  - [ ] SteelSeries button and wheel maps, which need the app to keep the whole
+    map, because the mouse cannot report it
+  - [ ] Logitech bunny hop and SteelSeries proximity, which need a way to tell
+    whether a mouse supports them
+  - Twelve are internal or duplicates of controls that exist
+- [x] Live magnetic button travel, Keychron Nape key and dial remapping, and
+  factory or button resets where a driver has them
 - [ ] Enable Wooting mice, which are hidden in `gpui/js/native-hid/brands.ts`
 - [ ] Check each brand on real hardware or a mock, and track which are verified
 

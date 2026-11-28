@@ -23,6 +23,31 @@ pub(super) fn accent_badge(text: impl Into<SharedString>, accent: Hsla, ink: Hsl
         .child(text.into())
 }
 
+/// The track a row of chips sits in, so they read as one control.
+pub(super) fn segmented(cx: &App) -> Div {
+    h_flex()
+        .flex_wrap()
+        .self_start()
+        .gap_0p5()
+        .p_0p5()
+        .rounded_lg()
+        .bg(Hsla { a: 0.05, ..cx.theme().foreground })
+}
+
+/// The surface a group of settings sits on: solid enough that the backdrop art
+/// does not run through the text.
+pub(super) fn panel(cx: &App) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .p_4()
+        .rounded_xl()
+        .border_1()
+        .border_color(Hsla { a: 0.55, ..cx.theme().border })
+        .bg(Hsla { a: 0.82, ..cx.theme().sidebar })
+}
+
 impl AppView {
     /// Mouse artwork in a `side` x `side` box. Placement is in fractions of
     /// the box (the Tauri app's `deviceArtStyle` normalisation, so every
@@ -62,17 +87,19 @@ impl AppView {
         on_click: impl Fn(&mut Self, &mut Context<Self>) + 'static,
     ) -> Stateful<Div> {
         let primary = cx.theme().primary;
+        let fg = cx.theme().foreground;
         div()
             .id(SharedString::from(id))
             .cursor_pointer()
             .px_3()
-            .py_1p5()
+            .py_1()
             .rounded_md()
-            .border_1()
             .text_sm()
-            .border_color(if selected { primary } else { cx.theme().border })
-            .when(selected, |this| this.bg(Hsla { a: 0.14, ..primary }))
-            .text_color(if selected { cx.theme().foreground } else { cx.theme().muted_foreground })
+            .when(selected, |chip| chip.bg(Hsla { a: 0.22, ..primary }).font_weight(FontWeight::MEDIUM).text_color(fg))
+            .when(!selected, |chip| {
+                chip.text_color(cx.theme().muted_foreground)
+                    .hover(move |chip| chip.bg(Hsla { a: 0.07, ..fg }).text_color(fg))
+            })
             .child(label)
             .on_click(cx.listener(move |this, _, _, cx| on_click(this, cx)))
     }
@@ -82,22 +109,15 @@ impl AppView {
     pub(super) fn control_slider_row(slider: Option<Entity<SliderState>>, value: String, cx: &mut Context<Self>) -> AnyElement {
         let accent = cx.theme().primary;
         let fg = cx.theme().foreground;
-        let border = cx.theme().border;
         h_flex()
             .gap_3()
             .items_center()
             .children(slider.map(|s| div().w(px(220.)).child(Slider::new(&s).bg(accent).text_color(fg))))
             .child(
                 div()
-                    .min_w(px(84.))
-                    .px_2()
-                    .py_1()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(Hsla { a: 0.7, ..border })
-                    .bg(Hsla { a: 0.05, ..fg })
+                    .min_w(px(72.))
                     .text_sm()
-                    .text_center()
+                    .text_right()
                     .text_color(fg)
                     .child(value),
             )

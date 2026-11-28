@@ -27,6 +27,24 @@ pub(super) struct Confirm {
     then: Pending,
 }
 
+/// An edit waiting for the device to be free. A newer edit of the same thing
+/// replaces it.
+pub(super) enum Queued {
+    Setting { key: String, action: &'static str, value: Value },
+    Control { key: String, id: String, value: Value },
+    Apply { key: String },
+}
+
+impl Queued {
+    fn target(&self) -> (&str, &str) {
+        match self {
+            Queued::Setting { key, action, .. } => (key, action),
+            Queued::Control { key, id, .. } => (key, id),
+            Queued::Apply { key } => (key, ""),
+        }
+    }
+}
+
 pub(super) enum Pending {
     Control { key: String, id: String, value: Value },
     ClearProfile { game: String, device: String },
@@ -34,8 +52,63 @@ pub(super) enum Pending {
 }
 
 impl AppView {
-    /// Refuses an edit while another is being saved or checked, and says so
-    /// instead of dropping it silently.
+    pub(super) fn queue(&mut self, edit: Queued) {
+        self.devices.queued.retain(|waiting| waiting.target() != edit.target());
+        self.devices.queued.push(edit);
+    }
+
+    /// Writes the oldest waiting edit, once the device is free.
+    pub(super) fn next_write(&mut self, cx: &mut Context<Self>) {
+        if self.devices.writing.is_some() || self.devices.queued.is_empty() {
+            return;
+        }
+        let edit = self.devices.queued.remove(0);
+        // Writes go to the selected device; an edit for another is out of date.
+        if self.devices.tiles.get(self.devices.selected).map(|t| t.key.as_str()) != Some(edit.target().0) {
+            crate::logging::log("[device] dropped a waiting edit for a device no longer selected");
+            return self.next_write(cx);
+        }
+        match edit {
+            Queued::Setting { action, value, .. } => self.write_setting(action, value, cx),
+            Queued::Control { id, value, .. } => self.write_control(id, value, cx),
+            Queued::Apply { .. } => self.apply_staged(cx),
+        }
+    }
+
+    /// Confirms a write, with a chime if wanted. Quiet while more are waiting,
+    /// so a run of edits is confirmed once.
+    pub(super) fn saved(&mut self, what: &str, cx: &mut Context<Self>) {
+        if !self.devices.queued.is_empty() {
+            return;
+        }
+        self.show_toast(format!("{what} saved to your mouse."), false, cx);
+        if self.settings.save_sound {
+            crate::audio::play(crate::audio::Chime::Success);
+        }
+    }
+
+    /// A control's label, for messages about it.
+    pub(super) fn control_name(&self, key: &str, id: &str) -> String {
+        // A whole curve is written under an id no single control has.
+        if id.starts_with("mag.") {
+            return "Button setting".to_string();
+        }
+        if id.ends_with(".curve") {
+            return "Sensitivity curve".to_string();
+        }
+        let readout = self.devices.tiles.iter().find(|t| t.key == key).and_then(|t| match &t.status {
+            TileStatus::Connected(r) => Some(r),
+            _ => None,
+        });
+        readout
+            .and_then(|r| {
+                r.tabs.controls()
+                    .find(|c| c.id == id)
+            })
+            .map_or_else(|| "Setting".to_string(), |c| c.label.clone())
+    }
+
+    /// Refuses a profile switch while another change is being saved or checked.
     pub(super) fn busy(&mut self, cx: &mut Context<Self>) -> bool {
         if self.devices.writing.is_none() {
             return false;
@@ -63,6 +136,8 @@ impl AppView {
     /// Shows a failed write on the device's page, or as a message if the user
     /// has moved elsewhere.
     pub(super) fn write_failed(&mut self, key: &str, error: &str, cx: &mut Context<Self>) {
+        // Later edits were made expecting this one; writing them could mislead.
+        self.devices.queued.clear();
         let problem = write_safety::problem(error);
         let on_its_page = self.page == Page::Overview && self.devices.open.as_deref() == Some(key);
         if on_its_page {
@@ -102,7 +177,7 @@ impl AppView {
             cx.background_executor().timer(SETTLE).await;
             // A newer write reads back for itself; an unfinished one will too.
             let service = view.update(cx, |v: &mut Self, cx| {
-                if v.devices.write_rounds.get(&key) != Some(&round) || v.devices.writing.is_some() {
+                if v.devices.write_rounds.get(&key) != Some(&round) || v.devices.writing.is_some() || !v.devices.queued.is_empty() {
                     return None;
                 }
                 v.devices.writing = Some(CHECKING.into());
@@ -131,6 +206,7 @@ impl AppView {
                         }
                     }
                 }
+                v.next_write(cx);
                 cx.notify();
             });
         })
@@ -184,13 +260,7 @@ impl AppView {
     pub(super) fn ask_before_control(&mut self, id: &str, value: &Value, cx: &mut Context<Self>) -> bool {
         let Some(tile) = self.devices.tiles.get(self.devices.selected) else { return false };
         let TileStatus::Connected(r) = &tile.status else { return false };
-        let control = r
-            .tabs
-            .performance
-            .iter()
-            .chain(&r.tabs.buttons)
-            .chain(&r.tabs.advanced)
-            .flat_map(|s| &s.controls)
+        let control = r.tabs.controls()
             .find(|c| c.id == id);
         let (label, current) = control.map_or(("", Value::Null), |c| (c.label.as_str(), c.current.clone()));
         let Some(warning) = write_safety::warning(id, label, &current, value) else { return false };
@@ -288,7 +358,7 @@ impl AppView {
                         .rounded_lg()
                         .border_1()
                         .border_color(cx.theme().border)
-                        .bg(cx.theme().sidebar)
+                        .bg(Hsla { a: 1.0, ..cx.theme().sidebar })
                         .shadow_lg()
                         .text_color(cx.theme().foreground)
                         .child(div().text_base().font_weight(FontWeight::SEMIBOLD).child(confirm.title.clone()))
@@ -312,13 +382,7 @@ fn mismatch(readout: &DeviceReadout, expected: &Expected) -> Option<String> {
         "surface" => ("surface mode".to_string(), text(&readout.surface)),
         other => {
             let id = other.strip_prefix("control:")?;
-            let control = readout
-                .tabs
-                .performance
-                .iter()
-                .chain(&readout.tabs.buttons)
-                .chain(&readout.tabs.advanced)
-                .flat_map(|s| &s.controls)
+            let control = readout.tabs.controls()
                 .find(|c| c.id == id)?;
             (control.label.clone(), Some(control.current.clone()))
         }

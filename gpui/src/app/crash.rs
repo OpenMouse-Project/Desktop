@@ -27,7 +27,7 @@ impl AppView {
                         .rounded_lg()
                         .border_1()
                         .border_color(cx.theme().danger)
-                        .bg(cx.theme().sidebar)
+                        .bg(Hsla { a: 1.0, ..cx.theme().sidebar })
                         .shadow_lg()
                         // `min_w_0` lets the message wrap; without it the text
                         // keeps its full width and pushes the buttons out.

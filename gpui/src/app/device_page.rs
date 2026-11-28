@@ -14,19 +14,18 @@ impl AppView {
         let _ = view_height;
         let fg = cx.theme().foreground;
         let muted = cx.theme().muted_foreground;
-        let border = cx.theme().border;
         let busy = self.devices.writing.is_some();
         let staged = &self.devices.staged;
         let instant = self.settings.instant_apply;
 
-        // Quiet one-line summary under the name: brand, link and battery.
-        let mut facts = vec![tile.display_brand.clone()];
+        // One quiet line under the name: brand, link and battery.
+        let mut facts = h_flex().gap_3().items_center().text_sm().text_color(muted).child(tile.display_brand.clone());
         if let TileStatus::Connected(r) = &tile.status {
             if let Some(c) = &r.connection {
-                facts.push(c.clone());
+                facts = facts.child(super::status_icons::connection(c, cx));
             }
             if let Some(b) = r.battery {
-                facts.push(format!("{b:.0}%{}", if r.charging { " charging" } else { "" }));
+                facts = facts.child(super::status_icons::battery(b, r.charging, cx));
             }
         }
         let header = h_flex()
@@ -56,20 +55,13 @@ impl AppView {
                             .text_color(fg)
                             .child(if tile.name.is_empty() { "Unknown device".to_string() } else { tile.name.clone() }),
                     )
-                    .child(div().text_sm().text_color(muted).child(facts.join("  ·  "))),
+                    .child(facts),
             );
 
-        let section = |title: &str| {
-            div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .p_4()
-                .rounded_lg()
-                .border_1()
-                .border_color(border)
-                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(title.to_string()))
+        let heading = move |title: &str| {
+            div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(title.to_string())
         };
+        let section = |title: &str, cx: &App| panel(cx).child(heading(title));
 
         let content: AnyElement = match &tile.status {
             TileStatus::Connected(r) if self.devices.tab != DeviceTab::Performance => self.render_extra_tab(r, cx),
@@ -85,13 +77,19 @@ impl AppView {
 
                 // Sensitivity. Hidden when the driver reports no real DPI (a
                 // control whose Apply would fail), as the Tauri tab does.
-                if let (Some(current), Some(c)) = (r.dpi.filter(|d| *d > 0.0), &r.controls) {
+                let staged_dpi = r
+                    .tabs
+                    .performance
+                    .iter()
+                    .flat_map(|s| &s.controls)
+                    .any(|c| c.id.starts_with("perf.stage.x."));
+                if let (Some(current), Some(c), false) = (r.dpi.filter(|d| *d > 0.0), &r.controls, staged_dpi) {
                     let unlinked = r.separate_axes && self.devices.unlinked_axes;
                     let cur_y = r.dpi_y.unwrap_or(current);
                     let x_now = staged.dpi.unwrap_or(current);
                     let y_now = staged.dpi_y.unwrap_or(cur_y);
                     let (min, max, step) = (c.dpi.min, c.dpi.max, c.dpi.step.max(1.0));
-                    let mut presets = h_flex().gap_2().flex_wrap();
+                    let mut presets = segmented(cx);
                     for preset in c.dpi_presets.iter().copied().filter(|p| *p >= min && *p <= max) {
                         presets = presets.child(self.chip(
                             format!("dpi-preset-{preset}"),
@@ -137,11 +135,11 @@ impl AppView {
                                 cx.listener(move |this, _, _, cx| apply(this, step, cx)),
                             ))
                     };
-                    let mut card = section("Sensitivity (DPI)").child(axis_row(unlinked.then_some("X"), x_now, false, cx));
+                    let mut card = section("Sensitivity (DPI)", cx).child(axis_row(unlinked.then_some("X"), x_now, false, cx));
                     if unlinked {
                         card = card.child(axis_row(Some("Y"), y_now, true, cx));
                     }
-                    card = card.child(presets);
+                    card = card.child(h_flex().child(presets));
                     if r.separate_axes {
                         card = card.child(
                             h_flex()
@@ -171,11 +169,16 @@ impl AppView {
                     col = col.child(card.child(div().text_xs().text_color(muted).child(now)));
                 }
 
+                for group in r.tabs.performance.iter().filter(|g| g.title == "DPI stages") {
+                    let presets = r.controls.as_ref().map(|c| c.dpi_presets.as_slice()).unwrap_or_default();
+                    col = col.child(self.render_dpi_stages(group, presets, cx));
+                }
+
                 if !r.polling_rates.is_empty() {
                     let shown = staged.polling.or(r.polling_hz.map(|hz| hz as u32));
                     // `pollingReadOnly`: the protocol says this rate can be read but not set.
                     let read_only = r.polling_read_only;
-                    let mut row = h_flex().gap_2().flex_wrap();
+                    let mut row = segmented(cx);
                     for rate in r.polling_rates.iter().copied() {
                         row = row.child(self.chip(
                             format!("poll-{rate}"),
@@ -189,7 +192,7 @@ impl AppView {
                             },
                         ));
                     }
-                    let mut card = section("Polling rate").child(row.when(read_only, |r| r.opacity(0.45)));
+                    let mut card = section("Polling rate", cx).child(h_flex().child(row.when(read_only, |r| r.opacity(0.45))));
                     if read_only {
                         card = card.child(div().text_xs().text_color(muted).child("This mouse reports its polling rate but doesn't let it be changed."));
                     }
@@ -203,7 +206,7 @@ impl AppView {
                     // Lift-off only applies while a gaming surface mode is selected.
                     let surface_now = staged.surface.as_deref().or(r.surface.as_deref());
                     let disabled = r.lod_requires_surface && surface_now == Some("Off");
-                    let mut row = h_flex().gap_2().flex_wrap();
+                    let mut row = segmented(cx);
                     for option in lod_options {
                         let picked = option.clone();
                         row = row.child(self.chip(
@@ -218,7 +221,7 @@ impl AppView {
                             },
                         ));
                     }
-                    col = col.child(section("Lift-off distance").child(row.when(disabled, |r| r.opacity(0.45))).child(div().text_xs().text_color(muted).child(
+                    col = col.child(section("Lift-off distance", cx).child(h_flex().child(row.when(disabled, |r| r.opacity(0.45)))).child(div().text_xs().text_color(muted).child(
                         if disabled {
                             "Available with a gaming surface mode selected — lift-off distance is ignored while surface tracking is off."
                         } else {
@@ -229,7 +232,7 @@ impl AppView {
 
                 if let (Some(current), Some(c)) = (&r.surface, &r.controls) {
                     let shown = staged.surface.clone().unwrap_or_else(|| current.clone());
-                    let mut row = h_flex().gap_2().flex_wrap();
+                    let mut row = segmented(cx);
                     for mode in c.surface_modes.iter().cloned() {
                         row = row.child(self.chip(
                             format!("surface-{mode}"),
@@ -239,7 +242,7 @@ impl AppView {
                             move |this, cx| this.edit("surface", serde_json::json!(mode), cx),
                         ));
                     }
-                    col = col.child(section("Gaming surface mode").child(row).child(div().text_xs().text_color(muted).child(
+                    col = col.child(section("Gaming surface mode", cx).child(h_flex().child(row)).child(div().text_xs().text_color(muted).child(
                         "Tunes the sensor for gaming mouse pads. Auto lets the mouse decide; turn it off if tracking misbehaves on a non-gaming surface.",
                     )));
                 }
@@ -247,9 +250,16 @@ impl AppView {
                 // Everything else the device reports (sleep, motion sync, DPI stages,
                 // debounce, low-power threshold, USB speed, primary button…), from the
                 // shared JS with the Tauri tab's own gating. These apply immediately.
-                for group in &r.tabs.performance {
-                    let mut card = section(&group.title);
-                    for control in &group.controls {
+                for group in r.tabs.performance.iter().filter(|g| g.title != "DPI stages") {
+                    if super::curve_panel::is_curve(group) {
+                        col = col.child(self.render_curve(group, cx));
+                        continue;
+                    }
+                    let mut card = section(&group.title, cx);
+                    for (i, control) in group.controls.iter().enumerate() {
+                        if i > 0 {
+                            card = card.child(divider(cx));
+                        }
                         card = card.child(self.render_control(control, cx));
                     }
                     col = col.child(card);
@@ -280,10 +290,11 @@ impl AppView {
         let sidebar = if self.sidebar_collapsed { SIDEBAR_COLLAPSED_W } else { SIDEBAR_W };
         let art_side = ((view_width - sidebar - 2.0 * PAGE_PAD) * 0.36).clamp(260.0, 520.0);
 
-        let mut tab_bar = h_flex().gap_1();
+        let mut tab_bar = segmented(cx);
         // Only tabs this device has something for: Buttons if its driver (or a
         // Logitech profile) has remappable buttons, Lighting if it reports
         // lighting, Advanced if its brand has extras.
+        let has_receiver = matches!(&tile.status, TileStatus::Connected(r) if !r.tabs.receiver.is_empty());
         let (has_buttons, has_lighting, has_advanced, has_profiles) = match &tile.status {
             TileStatus::Connected(r) => (
                 !r.tabs.buttons.is_empty() || r.onboard_profiles,
@@ -297,6 +308,7 @@ impl AppView {
             (DeviceTab::Performance, true),
             (DeviceTab::Buttons, has_buttons),
             (DeviceTab::Lighting, has_lighting),
+            (DeviceTab::Receiver, has_receiver),
             (DeviceTab::Advanced, has_advanced),
             (DeviceTab::Profiles, has_profiles),
         ]
@@ -402,7 +414,7 @@ impl AppView {
                                     .flex_1()
                                     .min_w_0()
                                     .max_w(px(720.))
-                                    .child(tab_bar)
+                                    .child(h_flex().child(tab_bar))
                                     .child(content),
                             ),
                     ),
@@ -410,4 +422,9 @@ impl AppView {
             .when(show_bar, |this| this.child(apply_bar))
             .into_any_element()
     }
+}
+
+/// A hairline between the rows of a panel.
+pub(super) fn divider(cx: &App) -> Div {
+    div().h(px(1.)).w_full().bg(Hsla { a: 0.45, ..cx.theme().border })
 }

@@ -284,10 +284,14 @@ impl AppView {
                         .rounded_lg()
                         .border_1()
                         .border_color(accent)
-                        .bg(cx.theme().sidebar)
+                        .bg(Hsla { a: 1.0, ..cx.theme().sidebar })
                         .shadow_lg()
                         .text_sm()
                         .text_color(cx.theme().foreground)
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .children((!toast.error).then(|| Icon::new(IconName::Check).size(px(16.)).text_color(accent)))
                         .child(toast.text.clone()),
                 )
                 .into_any_element(),

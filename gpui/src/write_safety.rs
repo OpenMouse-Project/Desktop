@@ -57,6 +57,13 @@ pub struct Warning {
 /// Whether writing `value` to the control `id` should be confirmed first.
 /// `label` and `current` are the control's, where the page has them.
 pub fn warning(id: &str, label: &str, current: &Value, value: &Value) -> Option<Warning> {
+    if id.starts_with("x.reset.resetButton") {
+        return Some(Warning {
+            title: "Reset button assignments?",
+            detail: "Every button goes back to what it did out of the box. This can't be undone.",
+            proceed: "Reset",
+        });
+    }
     if id.to_ascii_lowercase().contains("reset") {
         return Some(Warning {
             title: "Reset this device?",
@@ -74,14 +81,14 @@ pub fn warning(id: &str, label: &str, current: &Value, value: &Value) -> Option<
     if value == current {
         return None;
     }
-    if id == "perf.primaryButton" {
+    if id == "perf.primaryButton" || id == "x.egg.leftHanded" {
         return Some(Warning {
             title: "Change the primary button?",
             detail: "The other button will do the clicking. You'll need it to change this back.",
             proceed: "Change",
         });
     }
-    let button = ["gen.button/", "razer.button.", "egg.button.", "logi.button."]
+    let button = ["gen.button/", "razer.button.", "egg.button.", "logi.button.", "x.atkButton.", "keychron.button/"]
         .iter()
         .any(|prefix| id.starts_with(prefix));
     let label = label.to_ascii_lowercase();
@@ -135,6 +142,9 @@ mod tests {
         assert!(!ask("gen.button/Forward", "Forward", json!("Forward"), json!("Back")));
         assert!(!ask("slx.modeL", "Left", json!(0), json!(1)));
         assert!(ask("brand.factoryReset", "Factory reset", Value::Null, json!(true)));
+        assert!(ask("keychron.factoryReset", "Reset all mouse settings", Value::Null, json!("reset")));
+        assert!(ask("x.egg.leftHanded", "Left-handed", json!(false), json!(true)));
+        assert!(ask("x.atkButton.left", "Left button", json!("left-click"), json!("back")));
     }
 
     #[test]

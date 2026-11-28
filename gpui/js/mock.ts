@@ -24,6 +24,13 @@ export const mockCandidates = (wanted: string) => [
   }] : []),
 ];
 
+/** A slow press and release on each button, for looking at the travel graph. */
+export const mockDepths = () => {
+  const now = Date.now();
+  const press = (offset: number) => Math.max(0, Math.sin(now / 400 + offset)) * 100;
+  return [{ ageMs: 0, depths: [press(0), press(2)] }];
+};
+
 export const mockBrand = (key: string) => (key === "mock:x3" ? "Logitech" : key === "mock:mag" ? "Lamzu" : "Finalmouse");
 
 export const mockStatus = (key: string) => (key === "mock:x3" ? mockX3() : key === "mock:mag" ? mockMag() : key === "mock:ulx" ? mockUlx() : mockSlx());
@@ -72,19 +79,25 @@ const mockMag = () => ({
   activeProfile: 1,
   angleTuning: 5,
   mockAngleTuningWritable: true,
+  keychronMouse: { dynamicDpi: { enabled: false, mode: 0, points: [0, 10, 20, 50, 80].map((speed) => ({ speed, gain: 16 })) } },
+  dpiStages: [400, 800, 1600, 3200],
+  dpiStagesY: [400, 800, 1600, 3200],
+  dpiStageColors: ["#ff0000", "#00ff00", "#0000ff", "#ffff00"],
+  activeDpiStage: 2,
+  ui: { dpiStageEditor: { maxStages: 6, countEditable: true, minDpi: 50, maxDpi: 30000, stepDpi: 50 } },
   magneticButtons: {
     buttons: [
       { switchType: "magnetic", triggerPoint: 3, releasePoint: 3, rapidTrigger: 4, rapidTriggerEnabled: true },
       { switchType: "magnetic", triggerPoint: 5, releasePoint: null, rapidTrigger: null, rapidTriggerEnabled: false },
     ],
     triggerPointRange: { min: 1, max: 10 },
+    liveDepth: true,
     releasePointRange: { min: 1, max: 10 },
     rapidTriggerRange: { min: 1, max: 15 },
     rapidTriggerUnit: "ms",
     rapidTriggerSwitch: false,
     canChooseSwitchType: true,
     calibration: "calibrated",
-    liveDepth: false,
   },
 });
 

@@ -225,7 +225,8 @@ impl AppView {
     pub(super) fn render_profile_editor(&self, game_id: &str, cx: &mut Context<Self>) -> AnyElement {
         let fg = cx.theme().foreground;
         let muted = cx.theme().muted_foreground;
-        let border = cx.theme().border;
+        let border = Hsla { a: 0.55, ..cx.theme().border };
+        let surface = Hsla { a: 0.82, ..cx.theme().sidebar };
         let name = self.game_name(game_id);
         let target = self.profile_target();
         let custom = self.games.iter().any(|g| g.id == game_id && g.custom);
@@ -262,7 +263,7 @@ impl AppView {
         let picker: AnyElement = if self.devices.tiles.is_empty() {
             div().into_any_element()
         } else {
-            let mut row = h_flex().gap_2().flex_wrap();
+            let mut row = segmented(cx);
             for (i, tile) in self.devices.tiles.iter().enumerate() {
                 let key = tile.key.clone();
                 let has_profile = self.profiles.get(game_id, &tile.key).is_some_and(|p| p.is_meaningful());
@@ -316,9 +317,10 @@ impl AppView {
                             .flex_col()
                             .gap_2()
                             .p_4()
-                            .rounded_lg()
+                            .rounded_xl()
                             .border_1()
                             .border_color(border)
+                            .bg(surface)
                             .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(title.to_string()))
                             .child(div().text_xs().text_color(muted).child(hint.to_string()))
                     };
@@ -334,7 +336,7 @@ impl AppView {
                     if let Some(c) = &r.controls {
                         if r.dpi.is_some() {
                             let (gid, dev) = (id.clone(), device.clone());
-                            let mut row = h_flex().gap_2().flex_wrap().child(self.chip(
+                            let mut row = segmented(cx).child(self.chip(
                                 "pf-dpi-none".into(),
                                 "Unchanged".into(),
                                 profile.dpi.is_none(),
@@ -356,7 +358,7 @@ impl AppView {
                     }
                     if !r.polling_rates.is_empty() {
                         let (gid, dev) = (id.clone(), device.clone());
-                        let mut row = h_flex().gap_2().flex_wrap().child(self.chip(
+                        let mut row = segmented(cx).child(self.chip(
                             "pf-poll-none".into(),
                             "Unchanged".into(),
                             profile.polling.is_none(),
@@ -377,7 +379,7 @@ impl AppView {
                     }
                     if !r.lod_options.is_empty() {
                         let (gid, dev) = (id.clone(), device.clone());
-                        let mut row = h_flex().gap_2().flex_wrap().child(self.chip(
+                        let mut row = segmented(cx).child(self.chip(
                             "pf-lod-none".into(),
                             "Unchanged".into(),
                             profile.lod.is_none(),
@@ -398,7 +400,7 @@ impl AppView {
                     }
                     if let (Some(_), Some(c)) = (&r.surface, &r.controls) {
                         let (gid, dev) = (id.clone(), device.clone());
-                        let mut row = h_flex().gap_2().flex_wrap().child(self.chip(
+                        let mut row = segmented(cx).child(self.chip(
                             "pf-surface-none".into(),
                             "Unchanged".into(),
                             profile.surface.is_none(),
@@ -429,9 +431,10 @@ impl AppView {
                                     .items_center()
                                     .justify_between()
                                     .p_4()
-                                    .rounded_lg()
+                                    .rounded_xl()
                                     .border_1()
                                     .border_color(border)
+                                    .bg(surface)
                                     .child(
                                         div()
                                             .flex()

@@ -4,6 +4,11 @@
 // gating on the same MouseStatus fields, the same write functions — but as
 // plain data, so the Rust side can draw any brand without knowing it.
 
+import { gatherButtons } from "./buttons-tab";
+import { magneticPanel, writeMagnetic } from "./magnetic-controls";
+import { extraControls, isExtraControl, writeExtra } from "./extra-controls";
+import { keychronControls, writeKeychron } from "./keychron-controls";
+import { isStageControl, stageSections, writeStage } from "./dpi-stages";
 import { RAZER_BUTTON_CONTROLS, RAZER_BUTTON_CONTROL_LABEL, RAZER_BUTTON_MAPPINGS, RAZER_LOCKED_BUTTON_CONTROL, RAZER_TOGGLE_CONTROLS, RAZER_TOGGLE_CONTROL_INFO } from "@openmouse/protocol/razer";
 import { EGG_BUTTON_NAMES, EGG_BUTTON_MAPPINGS } from "@openmouse/protocol/drivers/endgame/egg-op1-hid";
 import { TEEVOLUTION_PERFORMANCE_TIME_LABELS } from "@openmouse/protocol/teevolution";
@@ -45,18 +50,6 @@ function razerAndEgg(brand: string, s: any): Section[] {
         kind: "choice" as const,
         options: opts(RAZER_BUTTON_MAPPINGS as readonly string[]),
         current: s.razerButtonMappings?.[c] ?? null,
-      })),
-    });
-    // The Tauri tab edits these as free text; shown read-only here until the
-    // app has a text field to do that with.
-    out.push({
-      title: "Razer — Scroll & toggles",
-      controls: RAZER_TOGGLE_CONTROLS.map((c: string) => ({
-        id: `razer.toggle.${c}`,
-        label: (RAZER_TOGGLE_CONTROL_INFO as any)[c].label,
-        description: (RAZER_TOGGLE_CONTROL_INFO as any)[c].enabledLabel,
-        kind: "info" as const,
-        current: String(s.razerButtonMappings?.[c] ?? "Disabled"),
       })),
     });
   }
@@ -400,114 +393,6 @@ const GENERIC: GenericSpec[] = [
 
 const titleCase = (value: string) => value.charAt(0).toUpperCase() + value.slice(1);
 
-/**
- * Hall-effect primary buttons (G-Wolves, Lamzu): where the click registers,
- * rapid trigger, and which switch each button uses. `mag.<field>.<button>`,
- * with button 0 the left and 1 the right.
- */
-function magneticControls(s: any): Section[] {
-  const m = s.magneticButtons;
-  if (!m || !Array.isArray(m.buttons) || m.buttons.length === 0) return [];
-  const rtUnit = m.rapidTriggerUnit === "ms" ? "ms" : undefined;
-  return m.buttons.map((b: any, i: number): Section => {
-    const controls: Control[] = [];
-    if (m.canChooseSwitchType && b.switchType) {
-      controls.push({
-        id: `mag.switch.${i}`,
-        label: "Switch",
-        description: "Magnetic needs a calibrated mouse.",
-        kind: "choice",
-        options: [{ value: "magnetic", label: "Magnetic" }, { value: "optical", label: "Optical" }],
-        current: b.switchType,
-      });
-    }
-    if (b.triggerPoint != null && m.triggerPointRange) {
-      controls.push({
-        id: `mag.trigger.${i}`,
-        label: "Trigger point",
-        description: "How far the button travels before it clicks. Lower is lighter.",
-        kind: "number",
-        min: m.triggerPointRange.min,
-        max: m.triggerPointRange.max,
-        step: 1,
-        current: b.triggerPoint,
-      });
-    }
-    if (m.releasePointRange) {
-      controls.push({
-        id: `mag.release.${i}`,
-        label: "Release point",
-        description: "How far the button travels back before it releases.",
-        kind: "number",
-        min: m.releasePointRange.min,
-        max: m.releasePointRange.max,
-        step: 1,
-        current: b.releasePoint ?? b.triggerPoint ?? m.releasePointRange.min,
-      });
-    }
-    if (m.rapidTriggerRange) {
-      const on = b.rapidTriggerEnabled ?? (b.rapidTrigger != null && b.rapidTrigger > 0);
-      controls.push({ id: `mag.rtOn.${i}`, label: "Rapid trigger", description: "Re-clicks the moment the button moves back up.", kind: "toggle", current: Boolean(on) });
-      if (on) {
-        controls.push({
-          id: `mag.rt.${i}`,
-          label: "Rapid trigger sensitivity",
-          kind: "number",
-          min: m.rapidTriggerRange.min,
-          max: m.rapidTriggerRange.max,
-          step: 1,
-          unit: rtUnit,
-          current: b.rapidTrigger ?? m.rapidTriggerRange.min,
-        });
-      }
-    } else if (m.rapidTriggerSwitch === false || b.rapidTrigger != null) {
-      controls.push({ id: `mag.info.rt${i}`, label: "Rapid trigger", description: "Can only be changed with the mouse on its cable.", kind: "info", current: b.rapidTriggerEnabled ? "On" : "Off" });
-    }
-    return { title: m.buttons.length === 2 ? `${i === 0 ? "Left" : "Right"} button` : `Button ${i + 1}`, controls };
-  }).filter((section: Section) => section.controls.length > 0);
-}
-
-/** Writes one magnetic control; the driver confirms by reading the value back. */
-async function writeMagnetic(info: HidInterfaceInfo, status: any, id: string, value: any) {
-  const [, field, rawButton] = id.split(".");
-  const button = Number(rawButton) as 0 | 1;
-  const m = status.magneticButtons;
-  const b = m?.buttons?.[button];
-  if (!m || !b) throw new Error("This mouse's button settings aren't loaded yet.");
-  const min = m.rapidTriggerRange?.min ?? 1;
-  switch (field) {
-    case "trigger":
-      await callClientMethod(info, "setMagneticTriggerPoint", button, Math.round(Number(value)));
-      b.triggerPoint = Math.round(Number(value));
-      return;
-    case "release":
-      await callClientMethod(info, "setMagneticReleasePoint", button, Math.round(Number(value)));
-      b.releasePoint = Math.round(Number(value));
-      return;
-    case "rtOn": {
-      const level = b.rapidTrigger != null && b.rapidTrigger >= min ? b.rapidTrigger : min;
-      await callClientMethod(info, "setMagneticRapidTrigger", button, Boolean(value), level);
-      b.rapidTriggerEnabled = Boolean(value);
-      b.rapidTrigger = level;
-      return;
-    }
-    case "rt":
-      await callClientMethod(info, "setMagneticRapidTrigger", button, true, Math.round(Number(value)));
-      b.rapidTriggerEnabled = true;
-      b.rapidTrigger = Math.round(Number(value));
-      return;
-    case "switch": {
-      const types = m.buttons.map((x: any) => x.switchType);
-      types[button] = String(value);
-      await callClientMethod(info, "setMagneticSwitchTypes", types);
-      b.switchType = String(value);
-      return;
-    }
-    default:
-      throw new Error(`Unknown magnetic control ${id}`);
-  }
-}
-
 function genericFeatures(status: any): Section[] {
   const sections = new Map<string, Control[]>();
   for (const spec of GENERIC) {
@@ -582,7 +467,9 @@ function withCurrent(steps: readonly number[], current: number | null | undefine
 const ANGLE_TUNING_WRITERS = new Set(["MCHOSE", "Pulsar", "WLMouse"]);
 
 function canWriteAngleTuning(brand: string, status: any): boolean {
-  return ANGLE_TUNING_WRITERS.has(brand) || status.mockAngleTuningWritable === true;
+  return ANGLE_TUNING_WRITERS.has(brand) || status.mockAngleTuningWritable === true
+    // Anything else whose driver has the setter, as the web app decides.
+    || (status.methods ?? []).includes("setAngleTuning");
 }
 
 function performanceExtras(brand: string, status: any, caps: DeviceCapabilities): Section[] {
@@ -628,17 +515,6 @@ function performanceExtras(brand: string, status: any, caps: DeviceCapabilities)
       step: 1,
       unit: "°",
       current: status.angleTuning,
-    });
-  }
-
-  if (Array.isArray(status.dpiStages) && status.dpiStages.length > 1) {
-    c.push({
-      id: "perf.dpiStage",
-      label: "DPI stages",
-      description: "On-device sensitivity stages; pick the active one.",
-      kind: "choice",
-      options: status.dpiStages.map((_: unknown, i: number) => ({ value: i, label: `Stage ${i + 1}` })),
-      current: status.activeDpiStage ?? null,
     });
   }
 
@@ -719,12 +595,20 @@ function performanceExtras(brand: string, status: any, caps: DeviceCapabilities)
 }
 
 export function describeControls(brand: string, status: any, caps: DeviceCapabilities) {
-  return {
-    buttons: [...razerAndEgg(brand, status), ...genericButtons(status)],
-    advanced: [...advanced(status, brand), ...hits(status, brand), ...magneticControls(status), ...extras(status), ...genericFeatures(status), ...deviceInfo(status)],
-    performance: performanceExtras(brand, status, caps),
-    lighting: status.lighting ?? null,
-  };
+  const more = extraControls(status);
+  const keychron = keychronControls(status);
+  // A remapper replaces the read-only list of the same buttons.
+  const remappable = new Set(more.buttons.flatMap((s) => s.controls).map((c) => c.id.replace("x.atkButton.", "atk.info.")));
+  const listed = advanced(status, brand)
+    .map((section) => ({ ...section, controls: section.controls.filter((c) => !remappable.has(c.id)) }))
+    .filter((section) => section.controls.length > 0);
+  const tabs = gatherButtons({
+    buttons: [...razerAndEgg(brand, status), ...genericButtons(status), ...more.buttons],
+    advanced: [...listed, ...hits(status, brand), ...extras(status), ...genericFeatures(status),
+      ...keychron.advanced, ...more.advanced, ...deviceInfo(status)],
+    performance: [...stageSections(status), ...performanceExtras(brand, status, caps), ...keychron.performance, ...more.performance],
+  });
+  return { ...tabs, lighting: status.lighting ?? null, receiver: keychron.receiver, magnetic: magneticPanel(status) };
 }
 
 /** Writes HITS tuning live for the affected buttons, then saves both into the running profile. */
@@ -765,6 +649,21 @@ async function applyHits(info: HidInterfaceInfo, t: any, buttons: Iterable<numbe
 
 /** Writes one control by id (the dispatch for everything `describeControls` emits). */
 export async function writeControl(info: HidInterfaceInfo, status: any, id: string, value: any): Promise<unknown> {
+  if (isStageControl(id)) return writeStage(info, status, id, value);
+  if (isExtraControl(id)) return writeExtra(info, status, id, value);
+  if (id.startsWith("keychron.")) return writeKeychron(info, status, id, value);
+  // Some drivers name a shared setting differently.
+  const has = (method: string) => (status.methods ?? []).includes(method);
+  if (id === "perf.lowPower" && !has("setLowPowerThreshold") && has("setLowBatteryWarning")) {
+    return callClientMethod(info, "setLowBatteryWarning", Number(value));
+  }
+  if (id === "perf.dpiStage" && !has("setActiveDpiStage") && has("setNinjutsoActiveDpiStage")) {
+    return callClientMethod(info, "setNinjutsoActiveDpiStage", Number(value));
+  }
+  if (id === "tee.dpiLed" && !has("setDpiLighting")) {
+    if (has("setDpiLed")) return callClientMethod(info, "setDpiLed", Number(value), status.dpiLedBrightness ?? 0, status.dpiLedSpeed ?? 0);
+    if (has("setDpiIndicatorMode")) return callClientMethod(info, "setDpiIndicatorMode", Number(value));
+  }
   // The shared remapper: the button's display label is the part after the slash.
   if (id.startsWith("gen.button/")) return w.setButtonMapping(info, id.slice("gen.button/".length), value);
   if (id.startsWith("hits.")) return writeHits(info, status, id, value);

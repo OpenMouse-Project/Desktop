@@ -176,8 +176,11 @@ impl AppView {
         self.devices.unlinked_axes = false;
         self.devices.tab = DeviceTab::Performance;
         self.devices.expanded = None;
+        self.devices.stage_picked = None;
+        self.devices.magnetic_both = None;
         self.devices.onboard = None;
         self.devices.write_error = None;
+        self.devices.queued.clear();
         if matches!(
             self.devices.tiles[index].status,
             TileStatus::Idle | TileStatus::Failed(_)
@@ -307,6 +310,7 @@ impl AppView {
                     Err(_) => v.write_failed(&key, "device runtime stopped", cx),
                 }
                 v.read_back(&key, Vec::new(), cx);
+                v.next_write(cx);
                 cx.notify();
             });
         })
@@ -316,7 +320,7 @@ impl AppView {
     /// Writes one Buttons/Advanced control (always immediate, as in the Tauri
     /// app) and shows the value that was sent once the mouse accepts it.
     pub(super) fn set_control(&mut self, id: String, value: serde_json::Value, cx: &mut Context<Self>) {
-        if self.busy(cx) || (id.starts_with("perf.") && self.blocked_by_profile(cx)) {
+        if id.starts_with("perf.") && self.blocked_by_profile(cx) {
             return;
         }
         if !self.ask_before_control(&id, &value, cx) {
@@ -326,11 +330,12 @@ impl AppView {
 
     /// [`Self::set_control`] once nothing stands in the way.
     pub(super) fn write_control(&mut self, id: String, value: serde_json::Value, cx: &mut Context<Self>) {
-        if self.busy(cx) {
-            return;
-        }
         let Some(tile) = self.devices.tiles.get(self.devices.selected) else { return };
         let (key, brand) = (tile.key.clone(), tile.brand.clone());
+        if self.devices.writing.is_some() {
+            self.queue(Queued::Control { key, id, value });
+            return;
+        }
         // "Link left & right" is one preference for every device that has it.
         if id.ends_with(".link") {
             if let Some(linked) = value.as_bool() {
@@ -351,6 +356,8 @@ impl AppView {
                 match result {
                     Ok(Ok(applied)) => {
                         expected.push(Expected { action: format!("control:{id}"), value: value.clone() });
+                        let name = v.control_name(&key, &id);
+                        v.saved(&name, cx);
                         // A control that reshapes the page (a switch gaining analog settings) returns the new layout.
                         let new_tabs = applied.get("tabs").and_then(|t| serde_json::from_value::<crate::hid::Tabs>(t.clone()).ok());
                         if let Some(tile) = v.devices.tiles.iter_mut().find(|t| t.key == key) {
@@ -371,12 +378,9 @@ impl AppView {
                                 }
                             }
                         }
-                        if id.starts_with("logi.button.") {
-                            v.show_toast(format!("Button set to {}.", value.as_str().unwrap_or("the new action")), false, cx);
-                        }
                         if let Some(tile) = v.devices.tiles.iter_mut().find(|t| t.key == key) {
                             if let TileStatus::Connected(r) = &mut tile.status {
-                                for section in r.tabs.buttons.iter_mut().chain(r.tabs.advanced.iter_mut()).chain(r.tabs.performance.iter_mut()) {
+                                for section in r.tabs.buttons.iter_mut().chain(r.tabs.advanced.iter_mut()).chain(r.tabs.performance.iter_mut()).chain(r.tabs.receiver.iter_mut()) {
                                     for control in &mut section.controls {
                                         if control.id == id {
                                             control.current = value.clone();
@@ -390,6 +394,7 @@ impl AppView {
                     Err(_) => v.write_failed(&key, "device runtime stopped", cx),
                 }
                 v.read_back(&key, expected, cx);
+                v.next_write(cx);
                 cx.notify();
             });
         })
@@ -415,8 +420,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         apply(&mut self.devices.staged.light);
-        // While busy, an instant edit stays staged rather than being lost.
-        if self.settings.instant_apply && !self.busy(cx) {
+        if self.settings.instant_apply {
             let value = self.effective_lighting(spec);
             self.devices.staged.light = LightEdit::default();
             self.write_setting("lighting", value, cx);
@@ -426,11 +430,12 @@ impl AppView {
 
     /// Writes one setting and shows the value the mouse confirmed.
     pub(super) fn write_setting(&mut self, action: &'static str, value: serde_json::Value, cx: &mut Context<Self>) {
-        if self.busy(cx) {
-            return;
-        }
         let Some(tile) = self.devices.tiles.get(self.devices.selected) else { return };
         let (key, brand) = (tile.key.clone(), tile.brand.clone());
+        if self.devices.writing.is_some() {
+            self.queue(Queued::Setting { key, action, value });
+            return;
+        }
         let requested_y = value.get("y").and_then(|y| y.as_f64());
         self.devices.writing = Some(action.to_string());
         self.devices.write_error = None;
@@ -449,11 +454,13 @@ impl AppView {
                         }
                         v.refresh_presence(cx);
                         expected.push(Expected { action: action.to_string(), value: applied });
+                        v.saved(setting_name(action), cx);
                     }
                     Ok(Err(error)) => v.write_failed(&key, &error, cx),
                     Err(_) => v.write_failed(&key, "device runtime stopped", cx),
                 }
                 v.read_back(&key, expected, cx);
+                v.next_write(cx);
                 cx.notify();
             });
         })
@@ -464,11 +471,15 @@ impl AppView {
     /// what the mouse confirmed. Stops at the first failure and keeps the rest
     /// staged so nothing is silently dropped.
     pub(super) fn apply_staged(&mut self, cx: &mut Context<Self>) {
-        if self.devices.staged.is_empty() || self.busy(cx) {
+        if self.devices.staged.is_empty() {
             return;
         }
         let Some(tile) = self.devices.tiles.get(self.devices.selected) else { return };
         let (key, brand) = (tile.key.clone(), tile.brand.clone());
+        if self.devices.writing.is_some() {
+            self.queue(Queued::Apply { key });
+            return;
+        }
         let staged = self.devices.staged.clone();
         let mut jobs: Vec<(&'static str, serde_json::Value)> = Vec::new();
         if staged.dpi.is_some() || staged.dpi_y.is_some() {
@@ -544,8 +555,9 @@ impl AppView {
                 if done.lod.is_some() { s.lod = None; }
                 if done.surface.is_some() { s.surface = None; }
                 if done.light != LightEdit::default() { s.light = LightEdit::default(); }
-                if let Some(error) = &failure {
-                    v.write_failed(&key, error, cx);
+                match &failure {
+                    Some(error) => v.write_failed(&key, error, cx),
+                    None => v.saved("Changes", cx),
                 }
                 for (action, applied) in &applied_values {
                     v.patch_readout(&key, action, applied);
@@ -561,6 +573,7 @@ impl AppView {
                     .map(|(action, value)| Expected { action: action.to_string(), value })
                     .collect();
                 v.read_back(&key, expected, cx);
+                v.next_write(cx);
                 cx.notify();
             });
         })
@@ -692,5 +705,17 @@ impl AppView {
                 _ => None,
             })
             .collect()
+    }
+}
+
+/// What a live setting is called in a "saved" message.
+fn setting_name(action: &str) -> &'static str {
+    match action {
+        "dpi" => "DPI",
+        "pollingRate" => "Polling rate",
+        "liftOff" => "Lift-off distance",
+        "surface" => "Surface mode",
+        "lighting" => "Lighting",
+        _ => "Setting",
     }
 }

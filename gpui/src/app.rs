@@ -21,26 +21,35 @@ mod ascii;
 mod chrome;
 mod controls;
 mod crash;
+mod curve_panel;
 mod custom_games;
 mod device_io;
 mod device_page;
 mod device_state;
 mod games_page;
+mod magnetic_panel;
 mod overview;
 mod profile_ui;
+mod receiver_panel;
 mod safety;
 mod settings_page;
+mod stage_panel;
+mod status_icons;
+mod travel_panel;
 mod updates;
 mod widgets;
 
 use app_picker::AppPicker;
 use appearance::*;
 use chrome::*;
+use curve_panel::CurveEditor;
 use custom_games::NameEditor;
 use device_page::*;
 use device_state::*;
 use profile_ui::*;
+use receiver_panel::ReceiverPanel;
 use safety::*;
+use travel_panel::{LiveTravel, Travel};
 use updates::*;
 use widgets::*;
 
@@ -116,6 +125,10 @@ pub struct AppView {
     confirm: Option<Confirm>,
     /// The name box on a custom game's profile page.
     name_editor: Option<NameEditor>,
+    /// The boxes of the sensitivity curve on the open device page.
+    curve_editor: Option<CurveEditor>,
+    receiver: ReceiverPanel,
+    travel: LiveTravel,
     /// The open "add a game or app" panel, and how many have been opened.
     app_picker: Option<AppPicker>,
     picker_round: u64,
@@ -253,6 +266,9 @@ impl AppView {
             toast_seq: 0,
             confirm: None,
             name_editor: None,
+            curve_editor: None,
+            receiver: Default::default(),
+            travel: Default::default(),
             app_picker: None,
             picker_round: 0,
             crash_report: crate::logging::unseen_report(),
@@ -315,6 +331,9 @@ impl Default for AppView {
             toast_seq: 0,
             confirm: None,
             name_editor: None,
+            curve_editor: None,
+            receiver: Default::default(),
+            travel: Default::default(),
             app_picker: None,
             picker_round: 0,
             crash_report: None,
@@ -522,6 +541,9 @@ impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_control_sliders(window, cx);
         self.ensure_name_editor(window, cx);
+        self.ensure_curve_editor(window, cx);
+        self.ensure_receiver_panel(window, cx);
+        self.ensure_travel(window, cx);
         // Kit's Root paints the translucent semantic background once.
         // Keep the app shell clear so overlapping layers do not compound alpha.
         let clear = Hsla {
@@ -544,7 +566,7 @@ impl Render for AppView {
             .border_r_1()
             .border_color(Hsla { a: 0.7, ..cx.theme().border })
             .bg(Hsla { a: 0.35, ..cx.theme().sidebar });
-        div().relative().size_full().children(toast).child(ascii).child(sidebar_backdrop).child(
+        div().relative().size_full().child(ascii).child(sidebar_backdrop).child(
             div()
                 .flex()
                 .flex_col()
@@ -569,6 +591,8 @@ impl Render for AppView {
         )
         .children(crash_notice)
         .children(app_picker)
+        // Last, so a message is never drawn underneath the page.
+        .children(toast)
         .children(confirm)
     }
 }

@@ -1,6 +1,8 @@
 //! Device controls: sliders, lighting, buttons and onboard profiles.
 
+use super::device_page::divider;
 use super::*;
+use gpui_kit::base::slider::SliderScale;
 
 /// Swatches offered for lighting colours.
 pub(super) const LIGHT_SWATCHES: [&str; 14] = [
@@ -21,13 +23,7 @@ impl AppView {
         let Some(tile) = self.devices.tiles.get(self.devices.selected) else { return };
         let TileStatus::Connected(r) = &tile.status else { return };
         let device = tile.key.clone();
-        let specs: Vec<crate::hid::ControlSpec> = r
-            .tabs
-            .performance
-            .iter()
-            .chain(&r.tabs.buttons)
-            .chain(&r.tabs.advanced)
-            .flat_map(|s| s.controls.iter())
+        let specs: Vec<crate::hid::ControlSpec> = r.tabs.controls()
             .filter(|c| c.kind == "number" || c.kind == "stepped")
             .cloned()
             .collect();
@@ -50,37 +46,54 @@ impl AppView {
                 Some(values) => values.iter().position(|v| *v == c.current).unwrap_or(0) as f64,
                 None => c.current.as_f64().unwrap_or(min).clamp(min, max),
             };
-            let slider = cx.new(|_| SliderState::new().min(0.0).max((max - min) as f32).step(step as f32).default_value((start - min) as f32));
+            // DPI runs from tens to tens of thousands; on a straight scale the
+            // values people use would all sit at the left edge.
+            let log = c.unit.as_deref() == Some("DPI") && min > 0.0 && max > min;
+            let offset = if log { 0.0 } else { min };
+            let slider = cx.new(|_| {
+                let state = SliderState::new()
+                    .min((min - offset) as f32)
+                    .max((max - offset) as f32)
+                    .step(step as f32);
+                let state = if log { state.scale(SliderScale::Logarithmic) } else { state };
+                state.default_value((start - offset) as f32)
+            });
             let id = c.id.clone();
             let places = c.decimals.unwrap_or(0);
             let live_key = key.clone();
             let sub = cx.subscribe_in(&slider, window, move |this: &mut Self, _s, event, _w, cx| {
                 let SliderEvent::Change(value) = event else { return };
                 let scale = 10f64.powi(places as i32);
-                let v = ((value.end() as f64 + min) * scale).round() / scale;
-                this.slider_live.insert(live_key.clone(), v);
-                this.slider_seq += 1;
-                let seq = this.slider_seq;
-                let id = id.clone();
-                let stepped = stepped.clone();
-                cx.notify();
-                cx.spawn(async move |view, cx| {
-                    cx.background_executor().timer(std::time::Duration::from_millis(350)).await;
-                    let _ = view.update(cx, |this: &mut Self, cx| {
-                        if this.slider_seq == seq {
-                            let sent = match &stepped {
-                                Some(values) => values.get(v as usize).cloned().unwrap_or(serde_json::Value::Null),
-                                None => serde_json::json!(v),
-                            };
-                            this.set_control(id, sent, cx);
-                        }
-                    });
-                })
-                .detach();
+                let mut v = ((value.end() as f64 + offset) * scale).round() / scale;
+                if log {
+                    v = ((v / step).round() * step).clamp(min, max);
+                }
+                let sent = match &stepped {
+                    Some(values) => values.get(v as usize).cloned().unwrap_or(serde_json::Value::Null),
+                    None => serde_json::json!(v),
+                };
+                this.schedule_control(id.clone(), live_key.clone(), v, sent, cx);
             });
             self._subscriptions.push(sub);
             self.control_sliders.insert(key, slider);
         }
+    }
+
+    /// Shows a slider's new position at once and writes it when it stops moving.
+    pub(super) fn schedule_control(&mut self, id: String, live_key: String, position: f64, sent: serde_json::Value, cx: &mut Context<Self>) {
+        self.slider_live.insert(live_key, position);
+        self.slider_seq += 1;
+        let seq = self.slider_seq;
+        cx.notify();
+        cx.spawn(async move |view, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(350)).await;
+            let _ = view.update(cx, |this: &mut Self, cx| {
+                if this.slider_seq == seq {
+                    this.set_control(id, sent, cx);
+                }
+            });
+        })
+        .detach();
     }
 
     /// One Buttons/Advanced control: label on the left, the control on the right.
@@ -114,12 +127,32 @@ impl AppView {
                 let slider_key = self.devices.tiles.get(self.devices.selected).map(|t| format!("{}/{}", t.key, c.id));
                 let live = slider_key.as_ref().and_then(|k| self.slider_live.get(k)).copied();
                 let now = live.or(c.current.as_f64()).unwrap_or(c.min.unwrap_or(0.0));
-                let slider = slider_key.and_then(|k| self.control_sliders.get(&k).cloned());
+                let slider = slider_key.as_ref().and_then(|k| self.control_sliders.get(k).cloned());
                 let shown = match (&c.zero_label, now <= c.min.unwrap_or(0.0)) {
                     (Some(label), true) => label.clone(),
                     _ => format!("{now:.places$}{unit}"),
                 };
-                Self::control_slider_row(slider, shown, cx)
+                let row = Self::control_slider_row(slider, shown, cx);
+                match slider_key {
+                    Some(key) if c.unit.as_deref() == Some("DPI") => {
+                        let step = c.step.unwrap_or(1.0);
+                        let range = (c.min.unwrap_or(0.0), c.max.unwrap_or(f64::MAX));
+                        let button = |sign: f64, label: &'static str, cx: &mut Context<Self>| {
+                            let (id, key) = (c.id.clone(), key.clone());
+                            let next = (now + sign * step).clamp(range.0, range.1);
+                            Button::new(SharedString::from(format!("step{label}-{id}")))
+                                .compact()
+                                .label(label)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.schedule_control(id.clone(), key.clone(), next, serde_json::json!(next), cx)
+                                }))
+                        };
+                        let less = button(-1.0, "−", cx);
+                        let more = button(1.0, "+", cx);
+                        h_flex().gap_2().items_center().child(less).child(row).child(more).into_any_element()
+                    }
+                    _ => row,
+                }
             }
             "stepped" => {
                 let slider_key = self.devices.tiles.get(self.devices.selected).map(|t| format!("{}/{}", t.key, c.id));
@@ -132,7 +165,7 @@ impl AppView {
                 Self::control_slider_row(slider, c.options.get(index).map(|o| o.label.clone()).unwrap_or_default(), cx)
             }
             "choice" if c.options.len() <= 8 => {
-                let mut row = h_flex().gap_2().flex_wrap().justify_end();
+                let mut row = segmented(cx).justify_end();
                 for option in &c.options {
                     let value = option.value.clone();
                     let sent = value.clone();
@@ -158,7 +191,7 @@ impl AppView {
                     .map(|o| o.label.clone())
                     .unwrap_or_else(|| "Custom".to_string());
                 if open {
-                    let mut grid = h_flex().gap_2().flex_wrap().justify_end();
+                    let mut grid = segmented(cx).justify_end().self_end();
                     for option in &c.options {
                         let (cid, sent) = (id.clone(), option.value.clone());
                         grid = grid.child(self.chip(
@@ -206,7 +239,8 @@ impl AppView {
     pub(super) fn render_logitech_buttons(&self, r: &DeviceReadout, cx: &mut Context<Self>) -> AnyElement {
         let fg = cx.theme().foreground;
         let muted = cx.theme().muted_foreground;
-        let border = cx.theme().border;
+        let border = Hsla { a: 0.55, ..cx.theme().border };
+        let surface = Hsla { a: 0.82, ..cx.theme().sidebar };
         let onboard_mode = r.mode.as_deref() == Some("Onboard");
         let mut col = div().flex().flex_col().gap_3().flex_1().min_w_0().max_w(px(720.));
         let note = |text: &str| div().text_sm().text_color(muted).child(text.to_string());
@@ -249,9 +283,10 @@ impl AppView {
             .flex_col()
             .gap_3()
             .p_4()
-            .rounded_lg()
+            .rounded_xl()
             .border_1()
             .border_color(border)
+            .bg(surface)
             .child(
                 div()
                     .text_sm()
@@ -297,13 +332,14 @@ impl AppView {
     pub(super) fn render_onboard_profiles(&self, r: &DeviceReadout, cx: &mut Context<Self>) -> AnyElement {
         let fg = cx.theme().foreground;
         let muted = cx.theme().muted_foreground;
-        let border = cx.theme().border;
+        let border = Hsla { a: 0.55, ..cx.theme().border };
+        let surface = Hsla { a: 0.82, ..cx.theme().sidebar };
         let accent = cx.theme().primary;
         let ink = cx.theme().foreground;
         let onboard_mode = r.mode.as_deref() == Some("Onboard");
         let busy = self.devices.writing.is_some();
         let card = || {
-            div().flex().flex_col().gap_2().p_4().rounded_lg().border_1().border_color(border)
+            div().flex().flex_col().gap_2().p_4().rounded_xl().border_1().border_color(border).bg(surface)
         };
         let mut col = div().flex().flex_col().gap_3().flex_1().min_w_0().max_w(px(720.));
 
@@ -428,13 +464,14 @@ impl AppView {
     pub(super) fn render_extra_tab(&self, r: &DeviceReadout, cx: &mut Context<Self>) -> AnyElement {
         let fg = cx.theme().foreground;
         let muted = cx.theme().muted_foreground;
-        let border = cx.theme().border;
+        let border = Hsla { a: 0.55, ..cx.theme().border };
+        let surface = Hsla { a: 0.82, ..cx.theme().sidebar };
         let busy = self.devices.writing.is_some();
         if self.devices.tab == DeviceTab::Profiles {
             return self.render_onboard_profiles(r, cx);
         }
-        if self.devices.tab == DeviceTab::Buttons && r.onboard_profiles && r.tabs.buttons.is_empty() {
-            return self.render_logitech_buttons(r, cx);
+        if self.devices.tab == DeviceTab::Receiver && !r.tabs.receiver.is_empty() {
+            return self.render_receiver(&r.tabs.receiver, cx);
         }
         let mut col = div().flex().flex_col().gap_3().flex_1().min_w_0().max_w(px(720.));
         let placeholder = |text: &str| div().text_sm().text_color(muted).child(text.to_string()).into_any_element();
@@ -444,25 +481,49 @@ impl AppView {
             DeviceTab::Advanced => Some(&r.tabs.advanced),
             _ => None,
         };
+        // The magnetic buttons lead the Buttons tab.
+        let magnetic = r.tabs.magnetic.as_ref().filter(|_| self.devices.tab == DeviceTab::Buttons);
+        if let Some(magnetic) = magnetic {
+            col = col.child(self.render_magnetic(magnetic, cx));
+        }
+        // The stored profile's remapper, where the driver offers no other.
+        let stored_buttons = self.devices.tab == DeviceTab::Buttons
+            && r.onboard_profiles
+            && !r.tabs.buttons.iter().flat_map(|s| &s.controls).any(|c| {
+                ["logi.button.", "gen.button/"].iter().any(|prefix| c.id.starts_with(prefix))
+            });
+        if stored_buttons {
+            col = col.child(self.render_logitech_buttons(r, cx));
+        }
         if let Some(sections) = sections {
-            if sections.is_empty() {
+            if sections.is_empty() && !stored_buttons && magnetic.is_none() {
                 return placeholder(if self.devices.tab == DeviceTab::Buttons {
                     "No reconfigurable buttons are exposed by this device's driver."
                 } else {
                     "No brand-specific settings are exposed by this device's driver."
                 });
             }
-            for section in sections {
-                let mut card = div()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .p_4()
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(border)
+            let mut rest = sections.as_slice();
+            while let Some((section, after)) = rest.split_first() {
+                rest = after;
+                // A left and a right section with the same job go side by side.
+                if let Some((right, after)) = after.split_first() {
+                    if section.title == "Left button" && right.title == "Right button" {
+                        col = col.child(self.render_section_pair(section, right, cx));
+                        rest = after;
+                        continue;
+                    }
+                }
+                if super::curve_panel::is_curve(section) {
+                    col = col.child(self.render_curve(section, cx));
+                    continue;
+                }
+                let mut card = panel(cx)
                     .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(section.title.clone()));
-                for control in &section.controls {
+                for (i, control) in section.controls.iter().enumerate() {
+                    if i > 0 {
+                        card = card.child(divider(cx));
+                    }
                     card = card.child(self.render_control(control, cx));
                 }
                 col = col.child(card);
@@ -477,9 +538,10 @@ impl AppView {
                     .flex_col()
                     .gap_2()
                     .p_4()
-                    .rounded_lg()
+                    .rounded_xl()
                     .border_1()
                     .border_color(border)
+                    .bg(surface)
                     .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(title.to_string()))
             };
             if spec.write_only {
@@ -487,7 +549,7 @@ impl AppView {
                     "Lighting is write-only on this device. The current effect is cached from the last change and may not reflect the hardware state.",
                 ));
             }
-            let mut effects = h_flex().gap_2().flex_wrap();
+            let mut effects = segmented(cx);
             for m in spec.modes.iter() {
                 let spec2 = spec.clone();
                 let picked = m.clone();
@@ -502,7 +564,7 @@ impl AppView {
             col = col.child(card("Effect").child(effects));
 
             let swatches = |cx: &mut Context<Self>, which: u8, current: Option<String>| {
-                let mut row = h_flex().gap_2().flex_wrap();
+                let mut row = segmented(cx);
                 for hex in LIGHT_SWATCHES {
                     let spec2 = spec.clone();
                     let picked = hex.to_string();
@@ -538,7 +600,7 @@ impl AppView {
             }
             if in_mode(&spec.reactive_modes) && !spec.speeds.is_empty() {
                 let current = e.speed.or(spec.speed);
-                let mut row = h_flex().gap_2().flex_wrap();
+                let mut row = segmented(cx);
                 for sp in spec.speeds.iter().copied() {
                     let spec2 = spec.clone();
                     row = row.child(self.chip(

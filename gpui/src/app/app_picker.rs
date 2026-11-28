@@ -158,7 +158,7 @@ impl AppView {
                         .rounded_lg()
                         .border_1()
                         .border_color(cx.theme().border)
-                        .bg(cx.theme().sidebar)
+                        .bg(Hsla { a: 1.0, ..cx.theme().sidebar })
                         .shadow_lg()
                         .text_color(cx.theme().foreground)
                         .child(

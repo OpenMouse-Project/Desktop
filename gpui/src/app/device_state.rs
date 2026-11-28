@@ -23,8 +23,15 @@ pub(super) struct Devices {
     pub(super) onboard_loading: bool,
     /// The long-list control whose options are currently unfolded.
     pub(super) expanded: Option<String>,
+    /// The DPI stage being edited; the active one until another is picked.
+    pub(super) stage_picked: Option<usize>,
+    /// Magnetic buttons edited together or apart; until chosen, together
+    /// when they match.
+    pub(super) magnetic_both: Option<bool>,
     /// Label of the write in flight (disables further edits meanwhile).
     pub(super) writing: Option<String>,
+    /// Edits made while the device was occupied, to be written in turn.
+    pub(super) queued: Vec<super::safety::Queued>,
     /// Writes made to each device, so only the latest one reads it back.
     pub(super) write_rounds: std::collections::HashMap<String, u64>,
     pub(super) write_error: Option<String>,
@@ -63,6 +70,8 @@ pub(super) enum DeviceTab {
     Performance,
     Buttons,
     Lighting,
+    /// A configurable receiver's buttons and light.
+    Receiver,
     Advanced,
     /// The mouse's own stored profiles (Logitech).
     Profiles,
@@ -74,6 +83,7 @@ impl DeviceTab {
             DeviceTab::Performance => "Performance",
             DeviceTab::Buttons => "Buttons",
             DeviceTab::Lighting => "Lighting",
+            DeviceTab::Receiver => "Receiver",
             DeviceTab::Advanced => "Advanced",
             DeviceTab::Profiles => "Profiles",
         }

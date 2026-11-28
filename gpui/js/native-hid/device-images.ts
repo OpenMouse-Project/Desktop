@@ -360,6 +360,7 @@ function resolveDeviceImageFilename(key: string | null | undefined, displayName:
   if (/\bviper\s*v2\s*pro\b/i.test(displayName)) return "razer-viper-v2-pro.png";
   if (/\bviper\s*mini\b/i.test(displayName)) return "razer-viper-mini.webp";
   if (/\bcobra\b/i.test(displayName)) return "razer-cobra.webp";
+  if (/\bkeychron\s*turbo\s*link\b/i.test(displayName)) return "keychron-turbolink-8k.png";
   if (/\bnape\s*pro\b/i.test(displayName)) return "keychron-nape-pro.png";
   if (/\bko-one\b/i.test(displayName)) return "crdrako-ko-one.png";
   if (/\br5\s*ultra\b/i.test(displayName)) return "attackshark-r5-ultra.png";
