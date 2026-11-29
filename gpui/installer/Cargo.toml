@@ -2,6 +2,7 @@
 name = "openmouse-installer"
 version = "0.0.1"
 edition = "2021"
+license = "AGPL-3.0-or-later"
 
 # Standalone crate, not a workspace member of `gpui/` — its build.rs needs
 # only the already-built `openmouse-gpui.exe` bytes, not the node/esbuild
