@@ -18,7 +18,7 @@ mod imp {
         let app_exe = paths::app_exe_path().to_string_lossy().into_owned();
         let uninstaller = paths::uninstaller_exe_path().to_string_lossy().into_owned();
         // KB, rounded up to at least 1 so an empty/odd build never reports 0.
-        let size_kb = (((payload::APP_EXE.len() + payload::APP_PDB.len()) as u32) / 1024).max(1);
+        let size_kb = ((payload::uncompressed_bytes() / 1024) as u32).max(1);
 
         key.set_value("DisplayName", &paths::APP_DISPLAY_NAME.to_string()).map_err(|e| e.to_string())?;
         key.set_value("DisplayVersion", &paths::APP_VERSION.to_string()).map_err(|e| e.to_string())?;

@@ -81,19 +81,19 @@ impl ObsServer {
         }
         let listener = TcpListener::bind(("127.0.0.1", PORT))?;
         let activity = crate::active_mouse::Monitor::start()?;
-        // Non-blocking accept so the thread can notice `stop` and release the port.
-        listener.set_nonblocking(true)?;
         let stop = Arc::new(AtomicBool::new(false));
         let snapshot = self.snapshot.clone();
         let flag = stop.clone();
+        // Blocking accept so the thread sleeps in the kernel with zero idle
+        // wakeups; `stop()` wakes it with a loopback connect.
         std::thread::Builder::new().name("obs-overlay".into()).spawn(move || {
-            while !flag.load(Ordering::Relaxed) {
-                match listener.accept() {
-                    Ok((stream, _)) => {
+            for incoming in listener.incoming() {
+                if flag.load(Ordering::Relaxed) {
+                    break;
+                }
+                match incoming {
+                    Ok(stream) => {
                         let _ = serve(stream, &snapshot);
-                    }
-                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                        std::thread::sleep(Duration::from_millis(50));
                     }
                     Err(_) => std::thread::sleep(Duration::from_millis(200)),
                 }
@@ -107,6 +107,9 @@ impl ObsServer {
     pub fn stop(&mut self) {
         if let Some(stop) = self.stop.take() {
             stop.store(true, Ordering::Relaxed);
+            // Wake the blocking `accept()` so the listener thread exits and
+            // releases the port immediately.
+            let _ = TcpStream::connect(("127.0.0.1", PORT));
         }
         self.activity = None;
     }

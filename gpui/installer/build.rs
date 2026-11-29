@@ -1,6 +1,18 @@
+use flate2::write::DeflateEncoder;
+use flate2::Compression;
 use std::env;
-use std::fs;
-use std::path::PathBuf;
+use std::fs::{self, File};
+use std::io::{self, BufReader, BufWriter, Write as _};
+use std::path::{Path, PathBuf};
+
+fn compress_file(src: &Path, dst: &Path) -> io::Result<u64> {
+    let mut reader = BufReader::new(File::open(src)?);
+    let writer = BufWriter::new(File::create(dst)?);
+    let mut encoder = DeflateEncoder::new(writer, Compression::best());
+    let raw_bytes = io::copy(&mut reader, &mut encoder)?;
+    encoder.finish()?.flush()?;
+    Ok(raw_bytes)
+}
 
 fn main() {
     #[cfg(windows)]
@@ -21,10 +33,10 @@ fn main() {
         .map(PathBuf::from)
         .unwrap_or_else(|_| PathBuf::from("../target/release/openmouse-gpui.exe"));
 
-    fs::copy(&app_exe, out_dir.join("openmouse-gpui.exe")).unwrap_or_else(|error| {
+    let exe_bytes = compress_file(&app_exe, &out_dir.join("openmouse-gpui.exe.deflate")).unwrap_or_else(|error| {
         panic!(
-            "could not find the built app at {} ({error}) — run `cargo build --release` in gpui/ \
-             first, or set OPENMOUSE_GPUI_EXE to its path",
+            "could not read/compress the built app at {} ({error}) — run `cargo build --release` \
+             in gpui/ first, or set OPENMOUSE_GPUI_EXE to its path",
             app_exe.display()
         )
     });
@@ -36,12 +48,14 @@ fn main() {
         .map(PathBuf::from)
         .unwrap_or_else(|_| app_exe.with_file_name("openmouse_gpui.pdb"));
 
-    fs::copy(&app_pdb, out_dir.join("openmouse_gpui.pdb")).unwrap_or_else(|error| {
+    let pdb_bytes = compress_file(&app_pdb, &out_dir.join("openmouse_gpui.pdb.deflate")).unwrap_or_else(|error| {
         panic!(
-            "could not find the built app symbols at {} ({error}) — run `cargo build --release` \
-             in gpui/ first, or set OPENMOUSE_GPUI_PDB to its path",
+            "could not read/compress the built app symbols at {} ({error}) — run \
+             `cargo build --release` in gpui/ first, or set OPENMOUSE_GPUI_PDB to its path",
             app_pdb.display()
         )
     });
     println!("cargo:rerun-if-changed={}", app_pdb.display());
+    println!("cargo:rustc-env=OPENMOUSE_APP_UNCOMPRESSED_BYTES={}", exe_bytes + pdb_bytes);
+    let _ = fs::metadata(&app_exe);
 }

@@ -44,9 +44,11 @@ pub fn install(desktop_shortcut: bool, mut report: impl FnMut(StepUpdate)) -> Re
     )?;
 
     step(
-        "Copying OpenMouse Desktop",
-        write_with_retry(&paths::app_exe_path(), payload::APP_EXE)
-            .and_then(|()| write_with_retry(&paths::app_pdb_path(), payload::APP_PDB)),
+        "Installing OpenMouse Desktop",
+        payload::app_exe()
+            .and_then(|bytes| write_with_retry(&paths::app_exe_path(), &bytes))
+            .and_then(|()| payload::app_pdb())
+            .and_then(|bytes| write_with_retry(&paths::app_pdb_path(), &bytes)),
         &mut report,
     )?;
 

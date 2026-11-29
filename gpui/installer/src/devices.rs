@@ -35,7 +35,8 @@ pub fn scan() -> Result<Vec<Device>, String> {
 fn run(dir: &std::path::Path) -> Result<Vec<Device>, String> {
     let exe = dir.join(payload::APP_EXE_NAME);
     let out = dir.join("devices.json");
-    std::fs::write(&exe, payload::APP_EXE).map_err(|e| e.to_string())?;
+    let exe_bytes = payload::app_exe()?;
+    std::fs::write(&exe, exe_bytes).map_err(|e| e.to_string())?;
 
     let mut command = std::process::Command::new(&exe);
     command

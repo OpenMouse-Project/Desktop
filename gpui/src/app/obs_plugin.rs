@@ -108,17 +108,13 @@ impl AppView {
     }
 
     /// Follows the mouse in use: shows it, connecting it first if it has not
-    /// been read yet.
+    /// been read yet. Event-driven via `active_mouse::subscribe()` (zero
+    /// idle polling).
     pub(super) fn watch_active_mouse(&mut self, cx: &mut Context<Self>) {
+        use futures::StreamExt as _;
+        let mut rx = crate::active_mouse::subscribe();
         cx.spawn(async move |view, cx| {
-            let mut previous = None;
-            loop {
-                cx.background_executor().timer(Duration::from_millis(250)).await;
-                let active = crate::active_mouse::last_key();
-                if active == previous {
-                    continue;
-                }
-                previous = active.clone();
+            while let Some(active) = rx.next().await {
                 let updated = view.update(cx, |v: &mut Self, cx| {
                     // Not while a device page is open: connecting moves the selection.
                     let unread = v.devices.open.is_none()

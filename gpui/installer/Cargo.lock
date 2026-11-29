@@ -4386,6 +4386,7 @@ version = "0.0.1"
 dependencies = [
  "anyhow",
  "dirs 6.0.0",
+ "flate2",
  "gpui-kit",
  "mslnk",
  "serde",

@@ -1,11 +1,41 @@
 //! Follows the physical mouse last moved, clicked or scrolled (used by the
 //! system tray battery readout and the OBS overlay). No pointer coordinates or
 //! button history are retained; only its USB identity is kept.
+use futures::channel::mpsc;
 use std::sync::Mutex;
+
 static LAST: Mutex<Option<String>> = Mutex::new(None);
+static SUBSCRIBERS: Mutex<Vec<mpsc::UnboundedSender<Option<String>>>> = Mutex::new(Vec::new());
 
 pub fn last_key() -> Option<String> { LAST.lock().ok()?.clone() }
 pub const SUPPORTED: bool = cfg!(windows);
+
+/// Subscribes to active-mouse changes. Only fires when the active device
+/// identity actually changes, so callers do not need to poll.
+pub fn subscribe() -> mpsc::UnboundedReceiver<Option<String>> {
+    let (tx, rx) = mpsc::unbounded();
+    if let Ok(mut subs) = SUBSCRIBERS.lock() {
+        subs.push(tx);
+    }
+    rx
+}
+
+fn set_last(next: Option<String>) {
+    let changed = {
+        let Ok(mut last) = LAST.lock() else { return };
+        if *last == next {
+            false
+        } else {
+            *last = next.clone();
+            true
+        }
+    };
+    if changed {
+        if let Ok(mut subs) = SUBSCRIBERS.lock() {
+            subs.retain(|tx| tx.unbounded_send(next.clone()).is_ok());
+        }
+    }
+}
 
 fn device_key(path: &str) -> Option<String> {
     let path = path.to_ascii_lowercase();
@@ -27,10 +57,15 @@ impl Monitor { pub fn start() -> std::io::Result<Self> { Ok(Self) } }
 mod win {
     use super::*;
     use std::sync::{Arc, Weak};
-    use std::{cell::RefCell, collections::HashMap, mem::size_of, ptr::null_mut};
+    use std::{cell::{Cell, RefCell}, collections::HashMap, mem::size_of, ptr::null_mut};
     use windows_sys::Win32::{Foundation::*, System::LibraryLoader::GetModuleHandleW, UI::{Input::*, WindowsAndMessaging::*}};
 
-    thread_local! { static NAMES: RefCell<HashMap<usize, Option<String>>> = RefCell::new(HashMap::new()); }
+    thread_local! {
+        static NAMES: RefCell<HashMap<usize, Option<String>>> = RefCell::new(HashMap::new());
+        // Fast-path handle cache so high-polling-rate mice (1k–8k Hz) avoid
+        // HashMap lookups, String clones, and Mutex locks on every WM_INPUT.
+        static LAST_HANDLE: Cell<usize> = const { Cell::new(0) };
+    }
     static SHARED: Mutex<Option<Weak<Inner>>> = Mutex::new(None);
 
     struct Inner { window: usize, worker: Option<std::thread::JoinHandle<()>> }
@@ -41,7 +76,7 @@ mod win {
             if let Some(inner) = shared.as_ref().and_then(Weak::upgrade) {
                 return Ok(Self { _inner: inner });
             }
-            if let Ok(mut last) = LAST.lock() { *last = None; }
+            set_last(None);
             let (tx, rx) = std::sync::mpsc::sync_channel(1);
             let worker = std::thread::Builder::new().name("active-mouse".into()).spawn(move || unsafe {
                 let name: Vec<u16> = "OpenMouse.ActiveMouse\0".encode_utf16().collect();
@@ -77,7 +112,7 @@ mod win {
         fn drop(&mut self) {
             unsafe { PostMessageW(self.window as HWND, WM_CLOSE, 0, 0); }
             if let Some(worker) = self.worker.take() { let _ = worker.join(); }
-            if let Ok(mut last) = LAST.lock() { *last = None; }
+            set_last(None);
         }
     }
     unsafe fn name_for(device: HANDLE) -> Option<String> {
@@ -97,14 +132,23 @@ mod win {
                     let mouse = input.data.mouse;
                     // Empty reports and injected events do not switch devices.
                     if mouse.lLastX != 0 || mouse.lLastY != 0 || mouse.Anonymous.Anonymous.usButtonFlags != 0 {
-                        let key = NAMES.with(|names| names.borrow_mut().entry(input.header.hDevice as usize).or_insert_with(|| name_for(input.header.hDevice)).clone());
-                        if let Ok(mut last) = LAST.lock() { *last = Some(key.unwrap_or_default()); }
+                        let handle = input.header.hDevice as usize;
+                        if LAST_HANDLE.with(|h| h.replace(handle) != handle) {
+                            let key = NAMES.with(|names| names.borrow_mut().entry(handle).or_insert_with(|| name_for(input.header.hDevice)).clone());
+                            set_last(Some(key.unwrap_or_default()));
+                        }
                     }
                 }
             }
             WM_INPUT_DEVICE_CHANGE if wparam == GIDC_REMOVAL as usize => {
-                let removed = NAMES.with(|names| names.borrow_mut().remove(&(lparam as usize))).flatten();
-                if let Ok(mut last) = LAST.lock() { if removed.as_ref() == last.as_ref() { *last = None; } }
+                let handle = lparam as usize;
+                let removed = NAMES.with(|names| names.borrow_mut().remove(&handle)).flatten();
+                if LAST_HANDLE.with(|h| h.get() == handle) {
+                    LAST_HANDLE.with(|h| h.set(0));
+                }
+                if removed.is_some() && last_key() == removed {
+                    set_last(None);
+                }
             }
             WM_CLOSE => { DestroyWindow(window); return 0; }
             WM_DESTROY => { PostQuitMessage(0); return 0; }
