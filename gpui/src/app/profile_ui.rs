@@ -439,7 +439,7 @@ impl AppView {
                     .into_any_element(),
             }
         } else {
-            match game.and_then(crate::games::card_art_path).filter(|p| p.is_file()) {
+            match game.and_then(crate::games::card_art_path) {
                 Some(path) => img(path)
                     .w(px(44.))
                     .h(px(58.))

@@ -181,7 +181,7 @@ pub struct AppView {
     _game_watcher: Option<crate::game_watcher::GameWatcher>,
     _mouse_monitor: Option<crate::active_mouse::Monitor>,
     /// Cached ASCII background rows, keyed by their grid dimensions.
-    ascii_rows: Vec<SharedString>,
+    ascii_rows: std::sync::Arc<Vec<ascii::AsciiRow>>,
     ascii_dims: (usize, usize),
     /// Bumped on every theme change; the ASCII field's animation id carries
     /// it, so each switch replays the entrance.
@@ -323,7 +323,7 @@ impl AppView {
             _subscriptions: vec![sub_opacity, sub_vibrancy, sub_activity],
             _game_watcher: Some(game_watcher),
             _mouse_monitor: crate::active_mouse::Monitor::start().ok(),
-            ascii_rows: Vec::new(),
+            ascii_rows: std::sync::Arc::new(Vec::new()),
             ascii_dims: (0, 0),
             theme_seq: 0,
         };
@@ -399,7 +399,7 @@ impl Default for AppView {
             _subscriptions: Vec::new(),
             _game_watcher: None,
             _mouse_monitor: None,
-            ascii_rows: Vec::new(),
+            ascii_rows: std::sync::Arc::new(Vec::new()),
             ascii_dims: (0, 0),
             theme_seq: 0,
         }

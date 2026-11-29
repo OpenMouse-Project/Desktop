@@ -109,33 +109,66 @@ pub(super) fn ascii_seed() -> (f32, f32) {
     })
 }
 
-/// Build one character row per screen row. Density is highest at the
+pub(super) struct AsciiBand {
+    pub text: SharedString,
+    pub base_alpha: f32,
+}
+
+pub(super) struct AsciiRow {
+    pub position: f32,
+    pub bands: Vec<AsciiBand>,
+}
+
+/// Build one pre-split row per screen row. Density is highest at the
 /// top-right corner and falls away toward the bottom-left; fractal noise
 /// breaks the gradient into cloud-like contours instead of a clean radial.
-/// The noise is offset by [`ascii_seed`], so each launch gets its own clouds.
-pub(super) fn ascii_background_rows(cols: usize, rows: usize) -> Vec<SharedString> {
+/// Pre-splitting bands and pre-computing alpha once per resize avoids hundreds
+/// of heap allocations and text-shaping runs on every UI frame.
+pub(super) fn ascii_background_rows(cols: usize, rows: usize) -> std::sync::Arc<Vec<AsciiRow>> {
     let last = (ASCII_RAMP.len() - 1) as f32;
     let (seed_x, seed_y) = ascii_seed();
     let mut out = Vec::with_capacity(rows);
     for y in 0..rows {
-        let v = (y as f32 + 0.5) / rows as f32;
+        let position = (y as f32 + 0.5) / rows as f32;
         let mut line = String::with_capacity(cols);
         for x in 0..cols {
             let u = (x as f32 + 0.5) / cols as f32;
             let cloud = ascii_fbm(x as f32 * 0.07 + seed_x, y as f32 * 0.14 + seed_y);
-            let t = (ascii_falloff(u, v) * (0.3 + 1.2 * cloud)).clamp(0.0, 1.0).powf(1.25);
+            let t = (ascii_falloff(u, position) * (0.3 + 1.2 * cloud)).clamp(0.0, 1.0).powf(1.25);
             let dithered = t * last + (ascii_dither(x, y) - 0.5) * 0.9;
             let index = dithered.round().clamp(0.0, last) as usize;
             line.push(ASCII_RAMP[index] as char);
         }
-        out.push(line.into());
+        // Bottom rows where every character is a space need no text runs at all.
+        if line.bytes().all(|b| b == b' ') {
+            out.push(AsciiRow { position, bands: Vec::new() });
+            continue;
+        }
+        let mut bands = Vec::with_capacity(ASCII_BANDS);
+        for band in 0..ASCII_BANDS {
+            let start = band * line.len() / ASCII_BANDS;
+            let end = (band + 1) * line.len() / ASCII_BANDS;
+            if start == end {
+                continue;
+            }
+            let u = ((start + end) as f32 * 0.5) / line.len() as f32;
+            bands.push(AsciiBand {
+                text: SharedString::from(line[start..end].to_string()),
+                base_alpha: ascii_cell_alpha(u, position),
+            });
+        }
+        // Trim trailing all-space bands so GPUI skips shaping invisible runs.
+        while bands.last().is_some_and(|b| b.base_alpha <= 0.001 || b.text.bytes().all(|c| c == b' ')) {
+            bands.pop();
+        }
+        out.push(AsciiRow { position, bands });
     }
-    out
+    std::sync::Arc::new(out)
 }
 
 impl AppView {
-    /// Subtle ASCII field behind the whole shell. Rows are cached by grid
-    /// size; the accent color is applied at paint time, so switching themes
+    /// Subtle ASCII field behind the whole shell. Rows and bands are cached by
+    /// grid size; the accent color is applied at paint time, so switching themes
     /// recolors the field without regenerating it. A theme change also
     /// replays the entrance — the art itself carries the transition, sliding
     /// back in from the right with the top row arriving first.
@@ -157,13 +190,7 @@ impl AppView {
         // On true black the same ink reads far fainter than on the lifted
         // greys of the other themes, so it gets extra gain there.
         let gain = if cx.theme().background.l < 0.03 { ASCII_OLED_GAIN } else { 1.0 };
-        let total = self.ascii_rows.len();
-        let rows: Vec<(SharedString, f32)> = self
-            .ascii_rows
-            .iter()
-            .enumerate()
-            .map(|(index, line)| (line.clone(), (index as f32 + 0.5) / total as f32))
-            .collect();
+        let rows = std::sync::Arc::clone(&self.ascii_rows);
         div()
             .absolute()
             .top(px(0.))
@@ -179,10 +206,13 @@ impl AppView {
                 format!("ascii-field-{}", self.theme_seq),
                 Animation::new(Duration::from_millis(ASCII_SWEEP_MS)),
                 move |field, delta| {
-                    field.children(rows.iter().map(|(line, position)| {
+                    field.children(rows.iter().map(|row| {
+                        if row.bands.is_empty() {
+                            return div().h(px(line_height)).flex_none();
+                        }
                         // The wave reaches each row in turn; a row holds its
                         // start offset until then.
-                        let local = ((delta - position * ASCII_SWEEP_STAGGER)
+                        let local = ((delta - row.position * ASCII_SWEEP_STAGGER)
                             / (1.0 - ASCII_SWEEP_STAGGER))
                             .clamp(0.0, 1.0);
                         let eased = 1.0 - (1.0 - local).powi(3);
@@ -194,25 +224,15 @@ impl AppView {
                             .text_size(font_size)
                             .line_height(px(line_height))
                             .whitespace_nowrap()
-                            .child(div().flex().flex_none().children(
-                                (0..ASCII_BANDS).filter_map(|band| {
-                                    let start = band * line.len() / ASCII_BANDS;
-                                    let end = (band + 1) * line.len() / ASCII_BANDS;
-                                    if start == end {
-                                        return None;
-                                    }
-                                    let u = ((start + end) as f32 * 0.5) / line.len() as f32;
-                                    Some(
-                                        div()
-                                            .flex_none()
-                                            .text_color(Hsla {
-                                                a: (ascii_cell_alpha(u, *position) * gain).min(1.0),
-                                                ..color
-                                            })
-                                            .child(SharedString::from(line[start..end].to_string())),
-                                    )
-                                }),
-                            ))
+                            .child(div().flex().flex_none().children(row.bands.iter().map(|band| {
+                                div()
+                                    .flex_none()
+                                    .text_color(Hsla {
+                                        a: (band.base_alpha * gain).min(1.0),
+                                        ..color
+                                    })
+                                    .child(band.text.clone())
+                            })))
                     }))
                 },
             )

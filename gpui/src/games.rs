@@ -155,6 +155,12 @@ pub fn cached_art_path(game: &Game) -> Option<std::path::PathBuf> {
     path.is_file().then_some(path)
 }
 
+/// In-memory cache of resolved card-art paths so `render()` does not issue
+/// 100+ synchronous filesystem `stat()` calls per frame on the Games page.
+static CARD_ART_CACHE: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<String, Option<std::path::PathBuf>>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
 /// Art file cards should load: only the card-sized copy.
 ///
 /// Falling back to the original would decode a 12 MB cover the moment a card
@@ -162,9 +168,18 @@ pub fn cached_art_path(game: &Game) -> Option<std::path::PathBuf> {
 /// cache exists to avoid. Until the copy lands the card shows its letter tile,
 /// then repaints when prefetch notifies.
 pub fn card_art_path(game: &Game) -> Option<std::path::PathBuf> {
-    let original = cached_art_path(game)?;
-    let small = card_art_file(&original);
-    small.is_file().then_some(small)
+    if let Ok(cache) = CARD_ART_CACHE.lock() {
+        if let Some(cached) = cache.get(&game.id) {
+            return cached.clone();
+        }
+    }
+    let resolved = cached_art_path(game)
+        .map(|original| card_art_file(&original))
+        .filter(|small| small.is_file());
+    if let Ok(mut cache) = CARD_ART_CACHE.lock() {
+        cache.insert(game.id.clone(), resolved.clone());
+    }
+    resolved
 }
 
 /// Download missing art for all games with a resolvable URL. Blocking;
@@ -195,8 +210,17 @@ pub fn prefetch_art(games: &[Game]) {
                 let _ = std::fs::remove_file(&tmp);
             }
         }
-        if target.is_file() && shrink_card_art(&target).is_none() {
-            crate::logging::log(&format!("[games] could not prepare card art for {}", game.id));
+        if target.is_file() {
+            match shrink_card_art(&target) {
+                Some(small) => {
+                    if let Ok(mut cache) = CARD_ART_CACHE.lock() {
+                        cache.insert(game.id.clone(), Some(small));
+                    }
+                }
+                None => {
+                    crate::logging::log(&format!("[games] could not prepare card art for {}", game.id));
+                }
+            }
         }
     }
 }

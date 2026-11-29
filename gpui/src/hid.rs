@@ -724,8 +724,8 @@ fn install_host<'js>(
     // long-lived thread: on macOS the IOHID manager is bound to the run loop
     // of the thread that created it, and refreshing from a different (or
     // since-exited) thread aborts inside IOHIDDeviceScheduleWithRunLoop.
-    // Reads and writes on an already-open handle are thread-safe and keep
-    // using a thread per call.
+    // Reads and writes on already-open handles are thread-safe and run on a
+    // small persistent worker pool instead of spawning an OS thread per packet.
     type Job = Box<dyn FnOnce() + Send>;
     let (api_jobs, api_rx) = std::sync::mpsc::channel::<Job>();
     std::thread::Builder::new()
@@ -736,6 +736,25 @@ fn install_host<'js>(
             }
         })
         .map_err(|_| rquickjs::Error::Unknown)?;
+
+    let (io_jobs, io_rx) = std::sync::mpsc::channel::<Job>();
+    let io_rx = Arc::new(std::sync::Mutex::new(io_rx));
+    for i in 0..4 {
+        let rx = io_rx.clone();
+        std::thread::Builder::new()
+            .name(format!("openmouse-hid-io-{i}"))
+            .spawn(move || loop {
+                let job = {
+                    let Ok(guard) = rx.lock() else { break };
+                    guard.recv()
+                };
+                match job {
+                    Ok(job) => job(),
+                    Err(_) => break,
+                }
+            })
+            .map_err(|_| rquickjs::Error::Unknown)?;
+    }
 
     let host = Object::new(ctx.clone())?;
     host.set(
@@ -774,6 +793,7 @@ fn install_host<'js>(
             Async(move |ctx: Ctx<'js>, command: String, args: String| {
                 let (api, registry, sink) = (api.clone(), registry.clone(), sink.clone());
                 let api_jobs = api_jobs.clone();
+                let io_jobs = io_jobs.clone();
                 async move {
                     // HID calls block (and some wait on the device), so they run
                     // off the runtime thread; the promise resolves when done.
@@ -785,7 +805,7 @@ fn install_host<'js>(
                     if pinned {
                         let _ = api_jobs.send(Box::new(job));
                     } else {
-                        std::thread::spawn(job);
+                        let _ = io_jobs.send(Box::new(job));
                     }
                     match wait.await {
                         Ok(Ok(json)) => Ok(json),
