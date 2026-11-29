@@ -114,6 +114,8 @@ impl AppView {
             .on_change(cx.listener(move |this, enabled: &bool, _, cx| {
                 if switch_id == "startup-switch" {
                     this.set_launch_on_startup(*enabled);
+                } else if switch_id == "auto-updates-switch" {
+                    this.settings.auto_check_updates = *enabled;
                 } else if switch_id == "discord-device" {
                     this.settings.discord_show_device = *enabled;
                     this.refresh_presence(cx);
@@ -303,14 +305,24 @@ impl AppView {
     }
 
     fn render_general_card(&self, cx: &mut Context<Self>) -> Div {
-        settings_card(cx).child(self.render_switch_row(
-            "startup-switch",
-            IconName::Power,
-            "Launch on startup",
-            "Open OpenMouse automatically when you log in.",
-            self.settings.launch_on_startup,
-            cx,
-        ))
+        settings_card(cx)
+            .child(self.render_switch_row(
+                "startup-switch",
+                IconName::Power,
+                "Launch on startup",
+                "Open OpenMouse automatically when you log in.",
+                self.settings.launch_on_startup,
+                cx,
+            ))
+            .child(settings_divider(cx))
+            .child(self.render_switch_row(
+                "auto-updates-switch",
+                IconName::Sparkles,
+                "Automatic update checks",
+                "Check for newer releases at startup and every 6 hours.",
+                self.settings.auto_check_updates,
+                cx,
+            ))
     }
 
     fn render_devices_card(&self, cx: &mut Context<Self>) -> Div {

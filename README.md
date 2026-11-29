@@ -75,17 +75,17 @@ manual check button and a notification, and a Windows release workflow publishes
 the installer with its SHA-256.
 
 - [ ] Publish a first release, so the check has something to find
-- [ ] Download the installer inside the app, with progress
-- [ ] Verify its SHA-256 before running it
-- [ ] Close the app, install and relaunch (confirm the installer copes with a
+- [x] Download the installer inside the app, with progress
+- [x] Verify its SHA-256 before running it
+- [x] Close the app, install and relaunch (confirm the installer copes with a
   running app)
-- [ ] Handle failed or interrupted updates
+- [x] Handle failed or interrupted updates
 - [ ] Code-sign the Windows build; a checksum from the same release does not
   prove who published it
 - [ ] Add macOS to releases, with signing and notarization (the DMG is only
   ad-hoc signed)
 - [x] Fix "View release" on macOS, which launches Windows `cmd`
-- [ ] Add an automatic updates setting
+- [x] Add an automatic updates setting
 
 ### Logging and crash reporting
 

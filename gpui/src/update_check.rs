@@ -1,8 +1,15 @@
-//! Update availability check against the `latest.json` that each GitHub Release
-//! publishes (see `.github/workflows/release.yml`). Check-only for now: it says
-//! whether a newer version is out. The file also carries the installer URL and
-//! its SHA-256, which is what a future in-app download and install will use.
+//! Update check, in-app installer download with progress, SHA-256 verification,
+//! and hand-off to the installer against the `latest.json` that each GitHub
+//! Release publishes (see `.github/workflows/release.yml`).
+//!
+//! Set `OPENMOUSE_UPDATE_URL` to point at a local `latest.json` for testing
+//! updates without publishing a GitHub release.
 
+use std::collections::BTreeMap;
+use std::io::Read as _;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::{App, Entity};
@@ -17,18 +24,58 @@ const LATEST_JSON_URL: &str =
 /// cases where someone actually wants a fresh answer right now.
 const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct PlatformAsset {
+    pub url: String,
+    pub sha256: String,
+    #[serde(default)]
+    pub size: Option<u64>,
+}
+
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct UpdateInfo {
     pub version: String,
     #[serde(default)]
     pub notes: Option<String>,
+    #[serde(default)]
+    pub platforms: BTreeMap<String, PlatformAsset>,
+}
+
+impl UpdateInfo {
+    /// Returns the downloadable installer asset for the current OS/arch, if the
+    /// release published one.
+    pub fn current_platform_asset(&self) -> Option<&PlatformAsset> {
+        self.platforms.get(current_platform_key())
+    }
+}
+
+pub fn current_platform_key() -> &'static str {
+    if cfg!(all(windows, target_arch = "x86_64")) {
+        "windows-x86_64"
+    } else if cfg!(all(windows, target_arch = "aarch64")) {
+        "windows-aarch64"
+    } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        "macos-aarch64"
+    } else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
+        "macos-x86_64"
+    } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        "linux-x86_64"
+    } else {
+        "unknown"
+    }
+}
+
+fn latest_json_url() -> String {
+    std::env::var("OPENMOUSE_UPDATE_URL")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| LATEST_JSON_URL.to_string())
 }
 
 /// Fetches `latest.json` via the system `curl` — the same dependency-free
 /// convention `games::prefetch_art` uses for network access, rather than
 /// pulling in an HTTP client crate for one small GET. Blocking; callers must
-/// run this off the UI thread. The per-platform `url`/`signature` fields in
-/// the updater JSON are ignored entirely at this stage.
+/// run this off the UI thread.
 pub fn fetch_latest() -> Option<UpdateInfo> {
     let latest = request_latest();
     match &latest {
@@ -39,11 +86,12 @@ pub fn fetch_latest() -> Option<UpdateInfo> {
 }
 
 fn request_latest() -> Result<UpdateInfo, String> {
+    let url = latest_json_url();
     let output = crate::proc::quiet(
         std::process::Command::new("curl")
             .args(["-sSfL", "-m", "10"])
-            .arg(LATEST_JSON_URL)
-            .stdin(std::process::Stdio::null())
+            .arg(&url)
+            .stdin(std::process::Stdio::null()),
     )
     .output()
     .map_err(|e| format!("could not run curl: {e}"))?;
@@ -51,6 +99,273 @@ fn request_latest() -> Result<UpdateInfo, String> {
         return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
     }
     serde_json::from_slice(&output.stdout).map_err(|e| format!("unreadable latest.json: {e}"))
+}
+
+/// Progress reported while downloading an update.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DownloadProgress {
+    Downloading { downloaded: u64, total: Option<u64> },
+    Verifying,
+}
+
+fn updates_dir() -> Result<PathBuf, String> {
+    let dir = dirs::cache_dir()
+        .ok_or_else(|| "could not locate cache directory".to_string())?
+        .join("openmouse")
+        .join("updates");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("could not create updates folder: {e}"))?;
+    Ok(dir)
+}
+
+/// Downloads `asset` for `version` into the local cache, reports progress via
+/// `on_progress`, verifies its SHA-256 digest, and returns the verified
+/// installer path. Any failed, interrupted, or mismatched download is cleaned
+/// up automatically.
+pub fn download_and_verify(
+    version: &str,
+    asset: &PlatformAsset,
+    mut on_progress: impl FnMut(DownloadProgress),
+) -> Result<PathBuf, String> {
+    let dir = updates_dir()?;
+    let safe_version: String = version
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' })
+        .collect();
+    let ext = if cfg!(windows) { "exe" } else { "bin" };
+    let final_path = dir.join(format!("OpenMouseDesktopSetup-{safe_version}.{ext}"));
+    let part_path = dir.join(format!("OpenMouseDesktopSetup-{safe_version}.{ext}.part"));
+
+    // Reuse an already-downloaded file only if its SHA-256 matches.
+    if final_path.is_file() {
+        on_progress(DownloadProgress::Verifying);
+        if verify_file_sha256(&final_path, &asset.sha256).is_ok() {
+            crate::logging::log(&format!("[update] reused verified installer for v{version}"));
+            return Ok(final_path);
+        }
+        let _ = std::fs::remove_file(&final_path);
+    }
+
+    let _ = std::fs::remove_file(&part_path);
+    match asset.size {
+        Some(size) => crate::logging::log(&format!("[update] downloading v{version} ({size} bytes)")),
+        None => crate::logging::log(&format!("[update] downloading v{version}")),
+    }
+    on_progress(DownloadProgress::Downloading { downloaded: 0, total: asset.size });
+
+    let mut child = crate::proc::quiet(
+        std::process::Command::new("curl")
+            .args(["-sSfL", "--connect-timeout", "15", "-m", "600", "-o"])
+            .arg(&part_path)
+            .arg(&asset.url)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped()),
+    )
+    .spawn()
+    .map_err(|e| format!("Could not start download: {e}"))?;
+
+    let done = Arc::new(AtomicBool::new(false));
+    let mut last_bytes = 0u64;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                done.store(true, Ordering::Relaxed);
+                if !status.success() {
+                    let mut stderr = String::new();
+                    if let Some(mut err) = child.stderr.take() {
+                        let _ = err.read_to_string(&mut stderr);
+                    }
+                    let _ = std::fs::remove_file(&part_path);
+                    let detail = stderr.trim();
+                    let msg = if detail.is_empty() {
+                        "Download failed or was interrupted.".to_string()
+                    } else {
+                        format!("Download failed: {detail}")
+                    };
+                    crate::logging::log(&format!("[update] {msg}"));
+                    return Err(msg);
+                }
+                break;
+            }
+            Ok(None) => {
+                let bytes = std::fs::metadata(&part_path).map(|m| m.len()).unwrap_or(0);
+                if bytes != last_bytes {
+                    last_bytes = bytes;
+                    on_progress(DownloadProgress::Downloading { downloaded: bytes, total: asset.size });
+                }
+                std::thread::sleep(Duration::from_millis(120));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = std::fs::remove_file(&part_path);
+                return Err(format!("Download interrupted: {e}"));
+            }
+        }
+    }
+
+    let bytes = std::fs::metadata(&part_path).map(|m| m.len()).unwrap_or(0);
+    if bytes == 0 {
+        let _ = std::fs::remove_file(&part_path);
+        let msg = "Downloaded installer was empty.".to_string();
+        crate::logging::log(&format!("[update] {msg}"));
+        return Err(msg);
+    }
+    crate::logging::log(&format!("[update] downloaded v{version} ({bytes} bytes), verifying SHA-256"));
+    on_progress(DownloadProgress::Downloading { downloaded: bytes, total: asset.size.or(Some(bytes)) });
+    on_progress(DownloadProgress::Verifying);
+
+    if let Err(err) = verify_file_sha256(&part_path, &asset.sha256) {
+        let _ = std::fs::remove_file(&part_path);
+        crate::logging::log(&format!("[update] {err}"));
+        return Err(err);
+    }
+
+    std::fs::rename(&part_path, &final_path).map_err(|e| {
+        let _ = std::fs::remove_file(&part_path);
+        format!("Could not finalize downloaded installer: {e}")
+    })?;
+    crate::logging::log(&format!("[update] verified installer for v{version}"));
+    Ok(final_path)
+}
+
+/// Launches the verified installer in `--update` mode (so it waits for this app
+/// to exit, installs the new binary, and relaunches OpenMouse Desktop).
+pub fn launch_installer(installer_path: &Path) -> Result<(), String> {
+    crate::logging::log("[update] launching installer with --update");
+    let mut cmd = std::process::Command::new(installer_path);
+    cmd.arg("--update");
+    cmd.spawn().map_err(|e| {
+        let msg = format!("Could not launch installer: {e}");
+        crate::logging::log(&format!("[update] {msg}"));
+        msg
+    })?;
+    Ok(())
+}
+
+/// Verifies that `path`'s SHA-256 hex digest matches `expected_hex` (case-insensitive).
+pub fn verify_file_sha256(path: &Path, expected_hex: &str) -> Result<(), String> {
+    let expected = expected_hex.trim().to_ascii_lowercase();
+    if expected.len() != 64 || !expected.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("Release metadata has an invalid SHA-256 checksum.".to_string());
+    }
+    let actual = sha256_file(path).map_err(|e| format!("Could not read downloaded file: {e}"))?;
+    if actual != expected {
+        return Err("Checksum mismatch — the downloaded installer may be corrupted.".to_string());
+    }
+    Ok(())
+}
+
+/// Computes the lowercase hex SHA-256 digest of a file (FIPS 180-4, zero extra deps).
+pub fn sha256_file(path: &Path) -> std::io::Result<String> {
+    let mut file = std::fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hasher.finalize_hex())
+}
+
+struct Sha256 {
+    state: [u32; 8],
+    buf: [u8; 64],
+    buf_len: usize,
+    total_len: u64,
+}
+
+impl Sha256 {
+    const INIT: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+    ];
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+    ];
+
+    fn new() -> Self {
+        Self { state: Self::INIT, buf: [0; 64], buf_len: 0, total_len: 0 }
+    }
+
+    fn update(&mut self, mut data: &[u8]) {
+        self.total_len = self.total_len.wrapping_add(data.len() as u64);
+        if self.buf_len > 0 {
+            let take = (64 - self.buf_len).min(data.len());
+            self.buf[self.buf_len..self.buf_len + take].copy_from_slice(&data[..take]);
+            self.buf_len += take;
+            data = &data[take..];
+            if self.buf_len == 64 {
+                let block = self.buf;
+                self.compress(&block);
+                self.buf_len = 0;
+            }
+        }
+        while data.len() >= 64 {
+            let mut block = [0u8; 64];
+            block.copy_from_slice(&data[..64]);
+            self.compress(&block);
+            data = &data[64..];
+        }
+        if !data.is_empty() {
+            self.buf[..data.len()].copy_from_slice(data);
+            self.buf_len = data.len();
+        }
+    }
+
+    fn compress(&mut self, block: &[u8; 64]) {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([block[i * 4], block[i * 4 + 1], block[i * 4 + 2], block[i * 4 + 3]]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = self.state;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let t1 = h.wrapping_add(s1).wrapping_add(ch).wrapping_add(Self::K[i]).wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            h = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(t1);
+            d = c;
+            c = b;
+            b = a;
+            a = t1.wrapping_add(t2);
+        }
+        for (s, v) in self.state.iter_mut().zip([a, b, c, d, e, f, g, h]) {
+            *s = s.wrapping_add(v);
+        }
+    }
+
+    fn finalize_hex(mut self) -> String {
+        let bits = self.total_len * 8;
+        self.update(&[0x80]);
+        if self.buf_len > 56 {
+            let pad = 64 - self.buf_len;
+            self.update(&[0u8; 64][..pad]);
+        }
+        let pad = 56 - self.buf_len;
+        self.update(&[0u8; 56][..pad]);
+        self.update(&bits.to_be_bytes());
+        self.state.iter().map(|w| format!("{w:08x}")).collect()
+    }
 }
 
 /// True when `latest` is a newer version than `current`. Both are bare
@@ -67,14 +382,20 @@ pub fn is_newer(current: &str, latest: &str) -> bool {
 /// Startup check plus a 6-hour background poll, mirroring
 /// `theme::spawn_wallpaper_watcher`'s shape: the fetch runs on the
 /// background executor, the result lands on `AppView` via the foreground
-/// executor. Detached — ends on its own once the view is dropped.
+/// executor. Respects the `auto_check_updates` setting. Detached — ends on its
+/// own once the view is dropped.
 pub fn spawn_update_watcher(cx: &mut App, view: &Entity<AppView>) {
     let view = view.downgrade();
     cx.spawn(async move |cx| {
         loop {
-            let info = cx.background_executor().spawn(async { fetch_latest() }).await;
-            if let Some(info) = info {
-                if view.update(cx, |view, cx| view.note_update_available(info, cx)).is_err() {
+            let enabled = view.update(cx, |v, _| v.auto_check_updates_enabled()).unwrap_or(false);
+            if enabled {
+                let info = cx.background_executor().spawn(async { fetch_latest() }).await;
+                if let Some(info) = info {
+                    if view.update(cx, |view, cx| view.note_update_available(info, cx)).is_err() {
+                        break;
+                    }
+                } else if view.upgrade().is_none() {
                     break;
                 }
             } else if view.upgrade().is_none() {
@@ -88,7 +409,7 @@ pub fn spawn_update_watcher(cx: &mut App, view: &Entity<AppView>) {
 
 #[cfg(test)]
 mod tests {
-    use super::is_newer;
+    use super::{is_newer, sha256_file, verify_file_sha256, UpdateInfo};
 
     #[test]
     fn compares_numeric_components_not_strings() {
@@ -103,5 +424,117 @@ mod tests {
     fn malformed_versions_do_not_panic() {
         assert!(!is_newer("not-a-version", ""));
         assert!(is_newer("", "0.0.1"));
+    }
+
+    #[test]
+    fn sha256_matches_nist_vectors_and_rejects_mismatch() {
+        let dir = std::env::temp_dir().join(format!("openmouse-sha256-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let empty = dir.join("empty");
+        std::fs::write(&empty, b"").unwrap();
+        assert_eq!(
+            sha256_file(&empty).unwrap(),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+
+        let abc = dir.join("abc");
+        std::fs::write(&abc, b"abc").unwrap();
+        let expected = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        assert_eq!(sha256_file(&abc).unwrap(), expected);
+        assert!(verify_file_sha256(&abc, &expected.to_uppercase()).is_ok());
+        assert!(verify_file_sha256(&abc, &"0".repeat(64)).is_err());
+        assert!(verify_file_sha256(&abc, "too-short").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn downloads_verifies_and_rejects_bad_checksum_over_local_http() {
+        use std::io::Write as _;
+        use std::net::TcpListener;
+
+        let payload = b"fake-openmouse-installer-binary-payload".to_vec();
+        let dir = std::env::temp_dir().join(format!("openmouse-http-upd-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let tmp = dir.join("payload.bin");
+        std::fs::write(&tmp, &payload).unwrap();
+        let good_sha = sha256_file(&tmp).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let body = payload.clone();
+        let server = std::thread::spawn(move || {
+            for _ in 0..3 {
+                let Ok((mut stream, _)) = listener.accept() else { break };
+                let mut req = [0u8; 512];
+                let n = std::io::Read::read(&mut stream, &mut req).unwrap_or(0);
+                let line = String::from_utf8_lossy(&req[..n]);
+                if line.starts_with("GET /good.exe") {
+                    let header = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = stream.write_all(header.as_bytes());
+                    let _ = stream.write_all(&body);
+                } else {
+                    let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                }
+            }
+        });
+
+        // 1. Valid download + SHA-256 verification succeeds.
+        let version = format!("99.0.0-test-{}", std::process::id());
+        let good_asset = super::PlatformAsset {
+            url: format!("http://{addr}/good.exe"),
+            sha256: good_sha,
+            size: Some(payload.len() as u64),
+        };
+        let mut saw_verifying = false;
+        let downloaded = super::download_and_verify(&version, &good_asset, |p| {
+            if matches!(p, super::DownloadProgress::Verifying) {
+                saw_verifying = true;
+            }
+        })
+        .expect("valid download should verify");
+        assert!(saw_verifying);
+        assert!(downloaded.is_file());
+        let _ = std::fs::remove_file(&downloaded);
+
+        // 2. Mismatched SHA-256 is rejected and leaves no file behind.
+        let bad_version = format!("99.0.1-test-{}", std::process::id());
+        let bad_asset = super::PlatformAsset {
+            url: format!("http://{addr}/good.exe"),
+            sha256: "0".repeat(64),
+            size: Some(payload.len() as u64),
+        };
+        assert!(super::download_and_verify(&bad_version, &bad_asset, |_| {}).is_err());
+
+        // 3. HTTP 404 returns an error cleanly.
+        let missing_asset = super::PlatformAsset {
+            url: format!("http://{addr}/missing.exe"),
+            sha256: "0".repeat(64),
+            size: None,
+        };
+        assert!(super::download_and_verify(&bad_version, &missing_asset, |_| {}).is_err());
+        let _ = server.join();
+    }
+
+    #[test]
+    fn parses_release_latest_json_with_platform_asset() {
+        let raw = r#"{
+          "version": "0.1.0",
+          "notes": "- First release",
+          "platforms": {
+            "windows-x86_64": {
+              "url": "https://example.com/OpenMouseDesktopSetup.exe",
+              "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+              "size": 123456
+            }
+          }
+        }"#;
+        let info: UpdateInfo = serde_json::from_str(raw).unwrap();
+        assert_eq!(info.version, "0.1.0");
+        let win = info.platforms.get("windows-x86_64").unwrap();
+        assert_eq!(win.size, Some(123456));
     }
 }

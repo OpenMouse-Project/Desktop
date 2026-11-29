@@ -1,9 +1,25 @@
 //! The update check and the Updates page.
 
 use super::*;
+use futures::StreamExt as _;
 
 /// Rows above the releases on the Updates page: heading, version card, notes title.
 pub(super) const UPDATES_LEADING_ROWS: usize = 3;
+
+/// In-app update download/install lifecycle.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) enum UpdateState {
+    #[default]
+    Idle,
+    Downloading { downloaded: u64, total: Option<u64> },
+    Verifying,
+    Installing,
+    Failed(String),
+}
+
+fn format_mb(bytes: u64) -> String {
+    format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+}
 
 /// Colours a list row needs, copied into the list's `'static` render closure.
 #[derive(Clone, Copy)]
@@ -12,13 +28,14 @@ pub(super) struct PageColors {
     pub(super) muted: Hsla,
     pub(super) accent: Hsla,
     pub(super) border: Hsla,
+    pub(super) surface: Hsla,
 }
 
 /// One release on the Updates page, as a card; the running version is tinted.
 /// The list is virtualized, so only the rows in view are ever laid out.
 pub(super) fn release_row(entry: &crate::changelog::Entry, current: bool, c: PageColors) -> AnyElement {
     use crate::changelog::{display_date, grouped, Kind};
-    let mut changes = div().flex().flex_col().gap_4().flex_1().min_w_0();
+    let mut changes = div().flex().flex_col().gap_3().flex_1().min_w_0();
     for (kind, lines) in grouped(entry) {
         let (label, tone) = match kind {
             Some(Kind::New) => ("New", c.accent),
@@ -30,49 +47,129 @@ pub(super) fn release_row(entry: &crate::changelog::Entry, current: bool, c: Pag
         let mut group = div()
             .flex()
             .flex_col()
-            .gap_2()
+            .gap_1p5()
             .child(div().flex().child(accent_badge(label, tone, c.fg)));
         for line in lines {
             group = group.child(
                 h_flex()
-                    .gap_3()
+                    .gap_2p5()
                     .items_start()
-                    .child(div().mt(px(7.)).size(px(5.)).flex_none().rounded_full().bg(Hsla { a: 0.7, ..tone }))
-                    .child(div().flex_1().min_w_0().text_sm().line_height(relative(1.5)).text_color(c.fg).child(line.to_string())),
+                    .child(div().mt(px(7.)).size(px(4.)).flex_none().rounded_full().bg(Hsla { a: 0.7, ..tone }))
+                    .child(div().flex_1().min_w_0().text_sm().line_height(relative(1.45)).text_color(c.fg).child(line.to_string())),
             );
         }
         changes = changes.child(group);
     }
     h_flex()
-        .gap_8()
+        .gap_6()
         .items_start()
         .p_5()
         .rounded_xl()
         .border_1()
-        .border_color(if current { Hsla { a: 0.5, ..c.accent } } else { c.border })
-        .bg(if current { Hsla { a: 0.05, ..c.accent } } else { Hsla { a: 0.03, ..c.fg } })
+        .border_color(if current { Hsla { a: 0.45, ..c.accent } } else { c.border })
+        .bg(c.surface)
         .child(
             div()
-                .w(px(132.))
+                .w(px(120.))
                 .flex_none()
                 .flex()
                 .flex_col()
                 .gap_1()
                 .child(
                     div()
-                        .text_lg()
+                        .text_base()
                         .font_weight(FontWeight::BOLD)
                         .text_color(if current { c.accent } else { c.fg })
                         .child(format!("v{}", entry.version)),
                 )
                 .child(div().text_xs().text_color(c.muted).child(display_date(&entry.date)))
-                .children(current.then(|| div().text_xs().font_weight(FontWeight::MEDIUM).text_color(c.accent).child("Current"))),
+                .children(current.then(|| div().text_xs().font_weight(FontWeight::MEDIUM).text_color(c.accent).child("Installed"))),
         )
         .child(changes)
         .into_any_element()
 }
 
 impl AppView {
+    pub fn auto_check_updates_enabled(&self) -> bool {
+        self.settings.auto_check_updates
+    }
+
+    /// Downloads the installer for `update_available`, streams progress to the
+    /// UI, verifies its SHA-256, launches it in `--update` mode, and quits so
+    /// the installer can replace the binary and relaunch the app.
+    pub(super) fn download_and_install_update(&mut self, cx: &mut Context<Self>) {
+        if matches!(
+            self.update_state,
+            UpdateState::Downloading { .. } | UpdateState::Verifying | UpdateState::Installing
+        ) {
+            return;
+        }
+        let Some(info) = self.update_available.clone() else { return };
+        let Some(asset) = info.current_platform_asset().cloned() else {
+            cx.open_url("https://github.com/OpenMouse-Project/Desktop/releases/latest");
+            return;
+        };
+        let version = info.version.clone();
+        self.update_state = UpdateState::Downloading { downloaded: 0, total: asset.size };
+        cx.notify();
+
+        let (tx, mut rx) = futures::channel::mpsc::unbounded();
+        let (done_tx, done_rx) = futures::channel::oneshot::channel();
+        std::thread::Builder::new()
+            .name("update-download".into())
+            .spawn(move || {
+                let result = crate::update_check::download_and_verify(&version, &asset, |progress| {
+                    let _ = tx.unbounded_send(progress);
+                });
+                let _ = done_tx.send(result);
+            })
+            .ok();
+
+        cx.spawn(async move |view, cx| {
+            while let Some(progress) = rx.next().await {
+                let state = match progress {
+                    crate::update_check::DownloadProgress::Downloading { downloaded, total } => {
+                        UpdateState::Downloading { downloaded, total }
+                    }
+                    crate::update_check::DownloadProgress::Verifying => UpdateState::Verifying,
+                };
+                if view
+                    .update(cx, |v: &mut Self, cx| {
+                        v.update_state = state;
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            let result = done_rx.await.unwrap_or_else(|_| Err("Download stopped unexpectedly.".into()));
+            let _ = view.update(cx, |v: &mut Self, cx| match result {
+                Ok(installer_path) => {
+                    v.update_state = UpdateState::Installing;
+                    cx.notify();
+                    match crate::update_check::launch_installer(&installer_path) {
+                        Ok(()) => {
+                            crate::logging::log("[update] installer launched, quitting app to apply update");
+                            cx.quit();
+                        }
+                        Err(err) => {
+                            v.update_state = UpdateState::Failed(err.clone());
+                            v.show_toast(err, true, cx);
+                            cx.notify();
+                        }
+                    }
+                }
+                Err(err) => {
+                    v.update_state = UpdateState::Failed(err.clone());
+                    v.show_toast(err, true, cx);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     /// Update watcher callback: a `latest.json` fetch landed, from either the
     /// background poll or the manual "Check for updates" button. Stores the
     /// result and, if it's newer than `APP_VERSION` and this version hasn't
@@ -80,6 +177,9 @@ impl AppView {
     /// `runUpdateCheck`/`notifiedVersion` in `src/lib/update-check.ts`).
     pub fn note_update_available(&mut self, info: crate::update_check::UpdateInfo, cx: &mut Context<Self>) {
         let is_new = crate::update_check::is_newer(APP_VERSION, &info.version);
+        if is_new && self.update_available.as_ref().map(|u| u.version.as_str()) != Some(info.version.as_str()) {
+            crate::logging::log(&format!("[update] update available: v{APP_VERSION} -> v{}", info.version));
+        }
         let should_toast = is_new
             && self.settings.last_notified_update_version.as_deref() != Some(info.version.as_str());
         self.update_available = is_new.then(|| info.clone());
@@ -98,6 +198,7 @@ impl AppView {
         if self.checking_for_updates {
             return;
         }
+        crate::logging::log("[update] manual check requested");
         self.checking_for_updates = true;
         cx.notify();
         cx.spawn(async move |view, cx| {
@@ -133,7 +234,8 @@ impl AppView {
             fg: cx.theme().foreground,
             muted: cx.theme().muted_foreground,
             accent: cx.theme().primary,
-            border: Hsla { a: 0.7, ..cx.theme().border },
+            border: Hsla { a: 0.65, ..cx.theme().border },
+            surface: cx.theme().sidebar,
         };
         let checking = self.checking_for_updates;
         let on_click = cx.listener(|this, _, _, cx| this.check_for_updates_now(cx));
@@ -144,49 +246,152 @@ impl AppView {
             .disabled(checking)
             .on_click(on_click)
             .into_any_element();
-        // The click handler lives on the card's button, built here once per render
-        // of the page (cheap); the list rows are built lazily below.
         let mut check_button = Some(check_button);
-        let mut update_banner = self.update_available.as_ref().map(|info| {
+        let mut update_section = self.update_available.as_ref().map(|info| {
             let notes = info.notes.clone().unwrap_or_default();
-            h_flex()
-                .gap_3()
-                .items_center()
-                .justify_between()
-                .p_4()
-                .mt_3()
-                .rounded_lg()
-                .border_1()
-                .border_color(colors.accent)
-                .bg(Hsla { a: 0.08, ..colors.accent })
-                .child(
+            let has_asset = info.current_platform_asset().is_some();
+            let state = self.update_state.clone();
+            let busy = matches!(
+                state,
+                UpdateState::Downloading { .. } | UpdateState::Verifying | UpdateState::Installing
+            );
+
+            let progress_ui: Option<AnyElement> = match &state {
+                UpdateState::Downloading { downloaded, total } => {
+                    let frac = total
+                        .filter(|&t| t > 0)
+                        .map(|t| (*downloaded as f32 / t as f32).clamp(0.0, 1.0));
+                    let label = match *total {
+                        Some(t) if t > 0 => format!(
+                            "Downloading… {} / {} ({:.0}%)",
+                            format_mb(*downloaded),
+                            format_mb(t),
+                            frac.unwrap_or(0.0) * 100.0
+                        ),
+                        _ => format!("Downloading… {}", format_mb(*downloaded)),
+                    };
+                    Some(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1p5()
+                            .pt_2()
+                            .child(div().text_xs().text_color(colors.muted).child(label))
+                            .child(
+                                div()
+                                    .w_full()
+                                    .h(px(6.))
+                                    .rounded_full()
+                                    .overflow_hidden()
+                                    .bg(Hsla { a: 0.14, ..colors.fg })
+                                    .child(
+                                        div()
+                                            .h_full()
+                                            .w(relative(frac.unwrap_or(0.25)))
+                                            .rounded_full()
+                                            .bg(colors.accent),
+                                    ),
+                            )
+                            .into_any_element(),
+                    )
+                }
+                UpdateState::Verifying => Some(
                     div()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
+                        .pt_2()
+                        .text_xs()
+                        .text_color(colors.accent)
+                        .child("Verifying SHA-256 checksum…")
+                        .into_any_element(),
+                ),
+                UpdateState::Installing => Some(
+                    div()
+                        .pt_2()
+                        .text_xs()
+                        .text_color(colors.accent)
+                        .child("Launching installer and restarting…")
+                        .into_any_element(),
+                ),
+                UpdateState::Failed(err) => Some(
+                    div()
+                        .pt_2()
+                        .text_xs()
+                        .text_color(cx.theme().danger)
+                        .child(err.clone())
+                        .into_any_element(),
+                ),
+                UpdateState::Idle => None,
+            };
+
+            let mut buttons = h_flex().gap_2().items_center().flex_none();
+            if has_asset {
+                let label = match &state {
+                    UpdateState::Failed(_) => "Retry",
+                    UpdateState::Downloading { .. } => "Downloading…",
+                    UpdateState::Verifying => "Verifying…",
+                    UpdateState::Installing => "Restarting…",
+                    UpdateState::Idle => "Download & install",
+                };
+                buttons = buttons.child(
+                    Button::new("install-update")
+                        .primary()
+                        .compact()
+                        .label(label)
+                        .loading(busy)
+                        .disabled(busy)
+                        .on_click(cx.listener(|this, _, _, cx| this.download_and_install_update(cx))),
+                );
+            }
+            buttons = buttons.child(
+                Button::new("view-release")
+                    .compact()
+                    .label("View release")
+                    .on_click(cx.listener(|_, _, _, cx| {
+                        cx.open_url("https://github.com/OpenMouse-Project/Desktop/releases/latest")
+                    })),
+            );
+
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .pt_4()
+                .mt_4()
+                .border_t_1()
+                .border_color(colors.border)
+                .child(
+                    h_flex()
+                        .gap_3()
+                        .items_center()
+                        .justify_between()
                         .child(
                             div()
-                                .text_sm()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(colors.fg)
-                                .child(format!("v{} is available", info.version)),
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .flex_1()
+                                .min_w_0()
+                                .child(
+                                    h_flex()
+                                        .gap_2()
+                                        .items_center()
+                                        .child(div().size(px(8.)).rounded_full().bg(colors.accent))
+                                        .child(
+                                            div()
+                                                .text_sm()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(colors.fg)
+                                                .child(format!("Update available: v{}", info.version)),
+                                        ),
+                                )
+                                .children((!notes.is_empty()).then(|| div().text_xs().text_color(colors.muted).child(notes))),
                         )
-                        .children((!notes.is_empty()).then(|| div().text_xs().text_color(colors.muted).child(notes))),
+                        .child(buttons),
                 )
-                .child(
-                    Button::new("view-release")
-                        .compact()
-                        .label("View release")
-                        .on_click(cx.listener(|_, _, _, cx| {
-                            // Opens the GitHub release page for a manual download —
-                            // this pass is check + notify only, no in-app download/install.
-                            cx.open_url("https://github.com/OpenMouse-Project/Desktop/releases/latest")
-                        }))
-                        .into_any_element(),
-                )
+                .children(progress_ui)
                 .into_any_element()
         });
 
+        let has_update = self.update_available.is_some();
         let entries = crate::changelog::entries();
         let list_state = self.updates_list.clone();
         let stage = release_stage(APP_VERSION);
@@ -197,42 +402,48 @@ impl AppView {
                 0 => div()
                     .flex()
                     .flex_col()
+                    .gap_1()
+                    .pt_2()
                     .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).text_color(c.fg).child("Updates"))
-                    .child(div().text_sm().text_color(c.muted).child("Your version and what's changed"))
-                    .children(update_banner.take())
+                    .child(div().text_sm().text_color(c.muted).child("Your installed version and release history"))
                     .into_any_element(),
-                1 => h_flex()
-                    .gap_4()
-                    .items_center()
-                    .justify_between()
-                    .p_6()
-                    .mt_5()
+                1 => div()
+                    .flex()
+                    .flex_col()
+                    .p_5()
+                    .mt_3()
                     .rounded_xl()
                     .border_1()
-                    .border_color(Hsla { a: 0.35, ..c.accent })
-                    .bg(Hsla { a: 0.06, ..c.accent })
+                    .border_color(if has_update { Hsla { a: 0.55, ..c.accent } } else { c.border })
+                    .bg(c.surface)
                     .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1p5()
-                            .child(div().text_xs().text_color(c.muted).child("OpenMouse Desktop"))
+                        h_flex()
+                            .gap_4()
+                            .items_center()
+                            .justify_between()
                             .child(
-                                h_flex()
-                                    .gap_3()
-                                    .items_center()
-                                    .child(div().text_2xl().font_weight(FontWeight::BOLD).text_color(c.fg).child(format!("v{APP_VERSION}")))
-                                    .child(accent_badge(stage.to_string(), c.accent, c.fg)),
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .child(div().text_xs().text_color(c.muted).child("OpenMouse Desktop"))
+                                    .child(
+                                        h_flex()
+                                            .gap_2p5()
+                                            .items_center()
+                                            .child(div().text_2xl().font_weight(FontWeight::BOLD).text_color(c.fg).child(format!("v{APP_VERSION}")))
+                                            .child(accent_badge(stage.to_string(), c.accent, c.fg)),
+                                    ),
                             )
-                            .child(div().text_sm().text_color(c.muted).child("You're running this version.")),
+                            .children(check_button.take()),
                     )
-                    .children(check_button.take())
+                    .children(update_section.take())
                     .into_any_element(),
                 2 => div()
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .pt_8()
+                    .pt_6()
                     .pb_1()
                     .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(c.fg).child("Release notes"))
                     .children(entries.is_empty().then(|| div().text_sm().text_color(c.muted).child("No release notes yet.")))
@@ -242,7 +453,7 @@ impl AppView {
                     None => div().into_any_element(),
                 },
             };
-            div().w_full().px_4().pt_3().child(div().max_w(px(960.)).child(body)).into_any_element()
+            div().w_full().px_6().py_1p5().child(div().max_w(px(820.)).child(body)).into_any_element()
         })
         .size_full()
         .into_any_element()

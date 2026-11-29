@@ -10,6 +10,11 @@ pub mod shortcuts;
 /// other mode instead of needing a second embedded binary.
 pub const UNINSTALL_ARG: &str = "--uninstall";
 
+/// Passed by the running app's in-app updater: installs silently over the
+/// existing copy (waiting for / closing the running app if needed) and
+/// relaunches OpenMouse Desktop.
+pub const UPDATE_ARG: &str = "--update";
+
 /// One step of the install, reported back to the UI as it runs.
 #[derive(Debug, Clone)]
 pub struct StepUpdate {
@@ -40,9 +45,8 @@ pub fn install(desktop_shortcut: bool, mut report: impl FnMut(StepUpdate)) -> Re
 
     step(
         "Copying OpenMouse Desktop",
-        std::fs::write(paths::app_exe_path(), payload::APP_EXE)
-            .and_then(|()| std::fs::write(paths::app_pdb_path(), payload::APP_PDB))
-            .map_err(|e| e.to_string()),
+        write_with_retry(&paths::app_exe_path(), payload::APP_EXE)
+            .and_then(|()| write_with_retry(&paths::app_pdb_path(), payload::APP_PDB)),
         &mut report,
     )?;
 
@@ -92,3 +96,37 @@ pub fn spawn_self_delete(install_dir: &std::path::Path) {
 
 #[cfg(not(windows))]
 pub fn spawn_self_delete(_install_dir: &std::path::Path) {}
+
+/// Writes `bytes` to `path`, closing a running `openmouse-gpui.exe` and
+/// retrying briefly if Windows holds a file lock on the existing binary.
+fn write_with_retry(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
+    let mut killed = false;
+    let mut last_err = String::new();
+    for attempt in 0..12 {
+        match std::fs::write(path, bytes) {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                last_err = e.to_string();
+                if attempt >= 2 && !killed {
+                    stop_running_app();
+                    killed = true;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
+        }
+    }
+    Err(format!("couldn't write {}: {last_err}", path.display()))
+}
+
+#[cfg(windows)]
+fn stop_running_app() {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let _ = std::process::Command::new("taskkill")
+        .args(["/IM", payload::APP_EXE_NAME, "/F"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .status();
+}
+
+#[cfg(not(windows))]
+fn stop_running_app() {}

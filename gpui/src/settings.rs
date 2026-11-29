@@ -127,6 +127,9 @@ struct StoredSettings {
     /// Percentage at or below which a low-battery alert fires.
     #[serde(default = "default_low_battery_threshold")]
     low_battery_threshold: u8,
+    /// Check for new releases automatically at startup and every 6 hours.
+    #[serde(default = "default_true")]
+    auto_check_updates: bool,
 }
 
 fn default_tray_battery_theme() -> String {
@@ -188,6 +191,7 @@ impl Default for StoredSettings {
             tray_battery_theme: default_tray_battery_theme(),
             low_battery_alert: true,
             low_battery_threshold: default_low_battery_threshold(),
+            auto_check_updates: true,
         }
     }
 }
@@ -231,6 +235,7 @@ pub struct Settings {
     pub tray_battery_theme: TrayBatteryTheme,
     pub low_battery_alert: bool,
     pub low_battery_threshold: u8,
+    pub auto_check_updates: bool,
 }
 
 impl Default for Settings {
@@ -301,6 +306,7 @@ impl Settings {
             tray_battery_theme: TrayBatteryTheme::parse(&stored.tray_battery_theme),
             low_battery_alert: stored.low_battery_alert,
             low_battery_threshold: stored.low_battery_threshold.clamp(5, 50),
+            auto_check_updates: stored.auto_check_updates,
         }
     }
 
@@ -343,6 +349,7 @@ impl Settings {
             tray_battery_theme: self.tray_battery_theme.as_str().to_string(),
             low_battery_alert: self.low_battery_alert,
             low_battery_threshold: self.low_battery_threshold,
+            auto_check_updates: self.auto_check_updates,
         };
         if let Ok(text) = serde_json::to_string_pretty(&stored) {
             let _ = std::fs::write(path, text);

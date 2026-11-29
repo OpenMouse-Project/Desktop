@@ -159,6 +159,7 @@ pub struct AppView {
     updates_list: ListState,
     /// Newest version `update_check` has seen, if it's ahead of `APP_VERSION`.
     update_available: Option<crate::update_check::UpdateInfo>,
+    update_state: updates::UpdateState,
     checking_for_updates: bool,
     /// The on-screen game overlay while one is up.
     overlay: Option<AnyWindowHandle>,
@@ -307,6 +308,7 @@ impl AppView {
             crash_report: crate::logging::unseen_report(),
             updates_list: ListState::new(crate::changelog::entries().len() + UPDATES_LEADING_ROWS, ListAlignment::Top, px(400.)),
             update_available: None,
+            update_state: updates::UpdateState::Idle,
             checking_for_updates: false,
             overlay: None,
             presence_seq: 0,
@@ -385,6 +387,7 @@ impl Default for AppView {
             crash_report: None,
             updates_list: ListState::new(crate::changelog::entries().len() + UPDATES_LEADING_ROWS, ListAlignment::Top, px(400.)),
             update_available: None,
+            update_state: updates::UpdateState::Idle,
             checking_for_updates: false,
             overlay: None,
             presence_seq: 0,

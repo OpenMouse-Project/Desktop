@@ -387,6 +387,21 @@ impl Render for InstallerView {
 }
 
 fn main() {
+    let mut initial_error: Option<String> = None;
+    if std::env::args().any(|a| a == openmouse_installer::UPDATE_ARG) {
+        // Give the calling app a moment to finish `cx.quit()`, then install
+        // over it and relaunch.
+        std::thread::sleep(Duration::from_millis(400));
+        let keep_desktop = paths::desktop_shortcut_path().is_some_and(|p| p.exists());
+        match openmouse_installer::install(keep_desktop, |_| {}) {
+            Ok(()) => {
+                let _ = std::process::Command::new(paths::app_exe_path()).spawn();
+                return;
+            }
+            Err(err) => initial_error = Some(err),
+        }
+    }
+
     let uninstall = uninstall_mode();
     application().with_assets(assets::AllAssets).run(move |cx| {
         init(cx);
@@ -400,8 +415,18 @@ fn main() {
             window_background: WindowBackgroundAppearance::Transparent,
             ..TitleBar::window_options()
         };
-        let (handle, view) = open_window(options, cx, |_window, cx| cx.new(|_| InstallerView::new(uninstall)))
-            .expect("failed to open installer window");
+        let err = initial_error.clone();
+        let (handle, view) = open_window(options, cx, |_window, cx| {
+            cx.new(|_| {
+                let mut v = InstallerView::new(uninstall);
+                if let Some(error) = err {
+                    v.screen = Screen::Done;
+                    v.error = Some(error);
+                }
+                v
+            })
+        })
+        .expect("failed to open installer window");
         // Applied after the window exists, not inside the build closure:
         // `Theme::change`/`Theme::update` mid-construction poisons first
         // render (same ordering the main app's `bin/main.rs` documents).
