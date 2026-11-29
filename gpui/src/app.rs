@@ -561,7 +561,8 @@ impl AppView {
         }
         if self.page == Page::Games {
             if let Some(id) = self.profile_editor.clone() {
-                return self.render_profile_editor(&id, cx);
+                let size = window.viewport_size();
+                return self.render_profile_editor(&id, size.width.into(), size.height.into(), cx);
             }
             return self.render_games(cx);
         }
@@ -598,6 +599,14 @@ impl AppView {
 
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.page == Page::Games && self.profile_editor.is_some() {
+            if let Some(target) = self.profile_target() {
+                self.devices.selected = target;
+            }
+            if matches!(self.devices.tab, DeviceTab::Overview | DeviceTab::Profiles) {
+                self.devices.tab = DeviceTab::Performance;
+            }
+        }
         self.ensure_control_sliders(window, cx);
         self.ensure_text_controls(window, cx);
         self.ensure_macro_recorder(cx);

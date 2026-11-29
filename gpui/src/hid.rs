@@ -66,17 +66,26 @@ pub struct ArtPlacement {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+pub struct ArtCandidate {
+    pub filename: String,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
 pub struct DeviceArt {
     pub filename: String,
     pub url: String,
     pub art: Option<ArtPlacement>,
+    #[serde(default)]
+    pub fallbacks: Vec<ArtCandidate>,
 }
 
 impl DeviceArt {
     /// Local file for this artwork, downloading it first if needed. Blocking
     /// (curl, like the game art); call off the UI thread.
     pub fn fetch(&self) -> Option<std::path::PathBuf> {
-        self.fetch_original().map(|path| Self::shrunk(path, &self.filename))
+        let (path, filename) = self.fetch_original()?;
+        Some(Self::shrunk(path, filename))
     }
 
     /// Artwork can be several times larger than it is ever drawn (2500 px for a
@@ -124,39 +133,49 @@ impl DeviceArt {
         }
     }
 
-    fn fetch_original(&self) -> Option<std::path::PathBuf> {
+    fn fetch_original(&self) -> Option<(std::path::PathBuf, &str)> {
         let dir = dirs::cache_dir()?.join("openmouse").join("device-art");
         let _ = std::fs::create_dir_all(&dir);
-        let target = dir.join(&self.filename);
-        if target.is_file() {
-            return Some(target);
-        }
-        // Art not yet on the CDN is served from public/devices (the Tauri
-        // app's LOCAL_OVERRIDES); in this app that is a dev-tree path.
-        if self.url.starts_with("/devices/") {
-            let local = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../public")
-                .join(self.url.trim_start_matches('/'));
-            return local.is_file().then_some(local);
-        }
-        let tmp = dir.join(format!("{}.part", self.filename));
-        let ok = crate::proc::quiet(
-            std::process::Command::new("curl")
-                .args(["-sSfL", "-m", "20", "-o"])
-                .arg(&tmp)
-                .arg(&self.url)
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null()),
-        )
-        .status()
-        .is_ok_and(|s| s.success());
-        if ok && tmp.is_file() && std::fs::rename(&tmp, &target).is_ok() {
-            Some(target)
-        } else {
+        let candidates = std::iter::once((self.filename.as_str(), self.url.as_str()))
+            .chain(self.fallbacks.iter().map(|c| (c.filename.as_str(), c.url.as_str())));
+
+        for (filename, url) in candidates {
+            let target = dir.join(filename);
+            if target.is_file() && std::fs::metadata(&target).is_ok_and(|m| m.len() > 0) {
+                return Some((target, filename));
+            }
+            // Art not yet on the CDN is served from public/devices (the Tauri
+            // app's LOCAL_OVERRIDES); in this app that is a dev-tree path.
+            if url.starts_with("/devices/") {
+                let local = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../public")
+                    .join(url.trim_start_matches('/'));
+                if local.is_file() && std::fs::metadata(&local).is_ok_and(|m| m.len() > 0) {
+                    return Some((local, filename));
+                }
+                continue;
+            }
+            let tmp = dir.join(format!("{filename}.part"));
+            let ok = crate::proc::quiet(
+                std::process::Command::new("curl")
+                    .args(["-sSfL", "-m", "20", "-o"])
+                    .arg(&tmp)
+                    .arg(url)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null()),
+            )
+            .status()
+            .is_ok_and(|s| s.success());
+            let valid = ok
+                && std::fs::metadata(&tmp).is_ok_and(|m| m.len() > 0)
+                && image::image_dimensions(&tmp).is_ok();
+            if valid && std::fs::rename(&tmp, &target).is_ok() {
+                return Some((target, filename));
+            }
             let _ = std::fs::remove_file(&tmp);
-            None
         }
+        None
     }
 }
 
@@ -379,6 +398,16 @@ impl Tabs {
             .into_iter()
             .flatten()
             .flat_map(|section| &section.controls)
+    }
+
+    /// Mutable iterator over every control on every tab.
+    pub fn controls_mut(&mut self) -> impl Iterator<Item = &mut ControlSpec> {
+        self.performance
+            .iter_mut()
+            .chain(self.buttons.iter_mut())
+            .chain(self.advanced.iter_mut())
+            .chain(self.receiver.iter_mut())
+            .flat_map(|section| &mut section.controls)
     }
 }
 

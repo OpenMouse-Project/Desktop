@@ -16,12 +16,21 @@ use serde_json::{json, Value};
 pub struct GameProfile {
     #[serde(default)]
     pub dpi: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dpi_y: Option<f64>,
     #[serde(default)]
     pub polling: Option<u32>,
     #[serde(default)]
     pub lod: Option<String>,
     #[serde(default)]
     pub surface: Option<String>,
+    /// Overrides for any device control (`control.id -> value`), covering
+    /// Performance extras, Buttons, Advanced, and Receiver settings.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub controls: BTreeMap<String, Value>,
+    /// Optional lighting override (same shape `writeLighting` takes).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lighting: Option<Value>,
     /// Push this profile the moment the game is detected running.
     #[serde(default)]
     pub auto_apply: bool,
@@ -30,14 +39,23 @@ pub struct GameProfile {
 impl GameProfile {
     /// True if the profile overrides at least one setting.
     pub fn is_meaningful(&self) -> bool {
-        self.dpi.is_some() || self.polling.is_some() || self.lod.is_some() || self.surface.is_some()
+        self.dpi.is_some()
+            || self.dpi_y.is_some()
+            || self.polling.is_some()
+            || self.lod.is_some()
+            || self.surface.is_some()
+            || !self.controls.is_empty()
+            || self.lighting.is_some()
     }
 
     /// Short summary of what the profile changes, for notifications.
     pub fn describe(&self) -> String {
         let mut parts = Vec::new();
         if let Some(dpi) = self.dpi {
-            parts.push(format!("{dpi:.0} DPI"));
+            match self.dpi_y {
+                Some(y) if (y - dpi).abs() >= 0.5 => parts.push(format!("{dpi:.0}×{y:.0} DPI")),
+                _ => parts.push(format!("{dpi:.0} DPI")),
+            }
         }
         if let Some(hz) = self.polling {
             parts.push(format!("{hz} Hz"));
@@ -48,14 +66,29 @@ impl GameProfile {
         if let Some(surface) = &self.surface {
             parts.push(format!("surface {surface}"));
         }
+        let extra = self.controls.len() + usize::from(self.lighting.is_some());
+        if extra > 0 {
+            if parts.is_empty() {
+                if self.controls.is_empty() {
+                    parts.push("lighting".to_string());
+                } else {
+                    parts.push(format!("{extra} {}", if extra == 1 { "setting" } else { "settings" }));
+                }
+            } else {
+                parts.push(format!("+{extra} more"));
+            }
+        }
         parts.join(", ")
     }
 
-    /// The shape `applyGameProfile` (shared JS) takes.
+    /// The shape `applyProfile` (shared JS) takes.
     pub fn to_js(&self) -> Value {
         let mut out = serde_json::Map::new();
         if let Some(v) = self.dpi {
             out.insert("dpi".into(), json!(v));
+        }
+        if let Some(v) = self.dpi_y {
+            out.insert("dpiY".into(), json!(v));
         }
         if let Some(v) = self.polling {
             out.insert("pollingRateHz".into(), json!(v));
@@ -65,6 +98,12 @@ impl GameProfile {
         }
         if let Some(v) = &self.surface {
             out.insert("gamingSurfaceMode".into(), json!(v));
+        }
+        if !self.controls.is_empty() {
+            out.insert("controls".into(), json!(self.controls));
+        }
+        if let Some(v) = &self.lighting {
+            out.insert("lighting".into(), v.clone());
         }
         out.insert("autoApply".into(), json!(self.auto_apply));
         Value::Object(out)
@@ -247,6 +286,26 @@ mod tests {
         ps.set("valorant", "046d:c54d", mine);
         assert!(ps.legacy("valorant").is_none());
         assert_eq!(ps.get("valorant", "046d:c54d").unwrap().polling, Some(8000));
+    }
+
+    #[test]
+    fn controls_and_lighting_round_trip_and_describe() {
+        let mut p = GameProfile { dpi: Some(800.0), dpi_y: Some(1200.0), ..Default::default() };
+        p.controls.insert("adv.motionSync".into(), json!(true));
+        p.lighting = Some(json!({ "mode": "static", "color": "#ff0000" }));
+        assert!(p.is_meaningful());
+        assert_eq!(p.describe(), "800×1200 DPI, +2 more");
+
+        let js = p.to_js();
+        assert_eq!(js["dpi"], 800.0);
+        assert_eq!(js["dpiY"], 1200.0);
+        assert_eq!(js["controls"]["adv.motionSync"], true);
+        assert_eq!(js["lighting"]["mode"], "static");
+
+        let mut ps = Profiles::default();
+        ps.set("valorant", "3434:d05a", p.clone());
+        let back: Profiles = serde_json::from_str(&serde_json::to_string(&ps).unwrap()).unwrap();
+        assert_eq!(back.get("valorant", "3434:d05a"), Some(&p));
     }
 
     #[test]

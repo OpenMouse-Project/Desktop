@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 
 const MOST: usize = 5;
 const STEP: i64 = 50;
+const PRESETS: [i64; 4] = [400, 800, 1600, 3200];
 
 /// Edits to one profile's stages that are not saved yet.
 #[derive(Clone, PartialEq)]
@@ -27,29 +28,53 @@ impl StageDraft {
         (!stages.is_empty()).then_some(Self { sector: p.sector, stages, default })
     }
 
-    /// Moves one stage's DPI. A Y that differs from X is the mouse's own
+    /// Sets one stage's DPI. A Y that differs from X is the mouse's own
     /// setting and stays.
-    fn nudge(&mut self, index: usize, by: i64) {
+    fn set_dpi(&mut self, index: usize, value: i64) {
         let Some(stage) = self.stages.get_mut(index) else { return };
         let (Some(x), Some(y)) = (stage["x"].as_i64(), stage["y"].as_i64()) else { return };
-        let next = (x + by).clamp(100, 32_000);
+        let next = value.clamp(100, 32_000);
         stage["x"] = json!(next);
         if y == x {
             stage["y"] = json!(next);
         }
     }
 
+    /// Moves one stage's DPI by `by`.
+    fn nudge(&mut self, index: usize, by: i64) {
+        if let Some(x) = self.stages.get(index).and_then(|s| s["x"].as_i64()) {
+            self.set_dpi(index, x + by);
+        }
+    }
+
     fn add(&mut self) {
-        if let Some(last) = self.stages.last().cloned().filter(|_| self.stages.len() < MOST) {
+        if let Some(mut last) = self.stages.last().cloned().filter(|_| self.stages.len() < MOST) {
+            if let Some(x) = last["x"].as_i64() {
+                let next = (x + 400).clamp(100, 32_000);
+                if last["y"].as_i64() == Some(x) {
+                    last["y"] = json!(next);
+                }
+                last["x"] = json!(next);
+            }
             self.stages.push(last);
         }
     }
 
-    fn remove_last(&mut self) {
-        if self.stages.len() > 1 {
-            self.stages.pop();
-            self.default = self.default.min(self.stages.len() - 1);
+    fn remove(&mut self, index: usize) {
+        if self.stages.len() > 1 && index < self.stages.len() {
+            self.stages.remove(index);
+            if self.default >= self.stages.len() {
+                self.default = self.stages.len() - 1;
+            } else if index < self.default {
+                self.default = self.default.saturating_sub(1);
+            }
         }
+    }
+
+    #[cfg(test)]
+    fn remove_last(&mut self) {
+        let last = self.stages.len().saturating_sub(1);
+        self.remove(last);
     }
 }
 
@@ -60,9 +85,9 @@ impl AppView {
         let draft = self.devices.stage_draft.clone().filter(|d| d.sector == profile.sector).unwrap_or_else(|| saved.clone());
         let fg = cx.theme().foreground;
         let muted = cx.theme().muted_foreground;
-        let mut card = panel(cx)
-            .child(super::device_overview::card_title("DPI stages of the running profile", cx));
-        // Each button stores the draft with one change made to it.
+        let can_add = draft.stages.len() < MOST;
+        let multiple = draft.stages.len() > 1;
+
         let edit = |id: String, label: String, chosen: bool, change: Box<dyn Fn(&mut StageDraft)>, cx: &mut Context<Self>| {
             let from = draft.clone();
             self.chip(id, label, chosen, cx, move |this, cx| {
@@ -72,34 +97,127 @@ impl AppView {
                 cx.notify();
             })
         };
+
+        let header = h_flex()
+            .justify_between()
+            .items_center()
+            .gap_3()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(fg)
+                            .child(format!("Profile {} — DPI stages", profile.sector)),
+                    )
+                    .child(div().text_xs().text_color(muted).child(
+                        "DPI steps stored in this onboard profile.",
+                    )),
+            )
+            .when(can_add, |row| {
+                let from = draft.clone();
+                row.child(
+                    Button::new("lg-stage-add")
+                        .compact()
+                        .label("+ Add stage")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let mut next = from.clone();
+                            next.add();
+                            this.devices.stage_draft = Some(next);
+                            cx.notify();
+                        })),
+                )
+            });
+
+        let mut card = panel(cx).child(header);
         for (i, stage) in draft.stages.iter().enumerate() {
             let x = stage["x"].as_i64().unwrap_or(0);
-            let value = segmented(cx)
+            let mut presets = segmented(cx);
+            for preset in PRESETS {
+                presets = presets.child(edit(
+                    format!("lg-stage-p-{i}-{preset}"),
+                    preset.to_string(),
+                    x == preset,
+                    Box::new(move |d| d.set_dpi(i, preset)),
+                    cx,
+                ));
+            }
+            let stepper = segmented(cx)
                 .items_center()
-                .child(edit(format!("lg-stage-down-{i}"), format!("−{STEP}"), false, Box::new(move |d| d.nudge(i, -STEP)), cx))
-                .child(div().min_w(px(64.)).text_center().text_sm().text_color(fg).child(x.to_string()))
-                .child(edit(format!("lg-stage-up-{i}"), format!("+{STEP}"), false, Box::new(move |d| d.nudge(i, STEP)), cx))
-                .child(edit(format!("lg-stage-big-{i}"), "+400".into(), false, Box::new(move |d| d.nudge(i, 400)), cx))
-                .child(edit(format!("lg-stage-less-{i}"), "−400".into(), false, Box::new(move |d| d.nudge(i, -400)), cx));
-            let start = edit(format!("lg-stage-start-{i}"), "Starts here".into(), draft.default == i, Box::new(move |d| d.default = i), cx);
-            card = card.child(
-                h_flex()
-                    .justify_between()
-                    .items_center()
-                    .gap_3()
-                    .child(div().text_sm().text_color(muted).child(format!("Stage {}", i + 1)))
-                    .child(h_flex().gap_2().child(segmented(cx).child(start)).child(value)),
-            );
+                .child(edit(format!("lg-stage-down-{i}"), "−".into(), false, Box::new(move |d| d.nudge(i, -STEP)), cx))
+                .child(
+                    div()
+                        .min_w(px(68.))
+                        .text_center()
+                        .text_sm()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(fg)
+                        .child(format!("{x} DPI")),
+                )
+                .child(edit(format!("lg-stage-up-{i}"), "+".into(), false, Box::new(move |d| d.nudge(i, STEP)), cx));
+
+            let mut left = h_flex()
+                .gap_2()
+                .items_center()
+                .child(div().text_sm().font_weight(FontWeight::MEDIUM).text_color(fg).child(format!("Stage {}", i + 1)));
+            if multiple {
+                let default_chip = edit(
+                    format!("lg-stage-start-{i}"),
+                    "Default".into(),
+                    draft.default == i,
+                    Box::new(move |d| d.default = i),
+                    cx,
+                );
+                left = left.child(segmented(cx).child(default_chip));
+            }
+
+            let mut right = h_flex().gap_2().items_center().child(presets).child(stepper);
+            if multiple {
+                let from = draft.clone();
+                right = right.child(
+                    Button::new(SharedString::from(format!("lg-stage-rm-{i}")))
+                        .ghost()
+                        .compact()
+                        .label("×")
+                        .tooltip("Remove stage")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let mut next = from.clone();
+                            next.remove(i);
+                            this.devices.stage_draft = Some(next);
+                            cx.notify();
+                        })),
+                );
+            }
+
+            card = card
+                .child(super::device_page::divider(cx))
+                .child(h_flex().justify_between().items_center().gap_3().child(left).child(right));
         }
+
         let changed = draft != saved;
         let sent = json!({ "stages": draft.stages, "defaultIndex": draft.default });
-        let count = h_flex()
-            .gap_1()
-            .child(edit("lg-stage-add".into(), "+ Stage".into(), false, Box::new(StageDraft::add), cx))
-            .child(edit("lg-stage-remove".into(), "− Stage".into(), false, Box::new(StageDraft::remove_last), cx));
-        Some(card.child(
-            h_flex().justify_between().child(count).child(
+        let footer = h_flex()
+            .justify_end()
+            .gap_2()
+            .when(changed, |row| {
+                row.child(
+                    Button::new("lg-stages-discard")
+                        .ghost()
+                        .compact()
+                        .label("Discard")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.devices.stage_draft = None;
+                            cx.notify();
+                        })),
+                )
+            })
+            .child(
                 Button::new("lg-stages-save")
+                    .primary()
                     .compact()
                     .label("Save stages")
                     .disabled(!changed || self.devices.writing.is_some())
@@ -107,8 +225,8 @@ impl AppView {
                         this.devices.stage_draft = None;
                         this.onboard_action("stages", sent.clone(), cx);
                     })),
-            ),
-        ))
+            );
+        Some(card.child(super::device_page::divider(cx)).child(footer))
     }
 }
 

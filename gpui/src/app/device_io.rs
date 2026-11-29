@@ -313,6 +313,24 @@ impl AppView {
     /// Writes one Buttons/Advanced control (always immediate, as in the Tauri
     /// app) and shows the value that was sent once the mouse accepts it.
     pub(super) fn set_control(&mut self, id: String, value: serde_json::Value, cx: &mut Context<Self>) {
+        if let Some((gid, dev)) = self.editing_profile() {
+            self.edit_profile(
+                &gid,
+                &dev,
+                |p| {
+                    // Writing a `mag.<field>.both` override supersedes per-button overrides for that field.
+                    if let Some(prefix) = id.strip_suffix(".both") {
+                        if prefix.starts_with("mag.") {
+                            p.controls.remove(&format!("{prefix}.0"));
+                            p.controls.remove(&format!("{prefix}.1"));
+                        }
+                    }
+                    p.controls.insert(id, value);
+                },
+                cx,
+            );
+            return;
+        }
         if id.starts_with("perf.") && self.blocked_by_profile(cx) {
             return;
         }
@@ -412,6 +430,25 @@ impl AppView {
         spec: &crate::hid::LightingSpec,
         cx: &mut Context<Self>,
     ) {
+        if let Some((gid, dev)) = self.editing_profile() {
+            let mut light = self.profile_light_edit(&gid, &dev, spec);
+            apply(&mut light);
+            let mut obj = serde_json::Map::new();
+            if let Some(m) = light.mode.or_else(|| spec.mode.clone()) {
+                obj.insert("mode".into(), serde_json::json!(m));
+            }
+            if let Some(c) = light.color.or_else(|| spec.color.clone()) {
+                obj.insert("color".into(), serde_json::json!(c));
+            }
+            if let Some(c2) = light.color2.or_else(|| spec.color2.clone()) {
+                obj.insert("color2".into(), serde_json::json!(c2));
+            }
+            if let Some(s) = light.speed.or(spec.speed) {
+                obj.insert("speed".into(), serde_json::json!(s));
+            }
+            self.edit_profile(&gid, &dev, |p| p.lighting = Some(serde_json::Value::Object(obj)), cx);
+            return;
+        }
         apply(&mut self.devices.staged.light);
         if self.settings.instant_apply {
             let value = self.effective_lighting(spec);
@@ -577,6 +614,9 @@ impl AppView {
     /// one does, the Performance tab is locked: its settings are the profile's
     /// until the game closes (the Tauri tab does the same).
     pub(super) fn locked_game(&self) -> Option<String> {
+        if self.editing_profile().is_some() {
+            return None;
+        }
         let key = &self.devices.tiles.get(self.devices.selected)?.key;
         self.profile_overrides.iter().find(|o| &o.device == key).map(|o| o.game_name.clone())
     }
@@ -595,6 +635,19 @@ impl AppView {
     /// A DPI edit. Linked (the default) writes one number for both axes; with the
     /// axes unlinked, X and Y go together as a pair.
     pub(super) fn edit_dpi(&mut self, x: f64, y: Option<f64>, cx: &mut Context<Self>) {
+        if let Some((gid, dev)) = self.editing_profile() {
+            let unlinked = self.devices.unlinked_axes;
+            self.edit_profile(
+                &gid,
+                &dev,
+                |p| {
+                    p.dpi = Some(x);
+                    p.dpi_y = unlinked.then(|| y.unwrap_or(x));
+                },
+                cx,
+            );
+            return;
+        }
         if self.blocked_by_profile(cx) {
             return;
         }
@@ -611,6 +664,20 @@ impl AppView {
 
     /// Records an edit: written now with instant apply, staged otherwise.
     pub(super) fn edit(&mut self, action: &'static str, value: serde_json::Value, cx: &mut Context<Self>) {
+        if let Some((gid, dev)) = self.editing_profile() {
+            self.edit_profile(
+                &gid,
+                &dev,
+                |p| match action {
+                    "dpi" => p.dpi = value.as_f64(),
+                    "pollingRate" => p.polling = value.as_u64().map(|n| n as u32),
+                    "liftOff" => p.lod = value.as_str().map(str::to_string),
+                    _ => p.surface = value.as_str().map(str::to_string),
+                },
+                cx,
+            );
+            return;
+        }
         if self.blocked_by_profile(cx) {
             return;
         }

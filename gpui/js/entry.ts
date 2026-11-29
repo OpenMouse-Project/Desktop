@@ -11,7 +11,7 @@ import { DepthStream, openTravel } from "./depth-stream";
 import { napeEditedLayer, readNapeLayer } from "./nape-controls";
 import { ALL_STAGE_SUPPORT, driverSetters, stageSupport } from "./dpi-stages";
 import { isMockKey, mockBrand, mockKeyboard, mockKeyboardOp, mockCandidates, mockDepths, mockOnboard, mockOnboardAction, mockStatus } from "./mock";
-import { artBounds, deviceImageFilename, deviceImage } from "./native-hid/device-images";
+import { artBounds, deviceImageCandidates } from "./native-hid/device-images";
 import * as logitechWrite from "./native-hid/logitech-actions";
 import * as genericWrite from "./native-hid/write";
 import { deviceCapabilities, dpiBounds } from "./native-hid/write";
@@ -56,10 +56,12 @@ const mockWanted = (): string => String((globalThis as any).__mock ?? "");
     setPrefs(JSON.parse(argsJson));
     return "{}";
   },
-  /** Artwork for a device: URL plus the box-relative placement `deviceArtStyle` computes in the Tauri app. */
+  /** Artwork for a device: URL plus the box-relative placement `deviceArtStyle` computes in the Tauri app, and ordered slug fallbacks. */
   async deviceImage(argsJson: string): Promise<string> {
     const [key, name] = JSON.parse(argsJson) as [string, string];
-    const filename = deviceImageFilename(key, name);
+    const candidates = deviceImageCandidates(key, name);
+    const primary = candidates[0];
+    const filename = primary.filename;
     const bounds = artBounds(filename);
     let art = null;
     if (bounds) {
@@ -79,7 +81,12 @@ const mockWanted = (): string => String((globalThis as any).__mock ?? "");
         };
       }
     }
-    return JSON.stringify({ filename, url: deviceImage(key, name), art });
+    return JSON.stringify({
+      filename,
+      url: primary.url,
+      art,
+      fallbacks: candidates.slice(1),
+    });
   },
   /** Magnetic button travel since the last call; keeps the stream alive. */
   async buttonDepth(key: string): Promise<string> {
@@ -189,14 +196,37 @@ const mockWanted = (): string => String((globalThis as any).__mock ?? "");
       }),
     );
   },
-  /** A game profile, applied in one device session (the Tauri app's own applyGameProfile). Resolves to the values that were applied. */
+  /** A game profile, applied in one device session (the Tauri app's own applyGameProfile), plus any extra control and lighting overrides. Resolves to the values that were applied. */
   async applyProfile(argsJson: string): Promise<string> {
     const { key, profile } = JSON.parse(argsJson) as { key: string; profile: any };
     await travel.stop(key);
     const candidate = lastList.get(key);
     if (!candidate) throw new Error(`Unknown interface ${key}; list candidates first.`);
     const applied: Record<string, unknown> = {};
-    await applyGameProfile(candidate.info, profile, (patch) => Object.assign(applied, patch));
+    const errors: string[] = [];
+    try {
+      await applyGameProfile(candidate.info, profile, (patch) => Object.assign(applied, patch));
+    } catch (error) {
+      errors.push(error instanceof Error ? error.message : String(error));
+    }
+    const status = lastStatus.get(key) ?? {};
+    if (profile.controls && typeof profile.controls === "object") {
+      for (const [id, value] of Object.entries(profile.controls as Record<string, unknown>)) {
+        try {
+          await writeControl(candidate.info, status, id, value);
+        } catch (error) {
+          errors.push(`${id}: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      }
+    }
+    if (profile.lighting && typeof profile.lighting === "object") {
+      try {
+        await writeLighting(candidate.info, status, profile.lighting);
+      } catch (error) {
+        errors.push(`Lighting: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+    if (errors.length > 0) throw new Error(errors.join("; "));
     return JSON.stringify(applied);
   },
   /**

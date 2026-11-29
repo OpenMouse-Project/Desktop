@@ -5,10 +5,11 @@ use super::*;
 use crate::games::custom::{self, AddError};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 
-/// The name box of the custom entry whose profile page is open.
+/// The inline name editor for a custom entry's profile header.
 pub(super) struct NameEditor {
     id: String,
     state: Entity<InputState>,
+    editing: bool,
     _enter: Subscription,
 }
 
@@ -123,6 +124,9 @@ impl AppView {
         if let Some(game) = self.games.iter_mut().find(|game| game.id == id) {
             game.name = name;
         }
+        if let Some(editor) = &mut self.name_editor {
+            editor.editing = false;
+        }
         self.restart_game_watcher(cx);
         self.refresh_presence(cx);
         self.show_toast("Name saved.", false, cx);
@@ -149,76 +153,64 @@ impl AppView {
                 this.rename_custom_game(cx);
             }
         });
-        self.name_editor = Some(NameEditor { id, state, _enter: enter });
+        self.name_editor = Some(NameEditor { id, state, editing: false, _enter: enter });
     }
 
-    /// The buttons under a profile: what to do with it, and for the user's own
-    /// entries, removing them (kept apart on the right).
-    pub(super) fn render_profile_actions(
-        &self,
-        actions: Vec<AnyElement>,
-        id: &str,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let custom = self.games.iter().any(|g| g.id == id && g.custom);
-        if actions.is_empty() && !custom {
-            return None;
+    /// Title row for the profile header: for custom entries, offers an inline
+    /// Rename toggle so there is no separate Name card cluttering the page.
+    pub(super) fn render_profile_title(&self, id: &str, name: String, cx: &mut Context<Self>) -> AnyElement {
+        let fg = cx.theme().foreground;
+        if let Some(editor) = self.name_editor.as_ref().filter(|e| e.id == id) {
+            if editor.editing {
+                return h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(div().w(px(220.)).child(Input::new(&editor.state)))
+                    .child(
+                        Button::new("custom-rename-save")
+                            .primary()
+                            .compact()
+                            .label("Save")
+                            .on_click(cx.listener(|this, _, _, cx| this.rename_custom_game(cx))),
+                    )
+                    .child(
+                        Button::new("custom-rename-cancel")
+                            .compact()
+                            .label("Cancel")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(editor) = &mut this.name_editor {
+                                    editor.editing = false;
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .into_any_element();
+            }
+            return h_flex()
+                .gap_2()
+                .items_center()
+                .min_w_0()
+                .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).text_color(fg).truncate().child(name))
+                .child(
+                    Button::new("custom-rename-open")
+                        .compact()
+                        .label("Rename")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(editor) = &mut this.name_editor {
+                                editor.editing = true;
+                            }
+                            cx.notify();
+                        })),
+                )
+                .into_any_element();
         }
-        let remove = custom.then(|| {
-            let id = id.to_string();
-            Button::new("custom-remove")
-                .ghost()
-                .label("Remove from list")
-                .on_click(cx.listener(move |this, _, _, cx| this.ask_before_removing_game(&id, cx)))
-        });
-        Some(
-            h_flex()
-                .gap_2()
-                .max_w(px(720.))
-                .children(actions)
-                .child(div().flex_1())
-                .children(remove)
-                .into_any_element(),
-        )
-    }
-
-    /// Name and program, on a custom entry's profile page.
-    pub(super) fn render_custom_details(&self, id: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let game = self.games.iter().find(|g| g.id == id && g.custom)?;
-        let editor = self.name_editor.as_ref().filter(|editor| editor.id == id)?;
-        let muted = cx.theme().muted_foreground;
-        let program = game.executables.first().cloned().unwrap_or_default();
-        Some(
-            div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .max_w(px(720.))
-                .p_4()
-                .rounded_lg()
-                .border_1()
-                .border_color(cx.theme().border)
-                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("Name"))
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .items_center()
-                        .child(div().flex_1().min_w_0().child(Input::new(&editor.state)))
-                        .child(
-                            Button::new("custom-rename")
-                                .compact()
-                                .label("Save name")
-                                .on_click(cx.listener(|this, _, _, cx| this.rename_custom_game(cx))),
-                        ),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(muted)
-                        .child(format!("The profile applies while {program} is running.")),
-                )
-                .into_any_element(),
-        )
+        div()
+            .text_xl()
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(fg)
+            .truncate()
+            .child(name)
+            .into_any_element()
     }
 }
 

@@ -413,6 +413,77 @@ function resolveDeviceImageFilename(key: string | null | undefined, displayName:
 }
 
 /**
+ * Kebab-case filename guesses derived from a device's display name for
+ * `img.openmouse.app/<slug>.png` (e.g. "Keychron G6 HE 8K" ->
+ * ["keychron-g6-he-8k.png", "keychron-g6-he.png"]).
+ */
+function slugImageCandidates(displayName: string): string[] {
+  const base = displayName
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  if (!base) return [];
+  const out: string[] = [];
+  const push = (slug: string) => {
+    if (!slug) return;
+    const file = `${slug}.png`;
+    if (!out.includes(file)) out.push(file);
+  };
+  push(base);
+  const suffixes = [
+    "-gaming-mouse",
+    "-wireless-mouse",
+    "-mouse",
+    "-wireless",
+    "-wired",
+    "-receiver",
+    "-dongle",
+    "-8k",
+    "-4k",
+    "-2k",
+    "-1k",
+  ];
+  let cur = base;
+  for (let pass = 0; pass < 3; pass++) {
+    let stripped = false;
+    for (const suffix of suffixes) {
+      if (cur.endsWith(suffix) && cur.length > suffix.length) {
+        cur = cur.slice(0, -suffix.length);
+        push(cur);
+        stripped = true;
+        break;
+      }
+    }
+    if (!stripped) break;
+  }
+  return out;
+}
+
+/**
+ * Ordered list of artwork candidates for a device: explicit table/regex match
+ * first when known, then slug guesses derived from the display name, and
+ * `unknown-device.png` last.
+ */
+export function deviceImageCandidates(
+  key: string | null | undefined,
+  displayName = "",
+): { filename: string; url: string }[] {
+  const files: string[] = [];
+  const push = (file: string) => {
+    if (file && !files.includes(file)) files.push(file);
+  };
+  const resolved = resolveDeviceImageFilename(key, displayName);
+  if (resolved !== "unknown-device.png") {
+    push(resolved);
+  }
+  for (const slug of slugImageCandidates(displayName)) {
+    push(slug);
+  }
+  push("unknown-device.png");
+  return files.map((filename) => ({ filename, url: imageUrl(filename) }));
+}
+
+/**
  * Best-known product photo for a device. `key` is `HidInterfaceInfo.key` /
  * `ConnectedDevice.key`; `displayName` is the product/friendly name (from
  * `HidInterfaceInfo.productString` or `MouseStatus.name`) — used as a

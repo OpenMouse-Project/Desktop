@@ -1,6 +1,102 @@
-//! Per-game profiles: applying them as games start and stop, and their editor.
+//! Per-game profiles: applying them as games start and stop, and their 1:1
+//! device settings editor (reusing `render_device_body` directly with the
+//! profile's saved overrides overlaid on top of the connected device).
 
 use super::*;
+
+fn snapshot_lighting(spec: &crate::hid::LightingSpec) -> Option<serde_json::Value> {
+    let mut obj = serde_json::Map::new();
+    if let Some(m) = &spec.mode {
+        obj.insert("mode".into(), serde_json::json!(m));
+    }
+    if let Some(c) = &spec.color {
+        obj.insert("color".into(), serde_json::json!(c));
+    }
+    if let Some(c2) = &spec.color2 {
+        obj.insert("color2".into(), serde_json::json!(c2));
+    }
+    if let Some(s) = spec.speed {
+        obj.insert("speed".into(), serde_json::json!(s));
+    }
+    (!obj.is_empty()).then_some(serde_json::Value::Object(obj))
+}
+
+/// Returns a clone of `tile` with `profile`'s saved overrides overlaid onto its
+/// readout so `render_device_body` displays the profile's exact settings 1:1.
+fn tile_with_profile(tile: &Tile, profile: &crate::profiles::GameProfile) -> Tile {
+    let mut copy = tile.clone();
+    let TileStatus::Connected(r) = &mut copy.status else {
+        return copy;
+    };
+    if let Some(dpi) = profile.dpi {
+        r.dpi = Some(dpi);
+    }
+    if let Some(dpi_y) = profile.dpi_y {
+        r.dpi_y = Some(dpi_y);
+    }
+    if let Some(hz) = profile.polling {
+        r.polling_hz = Some(hz as f64);
+    }
+    if let Some(lod) = &profile.lod {
+        r.lod = Some(lod.clone());
+    }
+    if let Some(surface) = &profile.surface {
+        r.surface = Some(surface.clone());
+    }
+    for control in r.tabs.controls_mut() {
+        if let Some(val) = profile.controls.get(&control.id) {
+            control.current = val.clone();
+        }
+    }
+    if let (Some(spec), Some(obj)) = (&mut r.tabs.lighting, profile.lighting.as_ref().and_then(|v| v.as_object())) {
+        if let Some(m) = obj.get("mode").and_then(|v| v.as_str()) {
+            spec.mode = Some(m.to_string());
+        }
+        if let Some(c) = obj.get("color").and_then(|v| v.as_str()) {
+            spec.color = Some(c.to_string());
+        }
+        if let Some(c2) = obj.get("color2").and_then(|v| v.as_str()) {
+            spec.color2 = Some(c2.to_string());
+        }
+        if let Some(s) = obj.get("speed").and_then(|v| v.as_f64()) {
+            spec.speed = Some(s);
+        }
+    }
+    if let Some(mag) = &mut r.tabs.magnetic {
+        let apply_mag = |buttons: &mut [crate::hid::MagneticButton], field: &str, target: &str, val: &serde_json::Value| {
+            let indices: Vec<usize> = match target {
+                "both" => (0..buttons.len()).collect(),
+                other => other.parse::<usize>().ok().filter(|&i| i < buttons.len()).into_iter().collect(),
+            };
+            for i in indices {
+                let b = &mut buttons[i];
+                match field {
+                    "switch" => b.switch_type = val.as_str().map(str::to_string),
+                    "trigger" => b.trigger_point = val.as_i64(),
+                    "release" => b.release_point = val.as_i64(),
+                    "rtOn" => {
+                        if let Some(on) = val.as_bool() {
+                            b.rapid_trigger_enabled = on;
+                        }
+                    }
+                    "rt" => b.rapid_trigger = val.as_i64(),
+                    _ => {}
+                }
+            }
+        };
+        // Apply `both` overrides first so per-button (`0`/`1`) overrides win on top.
+        for pass_both in [true, false] {
+            for (id, val) in &profile.controls {
+                let Some(rest) = id.strip_prefix("mag.") else { continue };
+                let Some((field, target)) = rest.split_once('.') else { continue };
+                if (target == "both") == pass_both {
+                    apply_mag(&mut mag.buttons, field, target, val);
+                }
+            }
+        }
+    }
+    copy
+}
 
 /// While a game's profile is in control: what to put back when it closes.
 pub(super) struct ProfileOverride {
@@ -12,6 +108,56 @@ pub(super) struct ProfileOverride {
 }
 
 impl AppView {
+    /// Returns `(game_id, device_key)` when the Games profile editor is active,
+    /// so device controls route edits into the profile instead of hardware.
+    pub(super) fn editing_profile(&self) -> Option<(String, String)> {
+        if self.page != Page::Games {
+            return None;
+        }
+        let game_id = self.profile_editor.clone()?;
+        let device = self.devices.tiles.get(self.profile_target()?)?.key.clone();
+        Some((game_id, device))
+    }
+
+    /// Seeds a `LightEdit` from a game profile's saved lighting override (or the
+    /// device's current lighting).
+    pub(super) fn profile_light_edit(
+        &self,
+        game_id: &str,
+        device: &str,
+        spec: &crate::hid::LightingSpec,
+    ) -> LightEdit {
+        let obj = self
+            .profile_for(game_id, device)
+            .and_then(|p| p.lighting)
+            .and_then(|v| v.as_object().cloned());
+        LightEdit {
+            mode: obj
+                .as_ref()
+                .and_then(|o| o.get("mode"))
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+                .or_else(|| spec.mode.clone()),
+            color: obj
+                .as_ref()
+                .and_then(|o| o.get("color"))
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+                .or_else(|| spec.color.clone()),
+            color2: obj
+                .as_ref()
+                .and_then(|o| o.get("color2"))
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+                .or_else(|| spec.color2.clone()),
+            speed: obj
+                .as_ref()
+                .and_then(|o| o.get("speed"))
+                .and_then(|v| v.as_f64())
+                .or(spec.speed),
+        }
+    }
+
     pub(crate) fn apply_game_updates(
         &mut self,
         updates: &[crate::game_watcher::GameUpdate],
@@ -128,13 +274,51 @@ impl AppView {
             // control.
             let restore = match self.profile_overrides.iter().find(|o| o.device == device) {
                 Some(active) => active.restore.clone(),
-                None => crate::profiles::GameProfile {
-                    dpi: profile.dpi.and(r.dpi),
-                    polling: profile.polling.and(r.polling_hz.map(|hz| hz as u32)),
-                    lod: profile.lod.as_ref().and(r.lod.clone()),
-                    surface: profile.surface.as_ref().and(r.surface.clone()),
-                    auto_apply: false,
-                },
+                None => {
+                    let mut controls = std::collections::BTreeMap::new();
+                    for id in profile.controls.keys() {
+                        if let Some(spec) = r.tabs.controls().find(|c| &c.id == id) {
+                            if !spec.current.is_null() {
+                                controls.insert(id.clone(), spec.current.clone());
+                            }
+                        } else if let (Some(rest), Some(mag)) = (id.strip_prefix("mag."), &r.tabs.magnetic) {
+                            if let Some((field, target)) = rest.split_once('.') {
+                                let indices: Vec<usize> = match target {
+                                    "both" => (0..mag.buttons.len()).collect(),
+                                    other => other.parse::<usize>().ok().filter(|&i| i < mag.buttons.len()).into_iter().collect(),
+                                };
+                                for i in indices {
+                                    let b = &mag.buttons[i];
+                                    let val = match field {
+                                        "switch" => b.switch_type.as_ref().map(|s| serde_json::json!(s)),
+                                        "trigger" => b.trigger_point.map(|v| serde_json::json!(v)),
+                                        "release" => Some(b.release_point.map_or(serde_json::Value::Null, |v| serde_json::json!(v))),
+                                        "rtOn" => Some(serde_json::json!(b.rapid_trigger_enabled)),
+                                        "rt" => b.rapid_trigger.map(|v| serde_json::json!(v)),
+                                        _ => None,
+                                    };
+                                    if let Some(v) = val {
+                                        controls.insert(format!("mag.{field}.{i}"), v);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    let lighting = profile
+                        .lighting
+                        .as_ref()
+                        .and_then(|_| r.tabs.lighting.as_ref().and_then(snapshot_lighting));
+                    crate::profiles::GameProfile {
+                        dpi: profile.dpi.and(r.dpi),
+                        dpi_y: profile.dpi_y.and(r.dpi_y.or(r.dpi)),
+                        polling: profile.polling.and(r.polling_hz.map(|hz| hz as u32)),
+                        lod: profile.lod.as_ref().and(r.lod.clone()),
+                        surface: profile.surface.as_ref().and(r.surface.clone()),
+                        controls,
+                        lighting,
+                        auto_apply: false,
+                    }
+                }
             };
             Some(ProfileOverride { game_id: game_id.to_string(), game_name: name.clone(), device: device.to_string(), restore })
         } else {
@@ -220,49 +404,186 @@ impl AppView {
             .or(if tiles.is_empty() { None } else { Some(0) })
     }
 
-    /// One game's device profile: pick a device, then which of its settings the
-    /// profile overrides, whether it applies on launch, and Apply now / Clear.
-    pub(super) fn render_profile_editor(&self, game_id: &str, cx: &mut Context<Self>) -> AnyElement {
+    /// One game's device profile: renders the exact 1:1 Devices page UI for the
+    /// selected device, saving every edit into the game's profile instead of
+    /// writing live to hardware.
+    pub(super) fn render_profile_editor(
+        &self,
+        game_id: &str,
+        view_width: f32,
+        view_height: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let fg = cx.theme().foreground;
         let muted = cx.theme().muted_foreground;
         let border = Hsla { a: 0.55, ..cx.theme().border };
-        let surface = Hsla { a: 0.82, ..cx.theme().sidebar };
         let name = self.game_name(game_id);
         let target = self.profile_target();
-        let custom = self.games.iter().any(|g| g.id == game_id && g.custom);
-        let icon = custom
-            .then(|| crate::games::custom::icon_path(game_id))
+        let game = self.games.iter().find(|g| g.id == game_id);
+        let custom = game.is_some_and(|g| g.custom);
+        let art: AnyElement = if custom {
+            match crate::games::custom::icon_path(game_id).filter(|p| p.is_file()) {
+                Some(path) => img(path).size(px(44.)).rounded_md().flex_none().into_any_element(),
+                None => div()
+                    .size(px(44.))
+                    .rounded_md()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(Hsla { a: 0.14, ..cx.theme().primary })
+                    .text_base()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(cx.theme().primary)
+                    .child(game.map(|g| g.mark().to_string()).unwrap_or_else(|| "?".into()))
+                    .into_any_element(),
+            }
+        } else {
+            match game.and_then(crate::games::card_art_path).filter(|p| p.is_file()) {
+                Some(path) => img(path)
+                    .w(px(44.))
+                    .h(px(58.))
+                    .rounded_md()
+                    .object_fit(ObjectFit::Cover)
+                    .flex_none()
+                    .into_any_element(),
+                None => div()
+                    .w(px(44.))
+                    .h(px(58.))
+                    .rounded_md()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(Hsla { a: 0.14, ..cx.theme().primary })
+                    .text_base()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(cx.theme().primary)
+                    .child(game.map(|g| g.mark().to_string()).unwrap_or_else(|| "?".into()))
+                    .into_any_element(),
+            }
+        };
+
+        let target_tile = target.and_then(|i| self.devices.tiles.get(i));
+        let active_profile = target_tile
+            .map(|t| self.profile_for(game_id, &t.key).unwrap_or_default())
+            .unwrap_or_default();
+        let program = custom
+            .then(|| game.and_then(|g| g.executables.first().cloned()))
             .flatten()
-            .filter(|path| path.is_file());
+            .filter(|s| !s.is_empty());
+        let subtitle = match (program, active_profile.is_meaningful()) {
+            (Some(exe), true) => format!("{exe} · {}", active_profile.describe()),
+            (Some(exe), false) => exe,
+            (None, true) => active_profile.describe(),
+            (None, false) => "No overrides yet".to_string(),
+        };
+
+        let mut toolbar = h_flex()
+            .gap_2p5()
+            .items_center()
+            .flex_none()
+            .px_3()
+            .py_1p5()
+            .rounded_xl()
+            .border_1()
+            .border_color(border)
+            .bg(cx.theme().sidebar);
+        let mut has_toolbar = false;
+        if let Some(tile) = target_tile {
+            if matches!(tile.status, TileStatus::Connected(_)) {
+                has_toolbar = true;
+                let device = tile.key.clone();
+                let (gid_auto, dev_auto) = (game_id.to_string(), device.clone());
+                let (gid_apply, dev_apply, applying) = (game_id.to_string(), device.clone(), active_profile.clone());
+                let (gid_clear, dev_clear) = (game_id.to_string(), device.clone());
+                toolbar = toolbar
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(fg).child("Auto-apply"))
+                            .child(
+                                Switch::new("profile-auto")
+                                    .checked(active_profile.auto_apply)
+                                    .on_change(cx.listener(move |this, on: &bool, _, cx| {
+                                        let on = *on;
+                                        this.edit_profile(&gid_auto, &dev_auto, |p| p.auto_apply = on, cx)
+                                    })),
+                            ),
+                    )
+                    .child(div().w(px(1.)).h(px(18.)).bg(border))
+                    .child(
+                        Button::new("profile-apply")
+                            .primary()
+                            .compact()
+                            .label("Apply now")
+                            .disabled(!active_profile.is_meaningful())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if applying.is_meaningful() {
+                                    this.apply_profile(&gid_apply, &dev_apply, applying.clone(), false, cx);
+                                }
+                            })),
+                    )
+                    .when(active_profile.is_meaningful(), |row| {
+                        row.child(
+                            Button::new("profile-clear")
+                                .compact()
+                                .label("Clear")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.ask_before_clearing_profile(&gid_clear, &dev_clear, cx);
+                                })),
+                        )
+                    });
+            }
+        }
+        if custom {
+            has_toolbar = true;
+            let gid_remove = game_id.to_string();
+            toolbar = toolbar.child(
+                Button::new("custom-remove")
+                    .compact()
+                    .label("Remove")
+                    .on_click(cx.listener(move |this, _, _, cx| this.ask_before_removing_game(&gid_remove, cx))),
+            );
+        }
 
         let header = h_flex()
             .gap_3()
             .items_center()
+            .justify_between()
             .child(
-                Button::new("profile-back")
-                    .ghost()
-                    .icon(IconName::ArrowLeft)
-                    .tooltip("Back to games")
-                    .accessibility_label("Back to games")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.profile_editor = None;
-                        cx.notify();
-                    })),
+                h_flex()
+                    .gap_3()
+                    .items_center()
+                    .min_w_0()
+                    .child(
+                        Button::new("profile-back")
+                            .ghost()
+                            .icon(IconName::ArrowLeft)
+                            .tooltip("Back to games")
+                            .accessibility_label("Back to games")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.profile_editor = None;
+                                this.control_sliders.clear();
+                                this.slider_live.clear();
+                                cx.notify();
+                            })),
+                    )
+                    .child(art)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .min_w_0()
+                            .child(self.render_profile_title(game_id, name, cx))
+                            .child(div().text_xs().text_color(muted).truncate().child(subtitle)),
+                    ),
             )
-            .children(icon.map(|path| img(path).size(px(40.)).flex_none()))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(name))
-                    .child(div().text_sm().text_color(muted).child("Device profile")),
-            );
+            .when(has_toolbar, |row| row.child(toolbar));
 
-        // Device picker: one chip per device. A device that isn't connected yet is
-        // connected when picked, since its options come from the device itself.
-        let picker: AnyElement = if self.devices.tiles.is_empty() {
-            div().into_any_element()
-        } else {
+        // Device picker: only shown when there are multiple devices to choose from.
+        let picker: Option<AnyElement> = (self.devices.tiles.len() > 1).then(|| {
             let mut row = segmented(cx);
             for (i, tile) in self.devices.tiles.iter().enumerate() {
                 let key = tile.key.clone();
@@ -279,6 +600,8 @@ impl AppView {
                     cx,
                     move |this, cx| {
                         this.profile_device = Some(key.clone());
+                        this.control_sliders.clear();
+                        this.slider_live.clear();
                         if let Some(t) = this.devices.tiles.iter().find(|t| t.key == key) {
                             if matches!(t.status, TileStatus::Idle | TileStatus::Failed(_)) {
                                 this.connect_tile(&key, false, cx);
@@ -288,206 +611,19 @@ impl AppView {
                     },
                 ));
             }
-            div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .max_w(px(720.))
-                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child("Device"))
-                .child(div().text_xs().text_color(muted).child("This profile is saved for the device you pick. ● marks devices that already have one."))
-                .child(row)
-                .into_any_element()
-        };
+            h_flex().child(row).into_any_element()
+        });
 
-        // Filled in when the device has settings a profile can change.
-        let mut actions: Vec<AnyElement> = Vec::new();
-        let body: AnyElement = match target.and_then(|i| self.devices.tiles.get(i)) {
+        let body: AnyElement = match target_tile {
             None => div()
                 .text_sm()
                 .text_color(muted)
                 .child("No device found. Connect a mouse and it will appear here.")
                 .into_any_element(),
-            Some(tile) => match &tile.status {
-                TileStatus::Connected(r) => {
-                    let device = tile.key.clone();
-                    let profile = self.profile_for(game_id, &device).unwrap_or_default();
-                    let section = |title: &str, hint: &str| {
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_2()
-                            .p_4()
-                            .rounded_xl()
-                            .border_1()
-                            .border_color(border)
-                            .bg(surface)
-                            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(title.to_string()))
-                            .child(div().text_xs().text_color(muted).child(hint.to_string()))
-                    };
-                    let id = game_id.to_string();
-                    let mut col = div().flex().flex_col().gap_3().max_w(px(720.));
-                    let has_options = r.dpi.is_some() || !r.polling_rates.is_empty() || !r.lod_options.is_empty() || r.surface.is_some();
-                    if !has_options {
-                        col = col.child(div().text_sm().text_color(muted).child(
-                            "This device has no settings a game profile can change.",
-                        ));
-                    }
-
-                    if let Some(c) = &r.controls {
-                        if r.dpi.is_some() {
-                            let (gid, dev) = (id.clone(), device.clone());
-                            let mut row = segmented(cx).child(self.chip(
-                                "pf-dpi-none".into(),
-                                "Unchanged".into(),
-                                profile.dpi.is_none(),
-                                cx,
-                                move |this, cx| this.edit_profile(&gid, &dev, |p| p.dpi = None, cx),
-                            ));
-                            for preset in c.dpi_presets.iter().copied().filter(|p| *p >= c.dpi.min && *p <= c.dpi.max) {
-                                let (gid, dev) = (id.clone(), device.clone());
-                                row = row.child(self.chip(
-                                    format!("pf-dpi-{preset}"),
-                                    format!("{preset:.0}"),
-                                    profile.dpi.is_some_and(|d| (d - preset).abs() < 0.5),
-                                    cx,
-                                    move |this, cx| this.edit_profile(&gid, &dev, |p| p.dpi = Some(preset), cx),
-                                ));
-                            }
-                            col = col.child(section("Sensitivity (DPI)", "Set when the profile applies.").child(row));
-                        }
-                    }
-                    if !r.polling_rates.is_empty() {
-                        let (gid, dev) = (id.clone(), device.clone());
-                        let mut row = segmented(cx).child(self.chip(
-                            "pf-poll-none".into(),
-                            "Unchanged".into(),
-                            profile.polling.is_none(),
-                            cx,
-                            move |this, cx| this.edit_profile(&gid, &dev, |p| p.polling = None, cx),
-                        ));
-                        for rate in r.polling_rates.iter().copied() {
-                            let (gid, dev) = (id.clone(), device.clone());
-                            row = row.child(self.chip(
-                                format!("pf-poll-{rate}"),
-                                format!("{rate} Hz"),
-                                profile.polling == Some(rate),
-                                cx,
-                                move |this, cx| this.edit_profile(&gid, &dev, |p| p.polling = Some(rate), cx),
-                            ));
-                        }
-                        col = col.child(section("Polling rate", "Leave on Unchanged to keep the mouse's rate.").child(row));
-                    }
-                    if !r.lod_options.is_empty() {
-                        let (gid, dev) = (id.clone(), device.clone());
-                        let mut row = segmented(cx).child(self.chip(
-                            "pf-lod-none".into(),
-                            "Unchanged".into(),
-                            profile.lod.is_none(),
-                            cx,
-                            move |this, cx| this.edit_profile(&gid, &dev, |p| p.lod = None, cx),
-                        ));
-                        for option in r.lod_options.iter() {
-                            let (gid, dev, picked) = (id.clone(), device.clone(), option.clone());
-                            row = row.child(self.chip(
-                                format!("pf-lod-{option}"),
-                                option.clone(),
-                                profile.lod.as_deref() == Some(option.as_str()),
-                                cx,
-                                move |this, cx| this.edit_profile(&gid, &dev, |p| p.lod = Some(picked.clone()), cx),
-                            ));
-                        }
-                        col = col.child(section("Lift-off distance", "").child(row));
-                    }
-                    if let (Some(_), Some(c)) = (&r.surface, &r.controls) {
-                        let (gid, dev) = (id.clone(), device.clone());
-                        let mut row = segmented(cx).child(self.chip(
-                            "pf-surface-none".into(),
-                            "Unchanged".into(),
-                            profile.surface.is_none(),
-                            cx,
-                            move |this, cx| this.edit_profile(&gid, &dev, |p| p.surface = None, cx),
-                        ));
-                        for mode in c.surface_modes.iter() {
-                            let (gid, dev, picked) = (id.clone(), device.clone(), mode.clone());
-                            row = row.child(self.chip(
-                                format!("pf-surface-{mode}"),
-                                mode.clone(),
-                                profile.surface.as_deref() == Some(mode.as_str()),
-                                cx,
-                                move |this, cx| this.edit_profile(&gid, &dev, |p| p.surface = Some(picked.clone()), cx),
-                            ));
-                        }
-                        col = col.child(section("Gaming surface mode", "").child(row));
-                    }
-
-                    if has_options {
-                        let (gid_auto, dev_auto) = (id.clone(), device.clone());
-                        let (gid_apply, dev_apply, applying) = (id.clone(), device.clone(), profile.clone());
-                        let (gid_clear, dev_clear) = (id.clone(), device.clone());
-                        col = col
-                            .child(
-                                h_flex()
-                                    .gap_4()
-                                    .items_center()
-                                    .justify_between()
-                                    .p_4()
-                                    .rounded_xl()
-                                    .border_1()
-                                    .border_color(border)
-                                    .bg(surface)
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .flex_col()
-                                            .gap_0p5()
-                                            .child(div().text_sm().text_color(fg).child(if custom { "Apply when it opens" } else { "Apply when the game launches" }))
-                                            .child(div().text_xs().text_color(muted).child(if custom {
-                                                "Your previous settings come back when it closes."
-                                            } else {
-                                                "Your previous settings come back when the game closes."
-                                            })),
-                                    )
-                                    .child(
-                                        Switch::new("profile-auto")
-                                            .checked(profile.auto_apply)
-                                            .on_change(cx.listener(move |this, on: &bool, _, cx| {
-                                                let on = *on;
-                                                this.edit_profile(&gid_auto, &dev_auto, |p| p.auto_apply = on, cx)
-                                            })),
-                                    ),
-                            )
-                            ;
-                        actions.push(
-                            Button::new("profile-apply")
-                                .label("Apply now")
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if applying.is_meaningful() {
-                                        this.apply_profile(&gid_apply, &dev_apply, applying.clone(), false, cx);
-                                    } else {
-                                        this.show_toast("This profile doesn't change anything yet.", true, cx);
-                                    }
-                                }))
-                                .into_any_element(),
-                        );
-                        actions.push(
-                            Button::new("profile-clear")
-                                .ghost()
-                                .label("Clear profile")
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.ask_before_clearing_profile(&gid_clear, &dev_clear, cx);
-                                }))
-                                .into_any_element(),
-                        );
-                    }
-                    col.into_any_element()
-                }
-                TileStatus::Failed(error) => div()
-                    .text_sm()
-                    .text_color(cx.theme().danger)
-                    .child(format!("Could not read this device: {error}"))
-                    .into_any_element(),
-                _ => div().text_sm().text_color(muted).child("Connecting…").into_any_element(),
-            },
+            Some(tile) => {
+                let virtual_tile = tile_with_profile(tile, &active_profile);
+                self.render_device_body(&virtual_tile, view_width, view_height, true, cx)
+            }
         };
 
         div()
@@ -496,12 +632,10 @@ impl AppView {
             .size_full()
             .p_4()
             .gap_4()
-            .overflow_y_scrollbar()
+            .overflow_hidden()
             .child(header)
-            .children(self.render_custom_details(game_id, cx))
-            .child(picker)
+            .children(picker)
             .child(body)
-            .children(self.render_profile_actions(actions, game_id, cx))
             .into_any_element()
     }
 }

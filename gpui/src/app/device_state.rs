@@ -100,6 +100,7 @@ impl DeviceTab {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct Tile {
     pub(super) keyboard: bool,
     pub(super) key: String,
@@ -112,11 +113,13 @@ pub(super) struct Tile {
     pub(super) status: TileStatus,
 }
 
+#[derive(Clone)]
 pub(super) struct LoadedArt {
     pub(super) path: std::path::PathBuf,
     pub(super) placement: Option<crate::hid::ArtPlacement>,
 }
 
+#[derive(Clone)]
 pub(super) enum TileStatus {
     Idle,
     Connecting,
@@ -133,6 +136,7 @@ pub(super) struct KeyboardFeatures {
     pub(super) lighting: bool,
 }
 
+#[derive(Clone)]
 pub(super) struct DeviceReadout {
     pub(super) keyboard: KeyboardFeatures,
     /// Y-axis DPI, when the mouse reports one (it can differ from `dpi`).

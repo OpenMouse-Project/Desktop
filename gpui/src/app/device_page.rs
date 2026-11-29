@@ -57,6 +57,86 @@ impl AppView {
                     .child(facts),
             );
 
+        let body = self.render_device_body(tile, view_width, view_height, false, cx);
+
+        let show_bar = !instant && !staged.is_empty();
+        let apply_bar = div()
+            .absolute()
+            .left(px(PAGE_PAD))
+            .right(px(PAGE_PAD))
+            .bottom(px(PAGE_PAD))
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .px_4()
+            .py_3()
+            .rounded_lg()
+            .border_1()
+            .border_color(cx.theme().primary)
+            .bg(cx.theme().sidebar)
+            .shadow_lg()
+            .child(div().text_sm().text_color(fg).child("You have unsaved changes"))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        Button::new("revert")
+                            .ghost()
+                            .compact()
+                            .label("Revert")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.devices.staged = Staged::default();
+                                this.devices.write_error = None;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("apply-changes")
+                            .compact()
+                            .label(if busy { self.progress_label("Applying…") } else { "Apply Changes" })
+                            .on_click(cx.listener(|this, _, _, cx| this.apply_staged(cx))),
+                    ),
+            );
+
+        div()
+            .relative()
+            .size_full()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .size_full()
+                    .p_4()
+                    .gap_4()
+                    .overflow_hidden()
+                    .child(header)
+                    .child(body),
+            )
+            .when(show_bar, |this| this.child(apply_bar))
+            .into_any_element()
+    }
+
+    /// The device's two-column body (artwork + firmware on the left, tab strip
+    /// and settings panels on the right). Shared 1:1 between the Devices page
+    /// and the Games profile editor (`profile_mode = true`).
+    pub(super) fn render_device_body(
+        &self,
+        tile: &Tile,
+        view_width: f32,
+        view_height: f32,
+        profile_mode: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let _ = view_height;
+        let fg = cx.theme().foreground;
+        let muted = cx.theme().muted_foreground;
+        let busy = !profile_mode && self.devices.writing.is_some();
+        let empty_staged = Staged::default();
+        let staged = if profile_mode { &empty_staged } else { &self.devices.staged };
+        let instant = !profile_mode && self.settings.instant_apply;
+
         let heading = move |title: &str| {
             div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(title.to_string())
         };
@@ -316,7 +396,7 @@ impl AppView {
         // The key pages take the whole width; the picture makes way for them.
         let wide = tile.keyboard && matches!(self.devices.tab, DeviceTab::Actuation | DeviceTab::Keys | DeviceTab::Lighting);
         let tabs: Vec<DeviceTab> = [
-            (DeviceTab::Overview, true),
+            (DeviceTab::Overview, !profile_mode),
             // A keyboard's polling rate is on its Overview.
             (DeviceTab::Performance, !tile.keyboard),
             (DeviceTab::Actuation, features.actuation),
@@ -326,7 +406,7 @@ impl AppView {
             (DeviceTab::Lighting, has_lighting),
             (DeviceTab::Receiver, has_receiver),
             (DeviceTab::Advanced, has_advanced),
-            (DeviceTab::Profiles, has_profiles),
+            (DeviceTab::Profiles, has_profiles && !profile_mode),
         ]
         .into_iter()
         .filter_map(|(tab, shown)| shown.then_some(tab))
@@ -356,91 +436,48 @@ impl AppView {
             ));
         }
 
-        let show_bar = !instant && !staged.is_empty();
-        let apply_bar = div()
-            .absolute()
-            .left(px(PAGE_PAD))
-            .right(px(PAGE_PAD))
-            .bottom(px(PAGE_PAD))
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .gap_3()
-            .px_4()
-            .py_3()
-            .rounded_lg()
-            .border_1()
-            .border_color(cx.theme().primary)
-            .bg(cx.theme().sidebar)
-            .shadow_lg()
-            .child(div().text_sm().text_color(fg).child("You have unsaved changes"))
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        Button::new("revert")
-                            .ghost()
-                            .compact()
-                            .label("Revert")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.devices.staged = Staged::default();
-                                this.devices.write_error = None;
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        Button::new("apply-changes")
-                            .compact()
-                            .label(if busy { self.progress_label("Applying…") } else { "Apply Changes" })
-                            .on_click(cx.listener(|this, _, _, cx| this.apply_staged(cx))),
-                    ),
-            );
-
-        div()
-            .relative()
-            .size_full()
+        let pad_bottom = !profile_mode && !instant && !staged.is_empty();
+        h_flex()
+            .flex_1()
+            .min_h_0()
+            .gap_6()
+            .items_start()
+            .when(!wide, |row| {
+                row.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap_2()
+                        .flex_none()
+                        .child(self.device_art(tile, art_side, 1.4))
+                        .when_some(firmware, |this, fw| {
+                            this.child(div().text_xs().text_color(muted).child(fw))
+                        }),
+                )
+            })
+            // Tabs stay pinned above the scrollable controls column.
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .size_full()
-                    .p_4()
-                    .gap_4()
-                    .when(show_bar, |this| this.pb(px(96.)))
-                    .overflow_y_scrollbar()
-                    .child(header)
+                    .gap_3()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .h_full()
+                    .max_w(px(if wide { 900. } else { 720. }))
+                    .child(h_flex().flex_none().child(tab_bar))
                     .child(
-                        h_flex()
-                            .gap_6()
-                            .items_start()
-                            .when(!wide, |row| row.child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .items_center()
-                                    .gap_2()
-                                    .flex_none()
-                                    .child(self.device_art(tile, art_side, 1.4))
-                                    .when_some(firmware, |this, fw| {
-                                        this.child(div().text_xs().text_color(muted).child(fw))
-                                    }),
-                            ))
-                            // Tabs sit directly over the controls they switch.
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_3()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .max_w(px(if wide { 900. } else { 720. }))
-                                    .child(h_flex().child(tab_bar))
-                                    .child(content),
-                            ),
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scrollbar()
+                            .pr_2()
+                            .when(pad_bottom, |this| this.pb(px(88.)))
+                            .child(content),
                     ),
             )
-            .when(show_bar, |this| this.child(apply_bar))
             .into_any_element()
     }
 }

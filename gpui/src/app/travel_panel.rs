@@ -67,10 +67,16 @@ pub(super) struct LiveTravel {
 impl AppView {
     /// The device whose travel should be read right now, if any.
     fn travel_wanted(&self) -> Option<String> {
-        if self.page != Page::Overview || self.devices.tab != DeviceTab::Buttons || self.devices.writing.is_some() {
+        if self.devices.tab != DeviceTab::Buttons || self.devices.writing.is_some() {
             return None;
         }
-        let open = self.devices.open.as_deref()?;
+        let open = if self.page == Page::Overview {
+            self.devices.open.clone()?
+        } else if let Some((_, dev)) = self.editing_profile() {
+            dev
+        } else {
+            return None;
+        };
         let tile = self.devices.tiles.get(self.devices.selected).filter(|t| t.key == open)?;
         let TileStatus::Connected(r) = &tile.status else { return None };
         (r.tabs.magnetic.as_ref().is_some_and(|m| m.live_depth) && crate::activity::ACTIVITY.is_active()).then(|| tile.key.clone())

@@ -27,11 +27,18 @@ impl AppView {
             .filter(|c| c.kind == "number" || c.kind == "stepped")
             .cloned()
             .collect();
+        let profile = self
+            .editing_profile()
+            .and_then(|(gid, dev)| self.profile_for(&gid, &dev));
         for c in specs {
             let key = format!("{device}/{}", c.id);
             if self.control_sliders.contains_key(&key) {
                 continue;
             }
+            let current = profile
+                .as_ref()
+                .and_then(|p| p.controls.get(&c.id))
+                .unwrap_or(&c.current);
             // A stepped control slides over the positions of its option list
             // (the stops need not be evenly spaced); the write sends the
             // option's own value.
@@ -43,8 +50,8 @@ impl AppView {
             };
             let step = if stepped.is_some() { 1.0 } else { c.step.unwrap_or(1.0) };
             let start = match &stepped {
-                Some(values) => values.iter().position(|v| *v == c.current).unwrap_or(0) as f64,
-                None => c.current.as_f64().unwrap_or(min).clamp(min, max),
+                Some(values) => values.iter().position(|v| v == current).unwrap_or(0) as f64,
+                None => current.as_f64().unwrap_or(min).clamp(min, max),
             };
             // DPI runs from tens to tens of thousands; on a straight scale the
             // values people use would all sit at the left edge.
