@@ -11,7 +11,7 @@ logo="$(dirname "$0")/../../gpui/assets/logo.png"
 app="$out/OpenMouse.app"
 rm -rf "$app" "$out/OpenMouse.dmg"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp "$binary" "$app/Contents/MacOS/openmouse-gpui"
+cp "$binary" "$app/Contents/MacOS/OpenMouse Desktop"
 
 # The logo is portrait, so pad it to a square before making the icon set.
 work=$(mktemp -d)
@@ -32,7 +32,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>CFBundleName</key><string>OpenMouse</string>
   <key>CFBundleDisplayName</key><string>OpenMouse Desktop</string>
   <key>CFBundleIdentifier</key><string>app.openmouse.desktop</string>
-  <key>CFBundleExecutable</key><string>openmouse-gpui</string>
+  <key>CFBundleExecutable</key><string>OpenMouse Desktop</string>
   <key>CFBundleIconFile</key><string>OpenMouse</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$version</string>

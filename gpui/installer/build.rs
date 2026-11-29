@@ -20,6 +20,8 @@ fn main() {
         let mut res = winres::WindowsResource::new();
         res.set_icon("../assets/icon.ico");
         res.set("ProductName", "OpenMouse Desktop Setup");
+        res.set("FileDescription", "OpenMouse Desktop Setup");
+        res.set("CompanyName", "OpenMouse Project");
         if let Err(error) = res.compile() {
             println!("cargo:warning=could not embed the app icon: {error}");
         }

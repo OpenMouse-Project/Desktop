@@ -48,7 +48,11 @@ pub fn install(desktop_shortcut: bool, mut report: impl FnMut(StepUpdate)) -> Re
         payload::app_exe()
             .and_then(|bytes| write_with_retry(&paths::app_exe_path(), &bytes))
             .and_then(|()| payload::app_pdb())
-            .and_then(|bytes| write_with_retry(&paths::app_pdb_path(), &bytes)),
+            .and_then(|bytes| write_with_retry(&paths::app_pdb_path(), &bytes))
+            .map(|()| {
+                // Remove legacy pre-1.0 binary name if upgrading in place.
+                let _ = std::fs::remove_file(dir.join("openmouse-gpui.exe"));
+            }),
         &mut report,
     )?;
 
@@ -124,10 +128,12 @@ fn write_with_retry(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> 
 fn stop_running_app() {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let _ = std::process::Command::new("taskkill")
-        .args(["/IM", payload::APP_EXE_NAME, "/F"])
-        .creation_flags(CREATE_NO_WINDOW)
-        .status();
+    for image in [payload::APP_EXE_NAME, "openmouse-gpui.exe"] {
+        let _ = std::process::Command::new("taskkill")
+            .args(["/IM", image, "/F"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status();
+    }
 }
 
 #[cfg(not(windows))]

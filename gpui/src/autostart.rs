@@ -13,7 +13,7 @@
 /// Passed on the command line by the OS entry (same flag as the Tauri app).
 pub const ARG: &str = "--autostart";
 
-const NAME: &str = "OpenMouse";
+const NAME: &str = "OpenMouse Desktop";
 
 fn exe() -> Result<std::path::PathBuf, String> {
     std::env::current_exe().map_err(|e| format!("could not locate the app: {e}"))
@@ -23,7 +23,7 @@ fn exe() -> Result<std::path::PathBuf, String> {
 mod imp {
     use super::*;
 
-    const LABEL: &str = "app.openmouse.desktop.gpui";
+    const LABEL: &str = "app.openmouse.desktop";
 
     fn plist_path() -> Result<std::path::PathBuf, String> {
         dirs::home_dir()

@@ -6,7 +6,7 @@
 use flate2::read::DeflateDecoder;
 use std::io::Read as _;
 
-pub const APP_EXE_NAME: &str = "openmouse-gpui.exe";
+pub const APP_EXE_NAME: &str = "OpenMouse Desktop.exe";
 const APP_EXE_DEFLATE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/openmouse-gpui.exe.deflate"));
 
 pub const APP_PDB_NAME: &str = "openmouse_gpui.pdb";
