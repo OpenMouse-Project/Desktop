@@ -182,47 +182,54 @@ pub fn card_art_path(game: &Game) -> Option<std::path::PathBuf> {
     resolved
 }
 
-/// Download missing art for all games with a resolvable URL. Blocking;
-/// callers must run this off the UI thread. Uses the system `curl`
-/// (dependency-free) with a per-file timeout; failures are skipped, leaving
-/// the letter tile in place.
+/// Download missing art for all games with a resolvable URL using a small
+/// bounded worker pool so first-launch cover art populates quickly without
+/// hammering the CDN. Blocking; callers must run this off the UI thread.
 pub fn prefetch_art(games: &[Game]) {
     let Some(dir) = art_cache_dir() else { return };
     let _ = std::fs::create_dir_all(&dir);
-    for game in games {
-        let Some(url) = game.art_url() else { continue };
-        let target = art_cache_path(&dir, game);
-        if !target.is_file() {
-            let tmp = dir.join(format!("{}.part", game.id));
-            let status = crate::proc::quiet(
-                std::process::Command::new("curl")
-                    .args(["-sSfL", "-m", "20", "-o"])
-                    .arg(&tmp)
-                    .arg(&url)
-                    .stdin(std::process::Stdio::null())
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null()),
-            )
-            .status();
-            if status.is_ok_and(|s| s.success()) && tmp.is_file() {
-                let _ = std::fs::rename(&tmp, &target);
-            } else {
-                let _ = std::fs::remove_file(&tmp);
-            }
-        }
-        if target.is_file() {
-            match shrink_card_art(&target) {
-                Some(small) => {
-                    if let Ok(mut cache) = CARD_ART_CACHE.lock() {
-                        cache.insert(game.id.clone(), Some(small));
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let workers = games.len().min(4).max(1);
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| loop {
+                let idx = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let Some(game) = games.get(idx) else { break };
+                let Some(url) = game.art_url() else { continue };
+                let target = art_cache_path(&dir, game);
+                if !target.is_file() {
+                    let tmp = dir.join(format!("{}.part", game.id));
+                    let status = crate::proc::quiet(
+                        std::process::Command::new("curl")
+                            .args(["-sSfL", "-m", "20", "-o"])
+                            .arg(&tmp)
+                            .arg(&url)
+                            .stdin(std::process::Stdio::null())
+                            .stdout(std::process::Stdio::null())
+                            .stderr(std::process::Stdio::null()),
+                    )
+                    .status();
+                    if status.is_ok_and(|s| s.success()) && tmp.is_file() {
+                        let _ = std::fs::rename(&tmp, &target);
+                    } else {
+                        let _ = std::fs::remove_file(&tmp);
                     }
                 }
-                None => {
-                    crate::logging::log(&format!("[games] could not prepare card art for {}", game.id));
+                if target.is_file() {
+                    match shrink_card_art(&target) {
+                        Some(small) => {
+                            if let Ok(mut cache) = CARD_ART_CACHE.lock() {
+                                cache.insert(game.id.clone(), Some(small));
+                            }
+                        }
+                        None => {
+                            crate::logging::log(&format!("[games] could not prepare card art for {}", game.id));
+                        }
+                    }
                 }
-            }
+            });
         }
-    }
+    });
 }
 
 #[derive(Deserialize)]

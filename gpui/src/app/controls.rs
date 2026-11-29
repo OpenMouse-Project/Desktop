@@ -20,8 +20,26 @@ impl AppView {
     /// Creates the sliders the selected device's number controls need. The write
     /// waits until the drag pauses, so a sweep sends one command, not hundreds.
     pub(super) fn ensure_control_sliders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.devices.open.is_none() && self.profile_editor.is_none() {
+            return;
+        }
         let Some(tile) = self.devices.tiles.get(self.devices.selected) else { return };
         let TileStatus::Connected(r) = &tile.status else { return };
+        // Fast path: avoid cloning ControlSpecs or GameProfile on every frame
+        // when all sliders for this device already exist.
+        let device = tile.key.as_str();
+        let any_missing = r.tabs.controls().any(|c| {
+            (c.kind == "number" || c.kind == "stepped")
+                && !self.control_sliders.keys().any(|k| {
+                    k.len() == device.len() + 1 + c.id.len()
+                        && k.starts_with(device)
+                        && k.as_bytes()[device.len()] == b'/'
+                        && k.ends_with(&c.id)
+                })
+        });
+        if !any_missing {
+            return;
+        }
         let device = tile.key.clone();
         let specs: Vec<crate::hid::ControlSpec> = r.tabs.controls()
             .filter(|c| c.kind == "number" || c.kind == "stepped")

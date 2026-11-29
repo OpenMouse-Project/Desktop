@@ -22,8 +22,36 @@ pub(super) struct TextControls {
 impl AppView {
     /// Makes the boxes the open page needs; rendering has no window to do it.
     pub(super) fn ensure_text_controls(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.devices.open.is_none() && self.profile_editor.is_none() {
+            return;
+        }
         let Some(tile) = self.devices.tiles.get(self.devices.selected) else { return };
         let TileStatus::Connected(r) = &tile.status else { return };
+        let device = tile.key.as_str();
+        let needs_work = r.tabs.controls().any(|c| {
+            if c.kind != "text" && c.kind != "shortcut" {
+                return false;
+            }
+            let matches_key = |k: &String| {
+                k.len() == device.len() + 1 + c.id.len()
+                    && k.starts_with(device)
+                    && k.as_bytes()[device.len()] == b'/'
+                    && k.ends_with(&c.id)
+            };
+            if c.kind == "shortcut" {
+                !self.text_controls.listening.keys().any(matches_key)
+            } else {
+                let current = c.current.as_str().unwrap_or_default();
+                !self
+                    .text_controls
+                    .names
+                    .iter()
+                    .any(|(k, (made_with, _))| matches_key(k) && made_with == current)
+            }
+        });
+        if !needs_work {
+            return;
+        }
         let wanted: Vec<(String, String, String)> = r
             .tabs
             .controls()
