@@ -139,13 +139,24 @@ fn request_path(head: &str) -> Option<&str> {
 }
 
 fn serve(mut stream: TcpStream, snapshot: &Mutex<Snapshot>) -> std::io::Result<()> {
-    // Accepted sockets inherit the listener's non-blocking mode on Windows.
-    stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(Duration::from_secs(2)))?;
     stream.set_write_timeout(Some(Duration::from_secs(2)))?;
+    // Read until the end of the HTTP request headers (`\r\n\r\n`), since a
+    // client (like `write!` on an unbuffered TcpStream) may send the request
+    // across multiple TCP packets; closing with unread bytes causes a TCP RST.
     let mut buf = [0u8; 2048];
-    let n = stream.read(&mut buf)?;
-    let head = String::from_utf8_lossy(&buf[..n]);
+    let mut len = 0;
+    while len < buf.len() {
+        let n = stream.read(&mut buf[len..])?;
+        if n == 0 {
+            break;
+        }
+        len += n;
+        if buf[..len].windows(4).any(|w| w == b"\r\n\r\n") {
+            break;
+        }
+    }
+    let head = String::from_utf8_lossy(&buf[..len]);
     let current = snapshot.lock().map(|s| s.clone()).unwrap_or_default();
     let (status, kind, body): (&str, &str, Vec<u8>) = match request_path(&head) {
         Some("/") => ("200 OK", "text/html; charset=utf-8", PAGE.as_bytes().to_vec()),
@@ -163,7 +174,9 @@ fn serve(mut stream: TcpStream, snapshot: &Mutex<Snapshot>) -> std::io::Result<(
         body.len()
     )?;
     stream.write_all(&body)?;
-    stream.flush()
+    stream.flush()?;
+    let _ = stream.shutdown(std::net::Shutdown::Write);
+    Ok(())
 }
 
 #[cfg(test)]

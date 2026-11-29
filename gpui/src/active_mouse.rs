@@ -20,6 +20,7 @@ pub fn subscribe() -> mpsc::UnboundedReceiver<Option<String>> {
     rx
 }
 
+#[cfg(windows)]
 fn set_last(next: Option<String>) {
     let changed = {
         let Ok(mut last) = LAST.lock() else { return };
