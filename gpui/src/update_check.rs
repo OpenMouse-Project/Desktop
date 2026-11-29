@@ -228,18 +228,35 @@ pub fn download_and_verify(
     Ok(final_path)
 }
 
-/// Launches the verified installer in `--update` mode (so it waits for this app
-/// to exit, installs the new binary, and relaunches OpenMouse Desktop).
+/// Launches the verified installer. On Windows this runs the setup executable
+/// in `--update` mode (waiting for this app to exit, installing the new binary,
+/// and relaunching OpenMouse Desktop). On macOS this opens the verified `.dmg`
+/// in Finder so the user can drag `OpenMouse.app` to Applications.
 pub fn launch_installer(installer_path: &Path) -> Result<(), String> {
-    crate::logging::log("[update] launching installer with --update");
-    let mut cmd = std::process::Command::new(installer_path);
-    cmd.arg("--update");
-    cmd.spawn().map_err(|e| {
-        let msg = format!("Could not launch installer: {e}");
-        crate::logging::log(&format!("[update] {msg}"));
-        msg
-    })?;
-    Ok(())
+    #[cfg(target_os = "macos")]
+    {
+        crate::logging::log("[update] opening downloaded dmg");
+        let mut cmd = std::process::Command::new("open");
+        cmd.arg(installer_path);
+        cmd.spawn().map_err(|e| {
+            let msg = format!("Could not open disk image: {e}");
+            crate::logging::log(&format!("[update] {msg}"));
+            msg
+        })?;
+        return Ok(());
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        crate::logging::log("[update] launching installer with --update");
+        let mut cmd = std::process::Command::new(installer_path);
+        cmd.arg("--update");
+        cmd.spawn().map_err(|e| {
+            let msg = format!("Could not launch installer: {e}");
+            crate::logging::log(&format!("[update] {msg}"));
+            msg
+        })?;
+        Ok(())
+    }
 }
 
 /// Verifies that `path`'s SHA-256 hex digest matches `expected_hex` (case-insensitive).

@@ -49,4 +49,5 @@ codesign --force --deep --sign - "$app"
 
 mkdir "$work/dmg-root"
 cp -R "$app" "$work/dmg-root/"
+ln -s /Applications "$work/dmg-root/Applications"
 hdiutil create -volname "OpenMouse" -srcfolder "$work/dmg-root" -ov -format UDZO "$out/OpenMouse.dmg" >/dev/null

@@ -2,6 +2,7 @@
 // app's js/native-hid/*) into one script for the embedded QuickJS runtime.
 // Run from build.rs; output is js/dist/bundle.js.
 import { build } from "../../node_modules/esbuild/lib/main.js";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
@@ -35,17 +36,136 @@ await build({
   logLevel: "warning",
 });
 
-// The Tauri app's hand-maintained changelog (js/lib/changelog.ts), evaluated at
-// build time to JSON so the native app shows exactly the same entries from one
-// source. It is plain data, so no runtime is needed to read it.
-const changelog = await build({
-  entryPoints: [path.join(here, "lib/changelog.ts")],
-  bundle: true,
-  format: "cjs",
-  platform: "node",
-  write: false,
-  logLevel: "warning",
-});
-const mod = { exports: {} };
-new Function("module", "exports", changelog.outputFiles[0].text)(mod, mod.exports);
-fs.writeFileSync(path.join(here, "dist/changelog.json"), JSON.stringify(mod.exports.CHANGELOG));
+// Auto-generate the changelog from git tags and Conventional Commits, with
+// optional manual overrides in js/lib/changelog.ts. Both the in-app Updates
+// page and the GitHub Release workflow read js/dist/changelog.json.
+function readManualOverrides() {
+  const byVersion = new Map();
+  const changelogPath = path.join(here, "lib/changelog.ts");
+  if (!fs.existsSync(changelogPath)) return byVersion;
+  return build({
+    entryPoints: [changelogPath],
+    bundle: true,
+    format: "cjs",
+    platform: "node",
+    write: false,
+    logLevel: "warning",
+  }).then((res) => {
+    const mod = { exports: {} };
+    new Function("module", "exports", res.outputFiles[0].text)(mod, mod.exports);
+    for (const entry of mod.exports.CHANGELOG ?? []) {
+      byVersion.set(entry.version, entry);
+    }
+    return byVersion;
+  });
+}
+
+function git(...args) {
+  return execFileSync("git", args, {
+    cwd: path.join(here, "../.."),
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "ignore"],
+  }).trim();
+}
+
+function readCargoVersion() {
+  const toml = fs.readFileSync(path.join(here, "../Cargo.toml"), "utf8");
+  const match = toml.match(/^version\s*=\s*"([^"]+)"/m);
+  return match ? match[1] : "0.0.0";
+}
+
+function formatCommitSubject(subject) {
+  if (/^Merge\b/i.test(subject)) return null;
+  const match = subject.match(/^([a-z]+)(?:\([^)]+\))?(!)?:\s*(.+)$/i);
+  if (!match) return null;
+  const type = match[1].toLowerCase();
+  const text = match[3].trim();
+  if (!text) return null;
+  if (type === "feat") return `New: ${text}`;
+  if (type === "perf") return `Improved: ${text}`;
+  if (type === "fix") return `Fixed: ${text}`;
+  // Skip internal commits (chore, ci, docs, refactor, test, build, style)
+  return null;
+}
+
+function collectChanges(range, maxCount = 30) {
+  const args = ["log", "--no-merges", `--max-count=${maxCount}`, "--format=%s"];
+  if (range) args.push(range);
+  const raw = git(...args);
+  if (!raw) return [];
+  const seen = new Set();
+  const changes = [];
+  for (const line of raw.split(/\r?\n/)) {
+    const formatted = formatCommitSubject(line.trim());
+    if (formatted && !seen.has(formatted)) {
+      seen.add(formatted);
+      changes.push(formatted);
+    }
+  }
+  return changes;
+}
+
+function generateChangelogFromGit(overrides) {
+  const cargoVersion = readCargoVersion();
+  let tags = [];
+  try {
+    const out = git("tag", "--list", "v*.*.*", "--sort=-v:refname");
+    tags = out ? out.split(/\r?\n/).filter(Boolean) : [];
+  } catch {
+    return null;
+  }
+
+  const entries = [];
+  const latestTag = tags[0] ?? null;
+  const latestTagVersion = latestTag ? latestTag.replace(/^v/, "") : null;
+
+  // Include an entry for the current Cargo.toml version if it isn't tagged yet
+  // (e.g. local dev builds or the commit being prepared for a release).
+  if (cargoVersion && cargoVersion !== latestTagVersion) {
+    if (overrides.has(cargoVersion)) {
+      entries.push(overrides.get(cargoVersion));
+    } else {
+      let date = new Date().toISOString().slice(0, 10);
+      try {
+        date = git("log", "-1", "--format=%cs") || date;
+      } catch {}
+      const range = latestTag ? `${latestTag}..HEAD` : null;
+      const changes = collectChanges(range);
+      entries.push({
+        version: cargoVersion,
+        date,
+        changes: changes.length > 0 ? changes : ["Maintenance release"],
+      });
+    }
+  }
+
+  // Add entries for tagged releases (up to the 10 most recent).
+  const limit = Math.min(tags.length, 10);
+  for (let i = 0; i < limit; i++) {
+    const tag = tags[i];
+    const version = tag.replace(/^v/, "");
+    if (overrides.has(version)) {
+      entries.push(overrides.get(version));
+      continue;
+    }
+    const prevTag = tags[i + 1] ?? null;
+    const range = prevTag ? `${prevTag}..${tag}` : tag;
+    let date = new Date().toISOString().slice(0, 10);
+    try {
+      date = git("log", "-1", "--format=%cs", tag) || date;
+    } catch {}
+    const changes = collectChanges(range);
+    entries.push({
+      version,
+      date,
+      changes: changes.length > 0 ? changes : ["Maintenance release"],
+    });
+  }
+
+  return entries.length > 0 ? entries : null;
+}
+
+const overrides = await readManualOverrides();
+const generated = generateChangelogFromGit(overrides);
+const finalEntries = generated ?? [...overrides.values()];
+fs.writeFileSync(path.join(here, "dist/changelog.json"), JSON.stringify(finalEntries, null, 2));
