@@ -40,7 +40,9 @@ pub fn install(desktop_shortcut: bool, mut report: impl FnMut(StepUpdate)) -> Re
 
     step(
         "Copying OpenMouse Desktop",
-        std::fs::write(paths::app_exe_path(), payload::APP_EXE).map_err(|e| e.to_string()),
+        std::fs::write(paths::app_exe_path(), payload::APP_EXE)
+            .and_then(|()| std::fs::write(paths::app_pdb_path(), payload::APP_PDB))
+            .map_err(|e| e.to_string()),
         &mut report,
     )?;
 

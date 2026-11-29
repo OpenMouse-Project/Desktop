@@ -29,4 +29,19 @@ fn main() {
         )
     });
     println!("cargo:rerun-if-changed={}", app_exe.display());
+
+    // Sibling Windows symbol file so release crash reports include function names
+    // and file/line locations instead of `<unknown>`.
+    let app_pdb = env::var("OPENMOUSE_GPUI_PDB")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| app_exe.with_file_name("openmouse_gpui.pdb"));
+
+    fs::copy(&app_pdb, out_dir.join("openmouse_gpui.pdb")).unwrap_or_else(|error| {
+        panic!(
+            "could not find the built app symbols at {} ({error}) — run `cargo build --release` \
+             in gpui/ first, or set OPENMOUSE_GPUI_PDB to its path",
+            app_pdb.display()
+        )
+    });
+    println!("cargo:rerun-if-changed={}", app_pdb.display());
 }

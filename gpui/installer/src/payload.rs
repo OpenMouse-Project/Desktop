@@ -1,7 +1,9 @@
-//! The main app's already-built `.exe`, embedded at build time (see
-//! `build.rs`), so installing only ever means writing out one file — the
-//! app ships self-contained (JS driver bundle + UI assets compiled in),
-//! confirmed against `gpui/src/hid.rs`'s `include_str!` of the JS bundle.
+//! The main app's already-built `.exe` and sibling `.pdb`, embedded at build
+//! time (see `build.rs`). Shipping the `.pdb` alongside the `.exe` lets
+//! Windows crash reports resolve function names and file/line locations.
 
 pub const APP_EXE_NAME: &str = "openmouse-gpui.exe";
 pub const APP_EXE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/openmouse-gpui.exe"));
+
+pub const APP_PDB_NAME: &str = "openmouse_gpui.pdb";
+pub const APP_PDB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/openmouse_gpui.pdb"));

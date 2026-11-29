@@ -19,6 +19,10 @@ pub fn app_exe_path() -> PathBuf {
     install_dir().join(crate::payload::APP_EXE_NAME)
 }
 
+pub fn app_pdb_path() -> PathBuf {
+    install_dir().join(crate::payload::APP_PDB_NAME)
+}
+
 pub fn uninstaller_exe_path() -> PathBuf {
     install_dir().join(UNINSTALL_EXE_NAME)
 }

@@ -52,10 +52,24 @@ opt-level = 3
 # Cross-crate inlining and a single codegen unit measurably speed up GPUI's
 # layout/text/compositing work at runtime, at the cost of a slower release
 # build. Worth it since this ships as the end-user binary.
+# Keep line-table debug info and symbols so release crash reports have real
+# function names and file/line locations instead of `<unknown>`.
 [profile.release]
 lto = true
 codegen-units = 1
-strip = true
+debug = "line-tables-only"
+strip = "none"
+
+# Keep the shipped Windows PDB small: only OpenMouse's own crates need
+# line-table symbols; third-party dependencies stay debug-free.
+[profile.release.package."*"]
+debug = false
+
+[profile.release.package.openmouse-hid]
+debug = "line-tables-only"
+
+[profile.release.package.openmouse-presence]
+debug = "line-tables-only"
 
 # Pull-request and main builds only need to prove the app compiles and give
 # testers a binary, so skip the whole-program LTO and single codegen unit that

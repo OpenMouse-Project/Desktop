@@ -98,7 +98,7 @@ the installer with its SHA-256.
   without the user's consent
 - [x] Add an "Open logs folder" button
 - [x] Keep serial numbers and personal file paths out of logs and reports
-- [ ] Keep function names in release backtraces (release builds strip symbols)
+- [x] Keep function names in release backtraces
 
 ### Safe device writes
 
