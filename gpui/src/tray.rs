@@ -1,22 +1,338 @@
 //! System tray: closing the main window hides it to a tray icon instead of
 //! quitting, and the icon brings it back. Quitting is the tray menu's job.
+//! When an active wireless mouse reports a battery level, the tray icon,
+//! tooltip and menu show it.
 //!
 //! Windows and macOS (menu bar); elsewhere [`install`] does nothing and closing
 //! the window quits as before.
 
+/// Visual style for the system tray battery icon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TrayBatteryTheme {
+    /// Horizontal battery outline with level-colored fill.
+    #[default]
+    Classic,
+    /// Subtle monochrome white battery (only turns red at critical low).
+    Minimal,
+    /// Solid rounded pill fill colored by battery level.
+    Pill,
+    /// Crisp numeric percentage with a slim bottom level bar.
+    Percent,
+}
+
+impl TrayBatteryTheme {
+    pub const ALL: [Self; 4] = [Self::Classic, Self::Minimal, Self::Pill, Self::Percent];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Classic => "classic",
+            Self::Minimal => "minimal",
+            Self::Pill => "pill",
+            Self::Percent => "percent",
+        }
+    }
+
+    pub fn parse(s: &str) -> Self {
+        match s {
+            "minimal" => Self::Minimal,
+            "pill" => Self::Pill,
+            "percent" => Self::Percent,
+            _ => Self::Classic,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Classic => "Classic",
+            Self::Minimal => "Minimal",
+            Self::Pill => "Pill",
+            Self::Percent => "Percent",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Classic => "Colored fill",
+            Self::Minimal => "Monochrome",
+            Self::Pill => "Solid battery",
+            Self::Percent => "Numeric badge",
+        }
+    }
+}
+
+/// Battery readout for the currently active mouse, shown in the system tray.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BatteryStatus {
+    pub name: String,
+    pub percent: u8,
+    pub charging: bool,
+    pub theme: TrayBatteryTheme,
+}
+
+pub(crate) fn format_tooltip(status: Option<&BatteryStatus>) -> String {
+    match status {
+        Some(b) if b.charging => format!("{} — {}% (Charging)", b.name, b.percent),
+        Some(b) => format!("{} — {}%", b.name, b.percent),
+        None => "OpenMouse Desktop".to_string(),
+    }
+}
+
+pub(crate) fn format_menu_status(status: Option<&BatteryStatus>) -> String {
+    match status {
+        Some(b) if b.charging => format!("{} · {}% (Charging)", b.name, b.percent),
+        Some(b) => format!("{} · {}%", b.name, b.percent),
+        None => "OpenMouse Desktop".to_string(),
+    }
+}
+
+/// Renders a crisp 32x32 RGBA tray battery icon in the chosen [`TrayBatteryTheme`].
+pub(crate) fn render_battery_rgba(percent: u8, charging: bool, theme: TrayBatteryTheme) -> Vec<u8> {
+    match theme {
+        TrayBatteryTheme::Percent => render_percent_badge_rgba(percent, charging),
+        TrayBatteryTheme::Pill => render_pill_battery_rgba(percent, charging),
+        TrayBatteryTheme::Minimal => render_outline_battery_rgba(percent, charging, true),
+        TrayBatteryTheme::Classic => render_outline_battery_rgba(percent, charging, false),
+    }
+}
+
+fn level_color(percent: u8, charging: bool) -> [u8; 4] {
+    if charging {
+        [52, 211, 153, 255] // emerald
+    } else if percent <= 20 {
+        [239, 68, 68, 255] // red
+    } else if percent <= 50 {
+        [245, 158, 11, 255] // amber
+    } else {
+        [34, 197, 94, 255] // green
+    }
+}
+
+fn draw_bolt(set_px: &mut impl FnMut(usize, usize, [u8; 4]), color: [u8; 4]) {
+    const BOLT: [(usize, usize); 14] = [
+        (15, 11), (14, 12), (13, 13), (12, 14),
+        (11, 15), (12, 15), (13, 15), (14, 15), (15, 15), (16, 15),
+        (15, 16), (14, 17), (13, 18), (12, 19),
+    ];
+    for (x, y) in BOLT {
+        set_px(x, y, color);
+        set_px(x + 1, y, color);
+    }
+}
+
+fn render_outline_battery_rgba(percent: u8, charging: bool, monochrome: bool) -> Vec<u8> {
+    const SIZE: usize = 32;
+    let percent = percent.min(100);
+    let mut buf = vec![0u8; SIZE * SIZE * 4];
+
+    let mut set_px = |x: usize, y: usize, color: [u8; 4]| {
+        if x < SIZE && y < SIZE {
+            let i = (y * SIZE + x) * 4;
+            buf[i..i + 4].copy_from_slice(&color);
+        }
+    };
+
+    let fill_color = if monochrome {
+        if !charging && percent <= 15 {
+            [239, 68, 68, 255]
+        } else {
+            [244, 244, 248, 255]
+        }
+    } else {
+        level_color(percent, charging)
+    };
+
+    let outline = if !charging && percent <= 15 {
+        [239, 68, 68, 255]
+    } else {
+        [218, 222, 230, 255]
+    };
+
+    // Battery body: x in [2..26], y in [8..24] (24x16), 2px rounded outline.
+    for y in 8..24 {
+        for x in 2..26 {
+            let corner = (x == 2 || x == 25) && (y == 8 || y == 23);
+            if corner {
+                continue;
+            }
+            let outer_edge = x <= 3 || x >= 24 || y <= 9 || y >= 22;
+            let inner_corner = (x == 4 || x == 23) && (y == 10 || y == 21);
+            if outer_edge || inner_corner {
+                set_px(x, y, outline);
+            }
+        }
+    }
+
+    // Right-side battery terminal nub: x in [27..30], y in [12..20].
+    for y in 12..20 {
+        for x in 27..30 {
+            if x == 29 && (y == 12 || y == 19) {
+                continue;
+            }
+            set_px(x, y, outline);
+        }
+    }
+
+    // Inner charge fill: x in [5..23] (18px wide), y in [11..21] (10px tall).
+    let inner_w = 18usize;
+    let fill_w = if percent == 0 { 0 } else { ((percent as usize * inner_w + 50) / 100).max(1) };
+    for y in 11..21 {
+        for dx in 0..fill_w {
+            set_px(5 + dx, y, fill_color);
+        }
+    }
+
+    if charging {
+        let bolt_color = if monochrome { [24, 24, 28, 255] } else { [255, 255, 255, 255] };
+        draw_bolt(&mut set_px, bolt_color);
+    }
+
+    buf
+}
+
+fn render_pill_battery_rgba(percent: u8, charging: bool) -> Vec<u8> {
+    const SIZE: usize = 32;
+    let percent = percent.min(100);
+    let mut buf = vec![0u8; SIZE * SIZE * 4];
+
+    let mut set_px = |x: usize, y: usize, color: [u8; 4]| {
+        if x < SIZE && y < SIZE {
+            let i = (y * SIZE + x) * 4;
+            buf[i..i + 4].copy_from_slice(&color);
+        }
+    };
+
+    let fill_color = level_color(percent, charging);
+    let empty_bg = [72, 76, 86, 220];
+    let nub_color = if percent >= 95 { fill_color } else { [180, 186, 196, 235] };
+
+    // Solid rounded pill body: x in [2..26] (24px wide), y in [8..24] (16px tall).
+    let fill_x = if percent == 0 { 2 } else { 2 + ((percent as usize * 24 + 50) / 100).max(2) };
+    for y in 8..24 {
+        for x in 2..26 {
+            let dx = if x < 6 { 6 - x } else if x > 21 { x - 21 } else { 0 };
+            let dy = if y < 12 { 12 - y } else if y > 19 { y - 19 } else { 0 };
+            if dx * dx + dy * dy <= 16 {
+                set_px(x, y, if x < fill_x { fill_color } else { empty_bg });
+            }
+        }
+    }
+
+    // Terminal nub: x in [27..30], y in [12..20].
+    for y in 12..20 {
+        for x in 27..30 {
+            if x == 29 && (y == 12 || y == 19) {
+                continue;
+            }
+            set_px(x, y, nub_color);
+        }
+    }
+
+    if charging {
+        draw_bolt(&mut set_px, [255, 255, 255, 255]);
+    }
+
+    buf
+}
+
+fn render_percent_badge_rgba(percent: u8, charging: bool) -> Vec<u8> {
+    const SIZE: usize = 32;
+    let percent = percent.min(100);
+    let mut buf = vec![0u8; SIZE * SIZE * 4];
+
+    let mut set_px = |x: usize, y: usize, color: [u8; 4]| {
+        if x < SIZE && y < SIZE {
+            let i = (y * SIZE + x) * 4;
+            buf[i..i + 4].copy_from_slice(&color);
+        }
+    };
+
+    let bg = [20, 20, 24, 245];
+    let border = [72, 72, 82, 255];
+    for y in 1..31 {
+        for x in 1..31 {
+            let dx = if x < 5 { 5 - x } else if x > 26 { x - 26 } else { 0 };
+            let dy = if y < 5 { 5 - y } else if y > 26 { y - 26 } else { 0 };
+            let d2 = dx * dx + dy * dy;
+            if d2 <= 16 {
+                let on_edge = x == 1 || x == 30 || y == 1 || y == 30 || d2 >= 11;
+                set_px(x, y, if on_edge { border } else { bg });
+            }
+        }
+    }
+
+    let accent = level_color(percent, charging);
+    let text_color = if charging || percent <= 30 { accent } else { [250, 250, 250, 255] };
+
+    const DIGITS_5X7: [[u8; 7]; 10] = [
+        [0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110],
+        [0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
+        [0b01110, 0b10001, 0b00001, 0b00110, 0b01000, 0b10000, 0b11111],
+        [0b01110, 0b10001, 0b00001, 0b00110, 0b00001, 0b10001, 0b01110],
+        [0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010],
+        [0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110],
+        [0b00110, 0b01000, 0b10000, 0b11110, 0b10001, 0b10001, 0b01110],
+        [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000],
+        [0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110],
+        [0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00010, 0b01100],
+    ];
+    const NARROW_ONE: [u8; 7] = [0b010, 0b110, 0b010, 0b010, 0b010, 0b010, 0b111];
+    const NARROW_ZERO: [u8; 7] = [0b0110, 0b1001, 0b1001, 0b1001, 0b1001, 0b1001, 0b0110];
+
+    let mut draw_glyph = |ox: usize, oy: usize, width: usize, rows: &[u8; 7]| {
+        for (ry, &bits) in rows.iter().enumerate() {
+            for rx in 0..width {
+                if (bits >> (width - 1 - rx)) & 1 != 0 {
+                    for sy in 0..2 {
+                        for sx in 0..2 {
+                            set_px(ox + rx * 2 + sx, oy + ry * 2 + sy, text_color);
+                        }
+                    }
+                }
+            }
+        }
+    };
+
+    if percent == 100 {
+        draw_glyph(3, 6, 3, &NARROW_ONE);
+        draw_glyph(11, 6, 4, &NARROW_ZERO);
+        draw_glyph(21, 6, 4, &NARROW_ZERO);
+    } else if percent >= 10 {
+        draw_glyph(5, 6, 5, &DIGITS_5X7[(percent / 10) as usize]);
+        draw_glyph(17, 6, 5, &DIGITS_5X7[(percent % 10) as usize]);
+    } else {
+        draw_glyph(11, 6, 5, &DIGITS_5X7[percent as usize]);
+    }
+
+    let track = [48, 48, 56, 255];
+    let fill_w = if percent == 0 { 0 } else { ((percent as usize * 24 + 50) / 100).max(1) };
+    for y in 24..28 {
+        for x in 0..24 {
+            set_px(4 + x, y, if x < fill_w { accent } else { track });
+        }
+    }
+
+    buf
+}
+
 #[cfg(any(windows, target_os = "macos"))]
 mod imp {
+    use std::sync::OnceLock;
+
     use futures::channel::mpsc;
     use futures::StreamExt as _;
     use gpui_kit::{AnyWindowHandle, App, AppContext as _, Window};
     use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
-    use tray_icon::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+    use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 
+    use super::{format_menu_status, format_tooltip, render_battery_rgba, BatteryStatus, TrayBatteryTheme};
     use crate::activity::ACTIVITY;
+
+    static COMMANDS: OnceLock<mpsc::UnboundedSender<Command>> = OnceLock::new();
 
     enum Command {
         Show,
         Quit,
+        Battery(Option<BatteryStatus>),
     }
 
     #[cfg(windows)]
@@ -109,16 +425,38 @@ mod imp {
         ACTIVITY.set_active(true);
     }
 
+    /// Updates the tray icon, tooltip and menu status with the active mouse's
+    /// battery, or reverts to the default app icon when `None`.
+    pub fn set_battery(status: Option<BatteryStatus>) {
+        if let Some(tx) = COMMANDS.get() {
+            let _ = tx.unbounded_send(Command::Battery(status));
+        }
+    }
+
+    fn battery_icon(percent: u8, charging: bool, theme: TrayBatteryTheme) -> Option<Icon> {
+        Icon::from_rgba(render_battery_rgba(percent, charging, theme), 32, 32).ok()
+    }
+
     /// Creates the tray icon and makes closing `window` hide it. Returns
     /// whether the tray exists; without one, closing still quits.
     pub fn install(cx: &mut App, window: AnyWindowHandle) -> bool {
         let Some(icon) = platform::icon() else {
             return false;
         };
+        let status_item = MenuItem::with_id("status", "OpenMouse Desktop", false, None);
         let open = MenuItem::with_id("open", "Open OpenMouse", true, None);
         let quit = MenuItem::with_id("quit", "Quit", true, None);
         let menu = Menu::new();
-        if menu.append_items(&[&open, &PredefinedMenuItem::separator(), &quit]).is_err() {
+        if menu
+            .append_items(&[
+                &status_item,
+                &PredefinedMenuItem::separator(),
+                &open,
+                &PredefinedMenuItem::separator(),
+                &quit,
+            ])
+            .is_err()
+        {
             return false;
         }
         let Ok(tray) = TrayIconBuilder::new()
@@ -134,6 +472,7 @@ mod imp {
         // The handlers run inside the tray's window procedure on the main
         // thread; they only queue a command for the task below.
         let (commands, mut queue) = mpsc::unbounded();
+        let _ = COMMANDS.set(commands.clone());
         let menu_commands = commands.clone();
         MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
             let command = match event.id.as_ref() {
@@ -156,7 +495,9 @@ mod imp {
 
         // Owns the icon, so it lives as long as the app does.
         cx.spawn(async move |cx| {
-            let _tray = tray;
+            let tray = tray;
+            let status_item = status_item;
+            let mut last_battery: Option<BatteryStatus> = None;
             while let Some(command) = queue.next().await {
                 match command {
                     Command::Show => {
@@ -164,6 +505,27 @@ mod imp {
                     }
                     Command::Quit => {
                         cx.update(|cx| cx.quit());
+                    }
+                    Command::Battery(status) => {
+                        if status == last_battery {
+                            continue;
+                        }
+                        last_battery = status;
+                        let tooltip = format_tooltip(last_battery.as_ref());
+                        let _ = tray.set_tooltip(Some(&tooltip));
+                        status_item.set_text(format_menu_status(last_battery.as_ref()));
+                        match &last_battery {
+                            Some(b) => {
+                                let _ = tray.set_icon(battery_icon(b.percent, b.charging, b.theme).or_else(platform::icon));
+                                #[cfg(target_os = "macos")]
+                                tray.set_title(Some(format!("{}%", b.percent)));
+                            }
+                            None => {
+                                let _ = tray.set_icon(platform::icon());
+                                #[cfg(target_os = "macos")]
+                                tray.set_title(None::<&str>);
+                            }
+                        }
                     }
                 }
             }
@@ -181,7 +543,7 @@ mod imp {
 }
 
 #[cfg(any(windows, target_os = "macos"))]
-pub use imp::{hide, install};
+pub use imp::{hide, install, set_battery};
 
 #[cfg(not(any(windows, target_os = "macos")))]
 pub fn install(_cx: &mut gpui_kit::App, _window: gpui_kit::AnyWindowHandle) -> bool {
@@ -190,3 +552,54 @@ pub fn install(_cx: &mut gpui_kit::App, _window: gpui_kit::AnyWindowHandle) -> b
 
 #[cfg(not(any(windows, target_os = "macos")))]
 pub fn hide(_window: &gpui_kit::Window) {}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn set_battery(_status: Option<BatteryStatus>) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tooltip_and_menu_format_battery_and_charging() {
+        assert_eq!(format_tooltip(None), "OpenMouse Desktop");
+        assert_eq!(format_menu_status(None), "OpenMouse Desktop");
+
+        let status = BatteryStatus {
+            name: "Superlight 2".into(),
+            percent: 84,
+            charging: false,
+            theme: TrayBatteryTheme::Classic,
+        };
+        assert_eq!(format_tooltip(Some(&status)), "Superlight 2 — 84%");
+        assert_eq!(format_menu_status(Some(&status)), "Superlight 2 · 84%");
+
+        let charging = BatteryStatus { charging: true, ..status };
+        assert_eq!(format_tooltip(Some(&charging)), "Superlight 2 — 84% (Charging)");
+        assert_eq!(format_menu_status(Some(&charging)), "Superlight 2 · 84% (Charging)");
+    }
+
+    #[test]
+    fn battery_icon_renders_valid_32x32_rgba_for_all_themes_and_ranges() {
+        let px_at = |rgba: &[u8], x: usize, y: usize| -> [u8; 4] {
+            let i = (y * 32 + x) * 4;
+            [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
+        };
+        for theme in TrayBatteryTheme::ALL {
+            for (pct, charging) in [(0, false), (10, false), (20, false), (45, false), (84, false), (100, true)] {
+                let rgba = render_battery_rgba(pct, charging, theme);
+                assert_eq!(rgba.len(), 32 * 32 * 4);
+                assert_eq!(px_at(&rgba, 0, 0)[3], 0);
+            }
+        }
+        // Classic: 0% has empty interior; 100% fills the full interior; colors match level.
+        assert_eq!(px_at(&render_battery_rgba(0, false, TrayBatteryTheme::Classic), 6, 16)[3], 0);
+        assert_eq!(px_at(&render_battery_rgba(10, false, TrayBatteryTheme::Classic), 6, 16), [239, 68, 68, 255]);
+        assert_eq!(px_at(&render_battery_rgba(40, false, TrayBatteryTheme::Classic), 6, 16), [245, 158, 11, 255]);
+        assert_eq!(px_at(&render_battery_rgba(85, false, TrayBatteryTheme::Classic), 6, 16), [34, 197, 94, 255]);
+        assert_eq!(px_at(&render_battery_rgba(100, false, TrayBatteryTheme::Classic), 22, 16), [34, 197, 94, 255]);
+        // Minimal: stays monochrome above 15%, turns red at <= 15%.
+        assert_eq!(px_at(&render_battery_rgba(85, false, TrayBatteryTheme::Minimal), 6, 16), [244, 244, 248, 255]);
+        assert_eq!(px_at(&render_battery_rgba(15, false, TrayBatteryTheme::Minimal), 6, 16), [239, 68, 68, 255]);
+    }
+}

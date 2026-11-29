@@ -1,5 +1,6 @@
-//! OBS follows the physical mouse last moved, clicked or scrolled. No pointer
-//! coordinates or button history are retained; only its USB identity is kept.
+//! Follows the physical mouse last moved, clicked or scrolled (used by the
+//! system tray battery readout and the OBS overlay). No pointer coordinates or
+//! button history are retained; only its USB identity is kept.
 use std::sync::Mutex;
 static LAST: Mutex<Option<String>> = Mutex::new(None);
 
@@ -25,17 +26,25 @@ impl Monitor { pub fn start() -> std::io::Result<Self> { Ok(Self) } }
 #[cfg(windows)]
 mod win {
     use super::*;
+    use std::sync::{Arc, Weak};
     use std::{cell::RefCell, collections::HashMap, mem::size_of, ptr::null_mut};
     use windows_sys::Win32::{Foundation::*, System::LibraryLoader::GetModuleHandleW, UI::{Input::*, WindowsAndMessaging::*}};
 
     thread_local! { static NAMES: RefCell<HashMap<usize, Option<String>>> = RefCell::new(HashMap::new()); }
-    pub struct Monitor { window: usize, worker: Option<std::thread::JoinHandle<()>> }
+    static SHARED: Mutex<Option<Weak<Inner>>> = Mutex::new(None);
+
+    struct Inner { window: usize, worker: Option<std::thread::JoinHandle<()>> }
+    pub struct Monitor { _inner: Arc<Inner> }
     impl Monitor {
         pub fn start() -> std::io::Result<Self> {
+            let mut shared = SHARED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(inner) = shared.as_ref().and_then(Weak::upgrade) {
+                return Ok(Self { _inner: inner });
+            }
             if let Ok(mut last) = LAST.lock() { *last = None; }
             let (tx, rx) = std::sync::mpsc::sync_channel(1);
-            let worker = std::thread::Builder::new().name("obs-active-mouse".into()).spawn(move || unsafe {
-                let name: Vec<u16> = "OpenMouse.Obs.MouseActivity\0".encode_utf16().collect();
+            let worker = std::thread::Builder::new().name("active-mouse".into()).spawn(move || unsafe {
+                let name: Vec<u16> = "OpenMouse.ActiveMouse\0".encode_utf16().collect();
                 let instance = GetModuleHandleW(std::ptr::null());
                 let class = WNDCLASSW { lpfnWndProc: Some(window_proc), hInstance: instance, lpszClassName: name.as_ptr(), ..Default::default() };
                 if RegisterClassW(&class) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS {
@@ -54,13 +63,17 @@ mod win {
                 RegisterRawInputDevices(&remove, 1, size_of::<RAWINPUTDEVICE>() as u32);
             })?;
             match rx.recv() {
-                Ok(Ok(window)) => Ok(Self { window, worker: Some(worker) }),
+                Ok(Ok(window)) => {
+                    let inner = Arc::new(Inner { window, worker: Some(worker) });
+                    *shared = Some(Arc::downgrade(&inner));
+                    Ok(Self { _inner: inner })
+                }
                 Ok(Err(error)) => { let _ = worker.join(); Err(error) },
                 Err(_) => { let _ = worker.join(); Err(std::io::Error::other("Mouse activity monitor stopped")) },
             }
         }
     }
-    impl Drop for Monitor {
+    impl Drop for Inner {
         fn drop(&mut self) {
             unsafe { PostMessageW(self.window as HWND, WM_CLOSE, 0, 0); }
             if let Some(worker) = self.worker.take() { let _ = worker.join(); }

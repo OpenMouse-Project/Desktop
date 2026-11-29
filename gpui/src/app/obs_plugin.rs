@@ -120,9 +120,6 @@ impl AppView {
                 }
                 previous = active.clone();
                 let updated = view.update(cx, |v: &mut Self, cx| {
-                    if !v.obs.is_running() {
-                        return;
-                    }
                     // Not while a device page is open: connecting moves the selection.
                     let unread = v.devices.open.is_none()
                         && v.devices.writing.is_none()
@@ -134,8 +131,11 @@ impl AppView {
                     if let (true, Some(key)) = (unread, &active) {
                         v.connect_tile(key, false, cx);
                     }
-                    v.refresh_obs();
-                    cx.notify();
+                    v.refresh_tray_battery();
+                    if v.obs.is_running() {
+                        v.refresh_obs();
+                        cx.notify();
+                    }
                 });
                 if updated.is_err() {
                     return;

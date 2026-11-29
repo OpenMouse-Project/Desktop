@@ -60,6 +60,9 @@ fn main() {
         }
         // Closing the window hides it to the tray icon (where there is one).
         let has_tray = openmouse_gpui::tray::install(cx, handle);
+        if has_tray {
+            view.read(cx).refresh_tray_battery();
+        }
         // Started by the OS at login (see autostart.rs): stay out of the way,
         // in the tray if there is one, else minimized.
         if openmouse_gpui::autostart::launched_by_os() {

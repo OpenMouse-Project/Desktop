@@ -155,6 +155,13 @@ impl AppView {
                     } else if let Some(open) = this.overlay.take() {
                         let _ = open.update(cx, |_, window, _| window.remove_window());
                     }
+                } else if switch_id == "tray-battery-switch" {
+                    this.settings.tray_battery_enabled = *enabled;
+                    this.refresh_tray_battery();
+                } else if switch_id == "low-battery-switch" {
+                    this.settings.low_battery_alert = *enabled;
+                    this.battery.reset_alerts();
+                    this.check_low_battery_alerts(cx);
                 } else if switch_id == "instant-apply-switch" {
                     this.settings.instant_apply = *enabled;
                     // Nothing may stay staged once edits stop being staged.
@@ -328,7 +335,107 @@ impl AppView {
     }
 
     fn render_notifications_card(&self, cx: &mut Context<Self>) -> Div {
-        let card = settings_card(cx).child(self.render_switch_row(
+        let mut card = settings_card(cx).child(self.render_switch_row(
+            "tray-battery-switch",
+            IconName::BatteryMedium,
+            "Show battery in system tray",
+            "Display the active wireless mouse's battery level in the tray icon and menu.",
+            self.settings.tray_battery_enabled,
+            cx,
+        ));
+        if self.settings.tray_battery_enabled {
+            let selected = crate::tray::TrayBatteryTheme::ALL
+                .iter()
+                .position(|t| *t == self.settings.tray_battery_theme);
+            let themes = RadioGroup::horizontal("tray-battery-theme")
+                .children(crate::tray::TrayBatteryTheme::ALL.into_iter().map(|theme| {
+                    let active = theme == self.settings.tray_battery_theme;
+                    Radio::new(theme.as_str())
+                        .label(theme.label())
+                        .flex_1()
+                        .min_w(rems(7.))
+                        .p_3()
+                        .border_1()
+                        .rounded(cx.theme().radius)
+                        .border_color(if active { cx.theme().primary } else { cx.theme().border })
+                        .when(active, |this| this.bg(Hsla { a: 0.12, ..cx.theme().primary }))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(theme.description()),
+                        )
+                }))
+                .selected_index(selected)
+                .on_click(cx.listener(|this, index: &usize, _, cx| {
+                    if let Some(&theme) = crate::tray::TrayBatteryTheme::ALL.get(*index) {
+                        this.settings.tray_battery_theme = theme;
+                        this.settings.save();
+                        this.refresh_tray_battery();
+                        cx.notify();
+                    }
+                }));
+            card = card
+                .child(settings_divider(cx))
+                .child(settings_row(
+                    IconName::Palette,
+                    "Tray icon theme",
+                    "How the battery icon is drawn in the taskbar.",
+                    cx,
+                ))
+                .child(themes);
+        }
+
+        card = card.child(settings_divider(cx)).child(self.render_switch_row(
+            "low-battery-switch",
+            IconName::BatteryLow,
+            "Low battery alerts",
+            "Show an on-screen warning when a wireless mouse drops to or below your threshold.",
+            self.settings.low_battery_alert,
+            cx,
+        ));
+
+        if self.settings.low_battery_alert {
+            let threshold = self.settings.low_battery_threshold;
+            let mut chips = segmented(cx);
+            for level in [10u8, 15, 20, 25, 30] {
+                chips = chips.child(self.chip(
+                    format!("low-battery-{level}"),
+                    format!("{level}%"),
+                    threshold == level,
+                    cx,
+                    move |this, cx| {
+                        this.settings.low_battery_threshold = level;
+                        this.settings.save();
+                        this.battery.reset_alerts();
+                        this.check_low_battery_alerts(cx);
+                    },
+                ));
+            }
+            let test = Button::new("test-low-battery")
+                .compact()
+                .label("Test")
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let name = this
+                        .active_battery_mouse_name()
+                        .unwrap_or_else(|| "Wireless Mouse".to_string());
+                    this.notify_low_battery(&name, threshold, cx);
+                }));
+            card = card
+                .child(settings_divider(cx))
+                .child(
+                    settings_row(
+                        IconName::Bell,
+                        "Alert threshold",
+                        "Notifies once at or below this level, then resets after charging.",
+                        cx,
+                    )
+                    .child(test),
+                )
+                .child(div().pl(px(ROW_INDENT)).child(chips));
+        }
+
+        card = card.child(settings_divider(cx)).child(self.render_switch_row(
             "overlay-switch",
             IconName::Bell,
             "Game notifications",
@@ -336,41 +443,53 @@ impl AppView {
             self.settings.overlay_enabled,
             cx,
         ));
-        if !self.settings.overlay_enabled {
-            return card;
+
+        if self.settings.overlay_enabled || self.settings.low_battery_alert {
+            let mut corners = segmented(cx);
+            for corner in crate::native_window::OverlayCorner::ALL {
+                corners = corners.child(self.chip(
+                    format!("corner-{}", corner.as_str()),
+                    corner.label().to_string(),
+                    self.settings.overlay_corner == corner,
+                    cx,
+                    move |this, cx| {
+                        this.settings.overlay_corner = corner;
+                        this.settings.save();
+                        // Show it where it will appear, even when only battery alerts are on.
+                        this.overlay = crate::overlay::show(
+                            cx,
+                            this.overlay.take(),
+                            "Notifications will appear here.".into(),
+                            false,
+                            corner,
+                        );
+                        if this.settings.overlay_sound {
+                            crate::audio::play(crate::audio::Chime::Success);
+                        }
+                    },
+                ));
+            }
+            card = card
+                .child(settings_divider(cx))
+                .child(self.render_switch_row(
+                    "overlay-sound",
+                    IconName::Volume2,
+                    "Play a sound",
+                    "A short, quiet chime with each on-screen notification.",
+                    self.settings.overlay_sound,
+                    cx,
+                ))
+                .child(settings_divider(cx))
+                .child(settings_row(
+                    IconName::PictureInPicture2,
+                    "Notification position",
+                    "Which corner of the screen notifications appear in.",
+                    cx,
+                ))
+                .child(div().pl(px(ROW_INDENT)).child(corners));
         }
-        let mut corners = segmented(cx);
-        for corner in crate::native_window::OverlayCorner::ALL {
-            corners = corners.child(self.chip(
-                format!("corner-{}", corner.as_str()),
-                corner.label().to_string(),
-                self.settings.overlay_corner == corner,
-                cx,
-                move |this, cx| {
-                    this.settings.overlay_corner = corner;
-                    this.settings.save();
-                    // Show it where it will appear.
-                    this.announce("Notifications will appear here.".into(), false, true, cx);
-                },
-            ));
-        }
-        card.child(settings_divider(cx))
-            .child(self.render_switch_row(
-                "overlay-sound",
-                IconName::Volume2,
-                "Play a sound",
-                "A short, quiet chime with each game notification.",
-                self.settings.overlay_sound,
-                cx,
-            ))
-            .child(settings_divider(cx))
-            .child(settings_row(
-                IconName::PictureInPicture2,
-                "Notification position",
-                "Which corner of the screen the message appears in.",
-                cx,
-            ))
-            .child(div().pl(px(ROW_INDENT)).child(corners))
+
+        card
     }
 
     /// The logs folder, with a button that opens it.
@@ -450,8 +569,8 @@ impl AppView {
                     ))
                     .child(settings_section(
                         IconName::Bell,
-                        "Notifications",
-                        "Messages shown while you play.",
+                        "Tray & notifications",
+                        "Taskbar battery icon, low-battery alerts, and on-screen notifications.",
                         notifications,
                         cx,
                     ))

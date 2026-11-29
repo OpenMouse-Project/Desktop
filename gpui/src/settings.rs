@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::native_window::OverlayCorner;
 use crate::theme::ThemeChoice;
+use crate::tray::TrayBatteryTheme;
 
 const SETTINGS_FILE: &str = "settings.json";
 
@@ -114,8 +115,26 @@ struct StoredSettings {
     /// By device key.
     #[serde(default)]
     known_devices: BTreeMap<String, KnownDevice>,
+    /// Show the active wireless mouse's battery in the system tray.
+    #[serde(default = "default_true")]
+    tray_battery_enabled: bool,
+    /// Visual style of the tray battery icon.
+    #[serde(default = "default_tray_battery_theme")]
+    tray_battery_theme: String,
+    /// Show an on-screen warning when a wireless mouse drops below the threshold.
+    #[serde(default = "default_true")]
+    low_battery_alert: bool,
+    /// Percentage at or below which a low-battery alert fires.
+    #[serde(default = "default_low_battery_threshold")]
+    low_battery_threshold: u8,
 }
 
+fn default_tray_battery_theme() -> String {
+    TrayBatteryTheme::default().as_str().to_string()
+}
+fn default_low_battery_threshold() -> u8 {
+    20
+}
 fn default_obs_theme() -> String {
     "card".to_string()
 }
@@ -165,6 +184,10 @@ impl Default for StoredSettings {
             obs_show_polling: true,
             obs_show_battery: true,
             obs_theme: default_obs_theme(),
+            tray_battery_enabled: true,
+            tray_battery_theme: default_tray_battery_theme(),
+            low_battery_alert: true,
+            low_battery_threshold: default_low_battery_threshold(),
         }
     }
 }
@@ -204,6 +227,10 @@ pub struct Settings {
     pub obs_show_polling: bool,
     pub obs_show_battery: bool,
     pub obs_theme: String,
+    pub tray_battery_enabled: bool,
+    pub tray_battery_theme: TrayBatteryTheme,
+    pub low_battery_alert: bool,
+    pub low_battery_threshold: u8,
 }
 
 impl Default for Settings {
@@ -270,6 +297,10 @@ impl Settings {
             obs_show_polling: stored.obs_show_polling,
             obs_show_battery: stored.obs_show_battery,
             obs_theme: stored.obs_theme,
+            tray_battery_enabled: stored.tray_battery_enabled,
+            tray_battery_theme: TrayBatteryTheme::parse(&stored.tray_battery_theme),
+            low_battery_alert: stored.low_battery_alert,
+            low_battery_threshold: stored.low_battery_threshold.clamp(5, 50),
         }
     }
 
@@ -308,6 +339,10 @@ impl Settings {
             obs_show_polling: self.obs_show_polling,
             obs_show_battery: self.obs_show_battery,
             obs_theme: self.obs_theme.clone(),
+            tray_battery_enabled: self.tray_battery_enabled,
+            tray_battery_theme: self.tray_battery_theme.as_str().to_string(),
+            low_battery_alert: self.low_battery_alert,
+            low_battery_threshold: self.low_battery_threshold,
         };
         if let Ok(text) = serde_json::to_string_pretty(&stored) {
             let _ = std::fs::write(path, text);

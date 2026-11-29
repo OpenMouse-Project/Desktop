@@ -18,6 +18,9 @@ pub(super) struct BatteryLog {
     samples: std::collections::HashMap<String, VecDeque<(Instant, f64)>>,
     /// The sample under the pointer.
     hover: Option<(String, usize)>,
+    /// Devices that already fired a low-battery alert; cleared once they
+    /// start charging or rise comfortably above the threshold.
+    alerted: std::collections::HashSet<String>,
 }
 
 impl BatteryLog {
@@ -36,6 +39,24 @@ impl BatteryLog {
         }
         due
     }
+
+    /// Returns `true` the first time `key` drops to or below `threshold` while
+    /// discharging. Re-arms once the device starts charging or rises above
+    /// `threshold + 5` so noisy readings near the boundary do not spam alerts.
+    pub(super) fn should_alert(&mut self, key: &str, percent: u8, charging: bool, threshold: u8) -> bool {
+        if charging || percent > threshold.saturating_add(5) {
+            self.alerted.remove(key);
+            return false;
+        }
+        if percent <= threshold {
+            return self.alerted.insert(key.to_string());
+        }
+        false
+    }
+
+    pub(super) fn reset_alerts(&mut self) {
+        self.alerted.clear();
+    }
 }
 
 /// "just now", "12 min ago", "1 h 5 min ago".
@@ -47,7 +68,127 @@ fn age(seconds: u64) -> String {
     }
 }
 
+/// Picks the mouse whose battery should be shown in the system tray.
+///
+/// Each entry is `(key, is_connected_mouse, has_battery)`.
+/// - When active-mouse tracking is supported and the last-used mouse matches a
+///   connected mouse, that mouse wins (returning `None` if it is wired / has no
+///   battery so another mouse's battery is not shown in its place).
+/// - Otherwise (before any mouse moves, on platforms without raw-input tracking,
+///   or when the last-used mouse is not in the list), falls back to the open
+///   mouse if it has a battery, or the first connected mouse with a battery.
+fn choose_tray_battery(
+    tiles: &[(&str, bool, bool)],
+    active: Option<&str>,
+    open: Option<&str>,
+    follows: bool,
+) -> Option<usize> {
+    if follows {
+        if let Some(active_key) = active {
+            if let Some((i, &(_, _, has_battery))) =
+                tiles.iter().enumerate().find(|(_, (key, connected, _))| *connected && *key == active_key)
+            {
+                return has_battery.then_some(i);
+            }
+        }
+    }
+    let with_battery = |wanted: Option<&str>| {
+        tiles.iter().position(|(key, connected, has_battery)| *connected && *has_battery && Some(*key) == wanted)
+    };
+    with_battery(open).or_else(|| tiles.iter().position(|(_, connected, has_battery)| *connected && *has_battery))
+}
+
 impl AppView {
+    /// Pushes the active mouse's battery readout to the system tray.
+    pub fn refresh_tray_battery(&self) {
+        if !self.settings.tray_battery_enabled {
+            crate::tray::set_battery(None);
+            return;
+        }
+        let tiles: Vec<(&str, bool, bool)> = self
+            .devices
+            .tiles
+            .iter()
+            .map(|t| match &t.status {
+                TileStatus::Connected(r) if !t.keyboard => (t.key.as_str(), true, r.battery.is_some()),
+                _ => (t.key.as_str(), false, false),
+            })
+            .collect();
+        let active = crate::active_mouse::last_key();
+        let chosen = choose_tray_battery(&tiles, active.as_deref(), self.devices.open.as_deref(), crate::active_mouse::SUPPORTED);
+        let status = chosen.and_then(|i| {
+            let tile = &self.devices.tiles[i];
+            let TileStatus::Connected(r) = &tile.status else { return None };
+            let percent = r.battery?.round().clamp(0.0, 100.0) as u8;
+            Some(crate::tray::BatteryStatus {
+                name: tile.name.clone(),
+                percent,
+                charging: r.charging,
+                theme: self.settings.tray_battery_theme,
+            })
+        });
+        crate::tray::set_battery(status);
+    }
+
+    /// Name of the active (or first connected) wireless mouse, for alert previews.
+    pub(super) fn active_battery_mouse_name(&self) -> Option<String> {
+        let tiles: Vec<(&str, bool, bool)> = self
+            .devices
+            .tiles
+            .iter()
+            .map(|t| match &t.status {
+                TileStatus::Connected(r) if !t.keyboard => (t.key.as_str(), true, r.battery.is_some()),
+                _ => (t.key.as_str(), false, false),
+            })
+            .collect();
+        let active = crate::active_mouse::last_key();
+        choose_tray_battery(&tiles, active.as_deref(), self.devices.open.as_deref(), crate::active_mouse::SUPPORTED)
+            .or_else(|| tiles.iter().position(|(_, connected, has_battery)| *connected && *has_battery))
+            .map(|i| self.devices.tiles[i].name.clone())
+    }
+
+    /// Shows an on-screen low-battery warning card (and optional chime).
+    pub(super) fn notify_low_battery(&mut self, name: &str, percent: u8, cx: &mut Context<Self>) {
+        self.overlay = crate::overlay::show_battery(
+            cx,
+            self.overlay.take(),
+            name.to_string(),
+            percent,
+            self.settings.overlay_corner,
+        );
+        if self.settings.overlay_sound {
+            crate::audio::play(crate::audio::Chime::Error);
+        }
+    }
+
+    /// Fires a one-shot alert for any connected wireless mouse at or below the
+    /// configured low-battery threshold.
+    pub(super) fn check_low_battery_alerts(&mut self, cx: &mut Context<Self>) {
+        if !self.settings.low_battery_alert {
+            self.battery.reset_alerts();
+            return;
+        }
+        let threshold = self.settings.low_battery_threshold;
+        let readings: Vec<(String, String, u8, bool)> = self
+            .devices
+            .tiles
+            .iter()
+            .filter_map(|t| {
+                let TileStatus::Connected(r) = &t.status else { return None };
+                if t.keyboard {
+                    return None;
+                }
+                let percent = r.battery?.round().clamp(0.0, 100.0) as u8;
+                Some((t.key.clone(), t.name.clone(), percent, r.charging))
+            })
+            .collect();
+        for (key, name, percent, charging) in readings {
+            if self.battery.should_alert(&key, percent, charging, threshold) {
+                self.notify_low_battery(&name, percent, cx);
+            }
+        }
+    }
+
     /// Logs the level a device's readout holds now.
     pub(super) fn sample_battery(&mut self, key: &str) {
         let level = self.connected_devices().into_iter().find(|(k, _)| k == key).and_then(|(_, r)| r.battery);
@@ -90,6 +231,8 @@ impl AppView {
                     r.charging = readout.charging;
                     v.battery.record(&key, Instant::now(), percent);
                     v.refresh_obs();
+                    v.refresh_tray_battery();
+                    v.check_low_battery_alerts(cx);
                     cx.notify();
                 });
                 if updated.is_err() {
@@ -226,8 +369,23 @@ impl AppView {
 
 #[cfg(test)]
 mod tests {
-    use super::{age, BatteryLog, MOST, REFRESH};
+    use super::{age, choose_tray_battery, BatteryLog, MOST, REFRESH};
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn tray_battery_follows_active_mouse_and_falls_back_cleanly() {
+        let tiles = [("wired", true, false), ("slx", true, true), ("ulx", true, true)];
+        // Active wireless mouse wins over open mouse.
+        assert_eq!(choose_tray_battery(&tiles, Some("ulx"), Some("slx"), true), Some(2));
+        // Active wired mouse clears tray battery instead of showing another mouse.
+        assert_eq!(choose_tray_battery(&tiles, Some("wired"), Some("slx"), true), None);
+        // Before any mouse moves (or on macOS), prefer open mouse then first wireless.
+        assert_eq!(choose_tray_battery(&tiles, None, Some("ulx"), true), Some(2));
+        assert_eq!(choose_tray_battery(&tiles, None, None, true), Some(1));
+        assert_eq!(choose_tray_battery(&tiles, Some("ulx"), Some("slx"), false), Some(1));
+        // Unrecognized active mouse falls back to connected wireless mouse.
+        assert_eq!(choose_tray_battery(&tiles, Some("other"), None, true), Some(1));
+    }
 
     #[test]
     fn keeps_changes_and_periodic_readings() {
@@ -241,6 +399,25 @@ mod tests {
             log.record("m", start + REFRESH * (i as u32 + 3), 50.0);
         }
         assert_eq!(log.samples["m"].len(), MOST);
+    }
+
+    #[test]
+    fn low_battery_alert_fires_once_and_rearms_after_recovery() {
+        let mut log = BatteryLog::default();
+        assert!(!log.should_alert("m", 25, false, 20));
+        // Drops to threshold: fires once.
+        assert!(log.should_alert("m", 20, false, 20));
+        // Repeated readings at or below threshold do not re-fire.
+        assert!(!log.should_alert("m", 18, false, 20));
+        // Small bounce inside hysteresis band (21..=25) does not re-arm.
+        assert!(!log.should_alert("m", 23, false, 20));
+        assert!(!log.should_alert("m", 19, false, 20));
+        // Charging re-arms the alert.
+        assert!(!log.should_alert("m", 19, true, 20));
+        assert!(log.should_alert("m", 19, false, 20));
+        // Rising above threshold + 5 also re-arms.
+        assert!(!log.should_alert("m", 26, false, 20));
+        assert!(log.should_alert("m", 20, false, 20));
     }
 
     #[test]

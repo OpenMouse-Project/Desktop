@@ -8,46 +8,105 @@
 
 use std::time::Duration;
 
-use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName};
 use gpui_kit::*;
 
 use crate::native_window::{configure_overlay, OverlayCorner};
 
-/// Same pill as the Tauri overlay (`OVERLAY_SIZE`, `OVERLAY_MARGIN`).
-const WIDTH: f32 = 420.0;
-const HEIGHT: f32 = 58.0;
+/// Card geometry for the on-screen notification overlay.
+const WIDTH: f32 = 380.0;
+const HEIGHT: f32 = 68.0;
 const MARGIN: f32 = 24.0;
 const VISIBLE_FOR: Duration = Duration::from_secs(4);
 
+#[derive(Clone)]
+enum OverlayKind {
+    Message { text: String, error: bool },
+    Battery { device: String, percent: u8 },
+}
+
 struct OverlayView {
-    text: String,
-    error: bool,
+    kind: OverlayKind,
 }
 
 impl Render for OverlayView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let accent = if self.error { cx.theme().danger } else { cx.theme().primary };
+        let fg = cx.theme().foreground;
+        let muted = cx.theme().muted_foreground;
+
+        let (icon, accent, title, subtitle, badge): (IconName, Hsla, String, Option<String>, Option<String>) =
+            match &self.kind {
+                OverlayKind::Message { text, error } => {
+                    let accent = if *error { cx.theme().danger } else { cx.theme().primary };
+                    (IconName::Bell, accent, text.clone(), None, None)
+                }
+                OverlayKind::Battery { device, percent } => {
+                    let critical = *percent <= 15;
+                    let accent: Hsla = if critical { rgb(0xef4444).into() } else { rgb(0xf59e0b).into() };
+                    let heading = if critical { "Critical battery" } else { "Low battery" };
+                    let hint = if critical { "Plug in now" } else { "Plug in soon" };
+                    (
+                        IconName::BatteryLow,
+                        accent,
+                        heading.to_string(),
+                        Some(format!("{device} · {hint}")),
+                        Some(format!("{percent}%")),
+                    )
+                }
+            };
+
+        let icon_tile = div()
+            .flex_none()
+            .size(px(36.))
+            .rounded(px(8.))
+            .bg(Hsla { a: 0.16, ..accent })
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(Icon::new(icon).size(px(18.)).text_color(accent));
+
+        let text_col = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap_0p5()
+            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).truncate().child(title))
+            .children(subtitle.map(|sub| div().text_xs().text_color(muted).truncate().child(sub)));
+
+        let pill = badge.map(|label| {
+            div()
+                .flex_none()
+                .px_2p5()
+                .py_1()
+                .rounded(px(6.))
+                .bg(Hsla { a: 0.16, ..accent })
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(accent)
+                .child(label)
+        });
+
+        // Match Windows 11's native 8px DWM popup corner radius so no outer
+        // corner halo peeks out behind the card. Use a flat row with generous
+        // right padding so the trailing badge never clips against the DWM frame.
         div()
             .size_full()
+            .rounded(px(8.))
+            .overflow_hidden()
+            .bg(cx.theme().sidebar)
+            .border_l(px(3.))
+            .border_color(accent)
+            .pl_3()
+            .pr_6()
+            .py_2()
             .flex()
             .flex_row()
             .items_center()
             .gap_3()
-            .px_4()
-            .rounded_full()
-            // No outline: a hairline border on a transparent window picks up a
-            // dark fringe from edge antialiasing. The accent dot carries the colour.
-            .bg(cx.theme().sidebar)
-            .child(div().size(px(10.)).flex_none().rounded_full().bg(accent))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_sm()
-                    .text_color(cx.theme().foreground)
-                    .truncate()
-                    .child(self.text.clone()),
-            )
+            .child(icon_tile)
+            .child(text_col)
+            .children(pill)
     }
 }
 
@@ -58,6 +117,27 @@ pub fn show(
     previous: Option<AnyWindowHandle>,
     text: String,
     error: bool,
+    corner: OverlayCorner,
+) -> Option<AnyWindowHandle> {
+    show_kind(cx, previous, OverlayKind::Message { text, error }, corner)
+}
+
+/// Shows a structured low/critical battery alert naming the mouse and its
+/// remaining percentage.
+pub fn show_battery(
+    cx: &mut App,
+    previous: Option<AnyWindowHandle>,
+    device: String,
+    percent: u8,
+    corner: OverlayCorner,
+) -> Option<AnyWindowHandle> {
+    show_kind(cx, previous, OverlayKind::Battery { device, percent }, corner)
+}
+
+fn show_kind(
+    cx: &mut App,
+    previous: Option<AnyWindowHandle>,
+    kind: OverlayKind,
     corner: OverlayCorner,
 ) -> Option<AnyWindowHandle> {
     if let Some(old) = previous {
@@ -100,7 +180,7 @@ pub fn show(
         ..Default::default()
     };
     let handle = cx
-        .open_window(options, move |_, cx| cx.new(|_| OverlayView { text, error }))
+        .open_window(options, move |_, cx| cx.new(|_| OverlayView { kind }))
         .ok()?;
     configure_overlay(WIDTH as f64, HEIGHT as f64, corner, MARGIN as f64);
     #[cfg(windows)]
