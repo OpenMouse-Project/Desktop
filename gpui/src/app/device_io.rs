@@ -164,8 +164,10 @@ impl AppView {
         self.devices.tab = DeviceTab::Overview;
         self.devices.expanded = None;
         self.devices.stage_picked = None;
+        self.devices.stage_draft = None;
         self.devices.magnetic_both = None;
         self.keyboard.reset();
+        self.macros.reset();
         self.devices.onboard = None;
         self.devices.write_error = None;
         self.devices.queued.clear();
@@ -287,6 +289,9 @@ impl AppView {
                                     "Onboard".to_string()
                                 });
                             }
+                        }
+                        if action == "stages" {
+                            v.saved("DPI stages", cx);
                         }
                         if action == "useProfile" {
                             v.show_toast(format!("Now running profile {}.", value), false, cx);

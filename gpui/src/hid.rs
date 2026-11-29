@@ -308,9 +308,33 @@ pub struct Tabs {
     /// A configurable receiver's own settings.
     #[serde(default)]
     pub receiver: Vec<Section>,
+    /// The macro editor, where the mouse has one.
+    #[serde(default)]
+    pub macros: Option<MacroPanel>,
     /// Magnetic primary buttons, drawn as one panel.
     #[serde(default)]
     pub magnetic: Option<MagneticPanel>,
+}
+
+/// A slot or button a macro can go to.
+#[derive(Debug, Clone, Deserialize)]
+pub struct MacroChoice {
+    pub value: i64,
+    pub label: String,
+}
+
+/// What `js/macros.ts` says a mouse's macros allow.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MacroPanel {
+    pub slots: Vec<MacroChoice>,
+    pub buttons: Vec<MacroChoice>,
+    pub max_steps: usize,
+    pub modifiers: bool,
+    pub mouse: bool,
+    pub readable: bool,
+    pub warning: Option<String>,
+    pub note: String,
 }
 
 /// An inclusive range of a magnetic setting's levels.
@@ -461,6 +485,12 @@ impl HidService {
     pub fn keyboard(&self, key: &str, op: &str, args: Value) -> oneshot::Receiver<Result<Value, String>> {
         let args = serde_json::json!({ "key": key, "action": op, "args": args });
         self.call("keyboard", Some(args.to_string()), |json| serde_json::from_str(&json).map_err(|e| e.to_string()))
+    }
+
+    /// Reads or saves one of a mouse's macros (see `js/macros.ts`).
+    pub fn macros(&self, key: &str, op: &str, args: Value) -> oneshot::Receiver<Result<Value, String>> {
+        let args = serde_json::json!({ "key": key, "action": op, "args": args });
+        self.call("macros", Some(args.to_string()), |json| serde_json::from_str(&json).map_err(|e| e.to_string()))
     }
 
     /// `useProfile` (value: the profile's sector) or `mode` (value: "Onboard" / "Host").

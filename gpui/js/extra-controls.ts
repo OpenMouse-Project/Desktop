@@ -6,6 +6,7 @@
 // profile locks). Settings a mouse cannot report show what was last set from
 // this app, and nothing until then.
 
+import { isMoreControl, moreControls, writeMore } from "./more-controls";
 import { ATK_R1_BUTTONS, ATK_R1_BUTTON_ACTIONS } from "@openmouse/protocol/atk";
 import { RAZER_TOGGLE_CONTROL_INFO } from "@openmouse/protocol/razer";
 import { callClientMethod } from "./generic-write";
@@ -333,6 +334,10 @@ export function extraControls(s: any): Extras {
   }
   out.buttons.push(...razerToggles(s, has), ...atkButtons(s, has));
   out.advanced.push(...steelseriesControls(s, written));
+  const more = moreControls(s, written);
+  out.performance.push(...more.performance);
+  out.buttons.push(...more.buttons);
+  out.advanced.push(...more.advanced);
   if (has("readLayerKeymap") || has("setLayer")) out.advanced.push(...napeSections(s));
   // Resets go last, away from the everyday settings.
   const reset = out.advanced.findIndex((x) => x.title === "Reset");
@@ -359,6 +364,8 @@ export async function writeExtra(info: HidInterfaceInfo, s: any, id: string, val
     for (const mapping of s.atkButtonMappings) if (mapping.id === button) mapping.action = label;
   } else if (id.startsWith("x.nape.")) {
     await writeNape(info, s, id, value);
+  } else if (isMoreControl(id)) {
+    await writeMore(info, s, id, value);
   } else if (id.startsWith("x.ss.")) {
     await writeSteelseries(info, s, id, value);
   } else {

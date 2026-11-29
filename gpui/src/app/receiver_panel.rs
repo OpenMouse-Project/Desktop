@@ -356,7 +356,7 @@ fn key_name(key: &str) -> Option<String> {
 }
 
 /// `Keyboard: Ctrl+Shift+A`, with modifiers in the receiver's order.
-fn combination(keystroke: &Keystroke) -> Option<String> {
+pub(super) fn combination(keystroke: &Keystroke) -> Option<String> {
     let held = keystroke.modifiers;
     let mut parts: Vec<String> = [held.control, held.shift, held.alt, held.platform]
         .into_iter()

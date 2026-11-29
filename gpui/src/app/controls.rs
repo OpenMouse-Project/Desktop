@@ -154,6 +154,8 @@ impl AppView {
                     _ => row,
                 }
             }
+            "text" => self.render_text_control(c, cx),
+            "shortcut" => self.render_shortcut_control(c, cx),
             "stepped" => {
                 let slider_key = self.devices.tiles.get(self.devices.selected).map(|t| format!("{}/{}", t.key, c.id));
                 let live = slider_key.as_ref().and_then(|k| self.slider_live.get(k)).copied();
@@ -446,9 +448,11 @@ impl AppView {
                     );
                 }
                 col = col.child(card().child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child("Stored profiles")).child(rows));
+                let running = list.profiles.iter().find(|p| p.is_current && p.crc_valid && onboard_mode);
+                col = col.children(running.and_then(|p| self.render_logitech_stages(p, cx)));
                 col = col.child(
                     div().text_xs().text_color(muted).child(
-                        "Editing a stored profile, or enabling and disabling slots, rewrites the mouse's flash memory. That isn't offered here yet.",
+                        "Saving stages rewrites the mouse's flash memory. Renaming profiles and turning slots on or off aren't offered here yet.",
                     ),
                 );
             }
@@ -496,7 +500,8 @@ impl AppView {
             col = col.child(self.render_logitech_buttons(r, cx));
         }
         if let Some(sections) = sections {
-            if sections.is_empty() && !stored_buttons && magnetic.is_none() {
+            let macros = r.tabs.macros.as_ref().filter(|_| self.devices.tab == DeviceTab::Buttons);
+            if sections.is_empty() && !stored_buttons && magnetic.is_none() && macros.is_none() {
                 return placeholder(if self.devices.tab == DeviceTab::Buttons {
                     "No reconfigurable buttons are exposed by this device's driver."
                 } else {
@@ -527,6 +532,9 @@ impl AppView {
                     card = card.child(self.render_control(control, cx));
                 }
                 col = col.child(card);
+            }
+            if let Some(macros) = macros {
+                col = col.child(self.render_macros(macros, cx));
             }
         } else if let Some(spec) = r.tabs.lighting.clone() {
             let e = &self.devices.staged.light;

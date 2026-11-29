@@ -6,6 +6,7 @@
 
 import { gatherButtons } from "./buttons-tab";
 import { magneticPanel, writeMagnetic } from "./magnetic-controls";
+import { macroPanel } from "./macros";
 import { extraControls, isExtraControl, writeExtra } from "./extra-controls";
 import { keychronControls, writeKeychron } from "./keychron-controls";
 import { isStageControl, stageSections, writeStage } from "./dpi-stages";
@@ -608,7 +609,7 @@ export function describeControls(brand: string, status: any, caps: DeviceCapabil
       ...keychron.advanced, ...more.advanced, ...deviceInfo(status)],
     performance: [...stageSections(status), ...performanceExtras(brand, status, caps), ...keychron.performance, ...more.performance],
   });
-  return { ...tabs, lighting: status.lighting ?? null, receiver: keychron.receiver, magnetic: magneticPanel(status) };
+  return { ...tabs, lighting: status.lighting ?? null, receiver: keychron.receiver, magnetic: magneticPanel(status), macros: macroPanel(status) };
 }
 
 /** Writes HITS tuning live for the affected buttons, then saves both into the running profile. */

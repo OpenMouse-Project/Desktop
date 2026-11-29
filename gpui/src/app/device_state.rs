@@ -25,6 +25,8 @@ pub(super) struct Devices {
     pub(super) expanded: Option<String>,
     /// The DPI stage being edited; the active one until another is picked.
     pub(super) stage_picked: Option<usize>,
+    /// A Logitech profile's DPI stages as edited, until saved.
+    pub(super) stage_draft: Option<super::logitech_stages::StageDraft>,
     /// Magnetic buttons edited together or apart; until chosen, together
     /// when they match.
     pub(super) magnetic_both: Option<bool>,

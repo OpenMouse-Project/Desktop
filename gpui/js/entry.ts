@@ -4,6 +4,8 @@
 
 import "./globals";
 import "./wlmouse-apply";
+import { macroOp } from "./macros";
+import { callClientMethod as genericCall } from "./generic-write";
 import { connectKeyboard, describeKeyboard, listKeyboards, keyboardOp, writeKeyboard } from "./keyboards";
 import { DepthStream, openTravel } from "./depth-stream";
 import { napeEditedLayer, readNapeLayer } from "./nape-controls";
@@ -89,6 +91,14 @@ const mockWanted = (): string => String((globalThis as any).__mock ?? "");
     await travel.stop();
     return "{}";
   },
+  /** Reads or saves one of a mouse's on-board macros. */
+  async macros(argsJson: string): Promise<string> {
+    const { key, action, args } = JSON.parse(argsJson) as { key: string; action: string; args: any };
+    const candidate = lastList.get(key);
+    if (!candidate) throw new Error(`Unknown interface ${key}; list candidates first.`);
+    await travel.stop(key);
+    return JSON.stringify(await macroOp(candidate.info, lastStatus.get(key) ?? {}, action, args));
+  },
   /** Keys, actuation and lighting of a keyboard. */
   async keyboard(argsJson: string): Promise<string> {
     const { key, action, args } = JSON.parse(argsJson) as { key: string; action: string; args: any };
@@ -158,7 +168,7 @@ const mockWanted = (): string => String((globalThis as any).__mock ?? "");
   },
   /** Switch the running onboard profile (volatile, no flash write) or Onboard/Host mode. */
   async onboardAction(argsJson: string): Promise<string> {
-    const { key, action, value } = JSON.parse(argsJson) as { key: string; action: "useProfile" | "mode"; value: any };
+    const { key, action, value } = JSON.parse(argsJson) as { key: string; action: "useProfile" | "mode" | "stages"; value: any };
     await travel.stop(key);
     if (isMockKey(key)) return JSON.stringify(mockOnboardAction(action, value));
     const candidate = lastList.get(key);
@@ -169,6 +179,10 @@ const mockWanted = (): string => String((globalThis as any).__mock ?? "");
           // A stored profile only runs while the mouse is in Onboard mode.
           await client.setOnboardMode("Onboard");
           await client.setCurrentProfile(Number(value));
+          return value;
+        }
+        if (action === "stages") {
+          await client.setProfileDpiStages(value);
           return value;
         }
         return client.setOnboardMode(value === "Onboard" ? "Onboard" : "Host");
@@ -214,14 +228,26 @@ const mockWanted = (): string => String((globalThis as any).__mock ?? "");
       // A few controls decide which others are shown (a Starlight X switch in
       // TMR mode gains its analog settings, a magnetic button's rapid trigger its
       // sensitivity); their write returns the new layout.
-      if (id.startsWith("slx.mode") || id === "slx.link" || id === "hits.link" || id === "perf.stageCount" || id.startsWith("mag.") || id.startsWith("x.nape.") || id.endsWith(".curve") || id.endsWith("/mode")) return JSON.stringify({ tabs: describeControls(brand, status, lastCaps.get(key)) });
+      if (id.startsWith("slx.mode") || id === "slx.link" || id === "hits.link" || id === "perf.stageCount" || id.startsWith("mag.") || id.startsWith("x.nape.") || id.startsWith("x.xm.") || id.startsWith("x.fmp.name.") || id === "x.lg.name" || id.endsWith(".curve") || id.endsWith("/mode")) return JSON.stringify({ tabs: describeControls(brand, status, lastCaps.get(key)) });
       return JSON.stringify(value);
     }
     if (action === "lighting") {
       return JSON.stringify(await writeLighting(info, lastStatus.get(key) ?? {}, value));
     }
     switch (action) {
-      case "dpi":
+      case "dpi": {
+        const has = (method: string) => (lastStatus.get(key)?.methods ?? []).includes(method);
+        // Incott keeps the axes apart only through its own setter.
+        if (typeof value !== "number" && has("setAxisDpi")) {
+          await genericCall(info, "setAxisDpi", Math.round(value.x), Math.round(value.y));
+          return JSON.stringify(Math.round(value.x));
+        }
+        // The Instant A825 has no ordinary DPI setter.
+        if (has("setLiveDpi") && !has("setDpi")) {
+          const dpi = Math.round(typeof value === "number" ? value : value.x);
+          await genericCall(info, "setLiveDpi", dpi);
+          return JSON.stringify(dpi);
+        }
         // A number moves both axes; {x, y} sets them apart (mice that report
         // separate axes, with X and Y unlinked).
         return JSON.stringify(
@@ -229,6 +255,7 @@ const mockWanted = (): string => String((globalThis as any).__mock ?? "");
             ? await w.setDpi(info, Math.round(value))
             : await w.setDpi(info, Math.round(value.x), Math.round(value.y)),
         );
+      }
       case "pollingRate":
         return JSON.stringify(await w.setPollingRate(info, value));
       case "liftOff":

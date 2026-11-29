@@ -302,7 +302,7 @@ impl AppView {
         let has_receiver = matches!(&tile.status, TileStatus::Connected(r) if !r.tabs.receiver.is_empty());
         let (has_buttons, has_lighting, has_advanced, has_profiles) = match &tile.status {
             TileStatus::Connected(r) => (
-                !r.tabs.buttons.is_empty() || r.onboard_profiles,
+                !r.tabs.buttons.is_empty() || r.onboard_profiles || r.tabs.macros.is_some(),
                 r.tabs.lighting.is_some(),
                 !r.tabs.advanced.is_empty(),
                 r.onboard_profiles,

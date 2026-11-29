@@ -81,6 +81,22 @@ pub fn warning(id: &str, label: &str, current: &Value, value: &Value) -> Option<
     if value == current {
         return None;
     }
+    // These mice take the whole map and cannot report it.
+    if id.starts_with("x.map.") {
+        return Some(if id == "x.map.button1" {
+            Warning {
+                title: "Remap the left button?",
+                detail: "It will stop left-clicking unless the new action does. The rest of the map is sent as shown here.",
+                proceed: "Remap",
+            }
+        } else {
+            Warning {
+                title: "Send the button map?",
+                detail: "The mouse can't report its buttons, so every button is set to what is shown here.",
+                proceed: "Send",
+            }
+        });
+    }
     if id == "perf.primaryButton" || id == "x.egg.leftHanded" {
         return Some(Warning {
             title: "Change the primary button?",

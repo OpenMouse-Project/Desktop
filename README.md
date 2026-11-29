@@ -22,18 +22,18 @@ automatically, but each control has to be wired in by hand.
   drivers that can write them; six write-only SteelSeries drivers stay read-only
 - [x] Wire up the settings that need no editor of their own: 32 of 618 driver
   setting methods have no control
-- [ ] The 32 left over:
-  - [ ] Macro and key editors (ATK, Ajazz, K'snake, LEOBOG,
-    WALLHACK, Xiaomi)
-  - [ ] Names and profile contents (Logitech, Finalmouse)
-  - [ ] SteelSeries button and wheel maps, which need the app to keep the whole
-    map, because the mouse cannot report it
-  - [ ] Logitech bunny hop and SteelSeries proximity, which need a way to tell
-    whether a mouse supports them
-  - Twelve are internal or duplicates of controls that exist
+- [x] Macro editors (ATK, K'snake, WALLHACK, Xiaomi) and Xiaomi keyboard
+  shortcuts
+- [x] Names (Logitech, Finalmouse profiles), Logitech stored DPI stages and
+  bunny hop, SteelSeries button maps and proximity
+- [x] DPI on the Instant A825, and separate axes on Incott
+- [ ] Not possible yet, for want of support in the protocol library:
+  - [ ] LEOBOG macros: the driver refuses uploads
+  - [ ] Finalmouse profile contents: the units of two fields are unconfirmed
+- Every other setter without a control is internal or duplicates one that exists
 - [x] Live magnetic button travel, Keychron Nape key and dial remapping, and
   factory or button resets where a driver has them
-- [ ] Enable Wooting mice, which are hidden in `gpui/js/native-hid/brands.ts`
+- [x] Wooting needs nothing here: it is a keyboard, and is found as one
 - [ ] Check each brand on real hardware or a mock, and track which are verified
 
 ### Keyboards

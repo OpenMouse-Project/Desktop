@@ -30,6 +30,8 @@ mod device_page;
 mod device_state;
 mod games_page;
 mod keyboard_panel;
+mod logitech_stages;
+mod macro_panel;
 mod magnetic_panel;
 mod obs_plugin;
 mod overview;
@@ -41,6 +43,7 @@ mod safety;
 mod settings_page;
 mod stage_panel;
 mod status_icons;
+mod text_controls;
 mod travel_panel;
 mod updates;
 mod widgets;
@@ -139,6 +142,8 @@ pub struct AppView {
     receiver: ReceiverPanel,
     travel: LiveTravel,
     keyboard: keyboard_panel::KeyboardPanel,
+    macros: macro_panel::MacroEditor,
+    text_controls: text_controls::TextControls,
     battery: battery::BatteryLog,
     /// The plugin whose page is open on the Plugins page; the tiles otherwise.
     plugin_open: Option<plugins_page::Plugin>,
@@ -290,6 +295,8 @@ impl AppView {
             receiver: Default::default(),
             travel: Default::default(),
             keyboard: Default::default(),
+            macros: Default::default(),
+            text_controls: Default::default(),
             battery: Default::default(),
             plugin_open: None,
             obs: Default::default(),
@@ -365,6 +372,8 @@ impl Default for AppView {
             receiver: Default::default(),
             travel: Default::default(),
             keyboard: Default::default(),
+            macros: Default::default(),
+            text_controls: Default::default(),
             battery: Default::default(),
             plugin_open: None,
             obs: Default::default(),
@@ -585,6 +594,8 @@ impl AppView {
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_control_sliders(window, cx);
+        self.ensure_text_controls(window, cx);
+        self.ensure_macro_recorder(cx);
         self.ensure_name_editor(window, cx);
         self.ensure_curve_editor(window, cx);
         self.ensure_receiver_panel(window, cx);
