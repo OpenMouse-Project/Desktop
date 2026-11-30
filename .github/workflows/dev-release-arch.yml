@@ -73,6 +73,7 @@ jobs:
         run: |
           mkdir -p dist/openmouse-desktop
           cp gpui/target/release/openmouse-gpui dist/openmouse-desktop/openmouse-desktop
+          cp gpui/assets/logo.png dist/openmouse-desktop/openmouse-app-icon.png
           chmod +x dist/openmouse-desktop/openmouse-desktop
 
           cat << 'EOF' > dist/openmouse-desktop/README-ARCH.txt
@@ -98,7 +99,7 @@ jobs:
           EOF
 
           tar -C dist -czf "dist/openmouse-desktop-${TAG}-arch-x86_64.tar.gz" openmouse-desktop
-          sha256sum "dist/openmouse-desktop-${TAG}-arch-x86_64.tar.gz" > "dist/openmouse-desktop-${TAG}-arch-x86_64.tar.gz.sha256"
+          (cd dist && sha256sum "openmouse-desktop-${TAG}-arch-x86_64.tar.gz" > "openmouse-desktop-${TAG}-arch-x86_64.tar.gz.sha256")
 
       - uses: actions/upload-artifact@v4
         with:

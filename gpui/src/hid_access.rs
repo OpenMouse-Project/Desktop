@@ -429,6 +429,24 @@ pub use imp::{blocked_devices, install_rule};
 mod tests {
     use super::*;
 
+    /// The text between `<<'MARKER'` and `MARKER` in install-linux.sh.
+    fn installer_heredoc(marker: &str) -> String {
+        let script = include_str!("../../install-linux.sh").replace("\r\n", "\n");
+        let open = format!("<<'{marker}'\n");
+        let start = script.find(&open).expect("installer heredoc start") + open.len();
+        let end = start
+            + script[start..]
+                .find(&format!("\n{marker}\n"))
+                .expect("installer heredoc end");
+        format!("{}\n", &script[start..end])
+    }
+
+    #[test]
+    fn the_installer_writes_the_same_rule_and_helper() {
+        assert_eq!(installer_heredoc("OPENMOUSE_UDEV_RULE"), RULE_TEMPLATE);
+        assert_eq!(installer_heredoc("OPENMOUSE_UDEV_HELPER"), HELPER);
+    }
+
     fn hidraw_line(rule: &str) -> &str {
         let lines: Vec<&str> = rule
             .lines()

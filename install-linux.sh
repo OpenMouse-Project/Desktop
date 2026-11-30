@@ -1,0 +1,512 @@
+#!/usr/bin/env bash
+#
+# OpenMouse Desktop Linux installer.
+#
+#   curl -fsSL https://raw.githubusercontent.com/OpenMouse-Project/Desktop/main/install-linux.sh | bash
+#
+# Flags go after `--`:
+#
+#   curl -fsSL https://raw.githubusercontent.com/OpenMouse-Project/Desktop/main/install-linux.sh | bash -s -- --tag v1.0.0-arch-dev.1 --yes
+#
+# What it does:
+#   1. Detects the distro package manager and checks for the runtime
+#      libraries OpenMouse Desktop needs (hidapi/libusb, XCB/XKB/Wayland,
+#      Vulkan, fontconfig/freetype, OpenSSL, ALSA, polkit, tar, curl).
+#      Missing packages are installed with sudo (or skipped with --no-deps).
+#   2. Downloads the requested (or latest) Linux release tarball, verifies its
+#      SHA-256 checksum, and extracts it to the install dir.
+#   3. Installs the mouse-only hidraw udev rule + helper so mice are accessible
+#      without root (same rule the app's built-in "Fix permissions" prompt uses).
+#   4. Optionally registers login autostart (~/.config/autostart/openmouse.desktop,
+#      matching gpui/src/autostart.rs), unless --no-autostart.
+#   5. Installs a GNOME/KDE launcher entry
+#      (~/.local/share/applications/app.openmouse.desktop.desktop), unless --no-launcher.
+set -euo pipefail
+
+REPO="OpenMouse-Project/Desktop"
+TAG="v1.0.0-arch-dev.1"
+INSTALL_DIR=""
+BIN_LINK_DIR=""
+SYSTEM=false
+WITH_DEPS=true
+WITH_UDEV=true
+WITH_AUTOSTART=false
+WITH_LAUNCHER=true
+START=false
+UNINSTALL=false
+ASSUME_YES=false
+
+# The hidraw udev rule and its helper. Kept byte-identical to RULE_TEMPLATE and
+# HELPER in gpui/src/hid_access.rs (a Rust unit test checks they match).
+UDEV_RULE="/etc/udev/rules.d/69-openmouse-desktop.rules"
+UDEV_HELPER="/etc/udev/openmouse-desktop-is-mouse"
+
+log() { printf '==> %s\n' "$*"; }
+warn() { printf 'warning: %s\n' "$*" >&2; }
+die() { printf 'error: %s\n' "$*" >&2; exit 1; }
+
+usage() {
+    cat <<USAGE
+Usage: install-linux.sh [options]
+Options:
+  --tag TAG        Install release TAG (default: ${TAG})
+  --dir DIR        Install files to DIR (default: ~/.local/share/openmouse-desktop)
+  --system         System-wide install to /opt/openmouse-desktop with a
+                   /usr/local/bin symlink (needs root/sudo)
+  --no-deps        Do not install missing system packages, just skip them
+  --no-udev        Skip the hidraw udev rule (the app will prompt via pkexec instead)
+  --autostart      Enable launch on login (~/.config/autostart/openmouse.desktop)
+  --no-launcher    Skip the GNOME/KDE app-launcher entry
+  --start          Launch OpenMouse Desktop after installing
+  --uninstall      Remove a previous install (dir, symlink, autostart, launcher, udev rule)
+  --yes            Assume yes for package installs
+  -h, --help       Show this help
+USAGE
+}
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --tag) TAG="${2:?--tag needs a value}"; shift 2 ;;
+        --dir) INSTALL_DIR="${2:?--dir needs a value}"; shift 2 ;;
+        --system) SYSTEM=true; shift ;;
+        --no-deps) WITH_DEPS=false; shift ;;
+        --no-udev) WITH_UDEV=false; shift ;;
+        --autostart) WITH_AUTOSTART=true; shift ;;
+        --no-launcher) WITH_LAUNCHER=false; shift ;;
+        --start) START=true; shift ;;
+        --uninstall) UNINSTALL=true; shift ;;
+        --yes) ASSUME_YES=true; shift ;;
+        -h|--help) usage; exit 0 ;;
+        *) die "unknown option: $1 (see --help)" ;;
+    esac
+done
+
+sudo_cmd() {
+    if [ "$(id -u)" -eq 0 ]; then
+        echo ""
+    elif command -v sudo >/dev/null 2>&1; then
+        echo "sudo"
+    else
+        echo "none"
+    fi
+}
+
+detect_pm() {
+    if command -v pacman >/dev/null 2>&1; then echo "pacman"; return; fi
+    if command -v apt-get >/dev/null 2>&1; then echo "apt"; return; fi
+    if command -v dnf >/dev/null 2>&1; then echo "dnf"; return; fi
+    if command -v zypper >/dev/null 2>&1; then echo "zypper"; return; fi
+    echo "unknown"
+}
+
+pm_packages() {
+    case "$1" in
+        pacman) echo "hidapi libusb libxkbcommon libxkbcommon-x11 libxcb xcb-util-wm wayland vulkan-icd-loader fontconfig freetype2 openssl alsa-lib polkit curl tar ca-certificates" ;;
+        apt) echo "libhidapi-hidraw0 libusb-1.0-0 libxkbcommon0 libxkbcommon-x11-0 libxcb1 libxcb-ewmh2 libwayland-client0 libvulkan1 libfontconfig1 libfreetype6 libssl3 libasound2t64 policykit-1 curl tar ca-certificates" ;;
+        dnf) echo "hidapi libusb1 libxkbcommon libxkbcommon-x11 libxcb xcb-util-wm wayland-libs-client vulkan-loader fontconfig freetype openssl-libs alsa-lib polkit curl tar ca-certificates" ;;
+        zypper) echo "libhidapi-hidraw0 libusb-1_0-0 libxkbcommon0 libxkbcommon-x11-0 libxcb1 libxcb-ewmh2 libwayland-client0 libvulkan1 fontconfig libfreetype6 libopenssl3 libasound2 polkit curl tar ca-certificates" ;;
+        *) return 1 ;;
+    esac
+}
+
+pkg_installed() {
+    case "$1" in
+        pacman) pacman -Qq "$2" >/dev/null 2>&1 ;;
+        apt) dpkg-query -W -f='${Status}' "$2" 2>/dev/null | grep -q "install ok installed" ;;
+        dnf|zypper) rpm -q "$2" >/dev/null 2>&1 ;;
+        *) return 1 ;;
+    esac
+}
+
+missing_pkgs() {
+    local pm="$1" pkg
+    for pkg in $(pm_packages "$pm"); do
+        if ! pkg_installed "$pm" "$pkg"; then
+            echo "$pkg"
+        fi
+    done
+}
+
+install_pkgs() {
+    local pm="$1"
+    shift
+    local sudo="$1"
+    shift
+    local yes_flags=""
+    if [ "$ASSUME_YES" = true ]; then
+        case "$pm" in
+            pacman) yes_flags="--noconfirm" ;;
+            apt) yes_flags="-y" ;;
+            dnf) yes_flags="-y" ;;
+            zypper) yes_flags="--non-interactive" ;;
+        esac
+    fi
+    case "$pm" in
+        pacman)
+            # shellcheck disable=SC2086
+            $sudo pacman -S --needed $yes_flags "$@"
+            ;;
+        apt)
+            $sudo apt-get update
+            # shellcheck disable=SC2086
+            $sudo apt-get install $yes_flags "$@"
+            ;;
+        dnf)
+            # shellcheck disable=SC2086
+            $sudo dnf install $yes_flags "$@"
+            ;;
+        zypper)
+            # shellcheck disable=SC2086
+            $sudo zypper install $yes_flags "$@"
+            ;;
+    esac
+}
+
+download() {
+    local url="$1" dest="$2"
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsSL "$url" -o "$dest"
+    elif command -v wget >/dev/null 2>&1; then
+        wget -qO "$dest" "$url"
+    else
+        die "neither curl nor wget is installed"
+    fi
+}
+
+verify_sha256() {
+    local file="$1" sumfile="$2" expected actual
+    expected="$(awk '{print $1}' "$sumfile" | head -n1)"
+    if command -v sha256sum >/dev/null 2>&1; then
+        actual="$(sha256sum "$file" | awk '{print $1}')"
+    elif command -v shasum >/dev/null 2>&1; then
+        actual="$(shasum -a 256 "$file" | awk '{print $1}')"
+    else
+        die "neither sha256sum nor shasum is available to verify download"
+    fi
+    [ -n "$expected" ] && [ "$expected" = "$actual" ] || die "SHA-256 mismatch for $file (expected $expected, got $actual)"
+}
+
+install_root_file() {
+    local src="$1" dst="$2" sudo="$3"
+    $sudo install -D -m 0644 "$src" "$dst"
+}
+
+write_udev_rule() {
+    local access
+    if [ -d /run/systemd/seats ]; then
+        access='TAG+="uaccess"'
+    else
+        access="OWNER=\"$(id -u)\", MODE=\"0600\""
+    fi
+    sed "s|@ACCESS@|$access|" >"$1" <<'OPENMOUSE_UDEV_RULE'
+# OpenMouse Desktop: let the signed-in user reach mice over hidraw.
+# Installed by OpenMouse Desktop; safe to delete on uninstall.
+# Every hidraw node of a USB device with a mouse interface (a mouse or its
+# receiver), including the vendor interface its settings go through.
+SUBSYSTEM=="hidraw", SUBSYSTEMS=="usb", PROGRAM="/bin/sh /etc/udev/openmouse-desktop-is-mouse %S%p", @ACCESS@
+OPENMOUSE_UDEV_RULE
+}
+
+write_udev_helper() {
+    cat >"$1" <<'OPENMOUSE_UDEV_HELPER'
+#!/bin/sh
+# OpenMouse Desktop udev helper for /etc/udev/rules.d/69-openmouse-desktop.rules;
+# safe to delete with it. Succeeds when the hidraw device at sysfs path $1
+# belongs to a USB device with a mouse interface: a boot-protocol mouse, or a
+# HID interface whose report descriptor has a Generic Desktop Mouse collection.
+dev=$(readlink -f "$1/device") || exit 1
+while [ ! -f "$dev/bNumInterfaces" ]; do
+    [ "$dev" != / ] || exit 1
+    dev=$(dirname "$dev")
+done
+interfaces="$dev/${dev##*/}:"
+want=$(($(cat "$dev/bNumInterfaces")))
+
+# Whether report descriptor $1 has a Generic Desktop Mouse application
+# collection. Parses HID items, so a Report ID between the Usage Page and the
+# Usage, or a 2-byte Usage Page, still counts. Short usages take the Usage
+# Page in force at the main item; 4-byte usages carry their own.
+is_mouse_descriptor() {
+    set -- $(od -An -tu1 -v "$1")
+    page=0
+    usages=""
+    while [ "$#" -gt 0 ]; do
+        prefix=$1
+        shift
+        if [ "$prefix" -eq 254 ]; then
+            [ "$#" -ge 2 ] || return 1
+            skip=$(($1 + 2))
+            [ "$#" -ge "$skip" ] || return 1
+            shift "$skip"
+            continue
+        fi
+        size=$((prefix & 3))
+        [ "$size" -eq 3 ] && size=4
+        [ "$#" -ge "$size" ] || return 1
+        value=0
+        byte=0
+        while [ "$byte" -lt "$size" ]; do
+            value=$((value | ($1 << (8 * byte))))
+            shift
+            byte=$((byte + 1))
+        done
+        kind=$(((prefix >> 2) & 3))
+        case "$kind:$((prefix >> 4))" in
+            1:0) page=$value ;;
+            2:0)
+                if [ "$size" -eq 4 ]; then usages="$usages $value"; else usages="$usages s$value"; fi
+                ;;
+            0:10)
+                if [ "$value" -eq 1 ]; then
+                    for usage in $usages; do
+                        case "$usage" in s*) usage=$(((page << 16) | ${usage#s})) ;; esac
+                        [ "$usage" -eq 65538 ] && return 0
+                    done
+                fi
+                ;;
+        esac
+        [ "$kind" -eq 0 ] && usages=""
+    done
+    return 1
+}
+
+# On hotplug the interfaces, and the report descriptors under them, appear
+# one by one: wait (up to a second) until every interface and every HID
+# interface's descriptor is there.
+complete() {
+    count=0
+    for interface in "$interfaces"*; do
+        [ -e "$interface" ] || return 1
+        count=$((count + 1))
+        [ "$(cat "$interface/bInterfaceClass" 2>/dev/null)" = 03 ] || continue
+        for descriptor in "$interface"/*/report_descriptor; do
+            [ -e "$descriptor" ] || return 1
+        done
+    done
+    [ "$count" -ge "$want" ]
+}
+tries=0
+until complete || [ "$tries" -ge 10 ]; do
+    tries=$((tries + 1))
+    sleep 0.1
+done
+
+for interface in "$interfaces"*; do
+    [ "$(cat "$interface/bInterfaceClass" 2>/dev/null)" = 03 ] || continue
+    [ "$(cat "$interface/bInterfaceProtocol" 2>/dev/null)" = 02 ] && exit 0
+    for descriptor in "$interface"/*/report_descriptor; do
+        [ -r "$descriptor" ] && is_mouse_descriptor "$descriptor" && exit 0
+    done
+done
+exit 1
+OPENMOUSE_UDEV_HELPER
+}
+
+missing_libs() {
+    command -v ldd >/dev/null 2>&1 || return 0
+    ldd "$1" 2>/dev/null | awk '/=> not found/ {print $1}' | tr '\n' ' '
+}
+
+write_autostart() {
+    local dest="$1" binary="$2"
+    mkdir -p "$(dirname "$dest")"
+    cat >"$dest" <<EOF
+[Desktop Entry]
+Type=Application
+Name=OpenMouse Desktop
+Exec="$binary" --autostart
+X-GNOME-Autostart-enabled=true
+EOF
+}
+
+write_launcher() {
+    local dest="$1" binary="$2" icon="$3"
+    mkdir -p "$(dirname "$dest")"
+    {
+        echo "[Desktop Entry]"
+        echo "Type=Application"
+        echo "Name=OpenMouse Desktop"
+        echo "Comment=Configure gaming mice and keyboards"
+        echo "Exec=\"$binary\""
+        if [ -f "$icon" ]; then
+            echo "Icon=$icon"
+        fi
+        echo "Terminal=false"
+        echo "Categories=Utility;Settings;HardwareSettings;"
+    } >"$dest"
+}
+
+update_desktop_database() {
+    if command -v update-desktop-database >/dev/null 2>&1; then
+        update-desktop-database -q "$HOME/.local/share/applications" 2>/dev/null || true
+    fi
+    if command -v kbuildsycoca6 >/dev/null 2>&1; then
+        kbuildsycoca6 >/dev/null 2>&1 || true
+    elif command -v kbuildsycoca5 >/dev/null 2>&1; then
+        kbuildsycoca5 >/dev/null 2>&1 || true
+    fi
+}
+
+do_uninstall() {
+    local dir="$1" link="$2" desktop="$3" rule="$4" sudo="$5" root="$6" launcher="$7"
+    log "Removing ${dir}, ${link}, autostart entry, launcher entry, and udev rule (if present)..."
+    $root rm -f "$link"
+    $root rm -rf "$dir"
+    rm -f "$desktop" "$launcher"
+    if [ -f "$rule" ] || [ -f "$UDEV_HELPER" ]; then
+        if [ "$sudo" = "none" ]; then
+            die "cannot remove $rule and $UDEV_HELPER without root; delete them manually"
+        fi
+        $sudo rm -f "$rule" "$UDEV_HELPER"
+        $sudo udevadm control --reload-rules 2>/dev/null || true
+    fi
+    update_desktop_database
+    log "Uninstalled."
+}
+
+main() {
+    local arch
+    arch="$(uname -m)"
+    [ "$arch" = "x86_64" ] || die "unsupported architecture: $arch (only x86_64 Linux builds are published)"
+
+    local data_home="${XDG_DATA_HOME:-$HOME/.local/share}"
+    local config_home="${XDG_CONFIG_HOME:-$HOME/.config}"
+    if [ -z "$INSTALL_DIR" ]; then
+        if [ "$SYSTEM" = true ]; then INSTALL_DIR="/opt/openmouse-desktop"; else INSTALL_DIR="$data_home/openmouse-desktop"; fi
+    fi
+    if [ -z "$BIN_LINK_DIR" ]; then
+        if [ "$SYSTEM" = true ]; then BIN_LINK_DIR="/usr/local/bin"; else BIN_LINK_DIR="$HOME/.local/bin"; fi
+    fi
+    local binary="$INSTALL_DIR/openmouse-desktop"
+    local link="$BIN_LINK_DIR/openmouse-desktop"
+    local desktop="$config_home/autostart/openmouse.desktop"
+    local launcher="$data_home/applications/app.openmouse.desktop.desktop"
+    local icon="$INSTALL_DIR/openmouse-app-icon.png"
+    local sudo
+    sudo="$(sudo_cmd)"
+
+    local root=""
+    [ -w "$(dirname "$INSTALL_DIR")" ] || root="$sudo"
+    if [ "$UNINSTALL" = true ]; then
+        do_uninstall "$INSTALL_DIR" "$link" "$desktop" "$UDEV_RULE" "$sudo" "$root" "$launcher"
+        return 0
+    fi
+
+    # 1. System dependencies.
+    local pm
+    pm="$(detect_pm)"
+    if [ "$WITH_DEPS" = true ]; then
+        if [ "$pm" = "unknown" ]; then
+            warn "no supported package manager found (pacman, apt, dnf, zypper); continuing without installing dependencies"
+        else
+            local missing
+            missing="$(missing_pkgs "$pm")"
+            if [ -n "$missing" ]; then
+                log "Missing system packages: $missing"
+                if [ "$sudo" = "none" ]; then
+                    die "cannot install packages without root; rerun with sudo or pass --no-deps"
+                fi
+                # shellcheck disable=SC2086
+                install_pkgs "$pm" "$sudo" $missing
+            else
+                log "All system packages already installed."
+            fi
+        fi
+    else
+        log "Skipping system package checks (--no-deps)."
+    fi
+
+    # 2. Download + verify.
+    local asset="openmouse-desktop-${TAG}-arch-x86_64.tar.gz"
+    local base_url="https://github.com/${REPO}/releases/download/${TAG}"
+    local tmp
+    tmp="$(mktemp -d)"
+    trap "rm -rf \"$tmp\"" EXIT
+
+    log "Downloading OpenMouse Desktop ($TAG)..."
+    download "${base_url}/${asset}" "$tmp/$asset"
+    download "${base_url}/${asset}.sha256" "$tmp/$asset.sha256"
+    verify_sha256 "$tmp/$asset" "$tmp/$asset.sha256"
+
+    # 3. Extract.
+    log "Installing to $INSTALL_DIR..."
+    tar -C "$tmp" -xzf "$tmp/$asset"
+    if [ ! -w "$(dirname "$INSTALL_DIR")" ]; then
+        [ "$sudo" = "none" ] && die "cannot write to $(dirname "$INSTALL_DIR"); rerun with sudo or pick --dir"
+        $sudo mkdir -p "$INSTALL_DIR"
+        $sudo cp -r "$tmp/openmouse-desktop/." "$INSTALL_DIR/"
+        $sudo chmod +x "$binary"
+    else
+        mkdir -p "$INSTALL_DIR"
+        cp -r "$tmp/openmouse-desktop/." "$INSTALL_DIR/"
+        chmod +x "$binary"
+    fi
+
+    # Symlink into BIN_LINK_DIR.
+    if [ ! -w "$(dirname "$BIN_LINK_DIR")" ] || { [ -e "$BIN_LINK_DIR" ] && [ ! -w "$BIN_LINK_DIR" ]; }; then
+        [ "$sudo" = "none" ] && die "cannot write to $BIN_LINK_DIR; rerun with sudo"
+        $sudo mkdir -p "$BIN_LINK_DIR"
+        $sudo ln -sf "$binary" "$link"
+    else
+        mkdir -p "$BIN_LINK_DIR"
+        ln -sf "$binary" "$link"
+    fi
+    log "Binary ready: $link"
+
+    # 4. Confirm the dynamic loader resolves everything.
+    local missing_lib
+    missing_lib="$(missing_libs "$binary")"
+    if [ -n "$missing_lib" ]; then
+        warn "the loader still cannot find: $missing_lib"
+        warn "install the distro packages providing them, then rerun"
+    fi
+
+    # 5. udev rule for non-root hidraw access.
+    if [ "$WITH_UDEV" = true ]; then
+        if [ "$sudo" = "none" ]; then
+            warn "skipping udev rule without root; OpenMouse Desktop will prompt via pkexec when opened."
+        else
+            log "Installing hidraw udev rule..."
+            write_udev_helper "$tmp/openmouse-desktop-is-mouse"
+            write_udev_rule "$tmp/69-openmouse-desktop.rules"
+            install_root_file "$tmp/openmouse-desktop-is-mouse" "$UDEV_HELPER" "$sudo" || die "could not install $UDEV_HELPER"
+            install_root_file "$tmp/69-openmouse-desktop.rules" "$UDEV_RULE" "$sudo" || die "could not install $UDEV_RULE"
+            $sudo udevadm control --reload-rules 2>/dev/null || true
+            $sudo udevadm trigger --subsystem-match=hidraw --action=change 2>/dev/null || true
+            $sudo udevadm settle --timeout=5 2>/dev/null || true
+        fi
+    else
+        log "Skipping udev rule (--no-udev)."
+    fi
+
+    # 6. Optional autostart.
+    if [ "$WITH_AUTOSTART" = true ]; then
+        write_autostart "$desktop" "$binary"
+        log "Login autostart enabled."
+    fi
+
+    # 7. Desktop launcher entry.
+    if [ "$WITH_LAUNCHER" = true ]; then
+        write_launcher "$launcher" "$binary" "$icon"
+        update_desktop_database
+        log "Launcher entry installed."
+    else
+        log "Skipping launcher entry (--no-launcher)."
+    fi
+
+    if [ "$START" = true ]; then
+        log "Starting OpenMouse Desktop..."
+        nohup "$binary" >/dev/null 2>&1 &
+        disown || true
+    fi
+
+    log "Done! Launch OpenMouse Desktop from your app menu or run: openmouse-desktop"
+    case ":$PATH:" in
+        *":$BIN_LINK_DIR:"*) ;;
+        *) warn "$BIN_LINK_DIR is not on PATH; add it or run $binary directly" ;;
+    esac
+}
+
+if [ -z "${OPENMOUSE_INSTALL_SOURCED:-}" ]; then
+    main "$@"
+fi
