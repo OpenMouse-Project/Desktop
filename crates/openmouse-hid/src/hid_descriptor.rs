@@ -204,13 +204,19 @@ pub fn parse_report_descriptor(bytes: &[u8]) -> Result<(Vec<CollectionInfo>, Rep
             }),
             (0, 10) => {
                 // Collection start.
-                let usage = usages.first().copied().unwrap_or(0);
+                // If the descriptor set Usage Minimum/Maximum instead of Usage
+                // before Collection, `usages` is empty — keep the active global
+                // usage page rather than zeroing it out.
+                let (usage_page, usage) = match usages.first().copied() {
+                    Some(full) => ((full >> 16) as u16, full as u16),
+                    None => (globals.usage_page, 0),
+                };
                 let index = nodes.len();
                 let parent = collections.last().copied();
                 nodes.push(CollectionNode {
                     info: CollectionInfo {
-                        usage_page: (usage >> 16) as u16,
-                        usage: usage as u16,
+                        usage_page,
+                        usage,
                         ..CollectionInfo::default()
                     },
                     parent,
@@ -326,5 +332,24 @@ mod tests {
     fn truncated_descriptors_are_rejected_not_guessed() {
         assert!(parse_report_descriptor(&[0x05, 0x01, 0x09]).is_err());
         assert!(parse_report_descriptor(&[0x05, 0x01, 0x09, 0x02, 0xa1, 0x01]).is_err());
+    }
+
+    #[test]
+    fn collection_without_local_usage_keeps_global_usage_page() {
+        let descriptor = [
+            0x06, 0x43, 0xff, // Usage Page (0xFF43, Logitech vendor page)
+            0x19, 0x01, // Usage Minimum (1)
+            0x29, 0x02, // Usage Maximum (2)
+            0xa1, 0x01, // Collection (Application)
+            0x85, 0x11, // Report ID (0x11)
+            0x75, 0x08, // Report Size (8)
+            0x95, 0x13, // Report Count (19)
+            0x81, 0x00, // Input
+            0xc0, // End Collection
+        ];
+        let (collections, _) = parse_report_descriptor(&descriptor).unwrap();
+        assert_eq!(collections.len(), 1);
+        assert_eq!(collections[0].usage_page, 0xff43);
+        assert_eq!(collections[0].usage, 0);
     }
 }

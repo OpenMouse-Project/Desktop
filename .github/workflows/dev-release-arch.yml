@@ -1,0 +1,131 @@
+name: Dev Release (Arch Linux)
+
+# Builds a development prerelease of OpenMouse Desktop for Arch Linux (x86_64)
+# inside an Arch container and publishes it as a GitHub prerelease (never
+# `--latest`, so Windows/macOS auto-update checks are unaffected).
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Prerelease tag (e.g. v1.0.0-arch-dev.1)"
+        required: true
+        default: "v1.0.0-arch-dev.1"
+
+permissions:
+  contents: write
+
+jobs:
+  build-arch:
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:base-devel
+    env:
+      TAG: ${{ github.event.inputs.tag }}
+    steps:
+      - name: Install Arch build dependencies
+        run: |
+          pacman -Syu --noconfirm --needed \
+            git \
+            github-cli \
+            rust \
+            nodejs \
+            npm \
+            pkgconf \
+            cmake \
+            clang \
+            hidapi \
+            libusb \
+            systemd-libs \
+            libxkbcommon \
+            libxkbcommon-x11 \
+            libxcb \
+            xcb-util-wm \
+            wayland \
+            vulkan-headers \
+            vulkan-icd-loader \
+            fontconfig \
+            freetype2 \
+            openssl \
+            alsa-lib \
+            zstd \
+            zlib \
+            tar \
+            gzip
+
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Mark workspace safe for git
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Install JS dependencies
+        run: npm ci
+
+      - name: Test openmouse-hid
+        run: cargo test --manifest-path crates/openmouse-hid/Cargo.toml
+
+      - name: Build release binary
+        run: cargo build --release
+        working-directory: gpui
+
+      - name: Package Arch Linux tarball
+        run: |
+          mkdir -p dist/openmouse-desktop
+          cp gpui/target/release/openmouse-gpui dist/openmouse-desktop/openmouse-desktop
+          chmod +x dist/openmouse-desktop/openmouse-desktop
+
+          cat << 'EOF' > dist/openmouse-desktop/99-openmouse.rules
+          # Grant the active desktop session non-root access to HID devices for OpenMouse Desktop.
+          KERNEL=="hidraw*", SUBSYSTEM=="hidraw", MODE="0660", TAG+="uaccess"
+          EOF
+
+          cat << 'EOF' > dist/openmouse-desktop/README-ARCH.txt
+          OpenMouse Desktop (Arch Linux Dev Build)
+          ========================================
+
+          Runtime dependencies (Arch Linux):
+            sudo pacman -S --needed hidapi libusb libxkbcommon libxkbcommon-x11 libxcb xcb-util-wm wayland vulkan-icd-loader fontconfig freetype2 openssl alsa-lib
+
+          Enable non-root HID access:
+            sudo cp 99-openmouse.rules /etc/udev/rules.d/99-openmouse.rules
+            sudo udevadm control --reload-rules
+            sudo udevadm trigger
+            (Unplug and replug your mouse/receiver if it was already connected.)
+
+          Run:
+            ./openmouse-desktop
+
+          Logs are written to:
+            ~/.local/share/openmouse/logs/openmouse.log
+          EOF
+
+          tar -C dist -czf "dist/openmouse-desktop-${TAG}-arch-x86_64.tar.gz" openmouse-desktop
+          sha256sum "dist/openmouse-desktop-${TAG}-arch-x86_64.tar.gz" > "dist/openmouse-desktop-${TAG}-arch-x86_64.tar.gz.sha256"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: openmouse-arch-x86_64
+          path: |
+            dist/openmouse-desktop-${{ env.TAG }}-arch-x86_64.tar.gz
+            dist/openmouse-desktop-${{ env.TAG }}-arch-x86_64.tar.gz.sha256
+          if-no-files-found: error
+
+      - name: Publish dev prerelease
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          ASSET="dist/openmouse-desktop-${TAG}-arch-x86_64.tar.gz"
+          SUM="dist/openmouse-desktop-${TAG}-arch-x86_64.tar.gz.sha256"
+          NOTES="Development prerelease for Arch Linux (x86_64) built from \`${GITHUB_SHA}\`.
+
+          Includes \`openmouse-desktop\`, \`99-openmouse.rules\` for non-root HID access, and \`README-ARCH.txt\`."
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$ASSET" "$SUM" --clobber
+          else
+            gh release create "$TAG" "$ASSET" "$SUM" \
+              --title "OpenMouse Desktop $TAG (Arch Linux Dev)" \
+              --notes "$NOTES" \
+              --target "$GITHUB_SHA" \
+              --prerelease
+          fi

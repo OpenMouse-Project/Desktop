@@ -135,13 +135,28 @@ export function candidatesForDevice(info: HidInterfaceInfo): BrandedCandidate[] 
   const all = candidatesForVendorId(info.vendorId, info.productId);
   // A driver whose predicate throws is one that cannot drive this device.
   const probe = new TauriHidDevice(info, all[0]?.preferredCollection);
-  const claimed = all.filter((candidate) => {
+  // WebHID exposes each USB HID interface as its own HIDDevice, whereas
+  // openmouse-hid merges every interface of a (vendorId, productId) into one
+  // HidInterface. Drivers that expect a single-collection interface (such as
+  // RazerViperV4ProHidClient's `device.collections.length === 1`) fail against
+  // the merged view, so also test each collection individually — matching what
+  // a browser hands `isSupported()`.
+  const singleProbes =
+    info.collections && info.collections.length > 1
+      ? info.collections.map(
+          (collection) =>
+            new TauriHidDevice({ ...info, collections: [collection] }, all[0]?.preferredCollection),
+        )
+      : [];
+  const probes = [probe, ...singleProbes];
+  const matches = (candidate: BrandedCandidate, target: TauriHidDevice): boolean => {
     try {
-      return candidate.supports(probe);
+      return candidate.supports(target);
     } catch {
       return false;
     }
-  });
+  };
+  const claimed = all.filter((candidate) => probes.some((target) => matches(candidate, target)));
   // The vendor fallback only exists for hosts that cannot read report
   // descriptors. Where collections are known, a device no driver claims is not
   // in the protocol and must not be offered (it showed up as "Unknown device").
@@ -150,7 +165,20 @@ export function candidatesForDevice(info: HidInterfaceInfo): BrandedCandidate[] 
     : info.collections && info.collections.length > 0
       ? []
       : all.filter((candidate) => brandServesVendor(candidate.brand, info.vendorId));
-  return eligible.slice().sort((a, b) => b.score(probe) - a.score(probe));
+  const bestScore = (candidate: BrandedCandidate): number => {
+    const matched = probes.filter((target) => matches(candidate, target));
+    const targets = matched.length > 0 ? matched : [probe];
+    return Math.max(
+      ...targets.map((target) => {
+        try {
+          return candidate.score(target);
+        } catch {
+          return 0;
+        }
+      }),
+    );
+  };
+  return eligible.slice().sort((a, b) => bestScore(b) - bestScore(a));
 }
 
 /** Registry brand name → the vendor ids `VENDOR_ID` lists for that brand. */

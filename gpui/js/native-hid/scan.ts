@@ -89,18 +89,38 @@ function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise
   });
 }
 
+let lastUnmatchedSignature: string | null = null;
+
 /**
  * Every currently-connected HID interface that at least one known brand's
  * driver might answer on. Read-only — nothing here opens a device.
  */
 export async function listCandidateInterfaces(): Promise<CandidateInterface[]> {
   const interfaces = await listHidInterfaces(allKnownVendorIds());
-  return interfaces
-    .map((info) => ({
-      info,
-      brands: [...new Set(candidatesForDevice(info).map((candidate) => candidate.brand))],
-    }))
-    .filter((candidate) => candidate.brands.length > 0);
+  const matched: CandidateInterface[] = [];
+  const unmatched: string[] = [];
+  for (const info of interfaces) {
+    const brands = [...new Set(candidatesForDevice(info).map((candidate) => candidate.brand))];
+    if (brands.length > 0) {
+      matched.push({ info, brands });
+    } else {
+      const pages = (info.collections ?? [])
+        .map((c) => `0x${c.usagePage.toString(16)}:0x${c.usage.toString(16)}`)
+        .join(",");
+      unmatched.push(
+        `${info.key} ${info.productString || "(no name)"} [${pages || "no collections"}]`,
+      );
+    }
+  }
+  unmatched.sort();
+  const signature = unmatched.join("; ");
+  if (signature !== lastUnmatchedSignature) {
+    lastUnmatchedSignature = signature;
+    if (unmatched.length > 0) {
+      console.warn(`[device] unmatched known-vendor interfaces: ${signature}`);
+    }
+  }
+  return matched;
 }
 
 /**

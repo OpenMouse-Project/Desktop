@@ -497,69 +497,124 @@ static DESCRIPTORS: LazyLock<Mutex<HashMap<String, Vec<CollectionInfo>>>> =
 static LAYOUTS: LazyLock<Mutex<HashMap<String, ReportLayout>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
+fn read_descriptor_for_path(
+    api: &HidApi,
+    vendor_id: u16,
+    product_id: u16,
+    path_cstr: &std::ffi::CStr,
+    path: &str,
+) -> Option<Vec<CollectionInfo>> {
+    if let Some(cached) = DESCRIPTORS.lock().get(path) {
+        return Some(cached.clone());
+    }
+    // A brief open, closed by the drop below: it is the only way to ask an
+    // interface what it declares. This is safe to do during a scan now that
+    // `with_hid_api` refuses a re-entrant call instead of blocking on it —
+    // the open pumps the main thread's run loop (hidapi's macOS enumerator
+    // does), which is what used to re-enter and deadlock the UI.
+    //
+    // Every failure is logged with VID:PID ahead of the path (the log redactor
+    // replaces the path itself with `<device>`) and is NOT cached, so a
+    // transient open failure (e.g. G HUB / Synapse holding the interface or USB
+    // still settling) recovers on the next scan.
+    let mut buffer = vec![0u8; MAX_DESCRIPTOR_BYTES];
+    let parsed = match api.open_path(path_cstr) {
+        Err(error) => {
+            applog!("[hid] descriptor for {vendor_id:04x}:{product_id:04x} {path}: open failed: {error}");
+            None
+        }
+        Ok(device) => match device.get_report_descriptor(&mut buffer) {
+            Err(error) => {
+                applog!("[hid] descriptor for {vendor_id:04x}:{product_id:04x} {path}: unreadable: {error}");
+                None
+            }
+            Ok(read) => match parse_report_descriptor(&buffer[..read]) {
+                Err(error) => {
+                    applog!("[hid] descriptor for {vendor_id:04x}:{product_id:04x} {path}: unparsable: {error}");
+                    None
+                }
+                Ok((collections, layout)) => Some((collections, layout)),
+            },
+        },
+    };
+    let (collections, layout) = parsed?;
+    LAYOUTS.lock().insert(path.to_string(), layout);
+    if !collections.is_empty() {
+        applog!(
+            "[hid] descriptor for {vendor_id:04x}:{product_id:04x} {path}: {} collection(s)",
+            collections.len()
+        );
+    }
+    DESCRIPTORS.lock().insert(path.to_string(), collections.clone());
+    Some(collections)
+}
+
 /// The collections of one interface group, merged across its paths — the app
 /// presents a device's interfaces as one synthetic device (see
 /// `tauri-hid-device.ts`), so this is that device's `collections`.
 ///
 /// Best-effort: an interface whose descriptor cannot be read, or does not
-/// parse, contributes nothing, which callers treat exactly as they treat a
-/// device the protocol drivers do not recognise.
-fn interface_collections(api: &HidApi, infos: &[&hidapi::DeviceInfo]) -> Vec<CollectionInfo> {
+/// parse, contributes nothing when *no* descriptor on the device parses (e.g.
+/// macOS, where callers fall back to vendor-id matching). When at least one
+/// sibling interface on the same composite device *did* parse, any failed
+/// sibling still contributes its OS-enumerated `(usage_page, usage)` so
+/// collection-page matchers (such as Logitech's 0xFF00 / 0xFF43) are not
+/// blinded by a single busy or unreadable interface.
+fn interface_collections(
+    api: &HidApi,
+    vendor_id: u16,
+    product_id: u16,
+    infos: &[&hidapi::DeviceInfo],
+    extra_paths: &[String],
+) -> Vec<CollectionInfo> {
     let mut merged: Vec<CollectionInfo> = Vec::new();
+    let mut seen_paths: HashSet<String> = HashSet::new();
+    let mut failed_usages: Vec<(u16, u16)> = Vec::new();
+
     for info in infos {
         let path = info.path().to_string_lossy().into_owned();
-        if let Some(cached) = DESCRIPTORS.lock().get(&path) {
-            merged.extend(cached.iter().cloned());
+        seen_paths.insert(path.clone());
+        match read_descriptor_for_path(api, vendor_id, product_id, info.path(), &path) {
+            Some(collections) if !collections.is_empty() => merged.extend(collections),
+            _ => {
+                let page = info.usage_page();
+                if page != 0 {
+                    failed_usages.push((page, info.usage()));
+                }
+            }
+        }
+    }
+
+    // On Windows, also inspect SetupDi sub-collection paths (`&colNN`) that
+    // hidapi's own enumeration may have skipped.
+    for path in extra_paths {
+        if seen_paths.contains(path.as_str()) {
             continue;
         }
-        // A brief open, closed by the drop below: it is the only way to ask an
-        // interface what it declares. This is safe to do during a scan now that
-        // `with_hid_api` refuses a re-entrant call instead of blocking on it —
-        // the open pumps the main thread's run loop (hidapi's macOS enumerator
-        // does), which is what used to re-enter and deadlock the UI.
-        //
-        // Every failure is logged rather than swallowed: if a platform cannot
-        // read descriptors at all, the drivers' collection-based `isSupported`
-        // cannot fire either, and that has to be visible rather than showing up
-        // as a device nothing claims.
-        let parsed = {
-            let mut buffer = vec![0u8; MAX_DESCRIPTOR_BYTES];
-            match api.open_path(&info.path()) {
-                Err(error) => {
-                    applog!("[hid] descriptor for {path}: open failed: {error}");
-                    None
-                }
-                Ok(device) => match device.get_report_descriptor(&mut buffer) {
-                    Err(error) => {
-                        applog!("[hid] descriptor for {path}: unreadable: {error}");
-                        None
-                    }
-                    Ok(read) => match parse_report_descriptor(&buffer[..read]) {
-                        Err(error) => {
-                            applog!("[hid] descriptor for {path}: unparsable: {error}");
-                            None
-                        }
-                        Ok((collections, layout)) => Some((collections, layout)),
-                    },
-                },
+        if let Ok(cpath) = CString::new(path.as_str()) {
+            if let Some(collections) =
+                read_descriptor_for_path(api, vendor_id, product_id, &cpath, path)
+            {
+                merged.extend(collections);
             }
-        };
-        let collections = parsed
-            .as_ref()
-            .map(|(collections, _)| collections.clone())
-            .unwrap_or_default();
-        if let Some((_, layout)) = parsed {
-            LAYOUTS.lock().insert(path.clone(), layout);
         }
-        if !collections.is_empty() {
-            applog!(
-                "[hid] descriptor for {path}: {} collection(s)",
-                collections.len()
-            );
-        }
-        DESCRIPTORS.lock().insert(path, collections.clone());
-        merged.extend(collections);
     }
+
+    if !merged.is_empty() {
+        for (usage_page, usage) in failed_usages {
+            let already = merged
+                .iter()
+                .any(|c| c.usage_page == usage_page && c.usage == usage);
+            if !already {
+                merged.push(CollectionInfo {
+                    usage_page,
+                    usage,
+                    ..CollectionInfo::default()
+                });
+            }
+        }
+    }
+
     merged
 }
 
@@ -679,9 +734,10 @@ pub fn hid_list_interfaces(
 
         // On Windows, also enumerate device-interface paths via SetupDi*
         // that hidapi may have skipped (sub-collection paths with &colNN
-        // in the device-id).  Record their paths so hid_open can open them.
+        // in the device-id).  Record their paths so both `interface_collections`
+        // and `hid_open` can see them.
         #[cfg(target_os = "windows")]
-        {
+        let windows_extra: HashMap<(u16, u16), Vec<String>> = {
             let mut extra_paths: HashMap<(u16, u16), Vec<String>> = HashMap::new();
             for &vid in &vendor_ids {
                 let pids: Vec<u16> = groups
@@ -717,12 +773,13 @@ pub fn hid_list_interfaces(
             // Store extra paths in a global so hid_open can retrieve them
             // Another listing's vendors (mice, then keyboards) keep theirs.
             EXTRA_WINDOWS_PATHS.lock().retain(|(vid, _), _| !vendor_ids.contains(vid));
-            for ((vid, pid), paths) in extra_paths {
+            for ((vid, pid), paths) in &extra_paths {
                 EXTRA_WINDOWS_PATHS
                     .lock()
-                    .insert((vid, pid), paths);
+                    .insert((*vid, *pid), paths.clone());
             }
-        }
+            extra_paths
+        };
 
         let mut result: Vec<HidInterface> = groups
             .into_iter()
@@ -737,13 +794,20 @@ pub fn hid_list_interfaces(
                     .find_map(|info| info.manufacturer_string())
                     .unwrap_or("")
                     .to_string();
+                #[cfg(target_os = "windows")]
+                let extra: &[String] = windows_extra
+                    .get(&(vendor_id, product_id))
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]);
+                #[cfg(not(target_os = "windows"))]
+                let extra: &[String] = &[];
                 HidInterface {
                     key: interface_key(vendor_id, product_id),
                     vendor_id,
                     product_id,
                     product_string,
                     manufacturer_string,
-                    collections: interface_collections(api, &infos),
+                    collections: interface_collections(api, vendor_id, product_id, &infos, extra),
                 }
             })
             .collect();
