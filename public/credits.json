@@ -1,0 +1,82 @@
+{
+  "links": {
+    "website": "https://openmouse.app",
+    "github": "https://github.com/OpenMouse-Project/Desktop",
+    "sponsor": "https://github.com/sponsors/OpenMouse-Project",
+    "license": "https://github.com/OpenMouse-Project/Desktop/blob/main/LICENSE"
+  },
+  "sponsors": [
+    {
+      "name": "HYPERTUNE",
+      "logo": "hypertune",
+      "url": "https://hypertune.gg/"
+    },
+    {
+      "name": "HONE",
+      "logo": "hone",
+      "url": "https://hone.gg/"
+    },
+    {
+      "name": "EXM",
+      "logo": "exm",
+      "url": "https://exmtweaks.com/en-us"
+    }
+  ],
+  "contributors": [
+    { "name": "snekxs", "url": "https://github.com/snekxs" },
+    { "name": "jazzstack", "url": "https://github.com/jazzstack" },
+    { "name": "dwei30", "url": "https://github.com/dwei30" },
+    { "name": "viix0dev", "url": "https://github.com/viix0dev" },
+    { "name": "nyedle", "url": "https://github.com/nyedle" },
+    { "name": "angelocore", "url": "https://github.com/angelocore" },
+    { "name": "Pochiiko", "url": "https://github.com/Pochiiko" },
+    { "name": "Josh Jenkins" },
+    { "name": "Grandma" },
+    { "name": "AnasIsmai1", "url": "https://github.com/AnasIsmai1" },
+    { "name": "qsxcv", "url": "https://github.com/qsxcv" },
+    { "name": "weltern", "url": "https://github.com/weltern" },
+    { "name": "ydw1904", "url": "https://github.com/ydw1904" },
+    { "name": "nguyenan1601", "url": "https://github.com/nguyenan1601" },
+    { "name": "NotLokry", "url": "https://github.com/NotLokry" },
+    { "name": "FormunaGit", "url": "https://github.com/FormunaGit" }
+  ],
+  "upstream": [
+    {
+      "name": "OpenRazer",
+      "note": "Razer HID protocol research and device catalog",
+      "url": "https://github.com/openrazer/openrazer"
+    },
+    {
+      "name": "Solaar",
+      "note": "Logitech HID++ receiver and feature documentation",
+      "url": "https://github.com/pwr-Solaar/Solaar"
+    },
+    {
+      "name": "libratbag",
+      "note": "Cross-vendor gaming mouse protocol references",
+      "url": "https://github.com/libratbag/libratbag"
+    }
+  ],
+  "stack": [
+    {
+      "name": "GPUI",
+      "note": "GPU-accelerated Rust UI framework",
+      "url": "https://www.gpui.rs/"
+    },
+    {
+      "name": "@openmouse/protocol",
+      "note": "Shared open-source mouse HID drivers",
+      "url": "https://github.com/OpenMouse-Project/mouse-protocol"
+    },
+    {
+      "name": "@openmouse/keyboard-protocol",
+      "note": "Shared open-source keyboard HID drivers",
+      "url": "https://github.com/OpenMouse-Project/keyboard-protocol"
+    },
+    {
+      "name": "hidapi & rquickjs",
+      "note": "Native HID transport and embedded JS driver runtime",
+      "url": "https://github.com/libusb/hidapi"
+    }
+  ]
+}

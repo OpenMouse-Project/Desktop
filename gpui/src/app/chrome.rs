@@ -147,9 +147,11 @@ impl AppView {
 
         let discord = img(themed_discord(cx.theme().muted_foreground)).w(px(22.)).h(px(17.)).into_any_element();
         let on_updates = self.page == Page::Updates;
+        let on_about = self.page == Page::About;
         let on_settings = self.page == Page::Settings;
         let tone = |active: bool| if active { accent } else { cx.theme().muted_foreground };
         let updates_icon = Icon::new(Page::Updates.icon()).size(px(18.)).text_color(tone(on_updates)).into_any_element();
+        let about_icon = Icon::new(Page::About.icon()).size(px(18.)).text_color(tone(on_about)).into_any_element();
         let gear = Icon::new(Page::Settings.icon()).size(px(18.)).text_color(tone(on_settings)).into_any_element();
         let footer = div()
             .flex()
@@ -163,6 +165,15 @@ impl AppView {
                 self.footer_row("footer-updates", updates_icon, "Updates", Some(&format!("v{APP_VERSION} · Release notes")), on_updates, collapsed, cx)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.page = Page::Updates;
+                        cx.notify();
+                    })),
+            )
+            .child(div().h(px(1.)).w_full().bg(Hsla { a: 0.8, ..border }))
+            .child(
+                self.footer_row("footer-about", about_icon, "About", Some("Credits & sponsors"), on_about, collapsed, cx)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.page = Page::About;
+                        this.refresh_credits_once(cx);
                         cx.notify();
                     })),
             )

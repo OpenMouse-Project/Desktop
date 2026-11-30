@@ -15,6 +15,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::time::Duration;
 
+mod about_page;
 mod app_picker;
 mod appearance;
 mod ascii;
@@ -75,6 +76,8 @@ pub enum Page {
     Settings,
     /// Version and release notes; opened from the sidebar footer, not the nav list.
     Updates,
+    /// Credits, sponsors and open-source attributions; opened from the sidebar footer.
+    About,
 }
 
 impl Page {
@@ -86,6 +89,7 @@ impl Page {
             Page::Supported => "Supported mice",
             Page::Settings => "Settings",
             Page::Updates => "Updates",
+            Page::About => "About",
         }
     }
 
@@ -97,6 +101,7 @@ impl Page {
             Page::Supported => IconName::BookOpen,
             Page::Settings => IconName::Settings,
             Page::Updates => IconName::CircleArrowUp,
+            Page::About => IconName::Sparkles,
         }
     }
 }
@@ -176,6 +181,9 @@ pub struct AppView {
     update_available: Option<crate::update_check::UpdateInfo>,
     update_state: updates::UpdateState,
     checking_for_updates: bool,
+    /// Sponsors, contributors and open-source credits for the About page.
+    credits: crate::credits::Credits,
+    credits_refreshed: bool,
     /// The on-screen game overlay while one is up.
     overlay: Option<AnyWindowHandle>,
     /// Newest scheduled presence update wins (Discord rate-limits them).
@@ -327,6 +335,8 @@ impl AppView {
             update_available: None,
             update_state: updates::UpdateState::Idle,
             checking_for_updates: false,
+            credits: crate::credits::load(),
+            credits_refreshed: false,
             overlay: None,
             presence_seq: 0,
             startup_error: None,
@@ -408,6 +418,8 @@ impl Default for AppView {
             update_available: None,
             update_state: updates::UpdateState::Idle,
             checking_for_updates: false,
+            credits: crate::credits::load(),
+            credits_refreshed: false,
             overlay: None,
             presence_seq: 0,
             startup_error: None,
@@ -614,6 +626,9 @@ impl AppView {
         }
         if self.page == Page::Updates {
             return self.render_updates(cx);
+        }
+        if self.page == Page::About {
+            return self.render_about(cx);
         }
         if self.page == Page::Plugins {
             return self.render_plugins(cx);

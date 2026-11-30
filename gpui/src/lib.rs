@@ -3,6 +3,7 @@ pub mod active_mouse;
 pub mod app;
 pub mod audio;
 pub mod changelog;
+pub mod credits;
 pub mod autostart;
 mod game_watcher;
 pub mod games;
