@@ -93,7 +93,7 @@ impl DeviceArt {
     /// jagged edges, so big images are resampled once, with a proper filter, to a
     /// cached copy at a size that still covers a Retina display.
     fn shrunk(path: std::path::PathBuf, filename: &str) -> std::path::PathBuf {
-        const LONGEST: u32 = 1024;
+        const LONGEST: u32 = 768;
         let Some(dir) = dirs::cache_dir().map(|d| d.join("openmouse").join("device-art")) else { return path };
         let small = dir.join(format!("{}@{LONGEST}p.png", filename.trim_end_matches(".png")));
         if small.is_file() {
@@ -643,14 +643,19 @@ async fn run(
     })
         .await
         .map_err(|e| e.to_string())?;
+    // Reclaim temporary parse/init objects from evaluating the driver bundle.
+    rt.run_gc().await;
 
     loop {
         // Drive timers and promise continuations until there is nothing left,
-        // but wake for a message as soon as one arrives. Once idle, block on
-        // the channel alone so a quiet app costs nothing.
+        // but wake for a message as soon as one arrives. Once idle, run GC to
+        // keep the QuickJS heap lean and block on the channel alone.
         let msg = futures::select_biased! {
             msg = rx.next().fuse() => msg,
-            () = rt.idle().fuse() => rx.next().await,
+            () = rt.idle().fuse() => {
+                rt.run_gc().await;
+                rx.next().await
+            }
         };
         let Some(msg) = msg else { return Ok(()) };
         ctx.with(|ctx| handle(&ctx, msg)).await;

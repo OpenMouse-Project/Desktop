@@ -347,6 +347,12 @@ mod imp {
             fn SetForegroundWindow(hwnd: isize) -> i32;
         }
 
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetCurrentProcess() -> isize;
+            fn SetProcessWorkingSetSize(process: isize, min: usize, max: usize) -> i32;
+        }
+
         const SW_HIDE: i32 = 0;
         /// Shows a hidden window and un-minimizes a minimized one.
         const SW_RESTORE: i32 = 9;
@@ -364,11 +370,13 @@ mod imp {
             Icon::from_resource(APP_ICON_RESOURCE, Some((32, 32))).ok()
         }
 
-        /// Hides the window and its taskbar button.
+        /// Hides the window and its taskbar button, then asks Windows to trim
+        /// cold pages from our working set while we sit in the tray.
         pub fn hide_window(window: &Window) {
             if let Some(hwnd) = hwnd_of(window) {
                 unsafe {
                     ShowWindow(hwnd, SW_HIDE);
+                    SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
                 }
             }
         }

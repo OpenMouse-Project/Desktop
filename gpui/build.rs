@@ -6,10 +6,16 @@ use std::path::Path;
 use std::process::Command;
 
 fn main() {
-    // 16 MiB main-thread stack (Windows default is 1 MiB): a debug build of the
-    // device page (dozens of controls in nested flex rows) overflows 1 MiB.
+    // Windows default stack is 1 MiB. Unoptimized debug builds of the device
+    // page (nested flex rows) need 16 MiB; optimized release builds need far
+    // less, so cap release at 4 MiB to keep per-thread stack reserves lean.
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
-        println!("cargo:rustc-link-arg-bins=/STACK:16777216");
+        let stack = if std::env::var("PROFILE").as_deref() == Ok("debug") {
+            16 * 1024 * 1024
+        } else {
+            4 * 1024 * 1024
+        };
+        println!("cargo:rustc-link-arg-bins=/STACK:{stack}");
     }
     println!("cargo:rerun-if-changed=js");
     println!("cargo:rerun-if-changed=js/build.mjs");
