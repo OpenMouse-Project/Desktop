@@ -24,7 +24,7 @@
 set -euo pipefail
 
 REPO="OpenMouse-Project/Desktop"
-TAG="v1.0.0-arch-dev.1"
+TAG="v1.0.1-arch-dev.1"
 INSTALL_DIR=""
 BIN_LINK_DIR=""
 SYSTEM=false
