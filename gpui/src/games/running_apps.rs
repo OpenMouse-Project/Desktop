@@ -1,7 +1,7 @@
 //! The programs open right now, with their icons, to pick a custom profile from.
 //!
-//! Windows lists what has a window on the taskbar. macOS lists running apps
-//! from the Applications folders. Elsewhere there is no list, and the user
+//! Windows lists what has a window on the taskbar. macOS lists the apps
+//! with a Dock icon. Elsewhere there is no list, and the user
 //! browses for the program instead.
 
 use std::path::{Path, PathBuf};
@@ -346,46 +346,83 @@ mod platform {
 #[cfg(not(windows))]
 mod platform {
     use super::RunningApp;
-    use std::collections::BTreeSet;
     use std::path::{Path, PathBuf};
-    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
-    /// The app a binary belongs to, if it is an app's main program installed
-    /// where users keep apps (helpers sit in apps nested inside other apps).
-    fn bundle_of(executable: &str) -> Option<PathBuf> {
-        let (bundle, rest) = executable.split_once(".app/Contents/MacOS/")?;
-        let user_app = bundle.contains("/Applications/") || bundle.contains("/steamapps/");
-        let system = bundle.starts_with("/System/");
-        (user_app && !system && !bundle.contains(".app/") && !rest.contains('/'))
-            .then(|| PathBuf::from(format!("{bundle}.app")))
-    }
-
+    /// The apps with a Dock icon, which leaves out menu bar items, helpers and
+    /// background processes.
+    #[cfg(target_os = "macos")]
     pub fn list() -> Vec<RunningApp> {
-        if !cfg!(target_os = "macos") {
-            return Vec::new();
-        }
-        let mut system = System::new();
-        system.refresh_processes_specifics(
-            ProcessesToUpdate::All,
-            true,
-            ProcessRefreshKind::nothing().without_tasks().with_exe(UpdateKind::Always),
-        );
-        let bundles: BTreeSet<PathBuf> = system
-            .processes()
-            .values()
-            .filter_map(|process| bundle_of(process.exe()?.to_str()?))
-            .collect();
-        bundles
+        dock_apps()
             .into_iter()
-            .filter_map(|path| {
-                let name = path.file_stem()?.to_string_lossy().into_owned();
-                if name.starts_with("OpenMouse") {
-                    return None;
-                }
+            .map(|(path, name)| {
                 let icon = super::icon_for(&path);
-                Some(RunningApp { path, name, title: String::new(), icon })
+                RunningApp { path, name, title: String::new(), icon }
             })
             .collect()
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub fn list() -> Vec<RunningApp> {
+        Vec::new()
+    }
+
+    /// The bundle and display name of each app in the Dock, but for Finder
+    /// (part of macOS, like Explorer on Windows) and this app.
+    #[cfg(target_os = "macos")]
+    fn dock_apps() -> Vec<(PathBuf, String)> {
+        use cocoa::base::{id, nil};
+        use cocoa::foundation::{NSAutoreleasePool, NSString};
+        use objc::{class, msg_send, sel, sel_impl};
+
+        /// `NSApplicationActivationPolicyRegular`.
+        const REGULAR: isize = 0;
+
+        /// SAFETY: `string` must be nil or an `NSString`.
+        unsafe fn text(string: id) -> Option<String> {
+            if string == nil {
+                return None;
+            }
+            // SAFETY: the bytes live as long as the autorelease pool.
+            let bytes = unsafe { string.UTF8String() };
+            (!bytes.is_null())
+                .then(|| unsafe { std::ffi::CStr::from_ptr(bytes) }.to_string_lossy().into_owned())
+        }
+
+        let mut apps = Vec::new();
+        // SAFETY: every object is checked for nil and used before the pool drains.
+        unsafe {
+            let pool = NSAutoreleasePool::new(nil);
+            let workspace: id = msg_send![class!(NSWorkspace), sharedWorkspace];
+            let running: id = msg_send![workspace, runningApplications];
+            let count: usize = msg_send![running, count];
+            for index in 0..count {
+                let app: id = msg_send![running, objectAtIndex: index];
+                let policy: isize = msg_send![app, activationPolicy];
+                let process: i32 = msg_send![app, processIdentifier];
+                if policy != REGULAR || process as u32 == std::process::id() {
+                    continue;
+                }
+                let identifier: id = msg_send![app, bundleIdentifier];
+                if text(identifier).as_deref() == Some("com.apple.finder") {
+                    continue;
+                }
+                let url: id = msg_send![app, bundleURL];
+                if url == nil {
+                    continue;
+                }
+                let path: id = msg_send![url, path];
+                let Some(path) = text(path).map(PathBuf::from) else { continue };
+                // A bare binary has no bundle to add.
+                if path.extension().is_none_or(|e| e != "app") {
+                    continue;
+                }
+                let name: id = msg_send![app, localizedName];
+                let Some(name) = text(name) else { continue };
+                apps.push((path, name));
+            }
+            pool.drain();
+        }
+        apps
     }
 
     /// Converts the app's `.icns` with `sips`, which every Mac has.
@@ -409,20 +446,6 @@ mod platform {
         )
         .status()
         .is_ok_and(|status| status.success())
-    }
-
-    #[cfg(test)]
-    mod tests {
-        use super::bundle_of;
-
-        #[test]
-        fn only_apps_the_user_installed_are_listed() {
-            let app = bundle_of("/Applications/Game.app/Contents/MacOS/Game");
-            assert_eq!(app.unwrap().to_str(), Some("/Applications/Game.app"));
-            assert!(bundle_of("/Applications/A.app/Contents/Frameworks/H.app/Contents/MacOS/H").is_none());
-            assert!(bundle_of("/System/Applications/Mail.app/Contents/MacOS/Mail").is_none());
-            assert!(bundle_of("/usr/bin/ssh").is_none());
-        }
     }
 }
 
