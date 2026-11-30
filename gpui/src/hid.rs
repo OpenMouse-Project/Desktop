@@ -169,7 +169,7 @@ impl DeviceArt {
             .is_ok_and(|s| s.success());
             let valid = ok
                 && std::fs::metadata(&tmp).is_ok_and(|m| m.len() > 0)
-                && image::image_dimensions(&tmp).is_ok();
+                && is_valid_image(&tmp);
             if valid && std::fs::rename(&tmp, &target).is_ok() {
                 return Some((target, filename));
             }
@@ -177,6 +177,17 @@ impl DeviceArt {
         }
         None
     }
+}
+
+/// Validates a downloaded image by sniffing its file header rather than its
+/// extension — temp files end in `.part`, which `image::image_dimensions`
+/// rejects as an unsupported extension.
+fn is_valid_image(path: &std::path::Path) -> bool {
+    image::ImageReader::open(path)
+        .ok()
+        .and_then(|reader| reader.with_guessed_format().ok())
+        .and_then(|reader| reader.into_dimensions().ok())
+        .is_some()
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -914,5 +925,26 @@ mod erased {
         fn to_json(&self) -> Result<String, String> {
             serde_json::to_string(self).map_err(|e| e.to_string())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_downloaded_images_with_part_extension() {
+        let dir = std::env::temp_dir().join(format!("openmouse-art-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let good = dir.join("razer-viper-v4-pro.png.part");
+        let bad = dir.join("not-an-image.png.part");
+        // Write a tiny valid 1x1 PNG into a `.part` path.
+        image::RgbaImage::from_pixel(1, 1, image::Rgba([255, 255, 255, 255]))
+            .save_with_format(&good, image::ImageFormat::Png)
+            .unwrap();
+        std::fs::write(&bad, b"<html>404 Not Found</html>").unwrap();
+        assert!(is_valid_image(&good));
+        assert!(!is_valid_image(&bad));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
