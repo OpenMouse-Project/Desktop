@@ -127,9 +127,8 @@ impl AppView {
                     if let (true, Some(key)) = (unread, &active) {
                         v.connect_tile(key, false, cx);
                     }
-                    v.refresh_tray_battery();
-                    if v.obs.is_running() {
-                        v.refresh_obs();
+                    v.refresh_presence(cx);
+                    if v.obs.is_running() || v.settings.discord_presence {
                         cx.notify();
                     }
                 });

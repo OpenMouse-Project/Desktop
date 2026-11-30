@@ -406,6 +406,29 @@ impl Default for AppView {
     }
 }
 
+/// Picks the connected mouse Discord Rich Presence should show.
+///
+/// When `active_mouse` tracking is supported and has observed a mouse, only
+/// that active mouse is shown (so an idle wired mouse plugged in on the desk
+/// never overrides the mouse actually in use, and an unsupported active mouse
+/// doesn't falsely show an idle one). Before any movement is observed (or on
+/// platforms without raw-input tracking), falls back to the open mouse or the
+/// first connected mouse.
+fn choose_presence_device(
+    tiles: &[(&str, bool)],
+    active: Option<&str>,
+    open: Option<&str>,
+    follows: bool,
+) -> Option<usize> {
+    let ready = |wanted: Option<&str>| tiles.iter().position(|(key, ok)| *ok && Some(*key) == wanted);
+    if follows {
+        if let Some(active_key) = active {
+            return ready(Some(active_key));
+        }
+    }
+    ready(open).or_else(|| tiles.iter().position(|(_, ok)| *ok))
+}
+
 impl AppView {
     /// What Rich Presence should say right now, from the settings and state:
     /// the game being played (top line) and the mouse and its stats (second line).
@@ -416,19 +439,33 @@ impl AppView {
     /// The same, with `sample_game` standing in while no game is running.
     fn presence_text_with(&self, sample_game: Option<&str>) -> (String, String) {
         let s = &self.settings;
-        // Stats come from the first mouse-like connected device (one with a DPI).
-        let device = self.connected_devices().into_iter().find(|(_, r)| r.dpi.is_some());
-        let name = device
-            .as_ref()
-            .and_then(|(key, _)| self.devices.tiles.iter().find(|t| &t.key == key))
-            .map(|t| t.name.as_str());
+        let tiles: Vec<(&str, bool)> = self
+            .devices
+            .tiles
+            .iter()
+            .map(|t| {
+                let ready = !t.keyboard && matches!(&t.status, TileStatus::Connected(r) if r.dpi.is_some());
+                (t.key.as_str(), ready)
+            })
+            .collect();
+        let active = crate::active_mouse::last_key();
+        let chosen = choose_presence_device(
+            &tiles,
+            active.as_deref(),
+            self.devices.open.as_deref(),
+            crate::active_mouse::SUPPORTED,
+        )
+        .and_then(|i| match &self.devices.tiles[i] {
+            Tile { name, status: TileStatus::Connected(r), .. } => Some((name.as_str(), r)),
+            _ => None,
+        });
         crate::presence_text::compose(
             crate::presence_text::Share { game: s.discord_show_game, device: s.discord_show_device, stats: s.discord_show_stats },
             &crate::presence_text::Facts {
                 running_game: self.games.iter().find(|g| g.running).map(|g| g.name.as_str()).or(sample_game),
-                device_name: name,
-                dpi: device.as_ref().and_then(|(_, r)| r.dpi),
-                polling_hz: device.as_ref().and_then(|(_, r)| if r.polling_read_only && r.polling_rates.is_empty() { None } else { r.polling_hz }),
+                device_name: chosen.map(|(name, _)| name),
+                dpi: chosen.and_then(|(_, r)| r.dpi),
+                polling_hz: chosen.and_then(|(_, r)| if r.polling_read_only && r.polling_rates.is_empty() { None } else { r.polling_hz }),
             },
         )
     }
@@ -667,5 +704,24 @@ impl Render for AppView {
         // Last, so a message is never drawn underneath the page.
         .children(toast)
         .children(confirm)
+    }
+}
+
+#[cfg(test)]
+mod presence_device_tests {
+    use super::choose_presence_device;
+
+    #[test]
+    fn discord_presence_follows_active_mouse_and_ignores_idle_wired_mouse() {
+        let tiles = [("wired", true), ("wireless", true)];
+        // Using the wireless mouse ignores the idle wired mouse listed first.
+        assert_eq!(choose_presence_device(&tiles, Some("wireless"), Some("wired"), true), Some(1));
+        // Using an unsupported mouse does not fall back to an idle wired mouse.
+        assert_eq!(choose_presence_device(&tiles, Some("other"), Some("wired"), true), None);
+        // Before any movement is observed, falls back to the open mouse or first mouse.
+        assert_eq!(choose_presence_device(&tiles, None, Some("wireless"), true), Some(1));
+        assert_eq!(choose_presence_device(&tiles, None, None, true), Some(0));
+        // Without raw-input tracking, uses open or first connected mouse.
+        assert_eq!(choose_presence_device(&tiles, Some("wireless"), Some("wired"), false), Some(0));
     }
 }
