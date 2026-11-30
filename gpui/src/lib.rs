@@ -8,6 +8,7 @@ mod game_watcher;
 pub mod games;
 mod fine_timer;
 pub mod hid;
+pub mod hid_access;
 mod hotplug;
 pub mod logging;
 pub mod native_window;

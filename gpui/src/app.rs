@@ -101,6 +101,18 @@ impl Page {
     }
 }
 
+/// Installing the Linux udev rule that grants non-root hidraw access.
+#[derive(Default)]
+enum UdevFix {
+    #[default]
+    Idle,
+    Running,
+    Failed {
+        error: String,
+        command: Option<String>,
+    },
+}
+
 /// A short-lived message at the bottom of the window.
 struct Toast {
     id: u64,
@@ -120,6 +132,9 @@ pub struct AppView {
     settings: Settings,
     games: Vec<Game>,
     devices: Devices,
+    /// Linux `/dev/hidraw*` mouse nodes blocked by permissions (always empty off Linux).
+    hid_blocked: Vec<String>,
+    udev_fix: UdevFix,
     hid: Option<crate::hid::HidService>,
     presence: std::sync::Arc<openmouse_presence::Presence>,
     profiles: crate::profiles::Profiles,
@@ -282,6 +297,8 @@ impl AppView {
             settings,
             games,
             devices: Devices::default(),
+            hid_blocked: Vec::new(),
+            udev_fix: UdevFix::Idle,
             hid: None,
             presence: Default::default(),
             profiles: Default::default(),
@@ -361,6 +378,8 @@ impl Default for AppView {
             settings: Settings::default(),
             games: Vec::new(),
             devices: Devices::default(),
+            hid_blocked: Vec::new(),
+            udev_fix: UdevFix::Idle,
             hid: None,
             presence: Default::default(),
             profiles: Default::default(),

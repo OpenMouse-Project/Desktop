@@ -4475,6 +4475,7 @@ dependencies = [
  "futures-timer",
  "gpui-kit",
  "image",
+ "libc",
  "objc",
  "openmouse-hid",
  "openmouse-presence",

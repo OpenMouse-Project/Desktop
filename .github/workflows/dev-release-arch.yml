@@ -75,26 +75,23 @@ jobs:
           cp gpui/target/release/openmouse-gpui dist/openmouse-desktop/openmouse-desktop
           chmod +x dist/openmouse-desktop/openmouse-desktop
 
-          cat << 'EOF' > dist/openmouse-desktop/99-openmouse.rules
-          # Grant the active desktop session non-root access to HID devices for OpenMouse Desktop.
-          KERNEL=="hidraw*", SUBSYSTEM=="hidraw", MODE="0660", TAG+="uaccess"
-          EOF
-
           cat << 'EOF' > dist/openmouse-desktop/README-ARCH.txt
           OpenMouse Desktop (Arch Linux Dev Build)
           ========================================
 
           Runtime dependencies (Arch Linux):
-            sudo pacman -S --needed hidapi libusb libxkbcommon libxkbcommon-x11 libxcb xcb-util-wm wayland vulkan-icd-loader fontconfig freetype2 openssl alsa-lib
-
-          Enable non-root HID access:
-            sudo cp 99-openmouse.rules /etc/udev/rules.d/99-openmouse.rules
-            sudo udevadm control --reload-rules
-            sudo udevadm trigger
-            (Unplug and replug your mouse/receiver if it was already connected.)
+            sudo pacman -S --needed hidapi libusb libxkbcommon libxkbcommon-x11 libxcb xcb-util-wm wayland vulkan-icd-loader fontconfig freetype2 openssl alsa-lib polkit
 
           Run:
             ./openmouse-desktop
+
+          HID permissions (udev rule):
+            On first launch, if your mouse's /dev/hidraw* node is root-only,
+            OpenMouse Desktop will show a "Mouse access is blocked" banner with
+            a one-click "Fix permissions" button (using pkexec) to install
+            /etc/udev/rules.d/69-openmouse-desktop.rules and its mouse-only
+            helper /etc/udev/openmouse-desktop-is-mouse. If no polkit agent is
+            running, it offers a "Copy command" fallback for your terminal.
 
           Logs are written to:
             ~/.local/share/openmouse/logs/openmouse.log
@@ -119,7 +116,7 @@ jobs:
           SUM="dist/openmouse-desktop-${TAG}-arch-x86_64.tar.gz.sha256"
           NOTES="Development prerelease for Arch Linux (x86_64) built from \`${GITHUB_SHA}\`.
 
-          Includes \`openmouse-desktop\`, \`99-openmouse.rules\` for non-root HID access, and \`README-ARCH.txt\`."
+          Includes \`openmouse-desktop\` (with built-in Linux udev rule installer prompt) and \`README-ARCH.txt\`."
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "$ASSET" "$SUM" --clobber
           else

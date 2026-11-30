@@ -21,6 +21,13 @@ impl AppView {
         cx.notify();
         let service = self.hid_service();
         cx.spawn(async move |view, cx| {
+            let blocked = crate::hid_access::blocked_devices();
+            let _ = view.update(cx, |v: &mut Self, _| {
+                v.hid_blocked = blocked;
+                if v.hid_blocked.is_empty() && matches!(v.udev_fix, UdevFix::Failed { .. }) {
+                    v.udev_fix = UdevFix::Idle;
+                }
+            });
             let listed = service.list_candidates().await;
             let candidates = match listed {
                 Ok(Ok(list)) => list,

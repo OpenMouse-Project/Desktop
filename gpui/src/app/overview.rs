@@ -290,7 +290,116 @@ impl AppView {
             .gap_4()
             .overflow_y_scrollbar()
             .child(header)
+            .when(!self.hid_blocked.is_empty(), |col| col.child(self.render_udev_card(cx)))
             .child(body)
             .into_any_element()
+    }
+
+    /// Linux-only card shown when USB mice/receivers have root-only `/dev/hidraw*`
+    /// permissions: explains why, offers one-click `pkexec` install, and falls
+    /// back to copying the manual terminal command if `pkexec` fails.
+    fn render_udev_card(&self, cx: &mut Context<Self>) -> AnyElement {
+        let fg = cx.theme().foreground;
+        let muted = cx.theme().muted_foreground;
+        let border = cx.theme().border;
+        let running = matches!(self.udev_fix, UdevFix::Running);
+        let mut card = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_4()
+            .rounded_xl()
+            .border_1()
+            .border_color(border)
+            .bg(Hsla { a: 0.06, ..fg })
+            .child(
+                h_flex()
+                    .justify_between()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(fg)
+                            .child("Mouse access is blocked"),
+                    )
+                    .child(
+                        Button::new("fix-hid-permissions")
+                            .primary()
+                            .small()
+                            .label(if running { "Waiting…" } else { "Fix permissions" })
+                            .disabled(running)
+                            .on_click(cx.listener(|this, _, _, cx| this.fix_hid_permissions(cx))),
+                    ),
+            )
+            .child(
+                div().text_xs().text_color(muted).child(
+                    "Linux needs a udev rule to let OpenMouse Desktop open supported mice. Fixing it asks for your password once.",
+                ),
+            );
+        if let UdevFix::Failed { error, command } = &self.udev_fix {
+            card = card.child(div().text_xs().text_color(cx.theme().danger).child(error.clone()));
+            if let Some(command) = command.clone() {
+                card = card.child(
+                    h_flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(div().flex_1().truncate().child("Or run it in a terminal"))
+                        .child(
+                            Button::new("copy-udev-command")
+                                .ghost()
+                                .small()
+                                .icon(IconName::Copy)
+                                .label("Copy command")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(command.clone()));
+                                    this.show_toast("Copied udev install command", false, cx);
+                                })),
+                        ),
+                );
+            }
+        }
+        card.into_any_element()
+    }
+
+    fn fix_hid_permissions(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.udev_fix, UdevFix::Running) {
+            return;
+        }
+        self.udev_fix = UdevFix::Running;
+        cx.notify();
+        cx.spawn(async move |view, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async {
+                    crate::hid_access::install_rule().map_err(|error| {
+                        let command = crate::hid_access::save_rule_files()
+                            .ok()
+                            .map(|dir| crate::hid_access::manual_command(&dir));
+                        (error.to_string(), command)
+                    })
+                })
+                .await;
+            let _ = view.update(cx, |v: &mut Self, cx| {
+                match result {
+                    Ok(()) => {
+                        v.udev_fix = UdevFix::Idle;
+                        v.hid_blocked.clear();
+                        v.show_toast("Permissions updated — scanning for mice", false, cx);
+                        v.scan_devices(cx);
+                    }
+                    Err((error, command)) => {
+                        crate::logging::log(&format!("[hid] udev rule install failed: {error}"));
+                        v.udev_fix = UdevFix::Failed { error, command };
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 }
