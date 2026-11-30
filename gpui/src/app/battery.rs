@@ -125,6 +125,7 @@ impl AppView {
                 percent,
                 charging: r.charging,
                 theme: self.settings.tray_battery_theme,
+                alert_threshold: self.settings.low_battery_threshold,
             })
         });
         crate::tray::set_battery(status);

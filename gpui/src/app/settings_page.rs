@@ -420,6 +420,7 @@ impl AppView {
                         this.settings.low_battery_threshold = level;
                         this.settings.save();
                         this.battery.reset_alerts();
+                        this.refresh_tray_battery();
                         this.check_low_battery_alerts(cx);
                     },
                 ));
