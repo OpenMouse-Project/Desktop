@@ -29,6 +29,7 @@ struct MonitorInfo {
 
 #[link(name = "user32")]
 extern "system" {
+    fn IsWindow(hwnd: isize) -> i32;
     fn GetForegroundWindow() -> isize;
     fn MonitorFromWindow(hwnd: isize, flags: u32) -> isize;
     fn GetMonitorInfoW(monitor: isize, info: *mut MonitorInfo) -> i32;
@@ -64,6 +65,9 @@ const LWA_ALPHA: u32 = 0x2;
 /// logical pixels.
 pub fn configure_overlay_hwnd(hwnd: isize, width: f64, height: f64, corner: OverlayCorner, margin: f64) {
     unsafe {
+        if IsWindow(hwnd) == 0 {
+            return;
+        }
         // Never let a click reach the overlay or activate it: layered + transparent
         // is what makes the mouse pass through to a window of another process.
         let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);

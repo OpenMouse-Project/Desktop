@@ -194,7 +194,20 @@ fn show_kind(
             .ok()
             .flatten();
         if let Some(hwnd) = hwnd {
-            crate::native_window::configure_overlay_hwnd(hwnd, WIDTH as f64, HEIGHT as f64, corner, MARGIN as f64);
+            // Defer SetWindowPos out of the active App RefCell borrow: on
+            // Windows, SetWindowPos synchronously re-enters GPUI's WndProc
+            // (WM_WINDOWPOSCHANGED / WM_SIZE), which panics with
+            // "RefCell already borrowed" when called inside `update_entity`.
+            cx.spawn(async move |_| {
+                crate::native_window::configure_overlay_hwnd(
+                    hwnd,
+                    WIDTH as f64,
+                    HEIGHT as f64,
+                    corner,
+                    MARGIN as f64,
+                );
+            })
+            .detach();
         }
     }
 
