@@ -81,8 +81,9 @@ impl AppView {
             .when(!collapsed, |row| row.child(label.to_string()))
     }
 
-    /// A footer row (Help & Feedback, Settings): an icon, a title with an optional
-    /// subtitle, and a chevron.
+    /// A footer row (Updates, About, Help & Feedback, Settings): an icon, a
+    /// title with an optional subtitle, and a chevron. `highlight` draws an
+    /// accent indicator (used when an app update is available).
     pub(super) fn footer_row(
         &self,
         id: &'static str,
@@ -90,11 +91,13 @@ impl AppView {
         title: &str,
         subtitle: Option<&str>,
         active: bool,
+        highlight: bool,
         collapsed: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let fg = cx.theme().foreground;
         let muted = cx.theme().muted_foreground;
+        let accent = cx.theme().primary;
         div()
             .id(id)
             .cursor_pointer()
@@ -105,8 +108,12 @@ impl AppView {
             .gap_3()
             .px_3()
             .py_2p5()
-            .when(active, |row| row.bg(Hsla { a: 0.14, ..cx.theme().primary }))
-            .when(!active, |row| row.hover(|h| h.bg(Hsla { a: 0.06, ..fg })))
+            .when(active, |row| row.bg(Hsla { a: 0.14, ..accent }))
+            .when(!active && highlight, |row| {
+                row.bg(Hsla { a: 0.08, ..accent })
+                    .hover(move |h| h.bg(Hsla { a: 0.14, ..accent }))
+            })
+            .when(!active && !highlight, |row| row.hover(|h| h.bg(Hsla { a: 0.06, ..fg })))
             .child(div().w(px(22.)).flex_none().flex().items_center().justify_center().child(glyph))
             .when(!collapsed, |row| {
                 row.child(
@@ -115,10 +122,25 @@ impl AppView {
                         .flex_col()
                         .flex_1()
                         .min_w_0()
-                        .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(if active { fg } else { muted }).child(title.to_string()))
-                        .children(subtitle.map(|s| div().text_xs().text_color(muted).truncate().child(s.to_string()))),
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(if active || highlight { fg } else { muted })
+                                .child(title.to_string()),
+                        )
+                        .children(subtitle.map(|s| {
+                            div()
+                                .text_xs()
+                                .text_color(if highlight { accent } else { muted })
+                                .truncate()
+                                .child(s.to_string())
+                        })),
                 )
-                .child(Icon::new(IconName::ChevronRight).size(px(14.)).text_color(muted))
+                .when(highlight, |row| {
+                    row.child(div().size(px(7.)).flex_none().rounded_full().bg(accent))
+                })
+                .child(Icon::new(IconName::ChevronRight).size(px(14.)).text_color(if highlight { accent } else { muted }))
             })
     }
 
@@ -149,8 +171,33 @@ impl AppView {
         let on_updates = self.page == Page::Updates;
         let on_about = self.page == Page::About;
         let on_settings = self.page == Page::Settings;
+        let has_update = self.update_available.is_some();
         let tone = |active: bool| if active { accent } else { cx.theme().muted_foreground };
-        let updates_icon = Icon::new(Page::Updates.icon()).size(px(18.)).text_color(tone(on_updates)).into_any_element();
+        let updates_glyph = Icon::new(Page::Updates.icon()).size(px(18.)).text_color(tone(on_updates || has_update));
+        let updates_icon: AnyElement = if has_update && collapsed {
+            div()
+                .relative()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(updates_glyph)
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(-2.))
+                        .right(px(-2.))
+                        .size(px(7.))
+                        .rounded_full()
+                        .bg(accent),
+                )
+                .into_any_element()
+        } else {
+            updates_glyph.into_any_element()
+        };
+        let updates_subtitle = match &self.update_available {
+            Some(info) => format!("Update available · v{}", info.version),
+            None => format!("v{APP_VERSION} · Release notes"),
+        };
         let about_icon = Icon::new(Page::About.icon()).size(px(18.)).text_color(tone(on_about)).into_any_element();
         let gear = Icon::new(Page::Settings.icon()).size(px(18.)).text_color(tone(on_settings)).into_any_element();
         let footer = div()
@@ -162,7 +209,7 @@ impl AppView {
             .bg(Hsla { a: 0.04, ..fg })
             .overflow_hidden()
             .child(
-                self.footer_row("footer-updates", updates_icon, "Updates", Some(&format!("v{APP_VERSION} · Release notes")), on_updates, collapsed, cx)
+                self.footer_row("footer-updates", updates_icon, "Updates", Some(&updates_subtitle), on_updates, has_update, collapsed, cx)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.page = Page::Updates;
                         cx.notify();
@@ -170,7 +217,7 @@ impl AppView {
             )
             .child(div().h(px(1.)).w_full().bg(Hsla { a: 0.8, ..border }))
             .child(
-                self.footer_row("footer-about", about_icon, "About", Some("Credits & sponsors"), on_about, collapsed, cx)
+                self.footer_row("footer-about", about_icon, "About", Some("Credits & sponsors"), on_about, false, collapsed, cx)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.page = Page::About;
                         this.refresh_credits_once(cx);
@@ -179,12 +226,12 @@ impl AppView {
             )
             .child(div().h(px(1.)).w_full().bg(Hsla { a: 0.8, ..border }))
             .child(
-                self.footer_row("footer-discord", discord, "Help & Feedback", Some("Join the community server"), false, collapsed, cx)
+                self.footer_row("footer-discord", discord, "Help & Feedback", Some("Join the community server"), false, false, collapsed, cx)
                     .on_click(cx.listener(|_, _, _, cx| cx.open_url(DISCORD_INVITE_URL))),
             )
             .child(div().h(px(1.)).w_full().bg(Hsla { a: 0.8, ..border }))
             .child(
-                self.footer_row("footer-settings", gear, Page::Settings.label(), None, self.page == Page::Settings, collapsed, cx)
+                self.footer_row("footer-settings", gear, Page::Settings.label(), None, self.page == Page::Settings, false, collapsed, cx)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.page = Page::Settings;
                         cx.notify();
