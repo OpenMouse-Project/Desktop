@@ -210,6 +210,7 @@ impl AppView {
             .overflow_hidden()
             .child(
                 self.footer_row("footer-updates", updates_icon, "Updates", Some(&updates_subtitle), on_updates, has_update, collapsed, cx)
+                    .rounded_t_xl()
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.page = Page::Updates;
                         cx.notify();
@@ -232,6 +233,7 @@ impl AppView {
             .child(div().h(px(1.)).w_full().bg(Hsla { a: 0.8, ..border }))
             .child(
                 self.footer_row("footer-settings", gear, Page::Settings.label(), None, self.page == Page::Settings, false, collapsed, cx)
+                    .rounded_b_xl()
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.page = Page::Settings;
                         cx.notify();

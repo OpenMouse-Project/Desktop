@@ -176,6 +176,9 @@ impl AppView {
     /// already been nagged about, toasts once (mirrors
     /// `runUpdateCheck`/`notifiedVersion` in `src/lib/update-check.ts`).
     pub fn note_update_available(&mut self, info: crate::update_check::UpdateInfo, cx: &mut Context<Self>) {
+        if std::env::var_os("OPENMOUSE_MOCK_UPDATE").is_some_and(|v| !v.is_empty()) {
+            return;
+        }
         let is_new = crate::update_check::is_newer(APP_VERSION, &info.version);
         if is_new && self.update_available.as_ref().map(|u| u.version.as_str()) != Some(info.version.as_str()) {
             crate::logging::log(&format!("[update] update available: v{APP_VERSION} -> v{}", info.version));

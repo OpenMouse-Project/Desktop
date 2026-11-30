@@ -332,7 +332,14 @@ impl AppView {
             picker_round: 0,
             crash_report: crate::logging::unseen_report(),
             updates_list: ListState::new(crate::changelog::entries().len() + UPDATES_LEADING_ROWS, ListAlignment::Top, px(400.)),
-            update_available: None,
+            update_available: std::env::var("OPENMOUSE_MOCK_UPDATE")
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+                .map(|version| crate::update_check::UpdateInfo {
+                    version: version.trim().trim_start_matches('v').to_string(),
+                    notes: None,
+                    platforms: Default::default(),
+                }),
             update_state: updates::UpdateState::Idle,
             checking_for_updates: false,
             credits: crate::credits::load(),
@@ -415,7 +422,14 @@ impl Default for AppView {
             picker_round: 0,
             crash_report: None,
             updates_list: ListState::new(crate::changelog::entries().len() + UPDATES_LEADING_ROWS, ListAlignment::Top, px(400.)),
-            update_available: None,
+            update_available: std::env::var("OPENMOUSE_MOCK_UPDATE")
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+                .map(|version| crate::update_check::UpdateInfo {
+                    version: version.trim().trim_start_matches('v').to_string(),
+                    notes: None,
+                    platforms: Default::default(),
+                }),
             update_state: updates::UpdateState::Idle,
             checking_for_updates: false,
             credits: crate::credits::load(),
