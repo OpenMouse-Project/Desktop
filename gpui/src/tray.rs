@@ -330,6 +330,8 @@ mod linux_imp {
         Show(Option<String>),
         Quit,
         Battery(Option<BatteryStatus>),
+        /// The StatusNotifierWatcher (the panel's tray host) went away or came back.
+        TrayHost(bool),
     }
 
     struct LinuxTray {
@@ -384,6 +386,17 @@ mod linux_imp {
         fn activate(&mut self, _: i32, _: i32) {
             let token = ksni::current_xdg_activation_token();
             let _ = self.commands.unbounded_send(Command::Show(token));
+        }
+
+        // ksni keeps the item and re-registers it when the watcher returns; until
+        // then the app needs a reachable window and the normal quit-on-close.
+        fn watcher_offline(&self, _reason: ksni::OfflineReason) -> bool {
+            let _ = self.commands.unbounded_send(Command::TrayHost(false));
+            true
+        }
+
+        fn watcher_online(&self) {
+            let _ = self.commands.unbounded_send(Command::TrayHost(true));
         }
 
         fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
@@ -521,6 +534,23 @@ mod linux_imp {
                     Command::Quit => {
                         cx.update(|cx| cx.quit());
                         break;
+                    }
+                    Command::TrayHost(true) => {
+                        crate::logging::log("[tray] StatusNotifierWatcher is back");
+                        cx.update(|cx| cx.set_quit_mode(QuitMode::Explicit));
+                    }
+                    Command::TrayHost(false) => {
+                        crate::logging::log("[tray] StatusNotifierWatcher went offline; showing the window");
+                        let open = window.is_some_and(|current| cx.update_window(current, |_, _, _| ()).is_ok());
+                        cx.update(|cx| {
+                            cx.set_quit_mode(QuitMode::Default);
+                            if !open {
+                                let reopened = reopen(cx, &app_view, None);
+                                set_close_handler(cx, reopened);
+                                window = Some(reopened);
+                            }
+                        });
+                        ACTIVITY.set_active(true);
                     }
                     Command::Battery(status) => {
                         let _ = handle.update(|tray| tray.status = status).await;
