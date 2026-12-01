@@ -313,12 +313,11 @@ fn render_percent_rgba(percent: u8, charging: bool, alert_threshold: u8) -> Vec<
 
 #[cfg(target_os = "linux")]
 mod linux_imp {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{Arc, OnceLock};
+    use std::sync::OnceLock;
 
     use futures::channel::mpsc;
     use futures::StreamExt as _;
-    use gpui_kit::{AnyWindowHandle, App, AppContext as _, Window};
+    use gpui_kit::{AnyWindowHandle, App, AppContext as _, QuitMode, Window};
     use ksni::TrayMethods as _;
 
     use super::{format_menu_status, format_tooltip, render_battery_rgba, BatteryStatus};
@@ -327,7 +326,7 @@ mod linux_imp {
     static COMMANDS: OnceLock<mpsc::UnboundedSender<Command>> = OnceLock::new();
 
     enum Command {
-        Show,
+        Show(Option<String>),
         Quit,
         Battery(Option<BatteryStatus>),
     }
@@ -382,7 +381,8 @@ mod linux_imp {
         }
 
         fn activate(&mut self, _: i32, _: i32) {
-            let _ = self.commands.unbounded_send(Command::Show);
+            let token = ksni::current_xdg_activation_token();
+            let _ = self.commands.unbounded_send(Command::Show(token));
         }
 
         fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
@@ -399,7 +399,8 @@ mod linux_imp {
                 StandardItem {
                     label: "Open OpenMouse".into(),
                     activate: Box::new(|tray: &mut Self| {
-                        let _ = tray.commands.unbounded_send(Command::Show);
+                        let token = ksni::current_xdg_activation_token();
+                        let _ = tray.commands.unbounded_send(Command::Show(token));
                     }),
                     ..Default::default()
                 }
@@ -438,9 +439,13 @@ mod linux_imp {
         ACTIVITY.set_active(false);
     }
 
-    fn show(window: &Window) {
-        window.activate_window();
-        ACTIVITY.set_active(true);
+    fn set_close_handler(cx: &mut App, window: AnyWindowHandle) {
+        let _ = cx.update_window(window, |_, window, cx| {
+            window.on_window_should_close(cx, move |_, _| {
+                ACTIVITY.set_active(false);
+                true
+            });
+        });
     }
 
     pub fn set_battery(status: Option<BatteryStatus>) {
@@ -450,38 +455,65 @@ mod linux_imp {
     }
 
     /// Starts a StatusNotifierItem without a GTK event loop. Closing the window
-    /// minimizes it while the D-Bus item is available, and quits if setup fails.
-    pub fn install(cx: &mut App, window: AnyWindowHandle) -> bool {
+    /// closes it while the item is available, and quits if setup fails.
+    pub fn install(
+        cx: &mut App,
+        initial_window: Option<AnyWindowHandle>,
+        reopen: fn(&mut App, Option<String>) -> AnyWindowHandle,
+    ) -> bool {
         let (commands, mut queue) = mpsc::unbounded();
         if COMMANDS.set(commands.clone()).is_err() {
             return false;
         }
 
-        let ready = Arc::new(AtomicBool::new(false));
-        let tray_ready = ready.clone();
         let tray = LinuxTray {
             status: None,
             commands,
         };
 
+        if let Some(window) = initial_window {
+            set_close_handler(cx, window);
+        }
+
         cx.spawn(async move |cx| {
             let handle = match tray.spawn().await {
                 Ok(handle) => {
-                    tray_ready.store(true, Ordering::Release);
+                    cx.update(|cx| cx.set_quit_mode(QuitMode::Explicit));
                     handle
                 }
                 Err(error) => {
                     crate::logging::log(&format!("[tray] could not start StatusNotifierItem: {error}"));
-                    ACTIVITY.set_active(true);
-                    let _ = cx.update_window(window, |_, window, _| window.activate_window());
+                    if let Some(window) = initial_window {
+                        let _ = cx.update_window(window, |_, window, _| window.activate_window());
+                        ACTIVITY.set_active(true);
+                    } else {
+                        cx.update(|cx| {
+                            let window = reopen(cx, None);
+                            set_close_handler(cx, window);
+                            let _ = cx.update_window(window, |_, window, _| window.minimize_window());
+                        });
+                        ACTIVITY.set_active(false);
+                    }
                     return;
                 }
             };
 
+            let mut window = initial_window;
             while let Some(command) = queue.next().await {
                 match command {
-                    Command::Show => {
-                        let _ = cx.update_window(window, |_, window, _| show(window));
+                    Command::Show(token) => {
+                        if let Some(current) = window {
+                            if cx.update_window(current, |_, window, _| window.activate_window()).is_ok() {
+                                ACTIVITY.set_active(true);
+                                continue;
+                            }
+                        }
+                        cx.update(|cx| {
+                            let reopened = reopen(cx, token);
+                            set_close_handler(cx, reopened);
+                            window = Some(reopened);
+                        });
+                        ACTIVITY.set_active(true);
                     }
                     Command::Quit => {
                         cx.update(|cx| cx.quit());
@@ -495,15 +527,6 @@ mod linux_imp {
         })
         .detach();
 
-        let _ = cx.update_window(window, |_, window, cx| {
-            window.on_window_should_close(cx, move |window, _| {
-                if !ready.load(Ordering::Acquire) {
-                    return true;
-                }
-                hide(window);
-                false
-            });
-        });
         true
     }
 
