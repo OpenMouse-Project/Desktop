@@ -430,7 +430,7 @@ fn hex_to_hsl(hex: (u8, u8, u8)) -> (f32, f32, f32) {
 }
 
 /// Exact `App.css` hex token → [`Hsla`], avoiding hand-tuned HSL drift.
-fn rgb_to_hsla(rgb: (u8, u8, u8)) -> Hsla {
+pub(crate) fn rgb_to_hsla(rgb: (u8, u8, u8)) -> Hsla {
     let (h, s, l) = hex_to_hsl(rgb);
     hsla(h, s, l)
 }
@@ -528,6 +528,48 @@ pub fn apply_choice(
         ThemeChoice::System => unreachable!(),
     }
     set_surface_opacity(opacity, cx);
+}
+
+/// Paints a user-installed or previewed CSS custom theme onto the live GPUI
+/// theme. Mirrors [`apply_choice`] so opacity and mode transitions work
+/// identically to the built-in presets.
+pub fn apply_custom_theme(
+    css: &crate::marketplace::CssTheme,
+    opacity: f32,
+    window: Option<&mut Window>,
+    cx: &mut App,
+) {
+    let mode = if css.is_light { ThemeMode::Light } else { ThemeMode::Dark };
+    Theme::change(mode, window, cx);
+    paint_shared(
+        css.bg,
+        css.sidebar,
+        css.border,
+        css.muted,
+        css.muted_fg,
+        css.fg,
+        css.accent,
+        css.accent_fg,
+        cx,
+    );
+    if let Some(danger) = css.danger {
+        Theme::update(cx, |theme| {
+            theme.colors.danger = danger;
+        });
+    }
+    set_surface_opacity(opacity, cx);
+}
+
+/// Picks whichever of near-black or near-white reads with higher WCAG contrast
+/// on top of `accent`.
+pub(crate) fn best_contrast_ink(accent: Hsla) -> Hsla {
+    let dark = Hsla { h: 0.0, s: 0.0, l: 0.05, a: 1.0 };
+    let light = Hsla { h: 0.0, s: 0.0, l: 0.98, a: 1.0 };
+    if contrast(dark, accent) >= contrast(light, accent) {
+        dark
+    } else {
+        light
+    }
 }
 
 /// Tint the scene background without fading foreground text or controls.

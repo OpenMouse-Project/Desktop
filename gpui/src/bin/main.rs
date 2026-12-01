@@ -164,21 +164,34 @@ fn main() {
         openmouse_gpui::native_window::set_window_opacity(1.0);
         // `apply_choice` refreshes every window itself; the view's
         // `settings` already carries the same choice/vibrancy.
+        let custom_theme = stored
+            .custom_theme
+            .as_deref()
+            .and_then(openmouse_gpui::marketplace::load_installed_theme);
         let _ = cx.update_window(handle, |_, window, cx| {
             window.set_window_title("OpenMouse Desktop");
             window.set_background_appearance(openmouse_gpui::native_window::backdrop(
                 stored.panel_blur,
                 stored.window_opacity,
             ));
-            openmouse_gpui::theme::apply_choice(
-                theme,
-                wallpaper,
-                vibrancy,
-                stored.window_opacity / 100.0,
-                stored.accent,
-                Some(window),
-                cx,
-            );
+            if let Some(css) = &custom_theme {
+                openmouse_gpui::theme::apply_custom_theme(
+                    css,
+                    stored.window_opacity / 100.0,
+                    Some(window),
+                    cx,
+                );
+            } else {
+                openmouse_gpui::theme::apply_choice(
+                    theme,
+                    wallpaper,
+                    vibrancy,
+                    stored.window_opacity / 100.0,
+                    stored.accent,
+                    Some(window),
+                    cx,
+                );
+            }
         });
         // Live Dynamic: 2s wallpaper-signature poll, resample + repaint on
         // change (mirrors `startDynamicAccentWatcher`). Focus-triggered

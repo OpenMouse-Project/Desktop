@@ -38,6 +38,8 @@ impl AppView {
         // Palette before the switch, for the crossfade below.
         let previous = cx.theme().colors;
         self.settings.theme = theme;
+        self.settings.custom_theme = None;
+        self.marketplace_preview = None;
         self.settings.save();
         if theme == ThemeChoice::Dynamic {
             let vibrancy = self.settings.dynamic_vibrancy;
@@ -120,7 +122,7 @@ impl AppView {
         _window: gpui_kit::AnyWindowHandle,
         cx: &mut Context<Self>,
     ) {
-        if self.settings.theme != ThemeChoice::Dynamic {
+        if self.settings.theme != ThemeChoice::Dynamic || self.settings.custom_theme.is_some() || self.marketplace_preview.is_some() {
             return;
         }
         // Persist the sample so the next launch repaints it instantly
@@ -144,8 +146,57 @@ impl AppView {
         cx.notify();
     }
 
-    /// Repaint the active theme from current settings (theme + vibrancy).
+    /// Apply an installed CSS custom theme by id, or pass `None` to return to
+    /// the built-in `self.settings.theme` preset.
+    pub fn set_custom_theme(
+        &mut self,
+        id: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let previous = cx.theme().colors;
+        self.marketplace_preview = None;
+        self.settings.custom_theme = id;
+        self.settings.save();
+        self.repaint_theme(Some(window), cx);
+        self.theme_seq += 1;
+        crate::theme::crossfade_colors(previous, cx.theme().colors, cx);
+        cx.notify();
+    }
+
+    /// Temporarily preview a CSS theme without persisting it to settings.
+    pub fn set_preview_theme(
+        &mut self,
+        preview: Option<crate::marketplace::CssTheme>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let previous = cx.theme().colors;
+        self.marketplace_preview = preview;
+        self.repaint_theme(Some(window), cx);
+        self.theme_seq += 1;
+        crate::theme::crossfade_colors(previous, cx.theme().colors, cx);
+        cx.notify();
+    }
+
+    /// Repaint the active theme from current settings (preview → custom CSS → preset).
     pub(super) fn repaint_theme(&self, window: Option<&mut Window>, cx: &mut App) {
+        if let Some(css) = &self.marketplace_preview {
+            crate::theme::apply_custom_theme(css, self.settings.window_opacity / 100.0, window, cx);
+            return;
+        }
+        if let Some(id) = self.settings.custom_theme.as_deref() {
+            if let Some(css) = self
+                .installed_themes
+                .iter()
+                .find(|t| t.theme.id == id)
+                .map(|t| t.theme.clone())
+                .or_else(|| crate::marketplace::load_installed_theme(id))
+            {
+                crate::theme::apply_custom_theme(&css, self.settings.window_opacity / 100.0, window, cx);
+                return;
+            }
+        }
         // Dynamic repaints from the cached sample — passing None would reset
         // the shell to the fallback green on every vibrancy tick.
         let wallpaper = if self.settings.theme == ThemeChoice::Dynamic {

@@ -2,7 +2,6 @@
 
 use super::*;
 use super::settings_page::{settings_card, settings_divider, ROW_INDENT};
-use super::widgets::panel;
 
 const SITE_URL: &str = "https://openmouse.app";
 /// Stands in for a game in the preview while none is running.
@@ -20,6 +19,12 @@ fn verified(cx: &App) -> Div {
         .bg(Hsla { a: 0.14, ..accent })
         .child(Icon::new(IconName::BadgeCheck).size(px(12.)).text_color(accent))
         .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(accent).child("Verified by OpenMouse"))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum MarketplaceTab {
+    Plugins,
+    Themes,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -76,15 +81,803 @@ fn heading(title: &'static str, description: &'static str, cx: &App) -> Div {
 
 impl AppView {
     pub(super) fn render_plugins(&self, cx: &mut Context<Self>) -> AnyElement {
-        let body = match self.plugin_open {
-            Some(plugin) => self.render_plugin(plugin, cx),
-            None => self.render_plugin_tiles(cx),
+        let (body, narrow) = match self.plugin_open {
+            Some(plugin) => (self.render_plugin(plugin, cx), true),
+            None => (self.render_marketplace_home(cx), false),
         };
         div()
             .size_full()
             .overflow_y_scrollbar()
-            .child(body.w_full().max_w(rems(48.)).p_6().flex().flex_col().gap_6())
+            .child(
+                body.w_full()
+                    .when(narrow, |d| d.max_w(rems(48.)))
+                    .p_6()
+                    .flex()
+                    .flex_col()
+                    .gap_6(),
+            )
             .into_any_element()
+    }
+
+    /// Reloads local `.css` themes and fetches the latest remote Marketplace
+    /// catalog in the background.
+    pub(super) fn refresh_marketplace(&mut self, cx: &mut Context<Self>) {
+        self.installed_themes = crate::marketplace::list_installed_themes();
+        if self.marketplace_loading {
+            cx.notify();
+            return;
+        }
+        self.marketplace_loading = true;
+        cx.notify();
+        cx.spawn(async move |view, cx| {
+            let catalog = cx
+                .background_executor()
+                .spawn(async { crate::marketplace::fetch_catalog() })
+                .await;
+            let _ = view.update(cx, |this: &mut Self, cx| {
+                this.marketplace_catalog = catalog;
+                this.marketplace_loading = false;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn install_and_apply_theme(
+        &mut self,
+        entry: crate::marketplace::MarketplaceTheme,
+        cx: &mut Context<Self>,
+    ) {
+        if self.marketplace_busy_id.is_some() {
+            return;
+        }
+        let id = entry.id.clone();
+        self.marketplace_busy_id = Some(id.clone());
+        cx.notify();
+        cx.spawn(async move |view, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let css = crate::marketplace::fetch_theme_css(&entry)?;
+                    crate::marketplace::install_theme_css(&entry.id, &css)
+                })
+                .await;
+            let _ = view.update(cx, |this: &mut Self, cx| {
+                this.marketplace_busy_id = None;
+                match result {
+                    Ok(installed) => {
+                        let name = installed.theme.name.clone();
+                        let installed_id = installed.theme.id.clone();
+                        this.installed_themes = crate::marketplace::list_installed_themes();
+                        let previous = cx.theme().colors;
+                        this.marketplace_preview = None;
+                        this.settings.custom_theme = Some(installed_id);
+                        this.settings.save();
+                        this.repaint_theme(None, cx);
+                        this.theme_seq += 1;
+                        crate::theme::crossfade_colors(previous, cx.theme().colors, cx);
+                        this.show_toast(format!("Applied theme: {name}"), false, cx);
+                    }
+                    Err(err) => {
+                        this.show_toast(format!("Couldn't install theme: {err}"), true, cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn preview_catalog_theme(
+        &mut self,
+        entry: crate::marketplace::MarketplaceTheme,
+        cx: &mut Context<Self>,
+    ) {
+        // Toggle off if already previewing this theme.
+        if self.marketplace_preview.as_ref().is_some_and(|p| p.id == entry.id) {
+            let previous = cx.theme().colors;
+            self.marketplace_preview = None;
+            self.repaint_theme(None, cx);
+            self.theme_seq += 1;
+            crate::theme::crossfade_colors(previous, cx.theme().colors, cx);
+            cx.notify();
+            return;
+        }
+        if self.marketplace_busy_id.is_some() {
+            return;
+        }
+        self.marketplace_busy_id = Some(entry.id.clone());
+        cx.notify();
+        cx.spawn(async move |view, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let css = crate::marketplace::fetch_theme_css(&entry)?;
+                    crate::marketplace::parse_css_theme(&entry.id, &css)
+                })
+                .await;
+            let _ = view.update(cx, |this: &mut Self, cx| {
+                this.marketplace_busy_id = None;
+                match result {
+                    Ok(parsed) => {
+                        let previous = cx.theme().colors;
+                        this.marketplace_preview = Some(parsed);
+                        this.repaint_theme(None, cx);
+                        this.theme_seq += 1;
+                        crate::theme::crossfade_colors(previous, cx.theme().colors, cx);
+                    }
+                    Err(err) => {
+                        this.show_toast(format!("Couldn't preview theme: {err}"), true, cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn render_marketplace_home(&self, cx: &mut Context<Self>) -> Div {
+        let muted = cx.theme().muted_foreground;
+        let tabs = h_flex()
+            .gap_1()
+            .p_1()
+            .rounded_lg()
+            .bg(Hsla { a: 0.08, ..cx.theme().foreground })
+            .child(self.chip(
+                "marketplace-tab-plugins".into(),
+                "Plugins".into(),
+                self.marketplace_tab == MarketplaceTab::Plugins,
+                cx,
+                |this, cx| {
+                    this.marketplace_tab = MarketplaceTab::Plugins;
+                    cx.notify();
+                },
+            ))
+            .child(self.chip(
+                "marketplace-tab-themes".into(),
+                "Themes".into(),
+                self.marketplace_tab == MarketplaceTab::Themes,
+                cx,
+                |this, cx| {
+                    this.marketplace_tab = MarketplaceTab::Themes;
+                    this.refresh_marketplace(cx);
+                },
+            ));
+
+        let header = h_flex()
+            .justify_between()
+            .items_center()
+            .flex_wrap()
+            .gap_3()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child("Marketplace"))
+                    .child(div().text_sm().text_color(muted).child(match self.marketplace_tab {
+                        MarketplaceTab::Plugins => "Optional integrations and extensions. Choose one to set it up.",
+                        MarketplaceTab::Themes => "Community CSS themes and your local themes folder.",
+                    })),
+            )
+            .child(tabs);
+
+        let content = match self.marketplace_tab {
+            MarketplaceTab::Plugins => self.render_plugin_tiles(cx),
+            MarketplaceTab::Themes => self.render_themes_tab(cx),
+        };
+        div().child(header).child(content)
+    }
+
+    fn render_themes_tab(&self, cx: &mut Context<Self>) -> Div {
+        let fg = cx.theme().foreground;
+        let muted = cx.theme().muted_foreground;
+        let accent = cx.theme().primary;
+        let border = cx.theme().border;
+        let danger = cx.theme().danger;
+        let surface = Hsla { a: 0.82, ..cx.theme().sidebar };
+
+        // Mini-app preview banner rendered directly from the theme's 5 swatches:
+        // [bg, sidebar, muted/card, accent, fg]
+        let theme_preview_banner = |colors: &[Hsla]| {
+            let p_bg = colors.first().copied().unwrap_or(cx.theme().background);
+            let p_sidebar = colors.get(1).copied().unwrap_or(p_bg);
+            let p_card = colors.get(2).copied().unwrap_or(p_sidebar);
+            let p_accent = colors.get(3).copied().unwrap_or(accent);
+            let p_fg = colors.get(4).copied().unwrap_or(fg);
+
+            h_flex()
+                .w_full()
+                .h(px(112.))
+                .rounded_lg()
+                .overflow_hidden()
+                .border_1()
+                .border_color(Hsla { a: 0.35, ..border })
+                .bg(p_bg)
+                // Mini sidebar
+                .child(
+                    div()
+                        .w(px(74.))
+                        .h_full()
+                        .bg(p_sidebar)
+                        .border_r_1()
+                        .border_color(Hsla { a: 0.25, ..p_fg })
+                        .p_2()
+                        .flex()
+                        .flex_col()
+                        .gap_1p5()
+                        // Mini brand bar
+                        .child(div().h(px(6.)).w(px(44.)).rounded_full().bg(Hsla { a: 0.75, ..p_fg }))
+                        // Active nav pill
+                        .child(
+                            h_flex()
+                                .gap_1()
+                                .items_center()
+                                .px_1p5()
+                                .py_1()
+                                .rounded_md()
+                                .bg(Hsla { a: 0.18, ..p_accent })
+                                .child(div().size(px(5.)).rounded_full().bg(p_accent))
+                                .child(div().h(px(5.)).flex_1().rounded_full().bg(p_fg)),
+                        )
+                        // Inactive nav items
+                        .child(div().h(px(5.)).w(px(36.)).rounded_full().bg(Hsla { a: 0.28, ..p_fg }))
+                        .child(div().h(px(5.)).w(px(42.)).rounded_full().bg(Hsla { a: 0.22, ..p_fg })),
+                )
+                // Mini main content area
+                .child(
+                    div()
+                        .flex_1()
+                        .h_full()
+                        .p_3()
+                        .flex()
+                        .flex_col()
+                        .justify_between()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1p5()
+                                .child(div().h(px(7.)).w(px(84.)).rounded_full().bg(Hsla { a: 0.85, ..p_fg }))
+                                .child(div().h(px(5.)).w(px(120.)).rounded_full().bg(Hsla { a: 0.30, ..p_fg })),
+                        )
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .items_end()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .h(px(44.))
+                                        .rounded_md()
+                                        .bg(p_card)
+                                        .border_1()
+                                        .border_color(Hsla { a: 0.45, ..p_accent })
+                                        .p_2()
+                                        .flex()
+                                        .flex_col()
+                                        .justify_between()
+                                        .child(div().h(px(5.)).w(px(48.)).rounded_full().bg(Hsla { a: 0.70, ..p_fg }))
+                                        .child(div().h(px(10.)).w_full().rounded_sm().bg(p_accent)),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .h(px(44.))
+                                        .rounded_md()
+                                        .bg(p_card)
+                                        .border_1()
+                                        .border_color(Hsla { a: 0.18, ..p_fg })
+                                        .p_2()
+                                        .flex()
+                                        .flex_col()
+                                        .justify_between()
+                                        .child(div().h(px(5.)).w(px(40.)).rounded_full().bg(Hsla { a: 0.50, ..p_fg }))
+                                        .child(div().h(px(10.)).w_full().rounded_sm().bg(Hsla { a: 0.14, ..p_fg })),
+                                ),
+                        ),
+                )
+        };
+
+        let active_label = self.settings.custom_theme.as_deref().map(|id| {
+            self.installed_themes
+                .iter()
+                .find(|t| t.theme.id == id)
+                .map(|t| t.theme.name.clone())
+                .unwrap_or_else(|| id.to_string())
+        });
+
+        let toolbar = h_flex()
+            .gap_3()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        Button::new("open-themes-folder")
+                            .compact()
+                            .icon(IconName::FolderOpen)
+                            .label("Themes folder")
+                            .on_click(cx.listener(|_, _, _, _| {
+                                crate::marketplace::open_themes_folder();
+                            })),
+                    )
+                    .child(
+                        Button::new("refresh-marketplace")
+                            .compact()
+                            .label(if self.marketplace_loading { "Refreshing…" } else { "Refresh" })
+                            .disabled(self.marketplace_loading)
+                            .on_click(cx.listener(|this, _, _, cx| this.refresh_marketplace(cx))),
+                    ),
+            )
+            .when(active_label.is_some() || self.marketplace_preview.is_some(), |row| {
+                row.child(
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .pl_3()
+                        .pr_1p5()
+                        .py_1()
+                        .rounded_lg()
+                        .border_1()
+                        .border_color(Hsla { a: 0.35, ..accent })
+                        .bg(Hsla { a: 0.08, ..accent })
+                        .child(div().size(px(7.)).rounded_full().bg(accent))
+                        .when_some(active_label.clone(), |r, name| {
+                            r.child(
+                                h_flex()
+                                    .gap_1()
+                                    .items_center()
+                                    .child(div().text_xs().text_color(muted).child("Active theme:"))
+                                    .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(name)),
+                            )
+                        })
+                        .child(
+                            Button::new("reset-custom-theme")
+                                .compact()
+                                .ghost()
+                                .label(if self.marketplace_preview.is_some() {
+                                    "Exit preview"
+                                } else {
+                                    "Reset"
+                                })
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    if this.marketplace_preview.is_some() {
+                                        this.set_preview_theme(None, window, cx);
+                                    } else {
+                                        this.set_custom_theme(None, window, cx);
+                                    }
+                                })),
+                        ),
+                )
+            });
+
+        let mut col = div().flex().flex_col().gap_6().child(toolbar);
+
+        // Live preview banner.
+        if let Some(preview) = &self.marketplace_preview {
+            let preview_id = preview.id.clone();
+            let preview_name = preview.name.clone();
+            let catalog_match = self
+                .marketplace_catalog
+                .themes
+                .iter()
+                .find(|t| t.id == preview_id)
+                .cloned();
+            col = col.child(
+                h_flex()
+                    .justify_between()
+                    .items_center()
+                    .gap_3()
+                    .px_4()
+                    .py_3()
+                    .rounded_xl()
+                    .border_1()
+                    .border_color(accent)
+                    .bg(Hsla { a: 0.10, ..accent })
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(fg)
+                            .child(format!("Previewing “{preview_name}” — not saved yet.")),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                Button::new("cancel-theme-preview")
+                                    .compact()
+                                    .label("Cancel")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.set_preview_theme(None, window, cx);
+                                    })),
+                            )
+                            .when_some(catalog_match, |row, entry| {
+                                row.child(
+                                    Button::new("keep-theme-preview")
+                                        .compact()
+                                        .primary()
+                                        .label("Install & keep")
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.install_and_apply_theme(entry.clone(), cx);
+                                        })),
+                                )
+                            }),
+                    ),
+            );
+        }
+
+        // User-created local `.css` themes that aren't part of the Marketplace catalog.
+        let local_only: Vec<&crate::marketplace::InstalledTheme> = self
+            .installed_themes
+            .iter()
+            .filter(|t| !self.marketplace_catalog.themes.iter().any(|c| c.id == t.theme.id))
+            .collect();
+        if !local_only.is_empty() {
+            let mut local_grid = h_flex().flex_wrap().gap_4().items_stretch();
+            for item in local_only {
+                let id = item.theme.id.clone();
+                let active = self.settings.custom_theme.as_deref() == Some(id.as_str())
+                    && self.marketplace_preview.is_none();
+                let apply_id = id.clone();
+                let remove_id = id.clone();
+                let remove_name = item.theme.name.clone();
+                local_grid = local_grid.child(
+                    div()
+                        .w(px(320.))
+                        .flex()
+                        .flex_col()
+                        .justify_between()
+                        .gap_3()
+                        .p_4()
+                        .rounded_xl()
+                        .border_1()
+                        .border_color(if active { accent } else { Hsla { a: 0.55, ..border } })
+                        .bg(surface)
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_3()
+                                .child(theme_preview_banner(&item.theme.swatches))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap_0p5()
+                                        .child(
+                                            h_flex()
+                                                .justify_between()
+                                                .items_center()
+                                                .gap_2()
+                                                .child(
+                                                    div()
+                                                        .text_base()
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .text_color(fg)
+                                                        .truncate()
+                                                        .child(item.theme.name.clone()),
+                                                )
+                                                .when(active, |r| r.child(accent_badge("Active", accent, fg))),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(muted)
+                                                .child(format!("Local CSS · by {} · v{}", item.theme.author, item.theme.version)),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .child(
+                                    Button::new(SharedString::from(format!("apply-local-{id}")))
+                                        .flex_1()
+                                        .compact()
+                                        .when(!active, |b| b.primary())
+                                        .disabled(active)
+                                        .label(if active { "Active" } else { "Apply" })
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.set_custom_theme(Some(apply_id.clone()), window, cx);
+                                        })),
+                                )
+                                .child(
+                                    Button::new(SharedString::from(format!("remove-local-{id}")))
+                                        .compact()
+                                        .label("Remove")
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            if let Err(err) = crate::marketplace::remove_theme(&remove_id) {
+                                                this.show_toast(err, true, cx);
+                                                return;
+                                            }
+                                            if this.settings.custom_theme.as_deref() == Some(remove_id.as_str()) {
+                                                this.set_custom_theme(None, window, cx);
+                                            }
+                                            this.installed_themes = crate::marketplace::list_installed_themes();
+                                            this.show_toast(format!("Removed {remove_name}"), false, cx);
+                                            cx.notify();
+                                        })),
+                                ),
+                        ),
+                );
+            }
+            col = col.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child("Your custom themes"))
+                    .child(local_grid),
+            );
+        }
+
+        // Main Marketplace themes grid (each theme appears once, showing Installed/Active/Remove inline).
+        let mut catalog_grid = h_flex().flex_wrap().gap_4().items_stretch();
+        for entry in &self.marketplace_catalog.themes {
+            let id = entry.id.clone();
+            let is_installed = self.installed_themes.iter().any(|t| t.theme.id == id);
+            let is_active = self.settings.custom_theme.as_deref() == Some(id.as_str())
+                && self.marketplace_preview.is_none();
+            let is_previewing = self.marketplace_preview.as_ref().is_some_and(|p| p.id == id);
+            let is_busy = self.marketplace_busy_id.as_deref() == Some(id.as_str());
+            let swatches: Vec<Hsla> = entry
+                .swatches
+                .iter()
+                .filter_map(|hex| crate::marketplace::parse_css_color(hex))
+                .collect();
+            let preview_entry = entry.clone();
+            let install_entry = entry.clone();
+            let apply_id = id.clone();
+            let remove_id = id.clone();
+            let remove_name = entry.name.clone();
+
+            catalog_grid = catalog_grid.child(
+                div()
+                    .w(px(320.))
+                    .flex()
+                    .flex_col()
+                    .justify_between()
+                    .gap_3()
+                    .p_4()
+                    .rounded_xl()
+                    .border_1()
+                    .border_color(if is_active || is_previewing { accent } else { Hsla { a: 0.55, ..border } })
+                    .bg(surface)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_3()
+                            .child(theme_preview_banner(&swatches))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .child(
+                                        h_flex()
+                                            .justify_between()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(
+                                                h_flex()
+                                                    .gap_1p5()
+                                                    .items_center()
+                                                    .min_w_0()
+                                                    .flex_1()
+                                                    .child(
+                                                        div()
+                                                            .text_base()
+                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                            .text_color(fg)
+                                                            .truncate()
+                                                            .child(entry.name.clone()),
+                                                    )
+                                                    .when(entry.verified, |r| {
+                                                        r.child(
+                                                            Icon::new(IconName::BadgeCheck)
+                                                                .size(px(14.))
+                                                                .text_color(accent),
+                                                        )
+                                                    }),
+                                            )
+                                            .when(is_active, |r| r.child(accent_badge("Active", accent, fg)))
+                                            .when(!is_active && is_installed, |r| {
+                                                r.child(Tag::secondary().small().child("Installed"))
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(muted)
+                                            .child(format!("by {} · v{}", entry.author, entry.version)),
+                                    )
+                                    .when(!entry.description.is_empty(), |d| {
+                                        d.child(div().text_xs().text_color(muted).child(entry.description.clone()))
+                                    }),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .when(is_installed && is_active, |row| {
+                                let remove_id = remove_id.clone();
+                                let remove_name = remove_name.clone();
+                                row.child(
+                                    h_flex()
+                                        .flex_1()
+                                        .h(px(32.))
+                                        .gap_1p5()
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded_lg()
+                                        .border_1()
+                                        .border_color(Hsla { a: 0.35, ..accent })
+                                        .bg(Hsla { a: 0.12, ..accent })
+                                        .child(Icon::new(IconName::Check).size(px(13.)).text_color(accent))
+                                        .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(fg).child("Active")),
+                                )
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!("remove-catalog-{id}")))
+                                        .h(px(32.))
+                                        .px_3()
+                                        .rounded_lg()
+                                        .border_1()
+                                        .border_color(Hsla { a: 0.45, ..border })
+                                        .bg(Hsla { a: 0.05, ..fg })
+                                        .hover(move |b| {
+                                            b.border_color(Hsla { a: 0.55, ..danger })
+                                                .bg(Hsla { a: 0.14, ..danger })
+                                                .text_color(danger)
+                                        })
+                                        .cursor_pointer()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .text_xs()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(muted)
+                                        .child("Remove")
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            if let Err(err) = crate::marketplace::remove_theme(&remove_id) {
+                                                this.show_toast(err, true, cx);
+                                                return;
+                                            }
+                                            if this.settings.custom_theme.as_deref() == Some(remove_id.as_str()) {
+                                                this.set_custom_theme(None, window, cx);
+                                            }
+                                            this.installed_themes = crate::marketplace::list_installed_themes();
+                                            this.show_toast(format!("Removed {remove_name}"), false, cx);
+                                            cx.notify();
+                                        })),
+                                )
+                            })
+                            .when(is_installed && !is_active, |row| {
+                                row.child(
+                                    div()
+                                        .id(SharedString::from(format!("apply-catalog-{id}")))
+                                        .flex_1()
+                                        .h(px(32.))
+                                        .rounded_lg()
+                                        .border_1()
+                                        .border_color(Hsla { a: 0.45, ..accent })
+                                        .bg(Hsla { a: 0.18, ..accent })
+                                        .hover(move |b| b.bg(Hsla { a: 0.28, ..accent }))
+                                        .cursor_pointer()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(fg)
+                                        .child("Apply")
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.set_custom_theme(Some(apply_id.clone()), window, cx);
+                                        })),
+                                )
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!("remove-catalog-{id}")))
+                                        .h(px(32.))
+                                        .px_3()
+                                        .rounded_lg()
+                                        .border_1()
+                                        .border_color(Hsla { a: 0.45, ..border })
+                                        .bg(Hsla { a: 0.05, ..fg })
+                                        .hover(move |b| {
+                                            b.border_color(Hsla { a: 0.55, ..danger })
+                                                .bg(Hsla { a: 0.14, ..danger })
+                                                .text_color(danger)
+                                        })
+                                        .cursor_pointer()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .text_xs()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(muted)
+                                        .child("Remove")
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            if let Err(err) = crate::marketplace::remove_theme(&remove_id) {
+                                                this.show_toast(err, true, cx);
+                                                return;
+                                            }
+                                            if this.settings.custom_theme.as_deref() == Some(remove_id.as_str()) {
+                                                this.set_custom_theme(None, window, cx);
+                                            }
+                                            this.installed_themes = crate::marketplace::list_installed_themes();
+                                            this.show_toast(format!("Removed {remove_name}"), false, cx);
+                                            cx.notify();
+                                        })),
+                                )
+                            })
+                            .when(!is_installed, |row| {
+                                row.child(
+                                    div()
+                                        .id(SharedString::from(format!("preview-theme-{id}")))
+                                        .flex_1()
+                                        .h(px(32.))
+                                        .rounded_lg()
+                                        .border_1()
+                                        .border_color(Hsla { a: 0.45, ..border })
+                                        .bg(Hsla { a: 0.05, ..fg })
+                                        .hover(move |b| b.bg(Hsla { a: 0.11, ..fg }))
+                                        .cursor_pointer()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .text_xs()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(fg)
+                                        .child(if is_previewing { "Stop preview" } else { "Preview" })
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.preview_catalog_theme(preview_entry.clone(), cx);
+                                        })),
+                                )
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!("install-theme-{id}")))
+                                        .flex_1()
+                                        .h(px(32.))
+                                        .rounded_lg()
+                                        .border_1()
+                                        .border_color(Hsla { a: 0.45, ..accent })
+                                        .bg(Hsla { a: 0.18, ..accent })
+                                        .hover(move |b| b.bg(Hsla { a: 0.28, ..accent }))
+                                        .cursor_pointer()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(fg)
+                                        .child(if is_busy { "Installing…" } else { "Install" })
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.install_and_apply_theme(install_entry.clone(), cx);
+                                        })),
+                                )
+                            }),
+                    ),
+            );
+        }
+
+        col.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(catalog_grid)
+                .child(div().text_xs().text_color(muted).child(
+                    "Drop any custom .css theme into the themes folder and click Refresh to load it immediately.",
+                )),
+        )
     }
 
     /// Off, trying, or working.
@@ -107,19 +900,182 @@ impl AppView {
             .child(div().text_xs().text_color(colour).child(text))
     }
 
-    fn render_plugin_tiles(&self, cx: &mut Context<Self>) -> Div {
+    fn render_plugin_banner(&self, plugin: Plugin, cx: &App) -> Div {
+        let bg = cx.theme().background;
+        let card = cx.theme().sidebar;
+        let fg = cx.theme().foreground;
+        let muted = cx.theme().muted_foreground;
         let accent = cx.theme().primary;
+        let border = cx.theme().border;
+
+        let inner = match plugin {
+            Plugin::Obs => h_flex()
+                .gap_3()
+                .items_center()
+                .px_3()
+                .py_2()
+                .rounded_lg()
+                .bg(card)
+                .border_1()
+                .border_color(Hsla { a: 0.45, ..accent })
+                .child(plugin.mark(cx))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(fg)
+                                .child("Superlight 2"),
+                        )
+                        .child(
+                            h_flex()
+                                .gap_1p5()
+                                .items_center()
+                                .child(
+                                    div()
+                                        .px_1p5()
+                                        .py_0p5()
+                                        .rounded_sm()
+                                        .bg(Hsla { a: 0.16, ..accent })
+                                        .text_xs()
+                                        .text_color(accent)
+                                        .child("800 DPI"),
+                                )
+                                .child(div().text_xs().text_color(muted).child("1000 Hz · 84%")),
+                        ),
+                ),
+            Plugin::Discord => h_flex()
+                .gap_3()
+                .items_center()
+                .px_3()
+                .py_2()
+                .rounded_lg()
+                .bg(card)
+                .border_1()
+                .border_color(Hsla { a: 0.35, ..border })
+                .child(plugin.mark(cx))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_0p5()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(fg)
+                                .child("OpenMouse Desktop"),
+                        )
+                        .child(div().text_xs().text_color(muted).child(SAMPLE_GAME))
+                        .child(div().text_xs().text_color(accent).child("800 DPI · 1000 Hz")),
+                ),
+        };
+
+        div()
+            .w_full()
+            .h(px(112.))
+            .rounded_lg()
+            .overflow_hidden()
+            .border_1()
+            .border_color(Hsla { a: 0.35, ..border })
+            .bg(bg)
+            .flex()
+            .items_center()
+            .justify_center()
+            .p_3()
+            .child(inner)
+    }
+
+    fn render_plugin_tiles(&self, cx: &mut Context<Self>) -> Div {
+        let fg = cx.theme().foreground;
+        let muted = cx.theme().muted_foreground;
+        let accent = cx.theme().primary;
+        let border = cx.theme().border;
+        let surface = Hsla { a: 0.82, ..cx.theme().sidebar };
+
         let mut tiles = h_flex().flex_wrap().gap_4().items_stretch();
         for plugin in Plugin::ALL {
+            let active = match plugin {
+                Plugin::Obs => self.settings.obs_overlay && self.obs.is_running(),
+                Plugin::Discord => self.settings.discord_presence && self.presence.is_connected(),
+            };
             tiles = tiles.child(
-                panel(cx)
-                    .w(px(340.))
-                    .justify_between()
-                    .child(h_flex().gap_3().items_start().child(plugin.mark(cx)).child(heading(plugin.name(), plugin.about(), cx)))
-                    .child(h_flex().items_center().justify_between().child(verified(cx)).child(self.plugin_state(plugin, cx)))
+                div()
                     .id(plugin.name())
+                    .w(px(320.))
                     .cursor_pointer()
+                    .flex()
+                    .flex_col()
+                    .justify_between()
+                    .gap_3()
+                    .p_4()
+                    .rounded_xl()
+                    .border_1()
+                    .border_color(if active { accent } else { Hsla { a: 0.55, ..border } })
+                    .bg(surface)
                     .hover(move |tile| tile.border_color(accent))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_3()
+                            .child(self.render_plugin_banner(plugin, cx))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .child(
+                                        h_flex()
+                                            .justify_between()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(
+                                                h_flex()
+                                                    .gap_1p5()
+                                                    .items_center()
+                                                    .min_w_0()
+                                                    .flex_1()
+                                                    .child(
+                                                        div()
+                                                            .text_base()
+                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                            .text_color(fg)
+                                                            .truncate()
+                                                            .child(plugin.name()),
+                                                    )
+                                                    .child(
+                                                        Icon::new(IconName::BadgeCheck)
+                                                            .size(px(14.))
+                                                            .text_color(accent),
+                                                    ),
+                                            )
+                                            .child(self.plugin_state(plugin, cx)),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(muted)
+                                            .child("by OpenMouse · Built-in"),
+                                    )
+                                    .child(div().text_xs().text_color(muted).child(plugin.about())),
+                            ),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!("configure-plugin-{}", plugin.name())))
+                            .w_full()
+                            .compact()
+                            .when(active, |b| b.primary())
+                            .label("Configure")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.plugin_open = Some(plugin);
+                                cx.notify();
+                            })),
+                    )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.plugin_open = Some(plugin);
                         cx.notify();
@@ -127,15 +1083,16 @@ impl AppView {
             );
         }
         div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(tiles)
             .child(
                 div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child("Plugins"))
-                    .child(div().text_sm().text_color(cx.theme().muted_foreground).child("Optional integrations. Choose one to set it up.")),
+                    .text_xs()
+                    .text_color(muted)
+                    .child("Community plugins will join this Marketplace in a future update."),
             )
-            .child(tiles)
     }
 
     fn render_plugin(&self, plugin: Plugin, cx: &mut Context<Self>) -> Div {
@@ -146,7 +1103,7 @@ impl AppView {
                     .ghost()
                     .compact()
                     .icon(IconName::ArrowLeft)
-                    .label("Plugins")
+                    .label("Marketplace")
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.plugin_open = None;
                         cx.notify();
