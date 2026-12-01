@@ -9,6 +9,7 @@ mod imp {
     use winreg::enums::HKEY_CURRENT_USER;
 
     const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\OpenMouseDesktop";
+    const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 
     pub fn write() -> Result<(), String> {
         let hkcu = RegKey::predef(HKEY_CURRENT_USER);
@@ -34,6 +35,9 @@ mod imp {
 
     pub fn remove() -> Result<(), String> {
         let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        if let Ok(run_key) = hkcu.open_subkey_with_flags(RUN_KEY, winreg::enums::KEY_WRITE) {
+            let _ = run_key.delete_value(paths::APP_DISPLAY_NAME);
+        }
         match hkcu.delete_subkey_all(UNINSTALL_KEY) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),

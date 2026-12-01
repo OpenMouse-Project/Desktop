@@ -2,11 +2,10 @@
 
 use super::*;
 
-/// Overview grid sizing: the smallest card width a column may shrink to, and
-/// the layout constants the column count is estimated from.
-pub(super) const MIN_CARD_W: f32 = 320.0;
-
-pub(super) const GRID_GAP: f32 = 16.0;
+/// Compact card width on the Overview page (matches the WebUI card proportions
+/// so a single device never stretches into a giant full-window box).
+pub(super) const CARD_W: f32 = 340.0;
+pub(super) const CARD_ART_SIDE: f32 = 240.0;
 
 impl AppView {
     /// Overview: the connected mouse and its artwork, read through the shared
@@ -182,21 +181,12 @@ impl AppView {
                         .child(details),
                 );
 
-            // Large grid, one card per device: name and status top-left,
-            // artwork centred below.
-            // Columns: as many as fit at a comfortably large card width, but
-            // never more than there are devices — two devices split the page in
-            // two, one takes it all. The page padding and sidebar are estimated;
-            // a small error only shifts where the column count flips.
+            // Compact fixed-width cards that wrap naturally, matching the WebUI
+            // overview instead of stretching one card across the whole window.
             let sidebar = if self.sidebar_collapsed { SIDEBAR_COLLAPSED_W } else { SIDEBAR_W };
-            let avail = (view_width - sidebar - 2.0 * PAGE_PAD).max(MIN_CARD_W);
-            let fit = (((avail + GRID_GAP) / (MIN_CARD_W + GRID_GAP)).floor() as usize).clamp(1, 6);
-            let cols = fit.min(devices.tiles.len()).max(1) as u16;
-            let card_w = (avail - GRID_GAP * (cols as f32 - 1.0)) / cols as f32;
-            // The art is as big as the card is wide, but must leave room for the
-            // title bar, header, name/status lines and padding on a short window.
-            let art_side = (card_w - 66.0).min(view_height - 276.0).max(120.0);
-            let mut grid = div().grid().grid_cols(cols).gap_4().w_full();
+            let avail = (view_width - sidebar - 2.0 * PAGE_PAD).max(220.0);
+            let card_w = CARD_W.min(avail);
+            let mut grid = div().flex().flex_row().flex_wrap().gap_4().w_full();
             for (i, t) in devices.tiles.iter().enumerate() {
                 let key = t.key.clone();
                 let active = i == devices.selected;
@@ -205,37 +195,79 @@ impl AppView {
                     TileStatus::Connecting => ("Connecting…".to_string(), muted),
                     // A wireless mouse that is off or asleep answers nothing; say what to do.
                     TileStatus::Failed(error) if error.to_lowercase().contains("asleep") || error.to_lowercase().contains("out of range") => {
-                        ("Asleep or out of range — wake it, then click to retry".to_string(), cx.theme().danger)
+                        ("Asleep or out of range — wake to retry".to_string(), cx.theme().danger)
                     }
                     TileStatus::Failed(_) => ("Couldn't connect — click to retry".to_string(), cx.theme().danger),
-                    // Shown as icons instead, below.
                     TileStatus::Connected(_) => ("Connected".to_string(), muted),
                 };
-                // The same link and battery pictures as the device's own page; a
-                // fixed height keeps the artwork level across cards.
-                let mut facts = h_flex().h(px(24.)).gap_3().items_center().text_sm().text_color(status_color);
+                let kind_label = if t.keyboard { "Keyboard" } else { "Mouse" };
+                let subtitle = if t.display_brand.trim().is_empty() {
+                    kind_label.to_string()
+                } else {
+                    format!("{} · {kind_label}", t.display_brand)
+                };
+                // Connection, battery and polling rate on one tidy line.
+                let mut facts = h_flex().h(px(22.)).gap_3().items_center().text_xs().text_color(status_color);
                 match &t.status {
-                    TileStatus::Connected(r) if r.connection.is_some() || r.battery.is_some() => {
+                    TileStatus::Connected(r)
+                        if r.connection.is_some() || r.battery.is_some() || r.polling_hz.is_some() =>
+                    {
                         if let Some(c) = &r.connection {
                             facts = facts.child(super::status_icons::connection(c, cx));
                         }
                         if let Some(b) = r.battery {
                             facts = facts.child(super::status_icons::battery(b, r.charging, cx));
                         }
+                        if let Some(hz) = r.polling_hz {
+                            facts = facts.child(div().text_xs().text_color(muted).child(format!("{hz:.0} Hz")));
+                        }
                     }
-                    _ => facts = facts.child(status_line),
+                    _ => facts = facts.child(div().truncate().child(status_line)),
                 }
+                let is_connected = matches!(t.status, TileStatus::Connected(_));
+                let is_connecting = matches!(t.status, TileStatus::Connecting);
+                let action_label = match &t.status {
+                    TileStatus::Connected(_) => "Configure",
+                    TileStatus::Connecting => "Connecting…",
+                    TileStatus::Failed(_) => "Retry",
+                    TileStatus::Idle => "Connect",
+                };
+                let status_pill = is_connected.then(|| {
+                    let accent = cx.theme().primary;
+                    h_flex()
+                        .flex_none()
+                        .gap_1p5()
+                        .items_center()
+                        .px_2()
+                        .py_0p5()
+                        .rounded_full()
+                        .bg(Hsla { a: 0.14, ..accent })
+                        .child(div().size(px(6.)).rounded_full().bg(accent))
+                        .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(accent).child("Connected"))
+                });
+                let open_key = key.clone();
+                let btn_key = key.clone();
+                let action_btn = Button::new(SharedString::from(format!("tile-action-{}", t.key)))
+                    .w_full()
+                    .compact()
+                    .when(is_connected, |b| b.primary())
+                    .disabled(is_connecting)
+                    .label(action_label)
+                    .on_click(cx.listener(move |this, _, _, cx| this.open_device(&btn_key, cx)));
+
                 grid = grid.child(
                     div()
                         .id(SharedString::from(format!("tile-{}", t.key)))
+                        .w(px(card_w))
+                        .flex_none()
                         .cursor_pointer()
                         .flex()
                         .flex_col()
-                        .gap_1()
+                        .gap_4()
                         .p_5()
-                        .rounded_lg()
+                        .rounded_xl()
                         .border_1()
-                        .border_color(if active { cx.theme().primary } else { Hsla { a: 0.0, ..border } })
+                        .border_color(if active { cx.theme().primary } else { Hsla { a: 0.55, ..border } })
                         // A faint lift off the page, derived from the text colour so
                         // it is a surface in every theme (`muted` is a text tone
                         // in the Matt palettes).
@@ -243,19 +275,50 @@ impl AppView {
                         .hover(|this| this.bg(Hsla { a: 0.10, ..fg }))
                         .child(
                             div()
-                                .text_xl()
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(fg)
-                                .truncate()
-                                .child(if t.name.is_empty() {
-                                    "Unknown device".to_string()
-                                } else {
-                                    t.name.clone()
-                                }),
+                                .flex()
+                                .flex_col()
+                                .gap_1p5()
+                                .child(
+                                    h_flex()
+                                        .justify_between()
+                                        .items_start()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .flex_col()
+                                                .gap_0p5()
+                                                .min_w_0()
+                                                .flex_1()
+                                                .child(
+                                                    div()
+                                                        .text_lg()
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .text_color(fg)
+                                                        .truncate()
+                                                        .child(if t.name.is_empty() {
+                                                            "Unknown device".to_string()
+                                                        } else {
+                                                            t.name.clone()
+                                                        }),
+                                                )
+                                                .child(div().text_xs().text_color(muted).truncate().child(subtitle)),
+                                        )
+                                        .children(status_pill),
+                                )
+                                .child(facts),
                         )
-                        .child(facts)
-                        .child(div().w_full().p_3().flex().justify_center().child(self.device_art(t, art_side, 1.3)))
-                        .on_click(cx.listener(move |this, _, _, cx| this.open_device(&key, cx))),
+                        .child(
+                            div()
+                                .w_full()
+                                .h(px(CARD_ART_SIDE + 16.0))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(self.device_art(t, CARD_ART_SIDE, 1.3)),
+                        )
+                        .child(action_btn)
+                        .on_click(cx.listener(move |this, _, _, cx| this.open_device(&open_key, cx))),
                 );
             }
             let col = div()

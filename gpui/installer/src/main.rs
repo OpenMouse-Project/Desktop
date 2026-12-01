@@ -11,6 +11,8 @@ use gpui_kit::component::{h_flex, ActiveTheme as _, Icon, Sizable as _, Size, Th
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use openmouse_installer::paths;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 /// Fade + slight rise, same feel as the main app's title-badge reveal
@@ -61,11 +63,19 @@ struct InstallerView {
     error: Option<String>,
     desktop_shortcut: bool,
     devices: DeviceScan,
+    self_delete_on_exit: Arc<AtomicBool>,
 }
 
 impl InstallerView {
-    fn new(uninstall_mode: bool) -> Self {
-        Self { uninstall_mode, screen: Screen::Start, error: None, desktop_shortcut: true, devices: DeviceScan::Scanning }
+    fn new(uninstall_mode: bool, self_delete_on_exit: Arc<AtomicBool>) -> Self {
+        Self {
+            uninstall_mode,
+            screen: Screen::Start,
+            error: None,
+            desktop_shortcut: true,
+            devices: DeviceScan::Scanning,
+            self_delete_on_exit,
+        }
     }
 
     /// Looks for plugged-in supported devices in the background and shows them
@@ -170,7 +180,7 @@ impl InstallerView {
             let result = cx.background_executor().spawn(async move { openmouse_installer::uninstall() }).await;
             let _ = view.update(cx, |view, cx| {
                 if result.is_ok() {
-                    openmouse_installer::spawn_self_delete(&paths::install_dir());
+                    view.self_delete_on_exit.store(true, Ordering::SeqCst);
                 }
                 view.screen = Screen::Done;
                 view.error = result.err();
@@ -403,8 +413,18 @@ fn main() {
     }
 
     let uninstall = uninstall_mode();
+    let self_delete_on_exit = Arc::new(AtomicBool::new(false));
+    let self_delete_for_app = Arc::clone(&self_delete_on_exit);
     application().with_assets(assets::AllAssets).run(move |cx| {
         init(cx);
+        let self_delete_for_quit = Arc::clone(&self_delete_for_app);
+        cx.on_app_quit(move |_| {
+            if self_delete_for_quit.swap(false, Ordering::SeqCst) {
+                openmouse_installer::spawn_self_delete(&paths::install_dir());
+            }
+            async {}
+        })
+        .detach();
         // No explicit `window_bounds` otherwise defaults to filling the
         // display — this is a small dialog, not a resizable app window.
         let window_size = size(px(480.), px(440.));
@@ -416,9 +436,10 @@ fn main() {
             ..TitleBar::window_options()
         };
         let err = initial_error.clone();
+        let self_delete_for_view = Arc::clone(&self_delete_for_app);
         let (handle, view) = open_window(options, cx, |_window, cx| {
             cx.new(|_| {
-                let mut v = InstallerView::new(uninstall);
+                let mut v = InstallerView::new(uninstall, self_delete_for_view);
                 if let Some(error) = err {
                     v.screen = Screen::Done;
                     v.error = Some(error);
@@ -439,4 +460,7 @@ fn main() {
         }
         cx.activate(true);
     });
+    if self_delete_on_exit.swap(false, Ordering::SeqCst) {
+        openmouse_installer::spawn_self_delete(&paths::install_dir());
+    }
 }

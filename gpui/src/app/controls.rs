@@ -134,10 +134,12 @@ impl AppView {
             .flex_col()
             .gap_0p5()
             .flex_1()
-            .min_w_0()
+            .min_w(px(140.))
             .child(div().text_sm().text_color(fg).child(c.label.clone()))
             .children(c.description.clone().map(|d| div().text_xs().text_color(muted).child(d)));
 
+        let inline_choice = c.options.len() <= 4
+            && c.options.iter().map(|o| o.label.len()).sum::<usize>() <= 40;
         let mut unfolded: Option<AnyElement> = None;
         let control: AnyElement = match c.kind.as_str() {
             "toggle" => {
@@ -194,7 +196,7 @@ impl AppView {
                 let slider = slider_key.and_then(|k| self.control_sliders.get(&k).cloned());
                 Self::control_slider_row(slider, c.options.get(index).map(|o| o.label.clone()).unwrap_or_default(), cx)
             }
-            "choice" if c.options.len() <= 8 => {
+            "choice" if inline_choice => {
                 let mut row = segmented(cx).justify_end();
                 for option in &c.options {
                     let value = option.value.clone();
@@ -210,8 +212,9 @@ impl AppView {
                 }
                 row.into_any_element()
             }
-            // Long lists (18 Logitech button actions, nine on Endgame Gear): a
-            // button showing the current value that unfolds the options below.
+            // Longer lists (> 4 options, or wide labels like duration presets):
+            // a dropdown button showing the current value that unfolds the
+            // options below without squeezing the setting label.
             "choice" => {
                 let open = self.devices.expanded.as_deref() == Some(id.as_str());
                 let shown = c
@@ -254,7 +257,16 @@ impl AppView {
                 .child(c.current.as_str().map(str::to_string).unwrap_or_else(|| c.current.to_string()))
                 .into_any_element(),
         };
-        let row = h_flex().gap_4().items_center().justify_between().child(label_block).child(control);
+        let row = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .gap_x_4()
+            .gap_y_2()
+            .items_center()
+            .justify_between()
+            .child(label_block)
+            .child(control);
         match unfolded {
             Some(options) => div().flex().flex_col().gap_2().child(row).child(options).into_any_element(),
             None => row.into_any_element(),
@@ -328,30 +340,48 @@ impl AppView {
             let label = NAMES.get(n).map(|s| s.to_string()).unwrap_or_else(|| format!("Button {}", n + 1));
             // A macro or custom binding the protocol can't name shows as such.
             let current = assignment.get("action").cloned().unwrap_or(serde_json::Value::Null);
-            let spec = crate::hid::ControlSpec {
-                id: format!("logi.button.primary.{n}"),
-                label,
-                description: None,
-                kind: "choice".to_string(),
-                options: options.clone(),
-                min: None,
-                max: None,
-                step: None,
-                decimals: None,
-                unit: None,
-                zero_label: None,
-                current,
-            };
-            card = card.child(self.render_control(&spec, cx));
+            if r.onboard_profiles_writable {
+                let spec = crate::hid::ControlSpec {
+                    id: format!("logi.button.primary.{n}"),
+                    label,
+                    description: None,
+                    kind: "choice".to_string(),
+                    options: options.clone(),
+                    min: None,
+                    max: None,
+                    step: None,
+                    decimals: None,
+                    unit: None,
+                    zero_label: None,
+                    current,
+                };
+                card = card.child(self.render_control(&spec, cx));
+            } else {
+                let binding = current.as_str().unwrap_or("Custom").to_string();
+                card = card.child(
+                    h_flex()
+                        .justify_between()
+                        .items_center()
+                        .gap_4()
+                        .child(div().text_sm().text_color(fg).child(label))
+                        .child(div().text_sm().text_color(muted).child(binding)),
+                );
+            }
         }
-        col = col.child(card).child(note(
-            "Saved to the mouse's memory. Choose a different action for a button to remap it.",
-        ));
+        let footer = if r.onboard_profiles_writable {
+            "Saved to the mouse's memory. Choose a different action for a button to remap it.".to_string()
+        } else {
+            let fmt = r
+                .onboard_profile_format_id
+                .map(|id| format!(" (format {id})"))
+                .unwrap_or_default();
+            format!(
+                "Read-only: writing onboard button assignments isn't verified yet for this mouse's profile format{fmt}."
+            )
+        };
+        col = col.child(card).child(note(&footer));
         if self.devices.writing.is_some() {
             col = col.child(note(self.progress_label("Saving…")));
-        }
-        if let Some(error) = &self.devices.write_error {
-            col = col.child(div().text_sm().text_color(cx.theme().danger).child(format!("Could not save: {error}")));
         }
         col.into_any_element()
     }
@@ -476,13 +506,23 @@ impl AppView {
                     );
                 }
                 col = col.child(card().child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child("Stored profiles")).child(rows));
-                let running = list.profiles.iter().find(|p| p.is_current && p.crc_valid && onboard_mode);
-                col = col.children(running.and_then(|p| self.render_logitech_stages(p, cx)));
-                col = col.child(
-                    div().text_xs().text_color(muted).child(
-                        "Saving stages rewrites the mouse's flash memory. Renaming profiles and turning slots on or off aren't offered here yet.",
-                    ),
-                );
+                if r.onboard_profiles_writable {
+                    let running = list.profiles.iter().find(|p| p.is_current && p.crc_valid && onboard_mode);
+                    col = col.children(running.and_then(|p| self.render_logitech_stages(p, cx)));
+                    col = col.child(
+                        div().text_xs().text_color(muted).child(
+                            "Saving stages rewrites the mouse's flash memory. Renaming profiles and turning slots on or off aren't offered here yet.",
+                        ),
+                    );
+                } else {
+                    let fmt = r
+                        .onboard_profile_format_id
+                        .map(|id| format!(" (format {id})"))
+                        .unwrap_or_default();
+                    col = col.child(div().text_xs().text_color(muted).child(format!(
+                        "Switching profiles and onboard mode works, but editing stored profile contents isn't verified yet for this mouse's profile format{fmt}."
+                    )));
+                }
             }
         }
         if let Some(error) = &self.devices.write_error {

@@ -10,6 +10,7 @@ import { TauriHidDevice, type HidInterfaceInfo } from "./native-hid/tauri-hid-de
 import { isQueuedNotProcessedError, withHidOpenLockRetrying } from "./native-hid/hid-open-lock";
 
 const OPEN_TIMEOUT_MS = 10000;
+const RESOLVE_INDEX_TIMEOUT_MS = 45000;
 const ACTION_TIMEOUT_MS = 15000;
 const BUSY_RETRY_DELAY_MS = 500;
 const BUSY_RETRIES = 6;
@@ -40,6 +41,9 @@ export function callClientMethod(info: HidInterfaceInfo, method: string, ...args
       for (let attempt = 0; attempt < BUSY_RETRIES; attempt += 1) {
         try {
           await withTimeout(client.open(), OPEN_TIMEOUT_MS, `${name}.open()`);
+          if (typeof client.resolveDeviceIndex === "function") {
+            await withTimeout(client.resolveDeviceIndex(), RESOLVE_INDEX_TIMEOUT_MS, `${name}.resolveDeviceIndex()`);
+          }
           if (typeof client[method] !== "function") throw new Error(`${method} not supported`);
           const result = await withTimeout(client[method](...args), ACTION_TIMEOUT_MS, `${name}.${method}`);
           await client.close().catch(() => undefined);

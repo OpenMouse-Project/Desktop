@@ -153,7 +153,7 @@ const mockX3 = () => ({
   supportedLiftOffDistances: ["Low", "Medium", "High"],
   gamingSurfaceMode: "Auto",
   deviceMode: "Onboard",
-  onboardProfileFormat: { supported: true, formatId: 8 },
+  onboardProfileFormat: { supported: true, id: 8, formatId: 8, writable: true },
   activeProfile: 1,
   analogButtonTuning: {
     maxActuation: 10,

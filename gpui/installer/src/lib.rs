@@ -75,33 +75,62 @@ pub fn install(desktop_shortcut: bool, mut report: impl FnMut(StepUpdate)) -> Re
     registry::write()
 }
 
-/// Removes everything `install` created except the install directory
-/// itself, which the caller must remove via [`spawn_self_delete`] once this
-/// process (and its lock on the directory/its own .exe) has exited.
+/// Removes everything `install` created except the running uninstaller binary
+/// and its containing directory, which the caller must remove via
+/// [`spawn_self_delete`] right as this process exits.
 pub fn uninstall() -> Result<(), String> {
+    // Release any working-directory handle on the install folder so the
+    // self-delete helper can remove it cleanly once we exit.
+    let _ = std::env::set_current_dir(std::env::temp_dir());
+
+    stop_running_app();
+    remove_file_with_retry(&paths::app_exe_path())?;
+    let _ = remove_file_with_retry(&paths::app_pdb_path());
+    let _ = remove_file_with_retry(&paths::install_dir().join("openmouse-gpui.exe"));
+
     shortcuts::remove_start_menu();
     shortcuts::remove_desktop();
     registry::remove()
 }
 
 /// Windows won't let a running .exe delete its own containing directory.
-/// Spawns a detached helper that waits briefly for this process to exit,
-/// then removes the install directory — the standard self-delete trick
-/// NSIS-style uninstallers use internally.
+/// Spawns a detached helper from `%TEMP%` that retries removing the install
+/// directory until this process has exited and released its file lock.
 #[cfg(windows)]
 pub fn spawn_self_delete(install_dir: &std::path::Path) {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let dir = install_dir.to_string_lossy().into_owned();
-    let command = format!("ping 127.0.0.1 -n 2 >nul & rmdir /s /q \"{dir}\"");
+    // Pass the path via an environment variable and use `raw_arg` so paths
+    // with spaces (e.g. `OpenMouse Desktop`) are never mangled by Rust's
+    // C-runtime quote escaping when handed to `cmd.exe`.
     let _ = std::process::Command::new("cmd")
-        .args(["/C", &command])
+        .current_dir(std::env::temp_dir())
+        .env("OPENMOUSE_DELETE_DIR", install_dir)
+        .raw_arg(r#"/C for /L %i in (1,1,30) do @(rmdir /s /q "%OPENMOUSE_DELETE_DIR%" 2>nul & if not exist "%OPENMOUSE_DELETE_DIR%" exit /b 0 & ping -n 2 127.0.0.1 >nul)"#)
         .creation_flags(CREATE_NO_WINDOW)
         .spawn();
 }
 
 #[cfg(not(windows))]
 pub fn spawn_self_delete(_install_dir: &std::path::Path) {}
+
+fn remove_file_with_retry(path: &std::path::Path) -> Result<(), String> {
+    let mut last_err = String::new();
+    for attempt in 0..12 {
+        match std::fs::remove_file(path) {
+            Ok(()) => return Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => {
+                last_err = e.to_string();
+                if attempt == 2 {
+                    stop_running_app();
+                }
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
+        }
+    }
+    Err(format!("couldn't remove {}: {last_err}", path.display()))
+}
 
 /// Writes `bytes` to `path`, closing a running `openmouse-gpui.exe` and
 /// retrying briefly if Windows holds a file lock on the existing binary.

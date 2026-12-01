@@ -150,6 +150,10 @@ pub(super) struct DeviceReadout {
     pub(super) lod_requires_surface: bool,
     /// A Logitech mouse with stored profiles the library can read.
     pub(super) onboard_profiles: bool,
+    /// Whether the protocol supports writing profile contents (stages/buttons) to flash.
+    pub(super) onboard_profiles_writable: bool,
+    /// Protocol-reported onboard profile format id (e.g. 5, 7, 8).
+    pub(super) onboard_profile_format_id: Option<u64>,
     /// `Onboard`, `Host` or `Unknown` (Logitech).
     pub(super) mode: Option<String>,
     pub(super) tabs: crate::hid::Tabs,
@@ -192,6 +196,15 @@ impl DeviceReadout {
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false)
                 && s.get("brand").and_then(|b| b.as_str()) == Some("Logitech"),
+            onboard_profiles_writable: s
+                .get("onboardProfileFormat")
+                .and_then(|f| f.get("writable"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
+            onboard_profile_format_id: s
+                .get("onboardProfileFormat")
+                .and_then(|f| f.get("id").or_else(|| f.get("formatId")))
+                .and_then(|v| v.as_u64()),
             mode: s.get("deviceMode").and_then(|v| v.as_str()).map(str::to_string),
             tabs,
             controls,
