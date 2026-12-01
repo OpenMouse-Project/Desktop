@@ -25,6 +25,7 @@ futures-timer = "3.0.4"
 openmouse-hid = { version = "0.0.1", path = "../crates/openmouse-hid" }
 rquickjs = { version = "0.14", features = ["futures"] }
 openmouse-presence = { version = "0.0.1", path = "../crates/openmouse-presence" }
+interprocess = "2.4"
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
 
