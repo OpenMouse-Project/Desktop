@@ -188,8 +188,8 @@ impl Primary {
     ///
     /// `on_message` runs on a background thread, so it should only queue work
     /// for the UI thread. Fails if the socket cannot be created (for example,
-    /// another user already took the pipe name); the app then still runs as
-    /// the only instance but cannot be woken by later launches.
+    /// another user already took the pipe name); the caller should then drop
+    /// `self` to release the lock, since later launches could not reach it.
     ///
     /// Misbehaving clients cannot wear the listener down: each connection
     /// gets its own short-lived thread, at most [`MAX_CONNECTIONS`] at once,

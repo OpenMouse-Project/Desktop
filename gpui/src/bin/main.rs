@@ -62,11 +62,17 @@ fn main() {
                 let _ = listener_wake.unbounded_send(());
             }
         });
-        if let Err(error) = listening {
-            openmouse_gpui::logging::log(&format!("[app] cannot listen for later launches: {error}"));
+        match listening {
+            // The lock must outlive every window, so it lives until exit.
+            Ok(()) => std::mem::forget(instance),
+            // Unreachable, the lock would only make later launches give up
+            // (nobody answers them). Release it so they start normally: a
+            // possible duplicate beats a launch that silently does nothing.
+            Err(error) => {
+                openmouse_gpui::logging::log(&format!("[app] cannot listen for later launches: {error}"));
+                drop(instance);
+            }
         }
-        // The lock must outlive every window, so it lives until exit.
-        std::mem::forget(instance);
     }
     let app = application().with_assets(assets::AllAssets);
     app.on_reopen(move |_| {
