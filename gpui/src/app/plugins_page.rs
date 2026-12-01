@@ -26,15 +26,17 @@ fn verified(cx: &App) -> Div {
 pub(super) enum Plugin {
     Obs,
     Discord,
+    Goxlr,
 }
 
 impl Plugin {
-    const ALL: [Plugin; 2] = [Plugin::Obs, Plugin::Discord];
+    const ALL: [Plugin; 3] = [Plugin::Obs, Plugin::Discord, Plugin::Goxlr];
 
     fn name(self) -> &'static str {
         match self {
             Plugin::Obs => "OBS overlay",
             Plugin::Discord => "Discord Rich Presence",
+            Plugin::Goxlr => "GoXLR",
         }
     }
 
@@ -42,6 +44,7 @@ impl Plugin {
         match self {
             Plugin::Obs => "Show the mouse you're using on stream, with its DPI, polling rate and battery.",
             Plugin::Discord => "Show your mouse and current game in your Discord status.",
+            Plugin::Goxlr => "Control a TC-Helicon GoXLR or GoXLR Mini: mixer, mic, effects, sampler and lighting.",
         }
     }
 
@@ -50,6 +53,7 @@ impl Plugin {
         let glyph = match self {
             Plugin::Obs => Icon::new(IconName::MonitorPlay).size(px(22.)).text_color(accent).into_any_element(),
             Plugin::Discord => img(super::chrome::themed_discord(accent)).w(px(24.)).h(px(18.)).into_any_element(),
+            Plugin::Goxlr => Icon::new(IconName::AudioLines).size(px(22.)).text_color(accent).into_any_element(),
         };
         div()
             .size(px(44.))
@@ -80,10 +84,11 @@ impl AppView {
             Some(plugin) => self.render_plugin(plugin, cx),
             None => self.render_plugin_tiles(cx),
         };
+        let width = rems(48.);
         div()
             .size_full()
             .overflow_y_scrollbar()
-            .child(body.w_full().max_w(rems(48.)).p_6().flex().flex_col().gap_6())
+            .child(body.w_full().max_w(width).p_6().flex().flex_col().gap_6())
             .into_any_element()
     }
 
@@ -92,6 +97,10 @@ impl AppView {
         let (on, working) = match plugin {
             Plugin::Obs => (self.settings.obs_overlay, self.obs.is_running()),
             Plugin::Discord => (self.settings.discord_presence, self.presence.is_connected()),
+            Plugin::Goxlr => (
+                self.settings.goxlr_plugin,
+                openmouse_goxlr::snapshot().status.is_some_and(|s| !s.mixers.is_empty()),
+            ),
         };
         let (text, colour) = match (on, working, plugin) {
             (false, ..) => ("Off", cx.theme().muted_foreground),
@@ -99,6 +108,8 @@ impl AppView {
             (true, true, Plugin::Discord) => ("Connected", cx.theme().primary),
             (true, false, Plugin::Obs) => ("Couldn't start", cx.theme().danger),
             (true, false, Plugin::Discord) => ("Waiting for Discord", cx.theme().muted_foreground),
+            (true, true, Plugin::Goxlr) => ("Connected", cx.theme().primary),
+            (true, false, Plugin::Goxlr) => ("Waiting for a GoXLR", cx.theme().muted_foreground),
         };
         h_flex()
             .gap_2()
@@ -173,8 +184,21 @@ impl AppView {
         let card = match plugin {
             Plugin::Obs => self.render_obs_plugin(card, cx),
             Plugin::Discord => self.render_discord_plugin(card, cx),
+            Plugin::Goxlr => self.render_goxlr_plugin(card, cx),
         };
         div().child(top).child(card)
+    }
+
+    fn render_goxlr_plugin(&self, card: Div, cx: &mut Context<Self>) -> Div {
+        card.child(self.render_switch_row(
+            "goxlr-switch",
+            IconName::AudioLines,
+            "Enable",
+            "OpenMouse drives the GoXLR itself, so GoXLR Utility and the GoXLR App must be closed. Windows needs TC-Helicon's driver. A connected GoXLR then shows on the Overview like your other devices.",
+            self.settings.goxlr_plugin,
+            cx,
+        ))
+        .child(div().pl(px(ROW_INDENT)).child(self.plugin_state(Plugin::Goxlr, cx)))
     }
 
     fn render_discord_plugin(&self, mut card: Div, cx: &mut Context<Self>) -> Div {
