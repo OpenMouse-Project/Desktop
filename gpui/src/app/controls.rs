@@ -76,9 +76,12 @@ impl AppView {
             let log = c.unit.as_deref() == Some("DPI") && min > 0.0 && max > min;
             let offset = if log { 0.0 } else { min };
             let slider = cx.new(|_| {
+                // Max before min: a new slider spans 0..100 and each setter
+                // clamps its value to the current range, so setting a min
+                // above 100 first (a DPI slider from 200) would panic.
                 let state = SliderState::new()
-                    .min((min - offset) as f32)
                     .max((max - offset) as f32)
+                    .min((min - offset) as f32)
                     .step(step as f32);
                 let state = if log { state.scale(SliderScale::Logarithmic) } else { state };
                 state.default_value((start - offset) as f32)
