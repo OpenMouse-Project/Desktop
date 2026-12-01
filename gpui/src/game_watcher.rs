@@ -148,8 +148,8 @@ impl RunningTracker {
 
     fn poll(&mut self) -> Vec<GameUpdate> {
         // Retain System and refresh executable identity, not CPU, memory or
-        // Linux threads. Command lines are loaded once on Linux as a fallback
-        // for Wine processes whose short `comm` name is truncated.
+        // Linux threads. On Linux the command line is loaded once too: it is
+        // where a Proton/Wine game's own .exe shows up (see below).
         let mut refresh = ProcessRefreshKind::nothing()
             .without_tasks()
             .with_exe(UpdateKind::OnlyIfNotSet);
@@ -170,9 +170,8 @@ impl RunningTracker {
             ) {
                 continue;
             }
-            // An executable path is authoritative when available. This avoids
-            // truncated Linux `comm` and macOS process names, and finds Proton
-            // games by their real Windows executable.
+            // An executable path is authoritative when available. This also
+            // avoids macOS's truncated process names for long game executables.
             let name = process
                 .exe()
                 .and_then(|path| path.file_name())
@@ -180,12 +179,16 @@ impl RunningTracker {
             if let Some(name) = name.to_str() {
                 self.matches.observe(name);
             }
+            // A Proton/Wine game's executable is Wine's preloader, so its own
+            // .exe is only in argv[0] (a Windows path, e.g. Z:\...\deadlock.exe)
+            // and in `comm`, which Linux cuts to 15 bytes.
             #[cfg(target_os = "linux")]
-            if process.name().len() >= 15 {
-                for arg in process.cmd() {
-                    if let Some(arg) = arg.to_str() {
-                        self.matches.observe(arg);
-                    }
+            for name in [Some(process.name()), process.cmd().first().map(|arg| arg.as_os_str())]
+                .into_iter()
+                .flatten()
+            {
+                if let Some(name) = name.to_str() {
+                    self.matches.observe(name);
                 }
             }
         }
@@ -404,9 +407,9 @@ mod tests {
 
     #[test]
     fn linux_executable_names_cover_proton_deadlock_and_native_cs2() {
-        let mut matcher = ProcessMatches::new(vec![game("deadlock", "project8.exe")], false);
+        let mut matcher = ProcessMatches::new(vec![game("deadlock", "deadlock.exe")], false);
         assert_eq!(
-            poll(&mut matcher, &["/steam/compatdata/1422450/project8.exe"]),
+            poll(&mut matcher, &["wine64-preloader", r"Z:\run\media\games\Deadlock\game\bin\win64\deadlock.exe"]),
             vec![GameUpdate {
                 id: "deadlock".into(),
                 installed: None,

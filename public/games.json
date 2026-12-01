@@ -71,7 +71,7 @@
       "id": "deadlock",
       "name": "Deadlock",
       "steamAppId": "1422450",
-      "executables": ["deadlock.exe", "project8.exe"]
+      "executables": ["deadlock.exe"]
     },
     {
       "id": "the-finals",
