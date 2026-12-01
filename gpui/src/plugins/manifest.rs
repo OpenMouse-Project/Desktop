@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 /// Stable plugin identifiers for official always-installed plugins.
 pub const PLUGIN_ID_OBS: &str = "obs-overlay";
 pub const PLUGIN_ID_DISCORD: &str = "discord-rpc";
+pub const PLUGIN_ID_GOXLR: &str = "goxlr";
 
 /// Capabilities a plugin may request in its manifest.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]

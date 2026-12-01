@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use super::discord::DiscordPlugin;
+use super::goxlr::GoxlrPlugin;
 use super::manifest::{
     AppSnapshot, Plugin, PluginConfig, PluginManifest, PluginStatus, PLUGIN_ID_DISCORD,
     PLUGIN_ID_OBS,
@@ -34,6 +35,7 @@ impl PluginManager {
             plugins: vec![
                 Box::new(ObsPlugin::new()),
                 Box::new(DiscordPlugin::new()),
+                Box::new(GoxlrPlugin::new()),
             ],
             enabled_ids: BTreeMap::new(),
         };

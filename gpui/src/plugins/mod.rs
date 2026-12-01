@@ -6,6 +6,7 @@
 //! they can be installed and updated without a new Desktop release.
 
 pub mod discord;
+pub mod goxlr;
 pub mod manifest;
 pub mod obs;
 pub mod registry;
@@ -14,7 +15,8 @@ pub mod ui_schema;
 
 pub use manifest::{
     AppSnapshot, DeviceSnapshot, Plugin, PluginConfig, PluginManifest, PluginPermission,
-    PluginSelectOption, PluginSettingDef, PluginStatus, PLUGIN_ID_DISCORD, PLUGIN_ID_OBS,
+    PluginSelectOption, PluginSettingDef, PluginStatus, PLUGIN_ID_DISCORD, PLUGIN_ID_GOXLR,
+    PLUGIN_ID_OBS,
 };
 pub use registry::PluginManager;
 pub use ui_schema::{

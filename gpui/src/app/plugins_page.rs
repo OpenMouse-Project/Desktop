@@ -48,6 +48,7 @@ fn plugin_icon(icon: &str) -> IconName {
         "battery" => IconName::BatteryMedium,
         "tag" => IconName::Tag,
         "globe" => IconName::Globe,
+        "goxlr" => IconName::AudioLines,
         _ => IconName::Blocks,
     }
 }
@@ -1498,6 +1499,19 @@ impl AppView {
                         .child(div().text_xs().text_color(muted).child(SAMPLE_GAME))
                         .child(div().text_xs().text_color(accent).child("800 DPI · 1000 Hz")),
                 ),
+            crate::plugins::PLUGIN_ID_GOXLR => h_flex()
+                .gap_4()
+                .items_end()
+                .children([false, true].map(|mini| {
+                    let height = if mini { 72. } else { 88. };
+                    match super::goxlr::model_picture(mini) {
+                        Some(picture) => img(picture),
+                        None => img(super::goxlr::art(mini)),
+                    }
+                    .h(px(height))
+                    .w(px(if mini { 72. } else { 140. }))
+                    .object_fit(ObjectFit::Contain)
+                })),
             _ => h_flex()
                 .gap_3()
                 .items_center()
@@ -1902,6 +1916,7 @@ impl AppView {
         let enable_desc = match plugin_id {
             crate::plugins::PLUGIN_ID_OBS => "Serves an overlay page to OBS from this computer only (127.0.0.1).",
             crate::plugins::PLUGIN_ID_DISCORD => "Needs Discord running. Stays on, and connects the next time Discord starts.",
+            crate::plugins::PLUGIN_ID_GOXLR => "OpenMouse drives the GoXLR itself, so GoXLR Utility and the GoXLR App must be closed. Windows needs TC-Helicon's driver. A connected GoXLR then shows on the Overview like your other devices.",
             _ => "Run this plugin in the background and react to device and game changes.",
         };
         let enable_icon = match plugin_id {
@@ -2051,6 +2066,32 @@ impl AppView {
                     .child(settings_divider(cx))
                     .child(self.discord_preview(&config, cx))
                     .child(div().pl(px(ROW_INDENT)).child(self.render_plugin_status(&status, cx)));
+            } else if plugin_id == crate::plugins::PLUGIN_ID_GOXLR {
+                let first = super::goxlr::connected().into_iter().next().map(|(serial, ..)| serial);
+                card = card.child(settings_divider(cx)).child(
+                    h_flex()
+                        .pl(px(ROW_INDENT))
+                        .gap_3()
+                        .items_center()
+                        .child(self.render_plugin_status(&status, cx))
+                        .when_some(first, |row, serial| {
+                            row.child(Button::new("goxlr-open").compact().primary().label("Open GoXLR").on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.goxlr_device = Some(serial.clone());
+                                    this.goxlr_panel = None;
+                                    this.set_page(Page::Overview, cx);
+                                },
+                            )))
+                        })
+                        .when(openmouse_goxlr::driver_missing(), |row| {
+                            row.child(
+                                Button::new("goxlr-get-driver")
+                                    .compact()
+                                    .label("Get the driver")
+                                    .on_click(|_, _, cx| cx.open_url(super::goxlr::DRIVER_URL)),
+                            )
+                        }),
+                );
             } else {
                 let plugin_devs = self
                     .plugins

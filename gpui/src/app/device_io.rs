@@ -405,6 +405,7 @@ impl AppView {
         self.remember_device(key);
         self.twins.clear_pair_unless(key);
         self.devices.open = Some(key.to_string());
+        self.goxlr_device = None;
         self.devices.selected = index;
         self.devices.staged = Staged::default();
         self.devices.unlinked_axes = false;
