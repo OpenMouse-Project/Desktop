@@ -867,7 +867,10 @@ fn dispatch(
                 .and_then(Value::as_array)
                 .map(|a| a.iter().filter_map(Value::as_u64).map(|v| v as u16).collect())
                 .unwrap_or_default();
-            json(&core::hid_list_interfaces(api, vendor_ids)?)
+            let listed = core::hid_list_interfaces(api, vendor_ids.clone())?;
+            let present: Vec<(u16, u16)> = listed.iter().map(|i| (i.vendor_id, i.product_id)).collect();
+            core::hid_prune_disconnected(registry, &vendor_ids, &present);
+            json(&listed)
         }
         "hid_vendors_with_usage" => {
             let number = |name: &str| args.get(name).and_then(Value::as_u64).unwrap_or(0) as u16;
