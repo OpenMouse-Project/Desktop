@@ -32,9 +32,14 @@ fn main() {
             // giving up, so the user's launch is not silently lost.
             match openmouse_gpui::single_instance::acquire() {
                 Ok(Launch::Primary(primary)) => Some(primary),
-                _ => {
+                Ok(Launch::Secondary) => {
                     openmouse_gpui::logging::log("[app] another instance holds the lock but did not answer");
                     return;
+                }
+                Err(error) => {
+                    // Same as the first attempt: start rather than refuse to run.
+                    openmouse_gpui::logging::log(&format!("[app] single-instance lock unavailable: {error}"));
+                    None
                 }
             }
         }
@@ -46,11 +51,26 @@ fn main() {
     };
     // Later launches (see `single_instance`) and, on macOS, a Dock or Finder
     // reopen of the running app all queue a wake that shows the main window.
+    // The listener opens now, before the (possibly slow) window setup, so a
+    // launch made during startup is not turned away; its wake waits in the
+    // queue until the window exists.
     let (wake, mut wakes) = futures::channel::mpsc::unbounded::<()>();
+    if let Some(instance) = instance {
+        let listener_wake = wake.clone();
+        let listening = instance.listen(move |message| {
+            if message == openmouse_gpui::single_instance::SHOW {
+                let _ = listener_wake.unbounded_send(());
+            }
+        });
+        if let Err(error) = listening {
+            openmouse_gpui::logging::log(&format!("[app] cannot listen for later launches: {error}"));
+        }
+        // The lock must outlive every window, so it lives until exit.
+        std::mem::forget(instance);
+    }
     let app = application().with_assets(assets::AllAssets);
-    let reopen = wake.clone();
     app.on_reopen(move |_| {
-        let _ = reopen.unbounded_send(());
+        let _ = wake.unbounded_send(());
     });
     app.run(move |cx| {
         init(cx);
@@ -102,18 +122,9 @@ fn main() {
         if has_tray {
             view.read(cx).refresh_tray_battery();
         }
-        if let Some(instance) = instance {
-            let listening = instance.listen(move |message| {
-                if message == openmouse_gpui::single_instance::SHOW {
-                    let _ = wake.unbounded_send(());
-                }
-            });
-            if let Err(error) = listening {
-                openmouse_gpui::logging::log(&format!("[app] cannot listen for later launches: {error}"));
-            }
-            // The lock must outlive every window, so it lives until exit.
-            std::mem::forget(instance);
-        }
+        // Drains wakes queued since the listener opened, then keeps serving.
+        // Runs after this closure returns, so an autostart's hide below comes
+        // first and an explicit launch during startup still shows the window.
         cx.spawn(async move |cx| {
             use futures::StreamExt as _;
             while wakes.next().await.is_some() {
