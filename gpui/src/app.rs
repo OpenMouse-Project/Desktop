@@ -45,6 +45,7 @@ mod settings_page;
 mod stage_panel;
 mod status_icons;
 mod text_controls;
+mod theme_studio;
 mod travel_panel;
 mod updates;
 mod widgets;
@@ -178,6 +179,8 @@ pub struct AppView {
     marketplace_preview: Option<crate::marketplace::CssTheme>,
     /// Theme id currently being downloaded/installed.
     marketplace_busy_id: Option<String>,
+    /// Open visual Theme Studio editor (when creating or editing a CSS theme).
+    theme_studio: Option<theme_studio::ThemeStudio>,
     /// The OBS overlay's local server, and why it last failed to start.
     obs: crate::obs::ObsServer,
     obs_error: Option<String>,
@@ -343,6 +346,7 @@ impl AppView {
             marketplace_loading: false,
             marketplace_preview: None,
             marketplace_busy_id: None,
+            theme_studio: None,
             obs: Default::default(),
             obs_error: None,
             app_picker: None,
@@ -439,6 +443,7 @@ impl Default for AppView {
             marketplace_loading: false,
             marketplace_preview: None,
             marketplace_busy_id: None,
+            theme_studio: None,
             obs: Default::default(),
             obs_error: None,
             app_picker: None,
@@ -650,8 +655,11 @@ impl AppView {
     pub fn set_page(&mut self, page: Page, cx: &mut Context<Self>) {
         let leaving_marketplace = self.page == Page::Plugins && page != Page::Plugins;
         self.page = page;
-        if leaving_marketplace && self.marketplace_preview.take().is_some() {
-            self.repaint_theme(None, cx);
+        if leaving_marketplace {
+            self.theme_studio = None;
+            if self.marketplace_preview.take().is_some() {
+                self.repaint_theme(None, cx);
+            }
         }
         if page == Page::Plugins {
             self.installed_themes = crate::marketplace::list_installed_themes();

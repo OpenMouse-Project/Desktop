@@ -173,18 +173,35 @@ export default {
       }
 
       const vars = parseCssVariables(css);
-      const validColors = Object.values(vars).filter(isValidCssColor);
-      if (validColors.length < 2) {
-        return json({ error: "Theme must define at least two valid CSS color variables (e.g. --bg, --accent)." }, 400);
+      const requiredTokens = [
+        ["--bg", ["bg", "background", "ink"]],
+        ["--sidebar", ["sidebar", "titlebar", "title-bar"]],
+        ["--muted", ["muted", "surface", "card"]],
+        ["--border", ["border", "line"]],
+        ["--fg", ["fg", "foreground", "text"]],
+        ["--muted-fg", ["muted-fg", "muted-foreground", "faint", "subtext"]],
+        ["--accent", ["accent", "primary"]],
+        ["--danger", ["danger", "error", "red"]],
+      ];
+      const missingTokens = requiredTokens
+        .filter(([, keys]) => !keys.some((k) => isValidCssColor(vars[k])))
+        .map(([label]) => label);
+      if (missingTokens.length > 0) {
+        return json(
+          { error: `Theme is incomplete — missing or invalid color tokens: ${missingTokens.join(", ")}` },
+          400,
+        );
       }
 
       const name = String(body.name || "").trim().slice(0, 48);
       if (!name) return json({ error: "Theme name is required." }, 400);
       const id = sanitizeId(body.id || name);
       if (!id) return json({ error: "Invalid theme id." }, 400);
-      const author = String(body.author || "Community").trim().slice(0, 32) || "Community";
+      const author = String(body.author || "").trim().slice(0, 32);
+      if (!author) return json({ error: "Theme author is required." }, 400);
       const version = String(body.version || "1.0.0").trim().slice(0, 16) || "1.0.0";
       const description = String(body.description || "").trim().slice(0, 140);
+      if (!description) return json({ error: "Theme description is required." }, 400);
       const mode = String(body.mode || "dark").toLowerCase() === "light" ? "light" : "dark";
 
       const index = await readIndex(env.MARKETPLACE_BUCKET);

@@ -81,9 +81,12 @@ fn heading(title: &'static str, description: &'static str, cx: &App) -> Div {
 
 impl AppView {
     pub(super) fn render_plugins(&self, cx: &mut Context<Self>) -> AnyElement {
-        let (body, narrow) = match self.plugin_open {
-            Some(plugin) => (self.render_plugin(plugin, cx), true),
-            None => (self.render_marketplace_home(cx), false),
+        let (body, narrow) = if self.theme_studio.is_some() {
+            (self.render_theme_studio(cx), false)
+        } else if let Some(plugin) = self.plugin_open {
+            (self.render_plugin(plugin, cx), true)
+        } else {
+            (self.render_marketplace_home(cx), false)
         };
         div()
             .size_full()
@@ -168,7 +171,7 @@ impl AppView {
         .detach();
     }
 
-    fn upload_local_theme(
+    pub(super) fn upload_local_theme(
         &mut self,
         installed: crate::marketplace::InstalledTheme,
         cx: &mut Context<Self>,
@@ -439,20 +442,9 @@ impl AppView {
                         Button::new("new-theme-template")
                             .compact()
                             .icon(IconName::Plus)
-                            .label("New theme")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                match crate::marketplace::create_theme_template() {
-                                    Ok(created) => {
-                                        this.installed_themes = crate::marketplace::list_installed_themes();
-                                        this.show_toast(
-                                            format!("Created {}.css — edit it and click Refresh", created.theme.id),
-                                            false,
-                                            cx,
-                                        );
-                                        cx.notify();
-                                    }
-                                    Err(err) => this.show_toast(err, true, cx),
-                                }
+                            .label("Create theme")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_theme_studio(None, window, cx);
                             })),
                     )
                     .child(
@@ -584,6 +576,7 @@ impl AppView {
                     && self.marketplace_preview.is_none();
                 let is_busy = self.marketplace_busy_id.as_deref() == Some(id.as_str());
                 let apply_id = id.clone();
+                let edit_item = (*item).clone();
                 let upload_item = (*item).clone();
                 let remove_id = id.clone();
                 let remove_name = item.theme.name.clone();
@@ -645,6 +638,14 @@ impl AppView {
                                         .label(if active { "Active" } else { "Apply" })
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             this.set_custom_theme(Some(apply_id.clone()), window, cx);
+                                        })),
+                                )
+                                .child(
+                                    Button::new(SharedString::from(format!("edit-local-{id}")))
+                                        .compact()
+                                        .label("Edit")
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.open_theme_studio(Some(&edit_item), window, cx);
                                         })),
                                 )
                                 .child(

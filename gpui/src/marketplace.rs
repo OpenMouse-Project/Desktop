@@ -337,6 +337,43 @@ fn parse_css_variables(css: &str) -> HashMap<String, String> {
     vars
 }
 
+/// Converts an [`Hsla`] color to a lowercase `#rrggbb` hex string.
+pub fn hsla_to_hex(color: Hsla) -> String {
+    let rgba: gpui_kit::Rgba = color.into();
+    let r = (rgba.r.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let g = (rgba.g.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let b = (rgba.b.clamp(0.0, 1.0) * 255.0).round() as u8;
+    format!("#{r:02x}{g:02x}{b:02x}")
+}
+
+/// Builds a clean, formatted `.css` theme file from structured studio fields.
+pub fn build_theme_css(
+    name: &str,
+    author: &str,
+    version: &str,
+    description: &str,
+    is_light: bool,
+    tokens: &[(&str, &str)],
+) -> String {
+    let mode = if is_light { "light" } else { "dark" };
+    let mut out = format!(
+        "/* @name: {}\n * @author: {}\n * @version: {}\n * @description: {}\n * @mode: {}\n */\n:root {{\n",
+        name.trim(),
+        author.trim(),
+        version.trim(),
+        description.trim(),
+        mode
+    );
+    for (k, v) in tokens {
+        let val = v.trim();
+        if !val.is_empty() {
+            out.push_str(&format!("  --{k}: {val};\n"));
+        }
+    }
+    out.push_str("}\n");
+    out
+}
+
 /// Parses `#rgb`, `#rrggbb`, `#rrggbbaa`, `rgb(...)`, `rgba(...)`, `hsl(...)`, `hsla(...)`.
 pub fn parse_css_color(raw: &str) -> Option<Hsla> {
     let s = raw.trim();
@@ -529,11 +566,57 @@ pub fn create_theme_template() -> Result<InstalledTheme, String> {
     Ok(installed)
 }
 
+/// Required token groups for a complete theme (each entry: `(display_name, accepted_css_vars)`).
+const REQUIRED_TOKENS: [(&str, &[&str]); 8] = [
+    ("--bg", &["bg", "background", "ink"]),
+    ("--sidebar", &["sidebar", "titlebar", "title-bar"]),
+    ("--muted", &["muted", "surface", "card"]),
+    ("--border", &["border", "line"]),
+    ("--fg", &["fg", "foreground", "text"]),
+    ("--muted-fg", &["muted-fg", "muted-foreground", "faint", "subtext"]),
+    ("--accent", &["accent", "primary"]),
+    ("--danger", &["danger", "error", "red"]),
+];
+
+/// Validates that a CSS theme has all required metadata (`@name`, `@author`,
+/// `@description`) and all 8 required color tokens with valid CSS colors.
+/// Returns a list of missing/invalid field names (empty when complete).
+pub fn missing_theme_fields(css: &str) -> Vec<String> {
+    let meta = parse_metadata_comments(css);
+    let vars = parse_css_variables(css);
+    let mut missing = Vec::new();
+    if meta.get("name").is_none_or(|v| v.trim().is_empty()) {
+        missing.push("Name".to_string());
+    }
+    if meta.get("author").is_none_or(|v| v.trim().is_empty()) {
+        missing.push("Author".to_string());
+    }
+    if meta.get("description").is_none_or(|v| v.trim().is_empty()) {
+        missing.push("Description".to_string());
+    }
+    for &(label, keys) in &REQUIRED_TOKENS {
+        let valid = keys
+            .iter()
+            .any(|k| vars.get(*k).is_some_and(|val| parse_css_color(val).is_some()));
+        if !valid {
+            missing.push(label.to_string());
+        }
+    }
+    missing
+}
+
 /// Uploads a local installed `.css` theme directly to the Marketplace Worker.
 /// Returns `"published"` or `"pending"` on success.
 pub fn submit_theme(installed: &InstalledTheme) -> Result<String, String> {
     let css = std::fs::read_to_string(&installed.path)
         .map_err(|e| format!("Could not read theme file: {e}"))?;
+    let missing = missing_theme_fields(&css);
+    if !missing.is_empty() {
+        return Err(format!(
+            "Theme is incomplete — missing or invalid: {}",
+            missing.join(", ")
+        ));
+    }
     let payload = serde_json::json!({
         "id": installed.theme.id,
         "name": installed.theme.name,
@@ -855,6 +938,17 @@ mod tests {
             let parsed = parse_css_theme(&item.id, css).expect("starter css parses");
             assert_eq!(parsed.name, item.name);
         }
+    }
+
+    #[test]
+    fn validates_complete_vs_incomplete_themes() {
+        assert!(missing_theme_fields(STARTER_CATPPUCCIN_MOCHA).is_empty());
+        let incomplete = "/* @name: Partial */\n:root { --bg: #000; --accent: not-a-color; }";
+        let missing = missing_theme_fields(incomplete);
+        assert!(missing.contains(&"Author".to_string()));
+        assert!(missing.contains(&"Description".to_string()));
+        assert!(missing.contains(&"--accent".to_string()));
+        assert!(missing.contains(&"--danger".to_string()));
     }
 
     #[test]
