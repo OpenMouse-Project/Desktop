@@ -424,7 +424,9 @@ mod imp {
         ACTIVITY.set_active(false);
     }
 
-    fn show(window: &mut Window) {
+    /// Brings `window` back from the tray or from minimized, focuses it and
+    /// tells the background loops someone is looking again.
+    pub fn show(window: &mut Window) {
         platform::show_window(window);
         window.activate_window();
         ACTIVITY.set_active(true);
@@ -551,7 +553,7 @@ mod imp {
 }
 
 #[cfg(any(windows, target_os = "macos"))]
-pub use imp::{hide, install, set_battery};
+pub use imp::{hide, install, set_battery, show};
 
 #[cfg(not(any(windows, target_os = "macos")))]
 pub fn install(_cx: &mut gpui_kit::App, _window: gpui_kit::AnyWindowHandle) -> bool {
@@ -560,6 +562,13 @@ pub fn install(_cx: &mut gpui_kit::App, _window: gpui_kit::AnyWindowHandle) -> b
 
 #[cfg(not(any(windows, target_os = "macos")))]
 pub fn hide(_window: &gpui_kit::Window) {}
+
+/// Without a tray the window is never hidden, only possibly minimized or
+/// behind others: ask the window manager to bring it forward.
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn show(window: &mut gpui_kit::Window) {
+    window.activate_window();
+}
 
 #[cfg(not(any(windows, target_os = "macos")))]
 pub fn set_battery(_status: Option<BatteryStatus>) {}

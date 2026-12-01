@@ -4,6 +4,7 @@
 use gpui_kit::component::TitleBar;
 use gpui_kit::*;
 use openmouse_gpui::app::AppView;
+use openmouse_gpui::single_instance::Launch;
 
 fn main() {
     // First, so that a crash anywhere below leaves a report.
@@ -14,7 +15,70 @@ fn main() {
         openmouse_gpui::supported_devices::write(&path);
         return;
     }
-    application().with_assets(assets::AllAssets).run(|cx| {
+    // One instance per user. A later launch wakes the running one instead of
+    // opening a second window; a login autostart that finds one running just
+    // leaves quietly. This comes after the installer's headless mode above,
+    // which must keep working while the app is open.
+    let instance = match openmouse_gpui::single_instance::acquire() {
+        Ok(Launch::Primary(primary)) => Some(primary),
+        Ok(Launch::Secondary) => {
+            if openmouse_gpui::autostart::launched_by_os()
+                || openmouse_gpui::single_instance::forward(openmouse_gpui::single_instance::SHOW)
+            {
+                return;
+            }
+            // Nobody answered: the owner most likely just died and Windows has
+            // not released its lock yet (it can lag). Try once more before
+            // giving up, so the user's launch is not silently lost.
+            match openmouse_gpui::single_instance::acquire() {
+                Ok(Launch::Primary(primary)) => Some(primary),
+                Ok(Launch::Secondary) => {
+                    openmouse_gpui::logging::log("[app] another instance holds the lock but did not answer");
+                    return;
+                }
+                Err(error) => {
+                    // Same as the first attempt: start rather than refuse to run.
+                    openmouse_gpui::logging::log(&format!("[app] single-instance lock unavailable: {error}"));
+                    None
+                }
+            }
+        }
+        Err(error) => {
+            // Better a possible duplicate than an app that will not start.
+            openmouse_gpui::logging::log(&format!("[app] single-instance lock unavailable: {error}"));
+            None
+        }
+    };
+    // Later launches (see `single_instance`) and, on macOS, a Dock or Finder
+    // reopen of the running app all queue a wake that shows the main window.
+    // The listener opens now, before the (possibly slow) window setup, so a
+    // launch made during startup is not turned away; its wake waits in the
+    // queue until the window exists.
+    let (wake, mut wakes) = futures::channel::mpsc::unbounded::<()>();
+    if let Some(instance) = instance {
+        let listener_wake = wake.clone();
+        let listening = instance.listen(move |message| {
+            if message == openmouse_gpui::single_instance::SHOW {
+                let _ = listener_wake.unbounded_send(());
+            }
+        });
+        match listening {
+            // The lock must outlive every window, so it lives until exit.
+            Ok(()) => std::mem::forget(instance),
+            // Unreachable, the lock would only make later launches give up
+            // (nobody answers them). Release it so they start normally: a
+            // possible duplicate beats a launch that silently does nothing.
+            Err(error) => {
+                openmouse_gpui::logging::log(&format!("[app] cannot listen for later launches: {error}"));
+                drop(instance);
+            }
+        }
+    }
+    let app = application().with_assets(assets::AllAssets);
+    app.on_reopen(move |_| {
+        let _ = wake.unbounded_send(());
+    });
+    app.run(move |cx| {
         init(cx);
 
         // Tauri parity: `decorations: false` — hide the native macOS bar so
@@ -64,6 +128,16 @@ fn main() {
         if has_tray {
             view.read(cx).refresh_tray_battery();
         }
+        // Drains wakes queued since the listener opened, then keeps serving.
+        // Runs after this closure returns, so an autostart's hide below comes
+        // first and an explicit launch during startup still shows the window.
+        cx.spawn(async move |cx| {
+            use futures::StreamExt as _;
+            while wakes.next().await.is_some() {
+                let _ = cx.update_window(handle, |_, window, _| openmouse_gpui::tray::show(window));
+            }
+        })
+        .detach();
         // Started by the OS at login (see autostart.rs): stay out of the way,
         // in the tray if there is one, else minimized.
         if openmouse_gpui::autostart::launched_by_os() {
