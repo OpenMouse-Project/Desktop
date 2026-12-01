@@ -147,14 +147,20 @@ impl RunningTracker {
     }
 
     fn poll(&mut self) -> Vec<GameUpdate> {
-        // Retain System and refresh just executable identity, not CPU, memory,
-        // command lines or Linux threads. Remove exited processes on every poll.
+        // Retain System and refresh executable identity, not CPU, memory or
+        // Linux threads. Command lines are loaded once on Linux as a fallback
+        // for Wine processes whose short `comm` name is truncated.
+        let mut refresh = ProcessRefreshKind::nothing()
+            .without_tasks()
+            .with_exe(UpdateKind::OnlyIfNotSet);
+        #[cfg(target_os = "linux")]
+        {
+            refresh = refresh.with_cmd(UpdateKind::OnlyIfNotSet);
+        }
         self.system.refresh_processes_specifics(
             ProcessesToUpdate::All,
             true,
-            ProcessRefreshKind::nothing()
-                .without_tasks()
-                .with_exe(UpdateKind::OnlyIfNotSet),
+            refresh,
         );
         self.matches.begin_poll();
         for process in self.system.processes().values() {
@@ -164,14 +170,23 @@ impl RunningTracker {
             ) {
                 continue;
             }
-            // An executable path is authoritative when available. This also
-            // avoids macOS's truncated process names for long game executables.
+            // An executable path is authoritative when available. This avoids
+            // truncated Linux `comm` and macOS process names, and finds Proton
+            // games by their real Windows executable.
             let name = process
                 .exe()
                 .and_then(|path| path.file_name())
                 .unwrap_or_else(|| process.name());
             if let Some(name) = name.to_str() {
                 self.matches.observe(name);
+            }
+            #[cfg(target_os = "linux")]
+            if process.name().len() >= 15 {
+                for arg in process.cmd() {
+                    if let Some(arg) = arg.to_str() {
+                        self.matches.observe(arg);
+                    }
+                }
             }
         }
         self.matches.finish_poll()
@@ -385,6 +400,28 @@ mod tests {
         assert!(!catalog[0].running);
         assert!(poll(&mut matcher, &[]).is_empty());
         assert!(apply_updates(&mut catalog, &poll(&mut matcher, &["cs2"])));
+    }
+
+    #[test]
+    fn linux_executable_names_cover_proton_deadlock_and_native_cs2() {
+        let mut matcher = ProcessMatches::new(vec![game("deadlock", "project8.exe")], false);
+        assert_eq!(
+            poll(&mut matcher, &["/steam/compatdata/1422450/project8.exe"]),
+            vec![GameUpdate {
+                id: "deadlock".into(),
+                installed: None,
+                running: Some(true),
+            }]
+        );
+        let mut matcher = ProcessMatches::new(vec![game("counter-strike-2", "cs2")], false);
+        assert_eq!(
+            poll(&mut matcher, &["/steam/common/Counter-Strike 2/game/bin/linuxsteamrt64/cs2"]),
+            vec![GameUpdate {
+                id: "counter-strike-2".into(),
+                installed: None,
+                running: Some(true),
+            }]
+        );
     }
 
     #[test]
