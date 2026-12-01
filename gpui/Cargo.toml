@@ -27,6 +27,7 @@ rquickjs = { version = "0.14", features = ["futures"] }
 openmouse-presence = { version = "0.0.1", path = "../crates/openmouse-presence" }
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
+ksni = { version = "0.3", default-features = false, features = ["async-io"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 cocoa = "=0.25.0"

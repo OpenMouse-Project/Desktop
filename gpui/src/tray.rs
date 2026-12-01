@@ -3,8 +3,8 @@
 //! When an active wireless mouse reports a battery level, the tray icon,
 //! tooltip and menu show it.
 //!
-//! Windows and macOS (menu bar); elsewhere [`install`] does nothing and closing
-//! the window quits as before.
+//! Windows and macOS use native tray support; Linux uses StatusNotifierItem over
+//! D-Bus. On other platforms [`install`] does nothing.
 
 /// Visual style for the system tray battery icon.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -311,6 +311,216 @@ fn render_percent_rgba(percent: u8, charging: bool, alert_threshold: u8) -> Vec<
     buf
 }
 
+#[cfg(target_os = "linux")]
+mod linux_imp {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, OnceLock};
+
+    use futures::channel::mpsc;
+    use futures::StreamExt as _;
+    use gpui_kit::{AnyWindowHandle, App, AppContext as _, Window};
+    use ksni::TrayMethods as _;
+
+    use super::{format_menu_status, format_tooltip, render_battery_rgba, BatteryStatus};
+    use crate::activity::ACTIVITY;
+
+    static COMMANDS: OnceLock<mpsc::UnboundedSender<Command>> = OnceLock::new();
+
+    enum Command {
+        Show,
+        Quit,
+        Battery(Option<BatteryStatus>),
+    }
+
+    struct LinuxTray {
+        status: Option<BatteryStatus>,
+        commands: mpsc::UnboundedSender<Command>,
+    }
+
+    impl LinuxTray {
+        fn icon(&self) -> Vec<ksni::Icon> {
+            let icon = if let Some(status) = &self.status {
+                Some(icon_from_rgba(
+                    render_battery_rgba(
+                        status.percent,
+                        status.charging,
+                        status.theme,
+                        status.alert_threshold,
+                    ),
+                    32,
+                    32,
+                ))
+            } else {
+                app_icon()
+            };
+            icon.into_iter().collect()
+        }
+    }
+
+    impl ksni::Tray for LinuxTray {
+        fn id(&self) -> String {
+            "openmouse-desktop".into()
+        }
+
+        fn title(&self) -> String {
+            "OpenMouse Desktop".into()
+        }
+
+        fn icon_name(&self) -> String {
+            "input-mouse".into()
+        }
+
+        fn icon_pixmap(&self) -> Vec<ksni::Icon> {
+            self.icon()
+        }
+
+        fn tool_tip(&self) -> ksni::ToolTip {
+            ksni::ToolTip {
+                icon_name: self.icon_name(),
+                icon_pixmap: self.icon(),
+                title: "OpenMouse Desktop".into(),
+                description: format_tooltip(self.status.as_ref()),
+            }
+        }
+
+        fn activate(&mut self, _: i32, _: i32) {
+            let _ = self.commands.unbounded_send(Command::Show);
+        }
+
+        fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
+            use ksni::menu::{MenuItem, StandardItem};
+
+            vec![
+                StandardItem {
+                    label: format_menu_status(self.status.as_ref()),
+                    enabled: false,
+                    ..Default::default()
+                }
+                .into(),
+                MenuItem::Separator,
+                StandardItem {
+                    label: "Open OpenMouse".into(),
+                    activate: Box::new(|tray: &mut Self| {
+                        let _ = tray.commands.unbounded_send(Command::Show);
+                    }),
+                    ..Default::default()
+                }
+                .into(),
+                StandardItem {
+                    label: "Quit".into(),
+                    activate: Box::new(|tray: &mut Self| {
+                        let _ = tray.commands.unbounded_send(Command::Quit);
+                    }),
+                    ..Default::default()
+                }
+                .into(),
+            ]
+        }
+    }
+
+    fn icon_from_rgba(mut data: Vec<u8>, width: u32, height: u32) -> ksni::Icon {
+        for pixel in data.as_chunks_mut::<4>().0 {
+            pixel.rotate_right(1); // ksni expects ARGB32.
+        }
+        ksni::Icon {
+            width: width as i32,
+            height: height as i32,
+            data,
+        }
+    }
+
+    fn app_icon() -> Option<ksni::Icon> {
+        let image = image::load_from_memory(include_bytes!("../assets/logo.png")).ok()?.into_rgba8();
+        let (width, height) = image.dimensions();
+        Some(icon_from_rgba(image.into_vec(), width, height))
+    }
+
+    pub fn hide(window: &Window) {
+        window.minimize_window();
+        ACTIVITY.set_active(false);
+    }
+
+    fn show(window: &Window) {
+        window.activate_window();
+        ACTIVITY.set_active(true);
+    }
+
+    pub fn set_battery(status: Option<BatteryStatus>) {
+        if let Some(commands) = COMMANDS.get() {
+            let _ = commands.unbounded_send(Command::Battery(status));
+        }
+    }
+
+    /// Starts a StatusNotifierItem without a GTK event loop. Closing the window
+    /// minimizes it while the D-Bus item is available, and quits if setup fails.
+    pub fn install(cx: &mut App, window: AnyWindowHandle) -> bool {
+        let (commands, mut queue) = mpsc::unbounded();
+        if COMMANDS.set(commands.clone()).is_err() {
+            return false;
+        }
+
+        let ready = Arc::new(AtomicBool::new(false));
+        let tray_ready = ready.clone();
+        let tray = LinuxTray {
+            status: None,
+            commands,
+        };
+
+        cx.spawn(async move |cx| {
+            let handle = match tray.spawn().await {
+                Ok(handle) => {
+                    tray_ready.store(true, Ordering::Release);
+                    handle
+                }
+                Err(error) => {
+                    crate::logging::log(&format!("[tray] could not start StatusNotifierItem: {error}"));
+                    ACTIVITY.set_active(true);
+                    let _ = cx.update_window(window, |_, window, _| window.activate_window());
+                    return;
+                }
+            };
+
+            while let Some(command) = queue.next().await {
+                match command {
+                    Command::Show => {
+                        let _ = cx.update_window(window, |_, window, _| show(window));
+                    }
+                    Command::Quit => {
+                        cx.update(|cx| cx.quit());
+                        break;
+                    }
+                    Command::Battery(status) => {
+                        let _ = handle.update(|tray| tray.status = status).await;
+                    }
+                }
+            }
+        })
+        .detach();
+
+        let _ = cx.update_window(window, |_, window, cx| {
+            window.on_window_should_close(cx, move |window, _| {
+                if !ready.load(Ordering::Acquire) {
+                    return true;
+                }
+                hide(window);
+                false
+            });
+        });
+        true
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn status_notifier_icon_uses_argb32_channel_order() {
+            let icon = icon_from_rgba(vec![1, 2, 3, 4], 1, 1);
+            assert_eq!(icon.data, [4, 1, 2, 3]);
+        }
+    }
+}
+
 #[cfg(any(windows, target_os = "macos"))]
 mod imp {
     use std::sync::OnceLock;
@@ -553,15 +763,18 @@ mod imp {
 #[cfg(any(windows, target_os = "macos"))]
 pub use imp::{hide, install, set_battery};
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(target_os = "linux")]
+pub use linux_imp::{hide, install, set_battery};
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub fn install(_cx: &mut gpui_kit::App, _window: gpui_kit::AnyWindowHandle) -> bool {
     false
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub fn hide(_window: &gpui_kit::Window) {}
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub fn set_battery(_status: Option<BatteryStatus>) {}
 
 #[cfg(test)]
