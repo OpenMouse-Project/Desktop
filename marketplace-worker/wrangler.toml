@@ -1,0 +1,18 @@
+name = "openmouse-marketplace"
+main = "src/index.js"
+compatibility_date = "2026-01-01"
+
+# Uncomment after adding the custom domain in the Cloudflare dashboard:
+# routes = [
+#   { pattern = "marketplace.openmouse.app", custom_domain = true }
+# ]
+
+[[r2_buckets]]
+binding = "MARKETPLACE_BUCKET"
+bucket_name = "openmouse-marketplace"
+
+[vars]
+# "true" publishes CSS themes immediately (unverified) and notifies Discord;
+# "false" holds submissions in R2 under pending/ until approved via admin API.
+AUTO_PUBLISH = "true"
+PUBLIC_BASE_URL = "https://marketplace.openmouse.app"

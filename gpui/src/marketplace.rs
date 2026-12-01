@@ -38,8 +38,10 @@ use serde::{Deserialize, Serialize};
 use crate::theme::{best_contrast_ink, rgb_to_hsla};
 
 /// Default remote Marketplace index (can be overridden via `OPENMOUSE_MARKETPLACE_URL`).
-pub const DEFAULT_CATALOG_URL: &str =
-    "https://raw.githubusercontent.com/OpenMouse-Project/Marketplace/main/index.json";
+pub const DEFAULT_CATALOG_URL: &str = "https://marketplace.openmouse.app/index.json";
+
+/// Default Marketplace submission endpoint (can be overridden via `OPENMOUSE_MARKETPLACE_API`).
+pub const DEFAULT_SUBMIT_URL: &str = "https://marketplace.openmouse.app/api/themes/submit";
 
 /// Maximum accepted `.css` theme file size (256 KiB).
 const MAX_THEME_BYTES: usize = 256 * 1024;
@@ -488,6 +490,114 @@ pub fn open_themes_folder() {
     let _ = std::process::Command::new("open").arg(&dir).spawn();
     #[cfg(all(unix, not(target_os = "macos")))]
     let _ = std::process::Command::new("xdg-open").arg(&dir).spawn();
+}
+
+/// Writes a ready-to-edit starter `.css` template into `<config_dir>/openmouse/themes/`
+/// (picking a unique filename like `my-theme.css`, `my-theme-2.css`, etc.) and opens
+/// the folder so the user can edit, Refresh, and Upload directly from the app.
+pub fn create_theme_template() -> Result<InstalledTheme, String> {
+    let dir = themes_dir().ok_or_else(|| "Could not locate config directory.".to_string())?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("Could not create themes folder: {e}"))?;
+    let mut id = "my-theme".to_string();
+    for n in 2..=99 {
+        if !dir.join(format!("{id}.css")).exists() {
+            break;
+        }
+        id = format!("my-theme-{n}");
+    }
+    let template = format!(
+        "/* @name: My Custom Theme\n\
+         * @author: Community\n\
+         * @version: 1.0.0\n\
+         * @description: Custom CSS theme for OpenMouse Desktop.\n\
+         * @mode: dark\n\
+         */\n\
+         :root {{\n\
+           --bg: #111318;\n\
+           --sidebar: #0c0e12;\n\
+           --border: #2a2f3a;\n\
+           --muted: #1b1f27;\n\
+           --muted-fg: #94a3b8;\n\
+           --fg: #f1f5f9;\n\
+           --accent: #38bdf8;\n\
+           --accent-fg: #082f49;\n\
+           --danger: #f43f5e;\n\
+         }}\n"
+    );
+    let installed = install_theme_css_in(&dir, &id, &template)?;
+    open_themes_folder();
+    Ok(installed)
+}
+
+/// Uploads a local installed `.css` theme directly to the Marketplace Worker.
+/// Returns `"published"` or `"pending"` on success.
+pub fn submit_theme(installed: &InstalledTheme) -> Result<String, String> {
+    let css = std::fs::read_to_string(&installed.path)
+        .map_err(|e| format!("Could not read theme file: {e}"))?;
+    let payload = serde_json::json!({
+        "id": installed.theme.id,
+        "name": installed.theme.name,
+        "author": installed.theme.author,
+        "version": installed.theme.version,
+        "description": installed.theme.description,
+        "mode": if installed.theme.is_light { "light" } else { "dark" },
+        "css": css,
+    });
+    let body = serde_json::to_string(&payload).map_err(|e| e.to_string())?;
+    let url = std::env::var("OPENMOUSE_MARKETPLACE_API")
+        .unwrap_or_else(|_| DEFAULT_SUBMIT_URL.to_string());
+
+    let mut cmd = std::process::Command::new("curl");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let output = cmd
+        .args([
+            "-sS",
+            "--max-time",
+            "15",
+            "-X",
+            "POST",
+            "-H",
+            "Content-Type: application/json",
+            "--data-binary",
+            "@-",
+            "-w",
+            "\n%{http_code}",
+            &url,
+        ])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .and_then(|mut child| {
+            use std::io::Write;
+            if let Some(mut stdin) = child.stdin.take() {
+                let _ = stdin.write_all(body.as_bytes());
+            }
+            child.wait_with_output()
+        })
+        .map_err(|e| format!("Upload failed: {e}"))?;
+
+    let text = String::from_utf8_lossy(&output.stdout);
+    let (resp_body, status_line) = text.rsplit_once('\n').unwrap_or((&text, "0"));
+    let status: u16 = status_line.trim().parse().unwrap_or(0);
+    let parsed: serde_json::Value = serde_json::from_str(resp_body).unwrap_or_default();
+
+    if (200..300).contains(&status) {
+        let state = parsed
+            .get("status")
+            .and_then(|v| v.as_str())
+            .unwrap_or("published")
+            .to_string();
+        return Ok(state);
+    }
+    if let Some(err) = parsed.get("error").and_then(|v| v.as_str()) {
+        return Err(err.to_string());
+    }
+    Err(format!("Marketplace upload failed (HTTP {status})."))
 }
 
 /// Downloads a remote `.css` theme (blocking; call off the UI thread) or returns

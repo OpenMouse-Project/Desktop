@@ -168,6 +168,45 @@ impl AppView {
         .detach();
     }
 
+    fn upload_local_theme(
+        &mut self,
+        installed: crate::marketplace::InstalledTheme,
+        cx: &mut Context<Self>,
+    ) {
+        if self.marketplace_busy_id.is_some() {
+            return;
+        }
+        let id = installed.theme.id.clone();
+        let name = installed.theme.name.clone();
+        self.marketplace_busy_id = Some(id);
+        cx.notify();
+        cx.spawn(async move |view, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { crate::marketplace::submit_theme(&installed) })
+                .await;
+            let _ = view.update(cx, |this: &mut Self, cx| {
+                this.marketplace_busy_id = None;
+                match result {
+                    Ok(status) => {
+                        let msg = if status == "pending" {
+                            format!("Submitted “{name}” for review!")
+                        } else {
+                            format!("Published “{name}” to Marketplace!")
+                        };
+                        this.show_toast(msg, false, cx);
+                        this.refresh_marketplace(cx);
+                    }
+                    Err(err) => {
+                        this.show_toast(format!("Upload failed: {err}"), true, cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn preview_catalog_theme(
         &mut self,
         entry: crate::marketplace::MarketplaceTheme,
@@ -397,6 +436,26 @@ impl AppView {
                     .gap_2()
                     .items_center()
                     .child(
+                        Button::new("new-theme-template")
+                            .compact()
+                            .icon(IconName::Plus)
+                            .label("New theme")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                match crate::marketplace::create_theme_template() {
+                                    Ok(created) => {
+                                        this.installed_themes = crate::marketplace::list_installed_themes();
+                                        this.show_toast(
+                                            format!("Created {}.css — edit it and click Refresh", created.theme.id),
+                                            false,
+                                            cx,
+                                        );
+                                        cx.notify();
+                                    }
+                                    Err(err) => this.show_toast(err, true, cx),
+                                }
+                            })),
+                    )
+                    .child(
                         Button::new("open-themes-folder")
                             .compact()
                             .icon(IconName::FolderOpen)
@@ -523,7 +582,9 @@ impl AppView {
                 let id = item.theme.id.clone();
                 let active = self.settings.custom_theme.as_deref() == Some(id.as_str())
                     && self.marketplace_preview.is_none();
+                let is_busy = self.marketplace_busy_id.as_deref() == Some(id.as_str());
                 let apply_id = id.clone();
+                let upload_item = (*item).clone();
                 let remove_id = id.clone();
                 let remove_name = item.theme.name.clone();
                 local_grid = local_grid.child(
@@ -584,6 +645,15 @@ impl AppView {
                                         .label(if active { "Active" } else { "Apply" })
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             this.set_custom_theme(Some(apply_id.clone()), window, cx);
+                                        })),
+                                )
+                                .child(
+                                    Button::new(SharedString::from(format!("upload-local-{id}")))
+                                        .compact()
+                                        .disabled(is_busy)
+                                        .label(if is_busy { "Uploading…" } else { "Upload" })
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.upload_local_theme(upload_item.clone(), cx);
                                         })),
                                 )
                                 .child(
