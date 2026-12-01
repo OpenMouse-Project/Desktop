@@ -497,6 +497,21 @@ static DESCRIPTORS: LazyLock<Mutex<HashMap<String, Vec<CollectionInfo>>>> =
 static LAYOUTS: LazyLock<Mutex<HashMap<String, ReportLayout>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
+/// The report descriptor of a Linux hidraw node (`/dev/hidrawN`), read from
+/// sysfs without opening the node. `None` on other platforms, for other path
+/// shapes, or when sysfs has nothing; callers then open the device instead.
+fn linux_sysfs_descriptor(path: &str) -> Option<Vec<u8>> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    let node = path.strip_prefix("/dev/")?;
+    if !node.starts_with("hidraw") || node.contains('/') {
+        return None;
+    }
+    let bytes = std::fs::read(format!("/sys/class/hidraw/{node}/device/report_descriptor")).ok()?;
+    (!bytes.is_empty()).then_some(bytes)
+}
+
 fn read_descriptor_for_path(
     api: &HidApi,
     vendor_id: u16,
@@ -517,25 +532,37 @@ fn read_descriptor_for_path(
     // replaces the path itself with `<device>`) and is NOT cached, so a
     // transient open failure (e.g. G HUB / Synapse holding the interface or USB
     // still settling) recovers on the next scan.
+    // Linux exposes every hidraw node's descriptor in sysfs, readable by any
+    // user, so read it there first. Opening the node needs write access to
+    // /dev/hidrawN, which a non-mouse interface (a Realtek hub or card reader
+    // sharing a known vendor id) usually does not grant: without its
+    // collections it fell back to vendor matching and was offered as a mouse.
+    // A sysfs copy that does not parse falls through to the open below, which
+    // logs the failure.
+    let sysfs = linux_sysfs_descriptor(path).and_then(|bytes| parse_report_descriptor(&bytes).ok());
     let mut buffer = vec![0u8; MAX_DESCRIPTOR_BYTES];
-    let parsed = match api.open_path(path_cstr) {
-        Err(error) => {
-            applog!("[hid] descriptor for {vendor_id:04x}:{product_id:04x} {path}: open failed: {error}");
-            None
-        }
-        Ok(device) => match device.get_report_descriptor(&mut buffer) {
+    let parsed = if let Some(parsed) = sysfs {
+        Some(parsed)
+    } else {
+        match api.open_path(path_cstr) {
             Err(error) => {
-                applog!("[hid] descriptor for {vendor_id:04x}:{product_id:04x} {path}: unreadable: {error}");
+                applog!("[hid] descriptor for {vendor_id:04x}:{product_id:04x} {path}: open failed: {error}");
                 None
             }
-            Ok(read) => match parse_report_descriptor(&buffer[..read]) {
+            Ok(device) => match device.get_report_descriptor(&mut buffer) {
                 Err(error) => {
-                    applog!("[hid] descriptor for {vendor_id:04x}:{product_id:04x} {path}: unparsable: {error}");
+                    applog!("[hid] descriptor for {vendor_id:04x}:{product_id:04x} {path}: unreadable: {error}");
                     None
                 }
-                Ok((collections, layout)) => Some((collections, layout)),
+                Ok(read) => match parse_report_descriptor(&buffer[..read]) {
+                    Err(error) => {
+                        applog!("[hid] descriptor for {vendor_id:04x}:{product_id:04x} {path}: unparsable: {error}");
+                        None
+                    }
+                    Ok((collections, layout)) => Some((collections, layout)),
+                },
             },
-        },
+        }
     };
     let (collections, layout) = parsed?;
     LAYOUTS.lock().insert(path.to_string(), layout);
@@ -1921,5 +1948,14 @@ mod tests {
         assert!(!is_unprocessed_echo(&answered, Some(&request)));
         assert!(!is_unprocessed_echo(&request, None), "nothing sent, nothing to echo");
         assert!(!is_unprocessed_echo(&[], Some(&Vec::new())), "an empty request proves nothing");
+    }
+
+    /// Only a bare `/dev/hidrawN` path is looked up in sysfs; anything else
+    /// (other platforms' paths, traversal) goes straight to opening the device.
+    #[test]
+    fn sysfs_descriptor_only_reads_hidraw_nodes() {
+        for path in ["", "/dev/sda", "/dev/hidraw0/../../etc", "IOService:/x", r"\\?\hid#vid_0bda", "/dev/hidraw999999"] {
+            assert_eq!(linux_sysfs_descriptor(path), None, "{path}");
+        }
     }
 }
