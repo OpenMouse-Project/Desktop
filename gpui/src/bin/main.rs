@@ -4,6 +4,7 @@
 use gpui_kit::component::TitleBar;
 use gpui_kit::*;
 use openmouse_gpui::app::AppView;
+use openmouse_gpui::single_instance::Launch;
 
 fn main() {
     // First, so that a crash anywhere below leaves a report.
@@ -14,7 +15,44 @@ fn main() {
         openmouse_gpui::supported_devices::write(&path);
         return;
     }
-    application().with_assets(assets::AllAssets).run(|cx| {
+    // One instance per user. A later launch wakes the running one instead of
+    // opening a second window; a login autostart that finds one running just
+    // leaves quietly. This comes after the installer's headless mode above,
+    // which must keep working while the app is open.
+    let instance = match openmouse_gpui::single_instance::acquire() {
+        Ok(Launch::Primary(primary)) => Some(primary),
+        Ok(Launch::Secondary) => {
+            if openmouse_gpui::autostart::launched_by_os()
+                || openmouse_gpui::single_instance::forward(openmouse_gpui::single_instance::SHOW)
+            {
+                return;
+            }
+            // Nobody answered: the owner most likely just died and Windows has
+            // not released its lock yet (it can lag). Try once more before
+            // giving up, so the user's launch is not silently lost.
+            match openmouse_gpui::single_instance::acquire() {
+                Ok(Launch::Primary(primary)) => Some(primary),
+                _ => {
+                    openmouse_gpui::logging::log("[app] another instance holds the lock but did not answer");
+                    return;
+                }
+            }
+        }
+        Err(error) => {
+            // Better a possible duplicate than an app that will not start.
+            openmouse_gpui::logging::log(&format!("[app] single-instance lock unavailable: {error}"));
+            None
+        }
+    };
+    // Later launches (see `single_instance`) and, on macOS, a Dock or Finder
+    // reopen of the running app all queue a wake that shows the main window.
+    let (wake, mut wakes) = futures::channel::mpsc::unbounded::<()>();
+    let app = application().with_assets(assets::AllAssets);
+    let reopen = wake.clone();
+    app.on_reopen(move |_| {
+        let _ = reopen.unbounded_send(());
+    });
+    app.run(move |cx| {
         init(cx);
 
         // Tauri parity: `decorations: false` — hide the native macOS bar so
@@ -64,6 +102,25 @@ fn main() {
         if has_tray {
             view.read(cx).refresh_tray_battery();
         }
+        if let Some(instance) = instance {
+            let listening = instance.listen(move |message| {
+                if message == openmouse_gpui::single_instance::SHOW {
+                    let _ = wake.unbounded_send(());
+                }
+            });
+            if let Err(error) = listening {
+                openmouse_gpui::logging::log(&format!("[app] cannot listen for later launches: {error}"));
+            }
+            // The lock must outlive every window, so it lives until exit.
+            std::mem::forget(instance);
+        }
+        cx.spawn(async move |cx| {
+            use futures::StreamExt as _;
+            while wakes.next().await.is_some() {
+                let _ = cx.update_window(handle, |_, window, _| openmouse_gpui::tray::show(window));
+            }
+        })
+        .detach();
         // Started by the OS at login (see autostart.rs): stay out of the way,
         // in the tray if there is one, else minimized.
         if openmouse_gpui::autostart::launched_by_os() {
