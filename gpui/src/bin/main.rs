@@ -18,13 +18,34 @@ fn main() {
         init(cx);
 
         let launched_by_os = openmouse_gpui::autostart::launched_by_os();
-        let initial_window = if cfg!(target_os = "linux") && launched_by_os {
+        #[cfg(target_os = "linux")]
+        let app_view = {
+            let stored = openmouse_gpui::settings::Settings::load();
+            openmouse_gpui::theme::seed_dynamic_cache(None, stored.dynamic_hex);
+            let wallpaper = openmouse_gpui::theme::cached_dynamic_accent();
+            let view = cx.new(|cx| AppView::build_headless(stored.theme, wallpaper, cx));
+            spawn_background_tasks(cx, &view);
+            view
+        };
+
+        #[cfg(target_os = "linux")]
+        let initial_window = if launched_by_os {
             None
         } else {
-            let (handle, view) = open_main_window(cx, None);
+            let (handle, view) = open_main_window(cx, Some(&app_view), None);
             set_start_page(&view, cx);
             Some((handle, view))
         };
+        #[cfg(not(target_os = "linux"))]
+        let initial_window = {
+            let (handle, view) = open_main_window(cx, None, None);
+            set_start_page(&view, cx);
+            Some((handle, view))
+        };
+
+        #[cfg(target_os = "linux")]
+        let has_tray = install_tray(cx, initial_window.as_ref().map(|(handle, _)| *handle), app_view.clone());
+        #[cfg(not(target_os = "linux"))]
         let has_tray = install_tray(cx, initial_window.as_ref().map(|(handle, _)| *handle));
 
         match initial_window {
@@ -47,19 +68,24 @@ fn main() {
             }
             None if has_tray => openmouse_gpui::activity::ACTIVITY.set_active(false),
             None => {
-                // If tray setup fails during autostart, keep the old fallback:
-                // make a minimized window so the process remains reachable.
-                let (handle, _) = open_main_window(cx, None);
-                let _ = cx.update_window(handle, |_, window, _| window.minimize_window());
-                openmouse_gpui::activity::ACTIVITY.set_active(false);
+                #[cfg(target_os = "linux")]
+                {
+                    // If tray setup fails during autostart, keep the old fallback:
+                    // make a minimized window so the process remains reachable.
+                    let (handle, _) = open_main_window(cx, Some(&app_view), None);
+                    let _ = cx.update_window(handle, |_, window, _| window.minimize_window());
+                    openmouse_gpui::activity::ACTIVITY.set_active(false);
+                }
+                #[cfg(not(target_os = "linux"))]
+                unreachable!("non-Linux startup always opens a main window");
             }
         }
     });
 }
 
 #[cfg(target_os = "linux")]
-fn install_tray(cx: &mut App, window: Option<AnyWindowHandle>) -> bool {
-    openmouse_gpui::tray::install(cx, window, reopen_main_window)
+fn install_tray(cx: &mut App, window: Option<AnyWindowHandle>, view: Entity<AppView>) -> bool {
+    openmouse_gpui::tray::install(cx, window, view, reopen_main_window)
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -68,7 +94,11 @@ fn install_tray(cx: &mut App, window: Option<AnyWindowHandle>) -> bool {
 }
 
 /// Builds the main window so startup and the Linux tray can use the same path.
-fn open_main_window(cx: &mut App, activation_token: Option<String>) -> (AnyWindowHandle, Entity<AppView>) {
+fn open_main_window(
+    cx: &mut App,
+    existing_view: Option<&Entity<AppView>>,
+    activation_token: Option<String>,
+) -> (AnyWindowHandle, Entity<AppView>) {
     #[cfg(target_os = "linux")]
     let previous_activation_token = activation_token.as_ref().map(|_| std::env::var_os("XDG_ACTIVATION_TOKEN"));
     #[cfg(target_os = "linux")]
@@ -96,13 +126,22 @@ fn open_main_window(cx: &mut App, activation_token: Option<String>) -> (AnyWindo
     // localStorage before first paint). The wallpaper sample NEVER blocks
     // open: Dynamic starts on the cached hex (or fallback) and repaints when
     // the background sample lands.
-    let stored = openmouse_gpui::settings::Settings::load();
+    let has_existing_view = existing_view.is_some();
+    let stored = existing_view
+        .map(|view| view.read(cx).settings_for_window())
+        .unwrap_or_else(openmouse_gpui::settings::Settings::load);
     openmouse_gpui::theme::seed_dynamic_cache(None, stored.dynamic_hex);
     let wallpaper = openmouse_gpui::theme::cached_dynamic_accent();
     let theme = stored.theme;
     let vibrancy = stored.dynamic_vibrancy;
+    let existing_view = existing_view.cloned();
     let (handle, view) = open_window(options, cx, |window, cx| {
-        cx.new(|cx| AppView::build(theme, wallpaper, window, cx))
+        if let Some(view) = existing_view {
+            view.update(cx, |view, cx| view.bind_window(window, cx));
+            view
+        } else {
+            cx.new(|cx| AppView::build(theme, wallpaper, window, cx))
+        }
     })
     .expect("failed to open main window");
 
@@ -135,19 +174,16 @@ fn open_main_window(cx: &mut App, activation_token: Option<String>) -> (AnyWindo
         }
     }
 
-    // Refresh on every reopened window too; the tray command is a no-op until
-    // the tray has finished starting.
     view.read(cx).refresh_tray_battery();
-    openmouse_gpui::theme::spawn_wallpaper_watcher(cx, &view, &handle);
-    openmouse_gpui::update_check::spawn_update_watcher(cx, &view);
-    spawn_game_art_prefetch(cx, &view);
-    spawn_dynamic_sample(cx, &view, handle);
+    if !has_existing_view {
+        spawn_background_tasks(cx, &view);
+    }
     (handle, view)
 }
 
 #[cfg(target_os = "linux")]
-fn reopen_main_window(cx: &mut App, activation_token: Option<String>) -> AnyWindowHandle {
-    open_main_window(cx, activation_token).0
+fn reopen_main_window(cx: &mut App, view: &Entity<AppView>, activation_token: Option<String>) -> AnyWindowHandle {
+    open_main_window(cx, Some(view), activation_token).0
 }
 
 fn set_start_page(view: &Entity<AppView>, cx: &mut App) {
@@ -165,6 +201,13 @@ fn set_start_page(view: &Entity<AppView>, cx: &mut App) {
     }
 }
 
+fn spawn_background_tasks(cx: &mut App, view: &Entity<AppView>) {
+    openmouse_gpui::theme::spawn_wallpaper_watcher(cx, view);
+    openmouse_gpui::update_check::spawn_update_watcher(cx, view);
+    spawn_game_art_prefetch(cx, view);
+    spawn_dynamic_sample(cx, view);
+}
+
 fn spawn_game_art_prefetch(cx: &mut App, view: &Entity<AppView>) {
     let view_weak = view.downgrade();
     cx.spawn(async move |cx| {
@@ -179,8 +222,8 @@ fn spawn_game_art_prefetch(cx: &mut App, view: &Entity<AppView>) {
     .detach();
 }
 
-fn spawn_dynamic_sample(cx: &mut App, view: &Entity<AppView>, handle: AnyWindowHandle) {
-    if openmouse_gpui::settings::Settings::load().theme == openmouse_gpui::theme::ThemeChoice::Dynamic {
+fn spawn_dynamic_sample(cx: &mut App, view: &Entity<AppView>) {
+    if view.read(cx).theme() == openmouse_gpui::theme::ThemeChoice::Dynamic {
         let view_weak = view.downgrade();
         cx.spawn(async move |cx| {
             let accent = cx
@@ -189,7 +232,7 @@ fn spawn_dynamic_sample(cx: &mut App, view: &Entity<AppView>, handle: AnyWindowH
                 .await;
             if let Some(accent) = accent {
                 let _ = view_weak.update(cx, |view, cx| {
-                    view.note_wallpaper_sample(accent, handle, cx);
+                    view.note_wallpaper_sample(accent, cx);
                 });
             }
         })

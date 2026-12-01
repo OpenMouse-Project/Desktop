@@ -4,6 +4,7 @@ use crate::theme::ThemeChoice;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::slider::{SliderEvent, SliderState};
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::input::InputState;
 use gpui_kit::component::radio::{Radio, RadioGroup};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::Icon;
@@ -222,6 +223,18 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let mut view = Self::build_headless(initial_theme, wallpaper, cx);
+        view.bind_window(window, cx);
+        view
+    }
+
+    /// Builds the app state and starts its device/game services before a window
+    /// exists. The tray keeps this entity alive during Linux autostart.
+    pub fn build_headless(
+        initial_theme: ThemeChoice,
+        wallpaper: Option<(u8, u8, u8)>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let settings = Settings {
             theme: initial_theme,
             ..Settings::load()
@@ -245,56 +258,6 @@ impl AppView {
                 .max(MAX_VIBRANCY)
                 .step(1.0)
                 .default_value(settings.dynamic_vibrancy)
-        });
-
-        // Live repaint on drag (mirrors `onInput` → `apply*`). `Change` fires
-        // per pixel of movement, so persistence waits for `Release`: dragging
-        // no longer does a synchronous JSON write (plus `create_dir_all`) on
-        // the UI thread at frame rate. The value is live in memory throughout,
-        // and `Release` fires on mouse-up and on track clicks.
-        let sub_opacity = cx.subscribe_in(
-            &opacity_slider,
-            window,
-            |this: &mut Self, _state, event, window, cx| {
-                let value = match event {
-                    SliderEvent::Change(value) | SliderEvent::Release(value) => value,
-                };
-                this.settings.window_opacity = value.end();
-                crate::theme::set_surface_opacity(value.end() / 100.0, cx);
-                if matches!(event, SliderEvent::Release(_)) {
-                    window.set_background_appearance(crate::native_window::backdrop(
-                        this.settings.panel_blur,
-                        this.settings.window_opacity,
-                    ));
-                    this.settings.save();
-                }
-                cx.notify();
-            },
-        );
-        let sub_vibrancy = cx.subscribe_in(
-            &vibrancy_slider,
-            window,
-            |this: &mut Self, _state, event, window, cx| {
-                let value = match event {
-                    SliderEvent::Change(value) | SliderEvent::Release(value) => value,
-                };
-                this.settings.dynamic_vibrancy = value.end();
-                this.repaint_theme(Some(window), cx);
-                if matches!(event, SliderEvent::Release(_)) {
-                    this.settings.save();
-                }
-            },
-        );
-
-        // The background scans slow down while this window is not in front
-        // (see `activity.rs`). Only the main window reports: the game overlay
-        // never takes focus and must not count as the app being used.
-        let sub_activity = cx.observe_window_activation(window, |this: &mut Self, window, cx| {
-            let active = window.is_window_active();
-            crate::activity::ACTIVITY.set_active(active);
-            if active {
-                this.scan_devices(cx);
-            }
         });
 
         let games = games::load_all();
@@ -354,7 +317,7 @@ impl AppView {
             control_sliders: Default::default(),
             slider_live: Default::default(),
             slider_seq: 0,
-            _subscriptions: vec![sub_opacity, sub_vibrancy, sub_activity],
+            _subscriptions: Vec::new(),
             _game_watcher: Some(game_watcher),
             _mouse_monitor: crate::active_mouse::Monitor::start().ok(),
             ascii_rows: std::sync::Arc::new(Vec::new()),
@@ -375,6 +338,79 @@ impl AppView {
         }
         view.watch_active_mouse(cx);
         view
+    }
+
+    /// Reconnects UI events and window-owned controls after a new main window
+    /// is created around this still-live entity.
+    pub fn bind_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self._subscriptions.clear();
+        self.control_sliders.clear();
+        self.slider_live.clear();
+        self.receiver.listen = None;
+        self.receiver.colour = None;
+        self.macros.recorder = None;
+        self.text_controls.listening.clear();
+
+        // Text input state owns a focus handle from its original window. Rebuild
+        // those inputs while preserving any text the user had not saved yet.
+        let names = std::mem::take(&mut self.text_controls.names);
+        for (key, (made_with, state)) in names {
+            let value = state.read(cx).value().to_string();
+            let state = cx.new(|cx| InputState::new(window, cx).default_value(value));
+            self.text_controls.names.insert(key, (made_with, state));
+        }
+        self.rebind_name_editor(window, cx);
+        self.rebind_curve_editor(window, cx);
+
+        let opacity_slider = self.opacity_slider.as_ref().expect("opacity slider is built").clone();
+        let vibrancy_slider = self.vibrancy_slider.as_ref().expect("vibrancy slider is built").clone();
+        self._subscriptions.push(cx.subscribe_in(
+            &opacity_slider,
+            window,
+            |this: &mut Self, _state, event, window, cx| {
+                let value = match event {
+                    SliderEvent::Change(value) | SliderEvent::Release(value) => value,
+                };
+                this.settings.window_opacity = value.end();
+                crate::theme::set_surface_opacity(value.end() / 100.0, cx);
+                if matches!(event, SliderEvent::Release(_)) {
+                    window.set_background_appearance(crate::native_window::backdrop(
+                        this.settings.panel_blur,
+                        this.settings.window_opacity,
+                    ));
+                    this.settings.save();
+                }
+                cx.notify();
+            },
+        ));
+        self._subscriptions.push(cx.subscribe_in(
+            &vibrancy_slider,
+            window,
+            |this: &mut Self, _state, event, window, cx| {
+                let value = match event {
+                    SliderEvent::Change(value) | SliderEvent::Release(value) => value,
+                };
+                this.settings.dynamic_vibrancy = value.end();
+                this.repaint_theme(Some(window), cx);
+                if matches!(event, SliderEvent::Release(_)) {
+                    this.settings.save();
+                }
+            },
+        ));
+        // Only the main window affects background scan speed. The game
+        // overlay never takes focus and must not count as app activity.
+        self._subscriptions.push(cx.observe_window_activation(window, |this: &mut Self, window, cx| {
+            let active = window.is_window_active();
+            crate::activity::ACTIVITY.set_active(active);
+            if active {
+                this.scan_devices(cx);
+            }
+        }));
+    }
+
+    /// Settings used to apply the appearance to a newly created main window.
+    pub fn settings_for_window(&self) -> Settings {
+        self.settings.clone()
     }
 
     /// Harness-free constructor for tests (no window/cx for slider entities;

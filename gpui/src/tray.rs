@@ -317,10 +317,11 @@ mod linux_imp {
 
     use futures::channel::mpsc;
     use futures::StreamExt as _;
-    use gpui_kit::{AnyWindowHandle, App, AppContext as _, QuitMode, Window};
+    use gpui_kit::{AnyWindowHandle, App, AppContext as _, Entity, QuitMode, Window};
     use ksni::TrayMethods as _;
 
     use super::{format_menu_status, format_tooltip, render_battery_rgba, BatteryStatus};
+    use crate::app::AppView;
     use crate::activity::ACTIVITY;
 
     static COMMANDS: OnceLock<mpsc::UnboundedSender<Command>> = OnceLock::new();
@@ -459,7 +460,8 @@ mod linux_imp {
     pub fn install(
         cx: &mut App,
         initial_window: Option<AnyWindowHandle>,
-        reopen: fn(&mut App, Option<String>) -> AnyWindowHandle,
+        view: Entity<AppView>,
+        reopen: fn(&mut App, &Entity<AppView>, Option<String>) -> AnyWindowHandle,
     ) -> bool {
         let (commands, mut queue) = mpsc::unbounded();
         if COMMANDS.set(commands.clone()).is_err() {
@@ -476,6 +478,7 @@ mod linux_imp {
         }
 
         cx.spawn(async move |cx| {
+            let app_view = view;
             let handle = match tray.spawn().await {
                 Ok(handle) => {
                     cx.update(|cx| cx.set_quit_mode(QuitMode::Explicit));
@@ -488,7 +491,7 @@ mod linux_imp {
                         ACTIVITY.set_active(true);
                     } else {
                         cx.update(|cx| {
-                            let window = reopen(cx, None);
+                            let window = reopen(cx, &app_view, None);
                             set_close_handler(cx, window);
                             let _ = cx.update_window(window, |_, window, _| window.minimize_window());
                         });
@@ -509,7 +512,7 @@ mod linux_imp {
                             }
                         }
                         cx.update(|cx| {
-                            let reopened = reopen(cx, token);
+                            let reopened = reopen(cx, &app_view, token);
                             set_close_handler(cx, reopened);
                             window = Some(reopened);
                         });

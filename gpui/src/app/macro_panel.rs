@@ -24,7 +24,7 @@ pub(super) struct MacroEditor {
     /// The delay given to steps as they are recorded; the second of `DELAYS`
     /// until chosen.
     delay: Option<u32>,
-    recorder: Option<FocusHandle>,
+    pub(super) recorder: Option<FocusHandle>,
     busy: bool,
     /// Waiting for a second press, for a save that erases other macros.
     confirming: bool,

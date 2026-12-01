@@ -74,6 +74,25 @@ fn parse(typed: &[(String, String)], speed: (f64, f64), gain: (f64, f64)) -> Res
 }
 
 impl AppView {
+    pub(super) fn rebind_curve_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.curve_editor.take() else { return };
+        let source = editor.source;
+        let values = editor.inputs.iter().map(|pair| {
+            (pair[0].read(cx).value().to_string(), pair[1].read(cx).value().to_string())
+        }).collect::<Vec<_>>();
+        let mut changes = Vec::new();
+        let inputs = values.iter().map(|(speed, gain)| {
+            [speed, gain].map(|value| {
+                let state = cx.new(|cx| InputState::new(window, cx).default_value(value.clone()));
+                changes.push(cx.subscribe(&state, |_: &mut Self, _, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::Change) { cx.notify(); }
+                }));
+                state
+            })
+        }).collect();
+        self.curve_editor = Some(CurveEditor { source, inputs, _changes: changes });
+    }
+
     /// Creates the boxes for the curve on the open page (this needs the window,
     /// so it happens before drawing).
     pub(super) fn ensure_curve_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
