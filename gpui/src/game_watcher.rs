@@ -148,14 +148,16 @@ impl RunningTracker {
 
     fn poll(&mut self) -> Vec<GameUpdate> {
         // Retain System and refresh executable identity, not CPU, memory or
-        // Linux threads. On Linux the command line is loaded once too: it is
-        // where a Proton/Wine game's own .exe shows up (see below).
+        // Linux threads. On Linux the command line is re-read every poll: it is
+        // where a Proton/Wine game's own .exe shows up (see below), and Wine
+        // rewrites argv in place after its preloader starts, so a value cached
+        // during the loader phase would hide the game for the whole session.
         let mut refresh = ProcessRefreshKind::nothing()
             .without_tasks()
             .with_exe(UpdateKind::OnlyIfNotSet);
         #[cfg(target_os = "linux")]
         {
-            refresh = refresh.with_cmd(UpdateKind::OnlyIfNotSet);
+            refresh = refresh.with_cmd(UpdateKind::Always);
         }
         self.system.refresh_processes_specifics(
             ProcessesToUpdate::All,
