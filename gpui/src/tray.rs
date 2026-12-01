@@ -366,17 +366,15 @@ mod linux_imp {
             "OpenMouse Desktop".into()
         }
 
-        fn icon_name(&self) -> String {
-            "input-mouse".into()
-        }
-
+        // No icon_name: hosts prefer a theme icon over the pixmap, which would
+        // hide the logo and the battery level.
         fn icon_pixmap(&self) -> Vec<ksni::Icon> {
             self.icon()
         }
 
         fn tool_tip(&self) -> ksni::ToolTip {
             ksni::ToolTip {
-                icon_name: self.icon_name(),
+                icon_name: String::new(),
                 icon_pixmap: self.icon(),
                 title: "OpenMouse Desktop".into(),
                 description: format_tooltip(self.status.as_ref()),
