@@ -105,6 +105,8 @@ struct StoredSettings {
     /// Serve the mouse in use to OBS as a Browser Source (Plugins page).
     #[serde(default)]
     obs_overlay: bool,
+    #[serde(default)]
+    goxlr_plugin: bool,
     /// What the overlay's card shows, and whether it is the light one.
     #[serde(default = "default_true")]
     obs_show_art: bool,
@@ -189,6 +191,7 @@ impl Default for StoredSettings {
             last_device: None,
             known_devices: BTreeMap::new(),
             obs_overlay: false,
+            goxlr_plugin: false,
             obs_show_art: true,
             obs_show_brand: true,
             obs_show_dpi: true,
@@ -237,6 +240,7 @@ pub struct Settings {
     pub last_device: Option<String>,
     pub known_devices: BTreeMap<String, KnownDevice>,
     pub obs_overlay: bool,
+    pub goxlr_plugin: bool,
     pub obs_show_art: bool,
     pub obs_show_brand: bool,
     pub obs_show_dpi: bool,
@@ -310,6 +314,7 @@ impl Settings {
             last_device: stored.last_device,
             known_devices: stored.known_devices,
             obs_overlay: stored.obs_overlay,
+            goxlr_plugin: stored.goxlr_plugin,
             obs_show_art: stored.obs_show_art,
             obs_show_brand: stored.obs_show_brand,
             obs_show_dpi: stored.obs_show_dpi,
@@ -355,6 +360,7 @@ impl Settings {
             last_device: self.last_device.clone(),
             known_devices: self.known_devices.clone(),
             obs_overlay: self.obs_overlay,
+            goxlr_plugin: self.goxlr_plugin,
             obs_show_art: self.obs_show_art,
             obs_show_brand: self.obs_show_brand,
             obs_show_dpi: self.obs_show_dpi,

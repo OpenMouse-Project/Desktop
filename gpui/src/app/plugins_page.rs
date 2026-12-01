@@ -31,15 +31,17 @@ pub(super) enum MarketplaceTab {
 pub(super) enum Plugin {
     Obs,
     Discord,
+    Goxlr,
 }
 
 impl Plugin {
-    const ALL: [Plugin; 2] = [Plugin::Obs, Plugin::Discord];
+    const ALL: [Plugin; 3] = [Plugin::Obs, Plugin::Discord, Plugin::Goxlr];
 
     fn name(self) -> &'static str {
         match self {
             Plugin::Obs => "OBS overlay",
             Plugin::Discord => "Discord Rich Presence",
+            Plugin::Goxlr => "GoXLR",
         }
     }
 
@@ -47,6 +49,7 @@ impl Plugin {
         match self {
             Plugin::Obs => "Show the mouse you're using on stream, with its DPI, polling rate and battery.",
             Plugin::Discord => "Show your mouse and current game in your Discord status.",
+            Plugin::Goxlr => "Control a TC-Helicon GoXLR or GoXLR Mini: mixer, mic, effects, sampler and lighting.",
         }
     }
 
@@ -55,6 +58,7 @@ impl Plugin {
         let glyph = match self {
             Plugin::Obs => Icon::new(IconName::MonitorPlay).size(px(22.)).text_color(accent).into_any_element(),
             Plugin::Discord => img(super::chrome::themed_discord(accent)).w(px(24.)).h(px(18.)).into_any_element(),
+            Plugin::Goxlr => Icon::new(IconName::AudioLines).size(px(22.)).text_color(accent).into_any_element(),
         };
         div()
             .size(px(44.))
@@ -1199,13 +1203,20 @@ impl AppView {
         let (on, working) = match plugin {
             Plugin::Obs => (self.settings.obs_overlay, self.obs.is_running()),
             Plugin::Discord => (self.settings.discord_presence, self.presence.is_connected()),
+            Plugin::Goxlr => (
+                self.settings.goxlr_plugin,
+                openmouse_goxlr::snapshot().status.is_some_and(|s| !s.mixers.is_empty()),
+            ),
         };
         let (text, colour) = match (on, working, plugin) {
+            (_, _, Plugin::Goxlr) if openmouse_goxlr::driver_missing() => ("Driver required", cx.theme().danger),
             (false, ..) => ("Off", cx.theme().muted_foreground),
             (true, true, Plugin::Obs) => ("Running", cx.theme().primary),
             (true, true, Plugin::Discord) => ("Connected", cx.theme().primary),
             (true, false, Plugin::Obs) => ("Couldn't start", cx.theme().danger),
             (true, false, Plugin::Discord) => ("Waiting for Discord", cx.theme().muted_foreground),
+            (true, true, Plugin::Goxlr) => ("Connected", cx.theme().primary),
+            (true, false, Plugin::Goxlr) => ("Waiting for a GoXLR", cx.theme().muted_foreground),
         };
         h_flex()
             .gap_2()
@@ -1287,6 +1298,19 @@ impl AppView {
                         .child(div().text_xs().text_color(muted).child(SAMPLE_GAME))
                         .child(div().text_xs().text_color(accent).child("800 DPI · 1000 Hz")),
                 ),
+            Plugin::Goxlr => h_flex()
+                .gap_4()
+                .items_end()
+                .children([false, true].map(|mini| {
+                    let height = if mini { 72. } else { 88. };
+                    match super::goxlr::model_picture(mini) {
+                        Some(picture) => img(picture),
+                        None => img(super::goxlr::art(mini)),
+                    }
+                    .h(px(height))
+                    .w(px(if mini { 72. } else { 140. }))
+                    .object_fit(ObjectFit::Contain)
+                })),
         };
 
         div()
@@ -1316,6 +1340,7 @@ impl AppView {
             let active = match plugin {
                 Plugin::Obs => self.settings.obs_overlay && self.obs.is_running(),
                 Plugin::Discord => self.settings.discord_presence && self.presence.is_connected(),
+                Plugin::Goxlr => self.settings.goxlr_plugin && openmouse_goxlr::snapshot().status.is_some_and(|s| !s.mixers.is_empty()),
             };
             tiles = tiles.child(
                 div()
@@ -1444,8 +1469,35 @@ impl AppView {
         let card = match plugin {
             Plugin::Obs => self.render_obs_plugin(card, cx),
             Plugin::Discord => self.render_discord_plugin(card, cx),
+            Plugin::Goxlr => self.render_goxlr_plugin(card, cx),
         };
         div().child(top).child(card)
+    }
+
+    fn render_goxlr_plugin(&self, card: Div, cx: &mut Context<Self>) -> Div {
+        card.child(self.render_switch_row(
+            "goxlr-switch",
+            IconName::AudioLines,
+            "Enable",
+            "OpenMouse drives the GoXLR itself, so GoXLR Utility and the GoXLR App must be closed. Windows needs TC-Helicon's driver. A connected GoXLR then shows on the Overview like your other devices.",
+            self.settings.goxlr_plugin,
+            cx,
+        ))
+        .child(
+            h_flex()
+                .pl(px(ROW_INDENT))
+                .gap_3()
+                .items_center()
+                .child(self.plugin_state(Plugin::Goxlr, cx))
+                .when(openmouse_goxlr::driver_missing(), |row| {
+                    row.child(
+                        Button::new("goxlr-get-driver")
+                            .compact()
+                            .label("Get the driver")
+                            .on_click(|_, _, cx| cx.open_url(super::goxlr::DRIVER_URL)),
+                    )
+                }),
+        )
     }
 
     fn render_discord_plugin(&self, mut card: Div, cx: &mut Context<Self>) -> Div {
