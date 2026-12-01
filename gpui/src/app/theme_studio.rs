@@ -75,7 +75,12 @@ pub(super) struct ThemeStudio {
 }
 
 impl ThemeStudio {
-    fn open(existing: Option<&InstalledTheme>, window: &mut Window, cx: &mut Context<AppView>) -> Self {
+    fn open(
+        existing: Option<&InstalledTheme>,
+        default_author: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<AppView>,
+    ) -> Self {
         let (editing_id, name_v, author_v, desc_v, is_light, hexes, initial_raw_css) = match existing {
             Some(inst) => {
                 let t = &inst.theme;
@@ -102,7 +107,7 @@ impl ThemeStudio {
             None => (
                 None,
                 "My Custom Theme".to_string(),
-                "Community".to_string(),
+                default_author.unwrap_or_else(|| "Community".to_string()),
                 "Custom CSS theme for OpenMouse Desktop.".to_string(),
                 false,
                 COLOR_SLOTS.map(|(_, _, hex)| hex.to_string()),
@@ -219,7 +224,12 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.theme_studio = Some(ThemeStudio::open(existing, window, cx));
+        let default_author = self
+            .settings
+            .marketplace_session
+            .as_ref()
+            .map(|s| s.username.clone());
+        self.theme_studio = Some(ThemeStudio::open(existing, default_author, window, cx));
         cx.notify();
     }
 
@@ -907,7 +917,13 @@ impl AppView {
                                 .child(format!("Missing or invalid: {}", missing_fields.join(", "))),
                         )
                     })
-                    .child(actions),
+                    .child(actions)
+                    .child(div().text_xs().text_color(muted).child(
+                        match &self.settings.marketplace_session {
+                            Some(s) => format!("Publishing as {} (Discord verified).", s.username),
+                            None => "Publishing requires Discord sign-in to prevent spam and bot activity.".to_string(),
+                        },
+                    )),
             )
             .child(css_card);
 

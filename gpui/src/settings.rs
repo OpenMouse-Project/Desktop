@@ -76,6 +76,9 @@ struct StoredSettings {
     /// Optional installed CSS theme id (`<config_dir>/openmouse/themes/<id>.css`).
     #[serde(default)]
     custom_theme: Option<String>,
+    /// Signed-in Discord Marketplace session for publishing themes/plugins.
+    #[serde(default)]
+    marketplace_session: Option<crate::marketplace::MarketplaceSession>,
     /// User-picked accent as [r, g, b]; `None` follows the theme's own accent.
     #[serde(default)]
     accent: Option<[u8; 3]>,
@@ -176,6 +179,7 @@ impl Default for StoredSettings {
             dynamic_hex: None,
             theme: default_theme(),
             custom_theme: None,
+            marketplace_session: None,
             accent: None,
             window_opacity: default_opacity(),
             panel_blur: 0.0,
@@ -221,6 +225,8 @@ pub struct Settings {
     pub theme: ThemeChoice,
     /// Active installed CSS theme id, if any (`None` uses `theme`).
     pub custom_theme: Option<String>,
+    /// Signed-in Discord Marketplace session.
+    pub marketplace_session: Option<crate::marketplace::MarketplaceSession>,
     /// User-picked accent; `None` follows the active theme's own accent.
     pub accent: Option<(u8, u8, u8)>,
     pub window_opacity: f32,
@@ -294,6 +300,7 @@ impl Settings {
             overlay_corner: OverlayCorner::parse(&stored.overlay_corner),
             theme: theme_from_str(&stored.theme),
             custom_theme: stored.custom_theme,
+            marketplace_session: stored.marketplace_session,
             accent: stored.accent.map(|[r, g, b]| (r, g, b)),
             window_opacity: stored.window_opacity.clamp(MIN_OPACITY, 100.0),
             panel_blur: stored.panel_blur.clamp(0.0, MAX_BLUR),
@@ -338,6 +345,7 @@ impl Settings {
             overlay_corner: self.overlay_corner.as_str().to_string(),
             theme: theme_to_str(self.theme).to_string(),
             custom_theme: self.custom_theme.clone(),
+            marketplace_session: self.marketplace_session.clone(),
             accent: self.accent.map(|(r, g, b)| [r, g, b]),
             window_opacity: self.window_opacity,
             panel_blur: self.panel_blur,

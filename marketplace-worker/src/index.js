@@ -1,17 +1,27 @@
 /**
  * OpenMouse Marketplace Worker (Cloudflare Workers + R2)
  *
- * Endpoints:
- *   GET  /index.json                  — Published Marketplace catalog (themes + future plugins)
- *   GET  /themes/<id>.css             — Published CSS theme file
- *   POST /api/themes/submit           — Direct in-app theme submission
- *   POST /api/admin/themes/<id>/verify   — Toggle "Verified by OpenMouse" (Bearer ADMIN_TOKEN)
- *   POST /api/admin/themes/<id>/approve  — Publish a pending submission (Bearer ADMIN_TOKEN)
- *   DELETE /api/admin/themes/<id>        — Remove a theme from the catalog (Bearer ADMIN_TOKEN)
+ * Public endpoints:
+ *   GET  /index.json                       — Published Marketplace catalog (themes + future plugins)
+ *   GET  /themes/<id>.css                  — Published CSS theme file
+ *   GET  /auth/discord/start               — Starts Desktop Discord OAuth2 login
+ *   GET  /auth/discord/callback            — Completes Discord OAuth2 and redirects to localhost
+ *
+ * Authenticated (Discord session token) endpoints:
+ *   POST /api/themes/submit                — Direct in-app theme submission
+ *
+ * Admin endpoints (Authorization: Bearer <ADMIN_TOKEN>):
+ *   POST   /api/admin/themes/<id>/verify   — Toggle "Verified by OpenMouse"
+ *   POST   /api/admin/themes/<id>/approve  — Publish a pending submission
+ *   DELETE /api/admin/themes/<id>          — Remove a theme from the catalog
+ *   POST   /api/admin/users/<id>/ban       — Ban a Discord user id from submitting
  */
 
 const MAX_CSS_BYTES = 64 * 1024;
 const INDEX_KEY = "index.json";
+const BANNED_KEY = "banned.json";
+const TOKEN_TTL_SEC = 60 * 60 * 24 * 30; // 30 days
+const MAX_UPLOADS_PER_HOUR = 5;
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -24,6 +34,63 @@ function json(body, status = 200, extraHeaders = {}) {
     status,
     headers: { "Content-Type": "application/json; charset=utf-8", ...CORS, ...extraHeaders },
   });
+}
+
+function html(body, status = 200) {
+  return new Response(body, {
+    status,
+    headers: { "Content-Type": "text/html; charset=utf-8" },
+  });
+}
+
+function base64UrlEncode(bytes) {
+  let binary = "";
+  for (const b of bytes) binary += String.fromCharCode(b);
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+
+function base64UrlDecode(str) {
+  const padded = str.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (str.length % 4)) % 4);
+  const binary = atob(padded);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
+  return out;
+}
+
+async function hmacKey(secret) {
+  return crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign", "verify"],
+  );
+}
+
+async function signToken(payload, secret) {
+  const encoded = base64UrlEncode(new TextEncoder().encode(JSON.stringify(payload)));
+  const key = await hmacKey(secret);
+  const sig = new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(encoded)));
+  return `${encoded}.${base64UrlEncode(sig)}`;
+}
+
+async function verifyToken(token, secret) {
+  const parts = String(token || "").split(".");
+  if (parts.length !== 2) return null;
+  const [encoded, sigB64] = parts;
+  try {
+    const key = await hmacKey(secret);
+    const sig = base64UrlDecode(sigB64);
+    const ok = await crypto.subtle.verify("HMAC", key, sig, new TextEncoder().encode(encoded));
+    if (!ok) return null;
+    const payload = JSON.parse(new TextDecoder().decode(base64UrlDecode(encoded)));
+    if (typeof payload.exp === "number" && Math.floor(Date.now() / 1000) > payload.exp) {
+      return null;
+    }
+    return payload;
+  } catch {
+    return null;
+  }
 }
 
 function sanitizeId(raw) {
@@ -99,6 +166,41 @@ async function writeIndex(bucket, index) {
   });
 }
 
+async function readBanned(bucket) {
+  const obj = await bucket.get(BANNED_KEY);
+  if (!obj) return [];
+  try {
+    const arr = await obj.json();
+    return Array.isArray(arr) ? arr : [];
+  } catch {
+    return [];
+  }
+}
+
+async function checkAndBumpRateLimit(bucket, userId) {
+  const key = `ratelimit/${userId}.json`;
+  const now = Math.floor(Date.now() / 1000);
+  const cutoff = now - 3600;
+  let stamps = [];
+  const obj = await bucket.get(key);
+  if (obj) {
+    try {
+      const parsed = await obj.json();
+      if (Array.isArray(parsed)) stamps = parsed.filter((t) => typeof t === "number" && t > cutoff);
+    } catch {
+      stamps = [];
+    }
+  }
+  if (stamps.length >= MAX_UPLOADS_PER_HOUR) {
+    return false;
+  }
+  stamps.push(now);
+  await bucket.put(key, JSON.stringify(stamps), {
+    httpMetadata: { contentType: "application/json; charset=utf-8" },
+  });
+  return true;
+}
+
 async function notifyDiscord(env, title, fields) {
   if (!env.DISCORD_WEBHOOK_URL) return;
   try {
@@ -106,25 +208,17 @@ async function notifyDiscord(env, title, fields) {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        embeds: [
-          {
-            title,
-            color: 0x5dde89,
-            fields,
-            timestamp: new Date().toISOString(),
-          },
-        ],
+        embeds: [{ title, color: 0x5dde89, fields, timestamp: new Date().toISOString() }],
       }),
     });
   } catch {
-    // Non-fatal: webhook failures never block theme publishing.
+    // Non-fatal
   }
 }
 
 function isAdmin(request, env) {
   if (!env.ADMIN_TOKEN) return false;
-  const auth = request.headers.get("Authorization") || "";
-  return auth === `Bearer ${env.ADMIN_TOKEN}`;
+  return (request.headers.get("Authorization") || "") === `Bearer ${env.ADMIN_TOKEN}`;
 }
 
 export default {
@@ -135,6 +229,8 @@ export default {
 
     const url = new URL(request.url);
     const path = url.pathname;
+    const baseUrl = (env.PUBLIC_BASE_URL || url.origin).replace(/\/$/, "");
+    const signingSecret = env.JWT_SECRET || env.ADMIN_TOKEN;
 
     // 1. Public catalog index
     if (request.method === "GET" && (path === "/index.json" || path === "/")) {
@@ -157,8 +253,103 @@ export default {
       });
     }
 
-    // 3. Direct in-app theme submission
+    // 3. Discord OAuth2 start (called from Desktop browser launch)
+    if (request.method === "GET" && path === "/auth/discord/start") {
+      if (!env.DISCORD_CLIENT_ID || !env.DISCORD_CLIENT_SECRET || !signingSecret) {
+        return html("<h3>Discord login is not configured on the Marketplace server yet.</h3>", 503);
+      }
+      const port = Number(url.searchParams.get("port"));
+      const nonce = String(url.searchParams.get("nonce") || "");
+      if (!Number.isInteger(port) || port < 1024 || port > 65535 || nonce.length < 8 || nonce.length > 128) {
+        return html("<h3>Invalid login request.</h3>", 400);
+      }
+      const state = await signToken(
+        { port, nonce, exp: Math.floor(Date.now() / 1000) + 600 },
+        signingSecret,
+      );
+      const authorize = new URL("https://discord.com/api/oauth2/authorize");
+      authorize.searchParams.set("client_id", env.DISCORD_CLIENT_ID);
+      authorize.searchParams.set("redirect_uri", `${baseUrl}/auth/discord/callback`);
+      authorize.searchParams.set("response_type", "code");
+      authorize.searchParams.set("scope", "identify");
+      authorize.searchParams.set("state", state);
+      return Response.redirect(authorize.toString(), 302);
+    }
+
+    // 4. Discord OAuth2 callback -> redirects back to Desktop's 127.0.0.1 listener
+    if (request.method === "GET" && path === "/auth/discord/callback") {
+      if (!env.DISCORD_CLIENT_ID || !env.DISCORD_CLIENT_SECRET || !signingSecret) {
+        return html("<h3>Discord login is not configured.</h3>", 503);
+      }
+      const code = url.searchParams.get("code");
+      const stateRaw = url.searchParams.get("state");
+      const state = await verifyToken(stateRaw, signingSecret);
+      if (!code || !state || !state.port || !state.nonce) {
+        return html("<h3>Invalid or expired login state. Please try signing in again from OpenMouse Desktop.</h3>", 400);
+      }
+
+      const tokenRes = await fetch("https://discord.com/api/v10/oauth2/token", {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          client_id: env.DISCORD_CLIENT_ID,
+          client_secret: env.DISCORD_CLIENT_SECRET,
+          grant_type: "authorization_code",
+          code,
+          redirect_uri: `${baseUrl}/auth/discord/callback`,
+        }),
+      });
+      if (!tokenRes.ok) {
+        return html("<h3>Discord authorization failed. Please try again.</h3>", 502);
+      }
+      const tokenData = await tokenRes.json();
+      const userRes = await fetch("https://discord.com/api/v10/users/@me", {
+        headers: { Authorization: `Bearer ${tokenData.access_token}` },
+      });
+      if (!userRes.ok) {
+        return html("<h3>Could not read your Discord profile. Please try again.</h3>", 502);
+      }
+      const user = await userRes.json();
+      const displayName = String(user.global_name || user.username || "Discord User").slice(0, 32);
+      const sessionToken = await signToken(
+        {
+          sub: String(user.id),
+          username: displayName,
+          exp: Math.floor(Date.now() / 1000) + TOKEN_TTL_SEC,
+        },
+        signingSecret,
+      );
+
+      const local = new URL(`http://127.0.0.1:${state.port}/callback`);
+      local.searchParams.set("token", sessionToken);
+      local.searchParams.set("user", displayName);
+      local.searchParams.set("uid", String(user.id));
+      local.searchParams.set("nonce", state.nonce);
+      return Response.redirect(local.toString(), 302);
+    }
+
+    // 5. Direct in-app theme submission (requires verified Discord session)
     if (request.method === "POST" && path === "/api/themes/submit") {
+      if (!signingSecret) {
+        return json({ error: "Server authentication is not configured." }, 503);
+      }
+      const auth = request.headers.get("Authorization") || "";
+      const bearer = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
+      const session = await verifyToken(bearer, signingSecret);
+      if (!session || !session.sub || !session.username) {
+        return json({ error: "Sign in with Discord first to publish themes." }, 401);
+      }
+
+      const banned = await readBanned(env.MARKETPLACE_BUCKET);
+      if (banned.includes(session.sub)) {
+        return json({ error: "Your account is not permitted to publish themes." }, 403);
+      }
+
+      const allowed = await checkAndBumpRateLimit(env.MARKETPLACE_BUCKET, session.sub);
+      if (!allowed) {
+        return json({ error: `Rate limit reached (max ${MAX_UPLOADS_PER_HOUR} uploads per hour).` }, 429);
+      }
+
       let body;
       try {
         body = await request.json();
@@ -197,8 +388,7 @@ export default {
       if (!name) return json({ error: "Theme name is required." }, 400);
       const id = sanitizeId(body.id || name);
       if (!id) return json({ error: "Invalid theme id." }, 400);
-      const author = String(body.author || "").trim().slice(0, 32);
-      if (!author) return json({ error: "Theme author is required." }, 400);
+      const author = String(session.username).trim().slice(0, 32);
       const version = String(body.version || "1.0.0").trim().slice(0, 16) || "1.0.0";
       const description = String(body.description || "").trim().slice(0, 140);
       if (!description) return json({ error: "Theme description is required." }, 400);
@@ -206,15 +396,15 @@ export default {
 
       const index = await readIndex(env.MARKETPLACE_BUCKET);
       const existing = index.themes.find((t) => t.id === id);
-      if (existing && (existing.verified || existing.author.toLowerCase() !== author.toLowerCase())) {
-        return json({ error: `A theme with id "${id}" already exists. Rename your theme file and try again.` }, 409);
+      if (existing && (existing.verified || (existing.author_id && existing.author_id !== session.sub))) {
+        return json({ error: `A theme with id "${id}" is already owned by another author.` }, 409);
       }
 
-      const baseUrl = (env.PUBLIC_BASE_URL || url.origin).replace(/\/$/, "");
       const entry = {
         id,
         name,
         author,
+        author_id: session.sub,
         version,
         description,
         mode,
@@ -235,9 +425,9 @@ export default {
 
         await notifyDiscord(env, `New Marketplace Theme Published: ${name}`, [
           { name: "ID", value: `\`${id}\``, inline: true },
-          { name: "Author", value: author, inline: true },
+          { name: "Author", value: `${author} (\`${session.sub}\`)`, inline: true },
           { name: "Mode", value: mode, inline: true },
-          { name: "Description", value: description || "(none)" },
+          { name: "Description", value: description },
         ]);
 
         return json({ status: "published", theme: entry }, 201);
@@ -248,13 +438,27 @@ export default {
       });
       await notifyDiscord(env, `New Theme Pending Review: ${name}`, [
         { name: "ID", value: `\`${id}\``, inline: true },
-        { name: "Author", value: author, inline: true },
+        { name: "Author", value: `${author} (\`${session.sub}\`)`, inline: true },
         { name: "Approve", value: `\`POST /api/admin/themes/${id}/approve\`` },
       ]);
       return json({ status: "pending", theme: entry }, 202);
     }
 
-    // 4. Admin moderation endpoints
+    // 6. Admin moderation endpoints
+    const banMatch = request.method === "POST" && path.match(/^\/api\/admin\/users\/([0-9]+)\/ban$/);
+    if (banMatch) {
+      if (!isAdmin(request, env)) return json({ error: "Unauthorized." }, 401);
+      const userId = banMatch[1];
+      const banned = await readBanned(env.MARKETPLACE_BUCKET);
+      if (!banned.includes(userId)) {
+        banned.push(userId);
+        await env.MARKETPLACE_BUCKET.put(BANNED_KEY, JSON.stringify(banned), {
+          httpMetadata: { contentType: "application/json; charset=utf-8" },
+        });
+      }
+      return json({ status: "banned", user_id: userId });
+    }
+
     const adminMatch = path.match(/^\/api\/admin\/themes\/([a-z0-9_-]+)(?:\/(approve|verify))?$/);
     if (adminMatch) {
       if (!isAdmin(request, env)) return json({ error: "Unauthorized." }, 401);

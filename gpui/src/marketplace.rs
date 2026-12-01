@@ -43,6 +43,17 @@ pub const DEFAULT_CATALOG_URL: &str = "https://marketplace.openmouse.app/index.j
 /// Default Marketplace submission endpoint (can be overridden via `OPENMOUSE_MARKETPLACE_API`).
 pub const DEFAULT_SUBMIT_URL: &str = "https://marketplace.openmouse.app/api/themes/submit";
 
+/// Default Discord OAuth2 start endpoint (can be overridden via `OPENMOUSE_MARKETPLACE_AUTH_URL`).
+pub const DEFAULT_AUTH_START_URL: &str = "https://marketplace.openmouse.app/auth/discord/start";
+
+/// Signed-in Discord Marketplace session (persisted in `settings.json`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MarketplaceSession {
+    pub user_id: String,
+    pub username: String,
+    pub token: String,
+}
+
 /// Maximum accepted `.css` theme file size (256 KiB).
 const MAX_THEME_BYTES: usize = 256 * 1024;
 
@@ -605,9 +616,132 @@ pub fn missing_theme_fields(css: &str) -> Vec<String> {
     missing
 }
 
+/// Runs the local loopback Discord OAuth2 sign-in flow (blocking; call off the
+/// UI thread). Opens the user's browser to the Marketplace Worker's Discord
+/// OAuth endpoint and waits up to 2 minutes for the localhost callback.
+pub fn sign_in_with_discord() -> Result<MarketplaceSession, String> {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .map_err(|e| format!("Could not start local login listener: {e}"))?;
+    let port = listener
+        .local_addr()
+        .map_err(|e| e.to_string())?
+        .port();
+    let _ = listener.set_nonblocking(true);
+
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let nonce = format!("{:x}{:x}", std::process::id(), nanos);
+
+    let base = std::env::var("OPENMOUSE_MARKETPLACE_AUTH_URL")
+        .unwrap_or_else(|_| DEFAULT_AUTH_START_URL.to_string());
+    let start_url = format!("{base}?port={port}&nonce={nonce}");
+    open_browser_url(&start_url);
+
+    let deadline = Instant::now() + Duration::from_secs(120);
+    while Instant::now() < deadline {
+        match listener.accept() {
+            Ok((mut stream, _)) => {
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("");
+                let target = first_line.split_whitespace().nth(1).unwrap_or("");
+                let query = target.split_once('?').map(|(_, q)| q).unwrap_or("");
+                let mut token = None;
+                let mut user = None;
+                let mut uid = None;
+                let mut got_nonce = None;
+                for pair in query.split('&') {
+                    if let Some((k, v)) = pair.split_once('=') {
+                        let decoded = url_decode(v);
+                        match k {
+                            "token" => token = Some(decoded),
+                            "user" => user = Some(decoded),
+                            "uid" => uid = Some(decoded),
+                            "nonce" => got_nonce = Some(decoded),
+                            _ => {}
+                        }
+                    }
+                }
+                let ok_html = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\n\r\n\
+                    <!doctype html><html><body style=\"font-family:system-ui;background:#0d0d0f;color:#f7f7f7;display:grid;place-items:center;height:100vh;margin:0\">\
+                    <div style=\"text-align:center\"><h2>Signed in to OpenMouse Desktop</h2><p style=\"color:#9aa0a6\">You can close this tab and return to the app.</p></div></body></html>";
+                let _ = stream.write_all(ok_html.as_bytes());
+                let _ = stream.flush();
+
+                if got_nonce.as_deref() != Some(nonce.as_str()) {
+                    return Err("Login state mismatch; please try again.".to_string());
+                }
+                if let (Some(token), Some(username), Some(user_id)) = (token, user, uid) {
+                    if !token.is_empty() && !username.is_empty() {
+                        return Ok(MarketplaceSession { user_id, username, token });
+                    }
+                }
+                return Err("Discord login did not return a valid session.".to_string());
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Err(e) => return Err(format!("Login listener failed: {e}")),
+        }
+    }
+    Err("Discord sign-in timed out. Please try again.".to_string())
+}
+
+fn open_browser_url(url: &str) {
+    #[cfg(target_os = "windows")]
+    let _ = std::process::Command::new("rundll32")
+        .args(["url.dll,FileProtocolHandler", url])
+        .spawn();
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("open").arg(url).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+}
+
+fn url_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            b'%' if i + 2 < bytes.len() => {
+                if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                    if let Ok(byte) = u8::from_str_radix(hex, 16) {
+                        out.push(byte);
+                        i += 3;
+                        continue;
+                    }
+                }
+                out.push(b'%');
+                i += 1;
+            }
+            b => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 /// Uploads a local installed `.css` theme directly to the Marketplace Worker.
-/// Returns `"published"` or `"pending"` on success.
-pub fn submit_theme(installed: &InstalledTheme) -> Result<String, String> {
+/// Requires a signed-in Discord [`MarketplaceSession`]. Returns `"published"` or `"pending"`.
+pub fn submit_theme(installed: &InstalledTheme, session_token: &str) -> Result<String, String> {
+    if session_token.trim().is_empty() {
+        return Err("Sign in with Discord first to publish themes.".to_string());
+    }
     let css = std::fs::read_to_string(&installed.path)
         .map_err(|e| format!("Could not read theme file: {e}"))?;
     let missing = missing_theme_fields(&css);
@@ -629,6 +763,7 @@ pub fn submit_theme(installed: &InstalledTheme) -> Result<String, String> {
     let body = serde_json::to_string(&payload).map_err(|e| e.to_string())?;
     let url = std::env::var("OPENMOUSE_MARKETPLACE_API")
         .unwrap_or_else(|_| DEFAULT_SUBMIT_URL.to_string());
+    let auth_header = format!("Authorization: Bearer {session_token}");
 
     let mut cmd = std::process::Command::new("curl");
     #[cfg(windows)]
@@ -645,6 +780,8 @@ pub fn submit_theme(installed: &InstalledTheme) -> Result<String, String> {
             "POST",
             "-H",
             "Content-Type: application/json",
+            "-H",
+            &auth_header,
             "--data-binary",
             "@-",
             "-w",

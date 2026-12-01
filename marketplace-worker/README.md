@@ -10,10 +10,17 @@ cd marketplace-worker
 # 1. Create the R2 bucket (free tier: 10 GB storage, zero egress fees)
 npx wrangler r2 bucket create openmouse-marketplace
 
-# 2. Set moderation secrets
+# 2. Set Discord OAuth + moderation secrets
 npx wrangler secret put ADMIN_TOKEN
+npx wrangler secret put DISCORD_CLIENT_ID
+npx wrangler secret put DISCORD_CLIENT_SECRET
+# Optional: separate JWT signing secret (falls back to ADMIN_TOKEN if unset)
+npx wrangler secret put JWT_SECRET
 # Optional: get a Discord embed whenever someone submits a theme
 npx wrangler secret put DISCORD_WEBHOOK_URL
+
+# In the Discord Developer Portal (OAuth2 -> Redirects), add:
+#   https://marketplace.openmouse.app/auth/discord/callback
 
 # 3. Deploy
 npx wrangler deploy

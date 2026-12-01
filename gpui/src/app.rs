@@ -179,6 +179,12 @@ pub struct AppView {
     marketplace_preview: Option<crate::marketplace::CssTheme>,
     /// Theme id currently being downloaded/installed.
     marketplace_busy_id: Option<String>,
+    /// True while waiting for the browser Discord OAuth2 sign-in callback.
+    marketplace_signing_in: bool,
+    /// Shows the Discord sign-in disclaimer modal before publishing a theme.
+    marketplace_auth_modal: bool,
+    /// Theme queued to upload automatically once Discord sign-in finishes.
+    pending_upload_theme: Option<crate::marketplace::InstalledTheme>,
     /// Open visual Theme Studio editor (when creating or editing a CSS theme).
     theme_studio: Option<theme_studio::ThemeStudio>,
     /// The OBS overlay's local server, and why it last failed to start.
@@ -346,6 +352,9 @@ impl AppView {
             marketplace_loading: false,
             marketplace_preview: None,
             marketplace_busy_id: None,
+            marketplace_signing_in: false,
+            marketplace_auth_modal: false,
+            pending_upload_theme: None,
             theme_studio: None,
             obs: Default::default(),
             obs_error: None,
@@ -443,6 +452,9 @@ impl Default for AppView {
             marketplace_loading: false,
             marketplace_preview: None,
             marketplace_busy_id: None,
+            marketplace_signing_in: false,
+            marketplace_auth_modal: false,
+            pending_upload_theme: None,
             theme_studio: None,
             obs: Default::default(),
             obs_error: None,

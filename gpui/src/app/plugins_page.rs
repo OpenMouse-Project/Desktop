@@ -88,18 +88,165 @@ impl AppView {
         } else {
             (self.render_marketplace_home(cx), false)
         };
-        div()
+        let mut root = div()
+            .relative()
             .size_full()
-            .overflow_y_scrollbar()
             .child(
-                body.w_full()
-                    .when(narrow, |d| d.max_w(rems(48.)))
-                    .p_6()
+                div()
+                    .size_full()
+                    .overflow_y_scrollbar()
+                    .child(
+                        body.w_full()
+                            .when(narrow, |d| d.max_w(rems(48.)))
+                            .p_6()
+                            .flex()
+                            .flex_col()
+                            .gap_6(),
+                    ),
+            );
+        if self.marketplace_auth_modal {
+            root = root.child(self.render_discord_auth_modal(cx));
+        }
+        root.into_any_element()
+    }
+
+    fn render_discord_auth_modal(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let fg = cx.theme().foreground;
+        let muted = cx.theme().muted_foreground;
+        let accent = cx.theme().primary;
+        let border = cx.theme().border;
+        let surface = cx.theme().sidebar;
+        let waiting = self.marketplace_signing_in;
+
+        div()
+            .id("discord-auth-backdrop")
+            .absolute()
+            .inset_0()
+            .bg(Hsla { h: 0.0, s: 0.0, l: 0.0, a: 0.65 })
+            .flex()
+            .items_center()
+            .justify_center()
+            .p_6()
+            .child(
+                div()
+                    .id("discord-auth-modal")
+                    .w(px(440.))
+                    .max_w_full()
                     .flex()
                     .flex_col()
-                    .gap_6(),
+                    .gap_4()
+                    .p_5()
+                    .rounded_xl()
+                    .border_1()
+                    .border_color(Hsla { a: 0.65, ..border })
+                    .bg(surface)
+                    .child(
+                        h_flex()
+                            .gap_3()
+                            .items_center()
+                            .child(
+                                div()
+                                    .size(px(42.))
+                                    .flex_none()
+                                    .rounded_lg()
+                                    .bg(Hsla { a: 0.16, ..accent })
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(img(super::chrome::themed_discord(accent)).w(px(22.)).h(px(17.))),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_0p5()
+                                    .child(
+                                        div()
+                                            .text_base()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(fg)
+                                            .child("Sign in with Discord to publish"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(muted)
+                                            .child("OpenMouse Marketplace"),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .p_3()
+                            .rounded_lg()
+                            .border_1()
+                            .border_color(Hsla { a: 0.4, ..border })
+                            .bg(Hsla { a: 0.04, ..fg })
+                            .text_xs()
+                            .text_color(muted)
+                            .child(
+                                "Discord sign-in is required before publishing themes to prevent spam, abuse, and bot activity. We only read your Discord username and user ID to credit you as the author and let you update your own themes.",
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .justify_end()
+                            .child(
+                                div()
+                                    .id("discord-modal-cancel")
+                                    .h(px(34.))
+                                    .px_4()
+                                    .rounded_lg()
+                                    .border_1()
+                                    .border_color(Hsla { a: 0.45, ..border })
+                                    .bg(Hsla { a: 0.05, ..fg })
+                                    .hover(move |b| b.bg(Hsla { a: 0.11, ..fg }))
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(fg)
+                                    .child("Cancel")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.marketplace_auth_modal = false;
+                                        this.marketplace_signing_in = false;
+                                        this.pending_upload_theme = None;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .id("discord-modal-continue")
+                                    .h(px(34.))
+                                    .px_4()
+                                    .rounded_lg()
+                                    .border_1()
+                                    .border_color(Hsla { a: 0.5, ..accent })
+                                    .bg(Hsla { a: if waiting { 0.10 } else { 0.22 }, ..accent })
+                                    .when(!waiting, |b| b.hover(move |b| b.bg(Hsla { a: 0.32, ..accent })).cursor_pointer())
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .gap_2()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(if waiting { muted } else { fg })
+                                    .child(if waiting {
+                                        "Waiting for Discord…"
+                                    } else {
+                                        "Continue with Discord"
+                                    })
+                                    .when(!waiting, |b| {
+                                        b.on_click(cx.listener(|this, _, _, cx| {
+                                            this.start_discord_sign_in(cx);
+                                        }))
+                                    }),
+                            ),
+                    ),
             )
-            .into_any_element()
     }
 
     /// Reloads local `.css` themes and fetches the latest remote Marketplace
@@ -171,6 +318,50 @@ impl AppView {
         .detach();
     }
 
+    pub(super) fn start_discord_sign_in(&mut self, cx: &mut Context<Self>) {
+        if self.marketplace_signing_in {
+            return;
+        }
+        self.marketplace_signing_in = true;
+        self.show_toast("Complete Discord sign-in in your browser…", false, cx);
+        cx.notify();
+        cx.spawn(async move |view, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async { crate::marketplace::sign_in_with_discord() })
+                .await;
+            let _ = view.update(cx, |this: &mut Self, cx| {
+                this.marketplace_signing_in = false;
+                match result {
+                    Ok(session) => {
+                        let name = session.username.clone();
+                        this.settings.marketplace_session = Some(session);
+                        this.settings.save();
+                        this.marketplace_auth_modal = false;
+                        if let Some(pending) = this.pending_upload_theme.take() {
+                            this.show_toast(format!("Signed in as {name} — publishing theme…"), false, cx);
+                            this.upload_local_theme(pending, cx);
+                        } else {
+                            this.show_toast(format!("Signed in as {name}"), false, cx);
+                        }
+                    }
+                    Err(err) => {
+                        this.show_toast(err, true, cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn sign_out_discord(&mut self, cx: &mut Context<Self>) {
+        self.settings.marketplace_session = None;
+        self.settings.save();
+        self.show_toast("Signed out of Marketplace", false, cx);
+        cx.notify();
+    }
+
     pub(super) fn upload_local_theme(
         &mut self,
         installed: crate::marketplace::InstalledTheme,
@@ -179,6 +370,12 @@ impl AppView {
         if self.marketplace_busy_id.is_some() {
             return;
         }
+        let Some(session) = self.settings.marketplace_session.clone() else {
+            self.pending_upload_theme = Some(installed);
+            self.marketplace_auth_modal = true;
+            cx.notify();
+            return;
+        };
         let id = installed.theme.id.clone();
         let name = installed.theme.name.clone();
         self.marketplace_busy_id = Some(id);
@@ -186,7 +383,7 @@ impl AppView {
         cx.spawn(async move |view, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { crate::marketplace::submit_theme(&installed) })
+                .spawn(async move { crate::marketplace::submit_theme(&installed, &session.token) })
                 .await;
             let _ = view.update(cx, |this: &mut Self, cx| {
                 this.marketplace_busy_id = None;
@@ -201,6 +398,10 @@ impl AppView {
                         this.refresh_marketplace(cx);
                     }
                     Err(err) => {
+                        if err.contains("Sign in with Discord") {
+                            this.settings.marketplace_session = None;
+                            this.settings.save();
+                        }
                         this.show_toast(format!("Upload failed: {err}"), true, cx);
                     }
                 }
@@ -439,10 +640,24 @@ impl AppView {
                     .gap_2()
                     .items_center()
                     .child(
-                        Button::new("new-theme-template")
-                            .compact()
-                            .icon(IconName::Plus)
-                            .label("Create theme")
+                        div()
+                            .id("new-theme-template")
+                            .h(px(32.))
+                            .px_3()
+                            .rounded_lg()
+                            .border_1()
+                            .border_color(Hsla { a: 0.5, ..accent })
+                            .bg(Hsla { a: 0.18, ..accent })
+                            .hover(move |b| b.bg(Hsla { a: 0.28, ..accent }))
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(fg)
+                            .child(Icon::new(IconName::Plus).size(px(13.)).text_color(accent))
+                            .child("Create theme")
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_theme_studio(None, window, cx);
                             })),
@@ -464,47 +679,75 @@ impl AppView {
                             .on_click(cx.listener(|this, _, _, cx| this.refresh_marketplace(cx))),
                     ),
             )
-            .when(active_label.is_some() || self.marketplace_preview.is_some(), |row| {
-                row.child(
-                    h_flex()
-                        .gap_2()
-                        .items_center()
-                        .pl_3()
-                        .pr_1p5()
-                        .py_1()
-                        .rounded_lg()
-                        .border_1()
-                        .border_color(Hsla { a: 0.35, ..accent })
-                        .bg(Hsla { a: 0.08, ..accent })
-                        .child(div().size(px(7.)).rounded_full().bg(accent))
-                        .when_some(active_label.clone(), |r, name| {
-                            r.child(
-                                h_flex()
-                                    .gap_1()
-                                    .items_center()
-                                    .child(div().text_xs().text_color(muted).child("Active theme:"))
-                                    .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(name)),
-                            )
-                        })
-                        .child(
-                            Button::new("reset-custom-theme")
-                                .compact()
-                                .ghost()
-                                .label(if self.marketplace_preview.is_some() {
-                                    "Exit preview"
-                                } else {
-                                    "Reset"
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .when_some(self.settings.marketplace_session.clone(), |row, session| {
+                        row.child(
+                            h_flex()
+                                .gap_2()
+                                .items_center()
+                                .pl_2p5()
+                                .pr_1p5()
+                                .py_1()
+                                .rounded_lg()
+                                .border_1()
+                                .border_color(Hsla { a: 0.45, ..border })
+                                .bg(Hsla { a: 0.05, ..fg })
+                                .child(img(super::chrome::themed_discord(accent)).w(px(14.)).h(px(11.)))
+                                .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(fg).child(session.username))
+                                .child(
+                                    Button::new("discord-sign-out")
+                                        .compact()
+                                        .ghost()
+                                        .label("Sign out")
+                                        .on_click(cx.listener(|this, _, _, cx| this.sign_out_discord(cx))),
+                                ),
+                        )
+                    })
+                    .when(active_label.is_some() || self.marketplace_preview.is_some(), |row| {
+                        row.child(
+                            h_flex()
+                                .gap_2()
+                                .items_center()
+                                .pl_3()
+                                .pr_1p5()
+                                .py_1()
+                                .rounded_lg()
+                                .border_1()
+                                .border_color(Hsla { a: 0.35, ..accent })
+                                .bg(Hsla { a: 0.08, ..accent })
+                                .child(div().size(px(7.)).rounded_full().bg(accent))
+                                .when_some(active_label.clone(), |r, name| {
+                                    r.child(
+                                        h_flex()
+                                            .gap_1()
+                                            .items_center()
+                                            .child(div().text_xs().text_color(muted).child("Active:"))
+                                            .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(name)),
+                                    )
                                 })
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    if this.marketplace_preview.is_some() {
-                                        this.set_preview_theme(None, window, cx);
-                                    } else {
-                                        this.set_custom_theme(None, window, cx);
-                                    }
-                                })),
-                        ),
-                )
-            });
+                                .child(
+                                    Button::new("reset-custom-theme")
+                                        .compact()
+                                        .ghost()
+                                        .label(if self.marketplace_preview.is_some() {
+                                            "Exit preview"
+                                        } else {
+                                            "Reset"
+                                        })
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            if this.marketplace_preview.is_some() {
+                                                this.set_preview_theme(None, window, cx);
+                                            } else {
+                                                this.set_custom_theme(None, window, cx);
+                                            }
+                                        })),
+                                ),
+                        )
+                    }),
+            );
 
         let mut col = div().flex().flex_col().gap_6().child(toolbar);
 
