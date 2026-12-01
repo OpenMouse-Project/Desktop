@@ -341,7 +341,16 @@ fn socket_name(dir: &Path) -> std::io::Result<Name<'static>> {
         format!("openmouse-desktop-{:016x}.sock", fnv1a(dir)).to_ns_name::<GenericNamespaced>()
     } else {
         use interprocess::local_socket::GenericFilePath;
-        dir.join("instance.sock").to_fs_name::<GenericFilePath>()
+        let path = dir.join("instance.sock");
+        // macOS `sockaddr_un.sun_path` is capped at 104 bytes (including NUL).
+        // Fall back to a short deterministic path in `/tmp` when the lock
+        // directory path is too long (e.g. long usernames or CI temp dirs).
+        let path = if path.as_os_str().as_encoded_bytes().len() >= 100 {
+            PathBuf::from(format!("/tmp/openmouse-{:016x}.sock", fnv1a(dir)))
+        } else {
+            path
+        };
+        path.to_fs_name::<GenericFilePath>()
     }
 }
 
