@@ -269,7 +269,7 @@ jobs:
             release \
             release/changelog.json \
             "windows-x86_64=release/OpenMouseDesktopSetup.exe" \
-            "macos-aarch64=release/OpenMouse.dmg" \
+            "macos-aarch64-dmg=release/OpenMouse.dmg" \
             "linux-x86_64-tarball=release/openmouse-desktop-linux-x86_64.tar.gz"
           cat release/latest.json
 

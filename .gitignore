@@ -2,6 +2,9 @@ node_modules
 dist
 dist-ssr
 *.local
+.env
+.env.*
+.dev.vars
 .DS_Store
 session.md
 

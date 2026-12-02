@@ -45,6 +45,14 @@ impl UpdateInfo {
     /// Returns the downloadable installer asset for the current OS/arch, if the
     /// release published one.
     pub fn current_platform_asset(&self) -> Option<&PlatformAsset> {
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        if let Some(asset) = self.platforms.get("macos-aarch64-dmg") {
+            return Some(asset);
+        }
+        #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+        if let Some(asset) = self.platforms.get("macos-x86_64-dmg") {
+            return Some(asset);
+        }
         self.platforms.get(current_platform_key())
     }
 }
@@ -131,9 +139,15 @@ pub fn download_and_verify(
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' })
         .collect();
-    let ext = if cfg!(windows) { "exe" } else { "bin" };
-    let final_path = dir.join(format!("OpenMouseDesktopSetup-{safe_version}.{ext}"));
-    let part_path = dir.join(format!("OpenMouseDesktopSetup-{safe_version}.{ext}.part"));
+    let (prefix, ext) = if cfg!(windows) {
+        ("OpenMouseDesktopSetup", "exe")
+    } else if cfg!(target_os = "macos") {
+        ("OpenMouse", "dmg")
+    } else {
+        ("OpenMouseDesktopSetup", "bin")
+    };
+    let final_path = dir.join(format!("{prefix}-{safe_version}.{ext}"));
+    let part_path = dir.join(format!("{prefix}-{safe_version}.{ext}.part"));
 
     // Reuse an already-downloaded file only if its SHA-256 matches.
     if final_path.is_file() {
@@ -228,14 +242,123 @@ pub fn download_and_verify(
     Ok(final_path)
 }
 
+/// Walks up `exe_path` to find the enclosing `.app` bundle directory on macOS
+/// (e.g. `/Applications/OpenMouse.app/Contents/MacOS/openmouse-gpui` -> `/Applications/OpenMouse.app`).
+#[cfg(any(target_os = "macos", test))]
+fn find_enclosing_app_bundle(exe_path: &Path) -> Option<PathBuf> {
+    for ancestor in exe_path.ancestors() {
+        if ancestor.extension().and_then(|e| e.to_str()) == Some("app") {
+            return Some(ancestor.to_path_buf());
+        }
+    }
+    None
+}
+
+/// Returns true if `dir` allows creating and removing files as the current user.
+#[cfg(target_os = "macos")]
+fn dir_is_writable(dir: &Path) -> bool {
+    let probe = dir.join(format!(".openmouse-update-probe-{}", std::process::id()));
+    match std::fs::OpenOptions::new().write(true).create_new(true).open(&probe) {
+        Ok(_) => {
+            let _ = std::fs::remove_file(&probe);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
 /// Launches the verified installer. On Windows this runs the setup executable
 /// in `--update` mode (waiting for this app to exit, installing the new binary,
-/// and relaunching OpenMouse Desktop). On macOS this opens the verified `.dmg`
-/// in Finder so the user can drag `OpenMouse.app` to Applications.
+/// and relaunching OpenMouse Desktop). On macOS this mounts the verified `.dmg`
+/// silently, swaps the running `.app` bundle in place, and relaunches it
+/// automatically (falling back to opening the `.dmg` in Finder if the bundle
+/// location isn't writable).
 pub fn launch_installer(installer_path: &Path) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
-        crate::logging::log("[update] opening downloaded dmg");
+        if let Some(app_bundle) = std::env::current_exe()
+            .ok()
+            .and_then(|exe| find_enclosing_app_bundle(&exe))
+            .filter(|bundle| bundle.parent().is_some_and(dir_is_writable))
+        {
+            crate::logging::log(&format!(
+                "[update] staging automatic macOS update for {}",
+                app_bundle.display()
+            ));
+            let script = r#"
+PID="$1"
+DMG="$2"
+APP="$3"
+
+i=0
+while kill -0 "$PID" 2>/dev/null && [ "$i" -lt 80 ]; do
+  sleep 0.25
+  i=$((i + 1))
+done
+
+MNT=$(mktemp -d /tmp/openmouse-update.XXXXXX)
+cleanup() {
+  hdiutil detach "$MNT" -quiet 2>/dev/null || true
+  rmdir "$MNT" 2>/dev/null || true
+}
+
+if ! hdiutil attach -nobrowse -quiet -mountpoint "$MNT" "$DMG"; then
+  rmdir "$MNT" 2>/dev/null || true
+  open "$DMG"
+  exit 0
+fi
+
+SRC=$(find "$MNT" -maxdepth 1 -name '*.app' | head -n 1)
+if [ -z "$SRC" ]; then
+  cleanup
+  open "$DMG"
+  exit 0
+fi
+
+STAGE="${APP}.new"
+BACKUP="${APP}.old"
+rm -rf "$STAGE" "$BACKUP"
+
+if ! ditto "$SRC" "$STAGE"; then
+  rm -rf "$STAGE"
+  cleanup
+  open "$DMG"
+  exit 0
+fi
+
+xattr -dr com.apple.quarantine "$STAGE" 2>/dev/null || true
+
+if mv "$APP" "$BACKUP" && mv "$STAGE" "$APP"; then
+  rm -rf "$BACKUP"
+  cleanup
+  rm -f "$DMG"
+  open -n "$APP"
+else
+  if [ ! -e "$APP" ] && [ -e "$BACKUP" ]; then
+    mv "$BACKUP" "$APP" 2>/dev/null || true
+  fi
+  rm -rf "$STAGE"
+  cleanup
+  open "$DMG"
+fi
+"#;
+            let mut cmd = std::process::Command::new("/bin/sh");
+            cmd.args(["-c", script, "openmouse-updater"])
+                .arg(std::process::id().to_string())
+                .arg(installer_path)
+                .arg(&app_bundle)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            cmd.spawn().map_err(|e| {
+                let msg = format!("Could not start macOS updater: {e}");
+                crate::logging::log(&format!("[update] {msg}"));
+                msg
+            })?;
+            return Ok(());
+        }
+
+        crate::logging::log("[update] opening downloaded dmg in Finder");
         let mut cmd = std::process::Command::new("open");
         cmd.arg(installer_path);
         cmd.spawn().map_err(|e| {
@@ -553,5 +676,16 @@ mod tests {
         assert_eq!(info.version, "0.1.0");
         let win = info.platforms.get("windows-x86_64").unwrap();
         assert_eq!(win.size, Some(123456));
+    }
+
+    #[test]
+    fn finds_enclosing_macos_app_bundle() {
+        let exe = std::path::Path::new("/Applications/OpenMouse.app/Contents/MacOS/openmouse-gpui");
+        assert_eq!(
+            super::find_enclosing_app_bundle(exe),
+            Some(std::path::PathBuf::from("/Applications/OpenMouse.app"))
+        );
+        let dev_exe = std::path::Path::new("/Users/me/Desktop/gpui/target/debug/openmouse-gpui");
+        assert_eq!(super::find_enclosing_app_bundle(dev_exe), None);
     }
 }
