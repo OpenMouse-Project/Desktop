@@ -31,6 +31,8 @@ const DEVICE_IMAGES: ReadonlyMap<string, string> = new Map([
   // Original G703 (0xc087) and G703 HERO wired (0xc090) share the same shell.
   ["046d:c087", "logitech-g703.png"],
   ["046d:c090", "logitech-g703.png"],
+  // Logitech MX Master 4 for Mac (Bluetooth).
+  ["046d:b042", "logitech-mx-master-4.png"],
   // M3K and M2K use the supplied M3K product artwork.
   ["0483:a462", "zaunkoenig-m3k.png"],
   ["0483:a3cf", "zaunkoenig-m3k.png"],

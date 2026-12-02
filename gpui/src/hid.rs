@@ -144,23 +144,32 @@ impl DeviceArt {
             if target.is_file() && std::fs::metadata(&target).is_ok_and(|m| m.len() > 0) {
                 return Some((target, filename));
             }
-            // Art not yet on the CDN is served from public/devices (the Tauri
-            // app's LOCAL_OVERRIDES); in this app that is a dev-tree path.
-            if url.starts_with("/devices/") {
+            // Art not yet uploaded to img.openmouse.app uses `/devices/<file>`
+            // (LOCAL_OVERRIDES in device-images.ts). Embed those PNGs in the
+            // binary so shipped builds don't depend on a dev-tree path, and
+            // fall back to img.openmouse.app if an unlisted override appears.
+            let download_url: std::borrow::Cow<'_, str> = if url.starts_with("/devices/") {
+                if let Some(bytes) = bundled_device_art(filename) {
+                    if std::fs::write(&target, bytes).is_ok() {
+                        return Some((target, filename));
+                    }
+                }
                 let local = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                     .join("../public")
                     .join(url.trim_start_matches('/'));
                 if local.is_file() && std::fs::metadata(&local).is_ok_and(|m| m.len() > 0) {
                     return Some((local, filename));
                 }
-                continue;
-            }
+                std::borrow::Cow::Owned(format!("https://img.openmouse.app/{filename}"))
+            } else {
+                std::borrow::Cow::Borrowed(url)
+            };
             let tmp = dir.join(format!("{filename}.part"));
             let ok = crate::proc::quiet(
                 std::process::Command::new("curl")
                     .args(["-sSfL", "-m", "20", "-o"])
                     .arg(&tmp)
-                    .arg(url)
+                    .arg(download_url.as_ref())
                     .stdin(std::process::Stdio::null())
                     .stdout(std::process::Stdio::null())
                     .stderr(std::process::Stdio::null()),
@@ -188,6 +197,18 @@ fn is_valid_image(path: &std::path::Path) -> bool {
         .and_then(|reader| reader.with_guessed_format().ok())
         .and_then(|reader| reader.into_dimensions().ok())
         .is_some()
+}
+
+/// Embedded device illustrations for `LOCAL_OVERRIDES` entries in
+/// `device-images.ts` that are not yet hosted on `img.openmouse.app`.
+fn bundled_device_art(filename: &str) -> Option<&'static [u8]> {
+    match filename {
+        "attackshark-x11.png" => Some(include_bytes!("../../public/devices/attackshark-x11.png")),
+        "keychron-nape-pro.png" => Some(include_bytes!("../../public/devices/keychron-nape-pro.png")),
+        "logitech-mx-master-4.png" => Some(include_bytes!("../../public/devices/logitech-mx-master-4.png")),
+        "pulsar-pro-dongle.png" => Some(include_bytes!("../../public/devices/pulsar-pro-dongle.png")),
+        _ => None,
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]

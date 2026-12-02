@@ -6,10 +6,60 @@ use super::*;
 use super::widgets::panel;
 
 impl AppView {
+    pub(super) fn render_status_banner(&self, key: &str, r: &DeviceReadout, cx: &mut Context<Self>) -> Option<Div> {
+        let note = r.status_banner_text()?;
+        let fg = cx.theme().foreground;
+        let muted = cx.theme().muted_foreground;
+        let accent = cx.theme().primary;
+        let key_owned = key.to_string();
+        let title = if !r.settings_ready {
+            "Device settings unavailable"
+        } else {
+            "Device notice"
+        };
+        Some(
+            panel(cx)
+                .border_color(Hsla { a: 0.35, ..accent })
+                .bg(Hsla { a: 0.06, ..accent })
+                .child(
+                    h_flex()
+                        .justify_between()
+                        .items_center()
+                        .gap_3()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(fg)
+                                        .child(title),
+                                )
+                                .child(div().text_sm().text_color(muted).child(note)),
+                        )
+                        .child(
+                            Button::new("status-banner-reconnect")
+                                .compact()
+                                .label("Reconnect")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.connect_tile(&key_owned, false, cx);
+                                })),
+                        ),
+                ),
+        )
+    }
+
     pub(super) fn render_device_overview(&self, key: &str, r: &DeviceReadout, cx: &mut Context<Self>) -> AnyElement {
         let fg = cx.theme().foreground;
         let muted = cx.theme().muted_foreground;
         let mut col = div().flex().flex_col().gap_3().flex_1().min_w_0().max_w(px(720.));
+        if let Some(banner) = self.render_status_banner(key, r, cx) {
+            col = col.child(banner);
+        }
         if let Some(game) = self.locked_game() {
             col = col.child(div().text_sm().text_color(muted).child(format!(
                 "Locked while {game} is running — these are your game profile's settings, and they're editable again once the game closes."

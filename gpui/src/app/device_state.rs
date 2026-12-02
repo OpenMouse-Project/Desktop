@@ -168,9 +168,27 @@ pub(super) struct DeviceReadout {
     pub(super) polling_hz: Option<f64>,
     pub(super) connection: Option<String>,
     pub(super) firmware: Vec<String>,
+    /// `ui.settingsReady` reported by the protocol driver (`true` when absent).
+    pub(super) settings_ready: bool,
+    /// `ui.statusNote` reported by the protocol driver when settings could not
+    /// be read (e.g. a sleeping wireless mouse behind a receiver).
+    pub(super) status_note: Option<String>,
 }
 
 impl DeviceReadout {
+    pub(super) fn status_banner_text(&self) -> Option<String> {
+        if let Some(note) = self.status_note.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            return Some(note.to_string());
+        }
+        if !self.settings_ready {
+            return Some(
+                "Connected to the receiver, but the device did not answer settings reads. Wake the device and reconnect."
+                    .to_string(),
+            );
+        }
+        None
+    }
+
     pub(super) fn from_status(s: &serde_json::Value, controls: Option<crate::hid::Controls>, tabs: crate::hid::Tabs) -> Self {
         let num = |k: &str| s.get(k).and_then(|v| v.as_f64());
         let strings = |k: &str| -> Vec<String> {
@@ -229,6 +247,18 @@ impl DeviceReadout {
                 .and_then(|v| v.as_array())
                 .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
                 .unwrap_or_default(),
+            settings_ready: s
+                .get("ui")
+                .and_then(|u| u.get("settingsReady"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true),
+            status_note: s
+                .get("ui")
+                .and_then(|u| u.get("statusNote"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
         }
     }
 }

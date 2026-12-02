@@ -153,6 +153,10 @@ impl AppView {
             TileStatus::Connected(r) => {
                 let mut col = div().flex().flex_col().gap_3().flex_1().min_w_0().max_w(px(720.));
 
+                if let Some(banner) = self.render_status_banner(&tile.key, r, cx) {
+                    col = col.child(banner);
+                }
+
                 // Locked while a game profile is in control of this device.
                 if let Some(game) = self.locked_game() {
                     col = col.child(div().text_sm().text_color(muted).child(format!(

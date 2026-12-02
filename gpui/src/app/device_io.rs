@@ -760,7 +760,18 @@ impl AppView {
                         tile.brand = device.brand.clone();
                         tile.display_brand = device.display_brand.clone().filter(|b| !b.is_empty()).unwrap_or_else(|| device.brand.clone());
                         connected_now = true;
-                        tile.status = TileStatus::Connected(DeviceReadout::from_status(&device.status, device.controls.clone(), device.tabs.clone().unwrap_or_default()));
+                        let readout = DeviceReadout::from_status(
+                            &device.status,
+                            device.controls.clone(),
+                            device.tabs.clone().unwrap_or_default(),
+                        );
+                        if let Some(note) = readout.status_banner_text() {
+                            crate::logging::log(&format!(
+                                "[device] {} ({}) settings unavailable (settingsReady={}): {}",
+                                tile.name, tile.brand, readout.settings_ready, note
+                            ));
+                        }
+                        tile.status = TileStatus::Connected(readout);
                     }
                     Ok(Err(error)) => {
                         if !(quiet && matches!(tile.status, TileStatus::Connected(_))) {
