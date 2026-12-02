@@ -56,26 +56,85 @@ else
     C_RESET="" C_BOLD="" C_DIM="" C_ACCENT="" C_CYAN="" C_WARN="" C_ERR=""
 fi
 
+term_cols() {
+    local c=""
+    if [ -n "${COLUMNS:-}" ] && [ "${COLUMNS:-0}" -gt 0 ] 2>/dev/null; then
+        c="$COLUMNS"
+    elif command -v tput >/dev/null 2>&1; then
+        c="$(tput cols 2>/dev/null || true)"
+    fi
+    case "$c" in
+        ''|*[!0-9]*) c=80 ;;
+    esac
+    [ "$c" -lt 40 ] && c=40
+    printf '%s' "$c"
+}
+
+repeat_ch() {
+    local ch="$1" n="$2" out="" i=0
+    while [ "$i" -lt "$n" ]; do out="${out}${ch}"; i=$((i + 1)); done
+    printf '%s' "$out"
+}
+
+box_inner_width() {
+    local cols inner
+    cols="$(term_cols)"
+    inner=$((cols - 6))
+    [ "$inner" -gt 72 ] && inner=72
+    [ "$inner" -lt 36 ] && inner=36
+    printf '%s' "$inner"
+}
+
 print_banner() {
+    local cols
+    cols="$(term_cols)"
     printf '\n'
-    printf '  %s   ____                   __  __                       %s\n' "$C_ACCENT" "$C_RESET"
-    printf '  %s  / __ \\____  ___  ____  /  |/  /___  __  __________   %s\n' "$C_ACCENT" "$C_RESET"
-    printf '  %s / / / / __ \\/ _ \\/ __ \\/ /|_/ / __ \\/ / / / ___/ _ \\  %s\n' "$C_ACCENT" "$C_RESET"
-    printf '  %s/ /_/ / /_/ /  __/ / / / /  / / /_/ / /_/ (__  )  __/  %s\n' "$C_ACCENT" "$C_RESET"
-    printf '  %s\\____/ .___/\\___/_/ /_/_/  /_/\\____/\\__,_/____/\\___/   %s\n' "$C_ACCENT" "$C_RESET"
-    printf '  %s    /_/  %sDesktop Installer %s· Linux x86_64 · openmouse.app%s\n' "$C_ACCENT" "$C_BOLD" "$C_DIM" "$C_RESET"
+    if [ "$cols" -ge 62 ]; then
+        printf '  %s   ____                   __  __                       %s\n' "$C_ACCENT" "$C_RESET"
+        printf '  %s  / __ \\____  ___  ____  /  |/  /___  __  __________   %s\n' "$C_ACCENT" "$C_RESET"
+        printf '  %s / / / / __ \\/ _ \\/ __ \\/ /|_/ / __ \\/ / / / ___/ _ \\  %s\n' "$C_ACCENT" "$C_RESET"
+        printf '  %s/ /_/ / /_/ /  __/ / / / /  / / /_/ / /_/ (__  )  __/  %s\n' "$C_ACCENT" "$C_RESET"
+        printf '  %s\\____/ .___/\\___/_/ /_/_/  /_/\\____/\\__,_/____/\\___/   %s\n' "$C_ACCENT" "$C_RESET"
+        printf '  %s    /_/  %sDesktop Installer %s· Linux x86_64 · openmouse.app%s\n' "$C_ACCENT" "$C_BOLD" "$C_DIM" "$C_RESET"
+    else
+        printf '  %s● %sOpenMouse Desktop%s %s· Linux x86_64%s\n' "$C_ACCENT" "$C_BOLD" "$C_RESET" "$C_DIM" "$C_RESET"
+    fi
     printf '\n'
 }
 
+print_card_row() {
+    local inner="$1" label="$2" val="$3" val_color="${4:-}"
+    local val_w=$((inner - 15))
+    [ "$val_w" -lt 10 ] && val_w=10
+    local v_short="${val:0:$val_w}"
+    printf '  %s│%s  %s%-11s%s %s%-*s%s %s│%s\n' \
+        "$C_DIM" "$C_RESET" "$C_DIM" "$label" "$C_RESET" "$val_color" "$val_w" "$v_short" "$C_RESET" "$C_DIM" "$C_RESET"
+}
+
 print_env_card() {
-    local distro="$1" session="$2" pm="$3" channel="$4" dir="$5"
-    printf '  %s┌─ Environment ────────────────────────────────────────────┐%s\n' "$C_DIM" "$C_RESET"
-    printf '  %s│%s  %-13s %s%-41s%s %s│%s\n' "$C_DIM" "$C_RESET" "Distro" "$C_BOLD" "$distro" "$C_RESET" "$C_DIM" "$C_RESET"
-    printf '  %s│%s  %-13s %-41s %s│%s\n' "$C_DIM" "$C_RESET" "Session" "$session" "$C_DIM" "$C_RESET"
-    printf '  %s│%s  %-13s %-41s %s│%s\n' "$C_DIM" "$C_RESET" "Package mgr" "$pm" "$C_DIM" "$C_RESET"
-    printf '  %s│%s  %-13s %s%-41s%s %s│%s\n' "$C_DIM" "$C_RESET" "Release" "$C_CYAN" "$channel" "$C_RESET" "$C_DIM" "$C_RESET"
-    printf '  %s│%s  %-13s %-41s %s│%s\n' "$C_DIM" "$C_RESET" "Install dir" "$dir" "$C_DIM" "$C_RESET"
-    printf '  %s└──────────────────────────────────────────────────────────┘%s\n' "$C_DIM" "$C_RESET"
+    local distro="$1" session="$2" pm="$3" channel="$4" dir="$5" perm="$6"
+    local inner dash_top dash_bot
+    inner="$(box_inner_width)"
+    dash_top="$(repeat_ch '─' "$((inner - 16))")"
+    dash_bot="$(repeat_ch '─' "$inner")"
+
+    printf '  %s┌─ System & Plan %s┐%s\n' "$C_DIM" "$dash_top" "$C_RESET"
+    if [ "$inner" -ge 58 ]; then
+        local left_w=$((inner - 38))
+        local d_short="${distro:0:$left_w}" s_short="${session:0:$left_w}"
+        printf '  %s│%s  %s%-11s%s %s%-*s%s %s%-9s%s %-12s %s│%s\n' \
+            "$C_DIM" "$C_RESET" "$C_DIM" "Distro" "$C_RESET" "$C_BOLD" "$left_w" "$d_short" "$C_RESET" "$C_DIM" "Arch" "$C_RESET" "x86_64" "$C_DIM" "$C_RESET"
+        printf '  %s│%s  %s%-11s%s %-*s %s%-9s%s %-12s %s│%s\n' \
+            "$C_DIM" "$C_RESET" "$C_DIM" "Session" "$C_RESET" "$left_w" "$s_short" "$C_DIM" "Pkg Mgr" "$C_RESET" "$pm" "$C_DIM" "$C_RESET"
+    else
+        print_card_row "$inner" "Distro" "$distro" "$C_BOLD"
+        print_card_row "$inner" "Session" "$session" ""
+        print_card_row "$inner" "Pkg Mgr" "$pm (x86_64)" ""
+    fi
+    print_card_row "$inner" "Release" "$channel" "$C_CYAN"
+    print_card_row "$inner" "Install" "$dir" "$C_CYAN"
+    print_card_row "$inner" "Permissions" "$perm" ""
+    printf '  %s└%s┘%s\n' "$C_DIM" "$dash_bot" "$C_RESET"
 }
 
 detect_distro() {
@@ -114,12 +173,32 @@ die()  { printf '\n  %s✗ Error:%s %s\n\n' "$C_ERR" "$C_RESET" "$*" >&2; exit 1
 
 print_summary() {
     local dir="$1" link="$2" udev_status="$3" launcher_status="$4" autostart_status="$5" elapsed="$6"
-    local timing="(installed in ${elapsed}s)"
+    local inner dash line1_pad line2_text line2_pad timing
+    inner="$(box_inner_width)"
+    dash="$(repeat_ch '─' "$inner")"
+    timing="(${elapsed}s)"
+    # "  ✓ OpenMouse Desktop installed! " is 33 display cols
+    line1_pad=$((inner - 34))
+    [ "$line1_pad" -lt 0 ] && line1_pad=0
+    line2_text="Run openmouse-desktop or open it from your app menu."
+    line2_pad=$((inner - 3 - ${#line2_text}))
     printf '\n'
-    printf '  %s╭──────────────────────────────────────────────────────────╮%s\n' "$C_ACCENT" "$C_RESET"
-    printf '  %s│%s  %s✓ OpenMouse Desktop is ready!%s %s%-24s%s  %s│%s\n' \
-        "$C_ACCENT" "$C_RESET" "$C_BOLD" "$C_RESET" "$C_DIM" "$timing" "$C_RESET" "$C_ACCENT" "$C_RESET"
-    printf '  %s╰──────────────────────────────────────────────────────────╯%s\n' "$C_ACCENT" "$C_RESET"
+    printf '  %s╭%s╮%s\n' "$C_ACCENT" "$dash" "$C_RESET"
+    if [ "$inner" -ge 44 ]; then
+        printf '  %s│%s  %s✓ OpenMouse Desktop installed!%s %s%-*s%s %s│%s\n' \
+            "$C_ACCENT" "$C_RESET" "$C_BOLD$C_ACCENT" "$C_RESET" "$C_DIM" "$line1_pad" "$timing" "$C_RESET" "$C_ACCENT" "$C_RESET"
+    else
+        printf '  %s│%s  %s%-*s%s %s│%s\n' \
+            "$C_ACCENT" "$C_RESET" "$C_BOLD$C_ACCENT" "$((inner - 3))" "✓ Installed! (${elapsed}s)" "$C_RESET" "$C_ACCENT" "$C_RESET"
+    fi
+    if [ "$line2_pad" -ge 0 ]; then
+        printf '  %s│%s  Run %sopenmouse-desktop%s or open it from your app menu.%s %s│%s\n' \
+            "$C_ACCENT" "$C_RESET" "$C_BOLD" "$C_RESET" "$(repeat_ch ' ' "$line2_pad")" "$C_ACCENT" "$C_RESET"
+    else
+        printf '  %s│%s  %-*s %s│%s\n' \
+            "$C_ACCENT" "$C_RESET" "$((inner - 3))" "Run: openmouse-desktop" "$C_ACCENT" "$C_RESET"
+    fi
+    printf '  %s╰%s╯%s\n' "$C_ACCENT" "$dash" "$C_RESET"
     printf '\n'
     printf '    %sInstall dir%s   %s\n' "$C_DIM" "$C_RESET" "$dir"
     printf '    %sCommand%s       %s%s%s\n' "$C_DIM" "$C_RESET" "$C_CYAN" "$link" "$C_RESET"
@@ -127,10 +206,8 @@ print_summary() {
     printf '    %sApp menu%s      %s\n' "$C_DIM" "$C_RESET" "$launcher_status"
     printf '    %sAutostart%s     %s\n' "$C_DIM" "$C_RESET" "$autostart_status"
     printf '\n'
-    printf '    %sNext steps:%s\n' "$C_BOLD" "$C_RESET"
-    printf '      %s•%s Open from your app menu or run: %s%sopenmouse-desktop%s\n' "$C_ACCENT" "$C_RESET" "$C_BOLD" "$C_ACCENT" "$C_RESET"
-    printf '      %s•%s Update anytime by re-running this installer\n' "$C_DIM" "$C_RESET"
-    printf '      %s•%s Uninstall anytime with: %s--uninstall%s\n\n' "$C_DIM" "$C_RESET" "$C_DIM" "$C_RESET"
+    printf '    %sTip:%s Re-run this script anytime to update, or pass %s--uninstall%s to remove.\n\n' \
+        "$C_DIM" "$C_RESET" "$C_DIM" "$C_RESET"
 }
 
 usage() {
@@ -469,11 +546,12 @@ do_uninstall() {
 run_preview() {
     print_banner
     print_env_card \
-        "CachyOS Linux (preview)" \
-        "wayland (KDE Plasma)" \
+        "CachyOS Linux" \
+        "wayland (KDE)" \
         "pacman" \
         "${TAG:-latest stable}" \
-        "~/.local/share/openmouse-desktop"
+        "~/.local/share/openmouse-desktop" \
+        "mouse-only hidraw udev rule (uses sudo)"
     info "Preview mode — no files or system settings will be modified."
 
     step 1 5 "Checking system dependencies"
@@ -483,14 +561,14 @@ run_preview() {
     step 2 5 "Downloading OpenMouse Desktop (${TAG:-latest stable})"
     info "Source: github.com/${REPO}/releases/latest"
     info "Asset:  openmouse-desktop-linux-x86_64.tar.gz"
-    local p=0 bar_w=34 filled empty bar_f bar_e i
+    local p=0 bar_w filled empty bar_f bar_e
+    bar_w=$(( $(box_inner_width) - 24 ))
+    [ "$bar_w" -lt 16 ] && bar_w=16
     while [ "$p" -le 100 ]; do
         filled=$((p * bar_w / 100))
         empty=$((bar_w - filled))
-        bar_f=""
-        bar_e=""
-        i=0; while [ "$i" -lt "$filled" ]; do bar_f="${bar_f}█"; i=$((i + 1)); done
-        i=0; while [ "$i" -lt "$empty" ]; do bar_e="${bar_e}░"; i=$((i + 1)); done
+        bar_f="$(repeat_ch '█' "$filled")"
+        bar_e="$(repeat_ch '░' "$empty")"
         printf '\r        %s%s%s%s%s %3d%%  %s18.4 MB%s' \
             "$C_ACCENT" "$bar_f" "$C_DIM" "$bar_e" "$C_RESET" "$p" "$C_DIM" "$C_RESET"
         p=$((p + 5))
@@ -564,11 +642,16 @@ main() {
         return 0
     fi
 
-    local pm distro session
+    local pm distro session perm_plan
     pm="$(detect_pm)"
     distro="$(detect_distro)"
     session="$(detect_session)"
-    print_env_card "$distro" "$session" "$pm" "${TAG:-latest stable}" "$INSTALL_DIR"
+    if [ "$WITH_UDEV" = true ]; then
+        perm_plan="mouse-only hidraw udev rule (uses sudo)"
+    else
+        perm_plan="skipped (--no-udev; app uses pkexec)"
+    fi
+    print_env_card "$distro" "$session" "$pm" "${TAG:-latest stable}" "$INSTALL_DIR" "$perm_plan"
 
     # 1. System dependencies.
     step 1 5 "Checking system dependencies"
