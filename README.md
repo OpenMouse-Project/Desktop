@@ -29,11 +29,13 @@ Built with [GPUI](https://www.gpui.rs/) and Rust on top of [`@openmouse/protocol
 - **Cross-Platform Tray & Updates** — System tray with live battery status on Windows, macOS, and Linux (`StatusNotifierItem`), plus SHA-256 verified in-app updates on Windows and macOS.
 - **Safe & Transparent** — Re-reads device state after writes, asks before destructive resets, and keeps serial numbers and personal paths out of local logs.
 
-<div align="center">
-  <img src="docs/screenshots/theme-studio.jpg" alt="OpenMouse Desktop Theme Studio" width="900" />
-  <br />
-  <sub>Visual Theme Studio with starter presets, clickable color pickers, live mini-app preview, and bidirectional CSS editor.</sub>
-</div>
+## Screenshots
+
+| Device Tuning & Per-Game Profiles | Automatic Game Detection |
+| :---: | :---: |
+| <img src="docs/screenshots/device-performance.jpg" alt="Per-game device performance tuning" /> | <img src="docs/screenshots/games.jpg" alt="Games library with running game detection" /> |
+| **Community Theme Marketplace** | **Visual Theme Studio** |
+| <img src="docs/screenshots/marketplace.jpg" alt="Community CSS Theme Marketplace" /> | <img src="docs/screenshots/theme-studio.jpg" alt="OpenMouse Desktop Theme Studio" /> |
 
 ---
 
