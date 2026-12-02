@@ -14,6 +14,20 @@ pub(super) struct NameEditor {
 }
 
 impl AppView {
+    pub(super) fn rebind_name_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.name_editor.take() else { return };
+        let id = editor.id;
+        let editing = editor.editing;
+        let value = editor.state.read(cx).value().to_string();
+        let state = cx.new(|cx| InputState::new(window, cx).default_value(value));
+        let enter = cx.subscribe(&state, |this: &mut Self, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                this.rename_custom_game(cx);
+            }
+        });
+        self.name_editor = Some(NameEditor { id, state, editing, _enter: enter });
+    }
+
     /// Asks for a program and adds it to the list.
     pub(super) fn choose_custom_game(&mut self, cx: &mut Context<Self>) {
         let picked = cx.prompt_for_paths(PathPromptOptions {

@@ -3,8 +3,8 @@
 //! When an active wireless mouse reports a battery level, the tray icon,
 //! tooltip and menu show it.
 //!
-//! Windows and macOS (menu bar); elsewhere [`install`] does nothing and closing
-//! the window quits as before.
+//! Windows and macOS use native tray support; Linux uses StatusNotifierItem over
+//! D-Bus. On other platforms [`install`] does nothing.
 
 /// Visual style for the system tray battery icon.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -311,6 +311,285 @@ fn render_percent_rgba(percent: u8, charging: bool, alert_threshold: u8) -> Vec<
     buf
 }
 
+#[cfg(target_os = "linux")]
+mod linux_imp {
+    use std::sync::OnceLock;
+
+    use futures::channel::mpsc;
+    use futures::StreamExt as _;
+    use gpui_kit::{AnyWindowHandle, App, AppContext as _, Entity, QuitMode, Window};
+    use ksni::TrayMethods as _;
+
+    use super::{format_menu_status, format_tooltip, render_battery_rgba, BatteryStatus};
+    use crate::app::AppView;
+    use crate::activity::ACTIVITY;
+
+    static COMMANDS: OnceLock<mpsc::UnboundedSender<Command>> = OnceLock::new();
+
+    enum Command {
+        Show(Option<String>),
+        Quit,
+        Battery(Option<BatteryStatus>),
+        /// The StatusNotifierWatcher (the panel's tray host) went away or came back.
+        TrayHost(bool),
+    }
+
+    struct LinuxTray {
+        status: Option<BatteryStatus>,
+        commands: mpsc::UnboundedSender<Command>,
+    }
+
+    impl LinuxTray {
+        fn icon(&self) -> Vec<ksni::Icon> {
+            let icon = if let Some(status) = &self.status {
+                Some(icon_from_rgba(
+                    render_battery_rgba(
+                        status.percent,
+                        status.charging,
+                        status.theme,
+                        status.alert_threshold,
+                    ),
+                    32,
+                    32,
+                ))
+            } else {
+                app_icon()
+            };
+            icon.into_iter().collect()
+        }
+    }
+
+    impl ksni::Tray for LinuxTray {
+        fn id(&self) -> String {
+            "openmouse-desktop".into()
+        }
+
+        fn title(&self) -> String {
+            "OpenMouse Desktop".into()
+        }
+
+        // No icon_name: hosts prefer a theme icon over the pixmap, which would
+        // hide the logo and the battery level.
+        fn icon_pixmap(&self) -> Vec<ksni::Icon> {
+            self.icon()
+        }
+
+        fn tool_tip(&self) -> ksni::ToolTip {
+            ksni::ToolTip {
+                icon_name: String::new(),
+                icon_pixmap: self.icon(),
+                title: "OpenMouse Desktop".into(),
+                description: format_tooltip(self.status.as_ref()),
+            }
+        }
+
+        fn activate(&mut self, _: i32, _: i32) {
+            let token = ksni::current_xdg_activation_token();
+            let _ = self.commands.unbounded_send(Command::Show(token));
+        }
+
+        // ksni keeps the item and re-registers it when the watcher returns; until
+        // then the app needs a reachable window and the normal quit-on-close.
+        fn watcher_offline(&self, _reason: ksni::OfflineReason) -> bool {
+            let _ = self.commands.unbounded_send(Command::TrayHost(false));
+            true
+        }
+
+        fn watcher_online(&self) {
+            let _ = self.commands.unbounded_send(Command::TrayHost(true));
+        }
+
+        fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
+            use ksni::menu::{MenuItem, StandardItem};
+
+            vec![
+                StandardItem {
+                    label: format_menu_status(self.status.as_ref()),
+                    enabled: false,
+                    ..Default::default()
+                }
+                .into(),
+                MenuItem::Separator,
+                StandardItem {
+                    label: "Open OpenMouse".into(),
+                    activate: Box::new(|tray: &mut Self| {
+                        let token = ksni::current_xdg_activation_token();
+                        let _ = tray.commands.unbounded_send(Command::Show(token));
+                    }),
+                    ..Default::default()
+                }
+                .into(),
+                StandardItem {
+                    label: "Quit".into(),
+                    activate: Box::new(|tray: &mut Self| {
+                        let _ = tray.commands.unbounded_send(Command::Quit);
+                    }),
+                    ..Default::default()
+                }
+                .into(),
+            ]
+        }
+    }
+
+    fn icon_from_rgba(mut data: Vec<u8>, width: u32, height: u32) -> ksni::Icon {
+        for pixel in data.as_chunks_mut::<4>().0 {
+            pixel.rotate_right(1); // ksni expects ARGB32.
+        }
+        ksni::Icon {
+            width: width as i32,
+            height: height as i32,
+            data,
+        }
+    }
+
+    fn app_icon() -> Option<ksni::Icon> {
+        let image = image::load_from_memory(include_bytes!("../assets/logo.png")).ok()?.into_rgba8();
+        let (width, height) = image.dimensions();
+        Some(icon_from_rgba(image.into_vec(), width, height))
+    }
+
+    pub fn hide(window: &Window) {
+        window.minimize_window();
+        ACTIVITY.set_active(false);
+    }
+
+    fn set_close_handler(cx: &mut App, window: AnyWindowHandle) {
+        let _ = cx.update_window(window, |_, window, cx| {
+            window.on_window_should_close(cx, move |_, _| {
+                ACTIVITY.set_active(false);
+                true
+            });
+        });
+    }
+
+    pub fn set_battery(status: Option<BatteryStatus>) {
+        if let Some(commands) = COMMANDS.get() {
+            let _ = commands.unbounded_send(Command::Battery(status));
+        }
+    }
+
+    /// Shows the main window, reopening it if it was closed to the tray.
+    /// For a later launch of the app (see `single_instance`).
+    pub fn request_show() {
+        if let Some(commands) = COMMANDS.get() {
+            let _ = commands.unbounded_send(Command::Show(None));
+        }
+    }
+
+    /// Starts a StatusNotifierItem without a GTK event loop. Closing the window
+    /// closes it while the item is available, and quits if setup fails.
+    pub fn install(
+        cx: &mut App,
+        initial_window: Option<AnyWindowHandle>,
+        view: Entity<AppView>,
+        reopen: fn(&mut App, &Entity<AppView>, Option<String>) -> AnyWindowHandle,
+    ) -> bool {
+        let (commands, mut queue) = mpsc::unbounded();
+        if COMMANDS.set(commands.clone()).is_err() {
+            return false;
+        }
+
+        let tray = LinuxTray {
+            status: None,
+            commands,
+        };
+
+        if let Some(window) = initial_window {
+            set_close_handler(cx, window);
+        }
+
+        cx.spawn(async move |cx| {
+            let app_view = view;
+            let mut window = initial_window;
+            // Without a tray the loop keeps running so later launches
+            // (`request_show`) still reach the window; closing it quits.
+            let handle = match tray.spawn().await {
+                Ok(handle) => {
+                    cx.update(|cx| cx.set_quit_mode(QuitMode::Explicit));
+                    Some(handle)
+                }
+                Err(error) => {
+                    crate::logging::log(&format!("[tray] could not start StatusNotifierItem: {error}"));
+                    if let Some(window) = initial_window {
+                        let _ = cx.update_window(window, |_, window, _| window.activate_window());
+                        ACTIVITY.set_active(true);
+                    } else {
+                        cx.update(|cx| {
+                            let reopened = reopen(cx, &app_view, None);
+                            set_close_handler(cx, reopened);
+                            let _ = cx.update_window(reopened, |_, window, _| window.minimize_window());
+                            window = Some(reopened);
+                        });
+                        ACTIVITY.set_active(false);
+                    }
+                    None
+                }
+            };
+
+            while let Some(command) = queue.next().await {
+                match command {
+                    Command::Show(token) => {
+                        if let Some(current) = window {
+                            if cx.update_window(current, |_, window, _| window.activate_window()).is_ok() {
+                                ACTIVITY.set_active(true);
+                                continue;
+                            }
+                        }
+                        cx.update(|cx| {
+                            let reopened = reopen(cx, &app_view, token);
+                            set_close_handler(cx, reopened);
+                            window = Some(reopened);
+                        });
+                        ACTIVITY.set_active(true);
+                    }
+                    Command::Quit => {
+                        cx.update(|cx| cx.quit());
+                        break;
+                    }
+                    Command::TrayHost(true) => {
+                        crate::logging::log("[tray] StatusNotifierWatcher is back");
+                        cx.update(|cx| cx.set_quit_mode(QuitMode::Explicit));
+                    }
+                    Command::TrayHost(false) => {
+                        crate::logging::log("[tray] StatusNotifierWatcher went offline; showing the window");
+                        let open = window.is_some_and(|current| cx.update_window(current, |_, _, _| ()).is_ok());
+                        cx.update(|cx| {
+                            cx.set_quit_mode(QuitMode::Default);
+                            if !open {
+                                let reopened = reopen(cx, &app_view, None);
+                                set_close_handler(cx, reopened);
+                                window = Some(reopened);
+                                // An existing window keeps its own activity
+                                // state; only a new one is in front.
+                                ACTIVITY.set_active(true);
+                            }
+                        });
+                    }
+                    Command::Battery(status) => {
+                        if let Some(handle) = &handle {
+                            let _ = handle.update(|tray| tray.status = status).await;
+                        }
+                    }
+                }
+            }
+        })
+        .detach();
+
+        true
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn status_notifier_icon_uses_argb32_channel_order() {
+            let icon = icon_from_rgba(vec![1, 2, 3, 4], 1, 1);
+            assert_eq!(icon.data, [4, 1, 2, 3]);
+        }
+    }
+}
+
 #[cfg(any(windows, target_os = "macos"))]
 mod imp {
     use std::sync::OnceLock;
@@ -555,22 +834,25 @@ mod imp {
 #[cfg(any(windows, target_os = "macos"))]
 pub use imp::{hide, install, set_battery, show};
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(target_os = "linux")]
+pub use linux_imp::{hide, install, request_show, set_battery};
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub fn install(_cx: &mut gpui_kit::App, _window: gpui_kit::AnyWindowHandle) -> bool {
     false
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub fn hide(_window: &gpui_kit::Window) {}
 
 /// Without a tray the window is never hidden, only possibly minimized or
 /// behind others: ask the window manager to bring it forward.
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub fn show(window: &mut gpui_kit::Window) {
     window.activate_window();
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub fn set_battery(_status: Option<BatteryStatus>) {}
 
 #[cfg(test)]

@@ -22,12 +22,12 @@ pub(super) struct ReceiverPanel {
     /// Modifiers held for the next key picked, one bit each.
     modifiers: u8,
     /// The box that listens for a key press, and what it last heard.
-    listen: Option<FocusHandle>,
+    pub(super) listen: Option<FocusHandle>,
     heard: Option<String>,
     /// Receiver pictures by name; `None` while loading or if there is none.
     art: std::collections::HashMap<String, Option<std::path::PathBuf>>,
     /// The colour picker and the colour it was made for.
-    colour: Option<(String, Entity<ColorPickerState>, Subscription)>,
+    pub(super) colour: Option<(String, Entity<ColorPickerState>, Subscription)>,
 }
 
 #[derive(Default, Clone, Copy, PartialEq)]

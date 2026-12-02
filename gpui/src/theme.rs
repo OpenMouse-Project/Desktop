@@ -312,10 +312,8 @@ fn mark_dynamic_signature(signature: Option<String>) {
 pub fn spawn_wallpaper_watcher(
     cx: &mut App,
     view: &gpui_kit::Entity<crate::app::AppView>,
-    window: &gpui_kit::AnyWindowHandle,
 ) {
     let view = view.downgrade();
-    let window = *window;
     cx.spawn(async move |cx| {
         // Only Dynamic follows the wallpaper, and every check costs an
         // `osascript` spawn on macOS, so any other theme just waits it out.
@@ -365,7 +363,7 @@ pub fn spawn_wallpaper_watcher(
             // Back on the foreground executor: repaint if Dynamic is live.
             if view
                 .update(cx, |view, cx| {
-                    view.note_wallpaper_sample(accent, window, cx);
+                    view.note_wallpaper_sample(accent, cx);
                 })
                 .is_err()
             {

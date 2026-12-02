@@ -119,7 +119,6 @@ impl AppView {
     pub fn note_wallpaper_sample(
         &mut self,
         accent: (u8, u8, u8),
-        _window: gpui_kit::AnyWindowHandle,
         cx: &mut Context<Self>,
     ) {
         if self.settings.theme != ThemeChoice::Dynamic || self.settings.custom_theme.is_some() || self.marketplace_preview.is_some() {

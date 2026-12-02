@@ -12,9 +12,9 @@ use std::collections::HashMap;
 #[derive(Default)]
 pub(super) struct TextControls {
     /// A name box, and the value it was made with.
-    names: HashMap<String, (String, Entity<InputState>)>,
+    pub(super) names: HashMap<String, (String, Entity<InputState>)>,
     /// Boxes that listen for a key press.
-    listening: HashMap<String, FocusHandle>,
+    pub(super) listening: HashMap<String, FocusHandle>,
     /// The press heard but not yet assigned.
     heard: Option<(String, String)>,
 }
