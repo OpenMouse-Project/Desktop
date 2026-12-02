@@ -798,6 +798,21 @@ impl Render for AppView {
             a: 0.0,
             ..cx.theme().background
         };
+        // Linux client decorations: gpui-kit's resize bands reach 4px into the
+        // content and don't block clicks. A press there would also arm the
+        // title bar's window move, which never sees the release (the compositor
+        // owns the resize grab), so the window then sticks to the cursor.
+        // Keep the title bar out of those bands.
+        let band = |tiled: bool| if tiled { px(0.) } else { px(4.) };
+        let title_gap = match window.window_decorations() {
+            Decorations::Client { tiling } => Edges {
+                top: band(tiling.top),
+                left: band(tiling.left),
+                right: band(tiling.right),
+                bottom: px(0.),
+            },
+            Decorations::Server => Edges::default(),
+        };
         let toast = self.render_toast(cx);
         let ascii = self.render_ascii_background(window, cx);
         let crash_notice = self.render_crash_notice(cx);
@@ -820,7 +835,13 @@ impl Render for AppView {
                 .flex_col()
                 .size_full()
                 .text_color(cx.theme().foreground)
-                .child(TitleBar::new().bg(clear).border_b_0().child(self.render_titlebar(cx)))
+                .child(
+                    div()
+                        .pt(title_gap.top)
+                        .pl(title_gap.left)
+                        .pr(title_gap.right)
+                        .child(TitleBar::new().bg(clear).border_b_0().child(self.render_titlebar(cx))),
+                )
                 .child(
                     div()
                         .flex()
