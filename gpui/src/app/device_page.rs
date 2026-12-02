@@ -57,7 +57,14 @@ impl AppView {
                     .child(facts),
             );
 
-        let header = header.child(self.render_device_custom_controls(tile, cx));
+        // Rename and picture controls get their own line so they never push
+        // past the window edge next to the device name.
+        let header = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(header)
+            .child(self.render_device_custom_controls(tile, cx));
 
         let body = self.render_device_body(tile, view_width, view_height, false, cx);
 

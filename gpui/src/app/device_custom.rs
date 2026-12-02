@@ -243,6 +243,7 @@ impl AppView {
             .get(&key)
             .is_some_and(|o| o.image_path.is_some());
         h_flex()
+            .flex_wrap()
             .gap_2()
             .items_center()
             .child(div().w(px(220.)).child(Input::new(&editor.state)))
