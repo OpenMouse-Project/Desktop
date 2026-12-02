@@ -16,6 +16,7 @@ import { TEEVOLUTION_PERFORMANCE_TIME_LABELS } from "@openmouse/protocol/teevolu
 import * as w from "./native-hid/write";
 import { withLogitechClient } from "./native-hid/logitech-actions";
 import { callClientMethod } from "./generic-write";
+import { bindingFor } from "./lib/logitech-commands";
 import type { HidInterfaceInfo } from "./native-hid/tauri-hid-device";
 import type { DeviceCapabilities } from "./native-hid/write";
 
@@ -95,6 +96,22 @@ function genericButtons(s: any): Section[] {
     fixed.includes(button)
       ? { id: `gen.fixed/${button}`, label: button, description: "Set up with a macro or custom binding — not editable here.", kind: "info" as const, current: String(action) }
       : { id: `gen.button/${button}`, label: button, kind: "choice" as const, options: opts(s.buttonOptions), current: action },
+  );
+  return controls.length ? [{ title: "Buttons", controls }] : [];
+}
+
+/**
+ * Logitech 0x1B04 remapping (MX and office mice): each button can take the action
+ * of another control the mouse allows. Virtual controls can't be pressed, so they
+ * are left out; buttons the firmware locks are listed with what they do.
+ */
+function logitechRemap(s: any): Section[] {
+  const all: any[] = Array.isArray(s.logitechButtons) ? s.logitechButtons : [];
+  const name = (id: number) => all.find((b) => b.controlId === id)?.name ?? `Control 0x${id.toString(16).padStart(4, "0").toUpperCase()}`;
+  const controls: Control[] = all.filter((b) => !b.virtual).map((b) =>
+    b.reprogrammable && b.remappableTo.length > 0
+      ? { id: `logi.remap.${b.controlId}`, label: b.name, kind: "choice" as const, options: b.remappableTo.map((t: number) => ({ value: t, label: name(t) })), current: b.mappedTo }
+      : { id: `logi.fixed.${b.controlId}`, label: b.name, description: "Fixed by the mouse's firmware.", kind: "info" as const, current: b.taskName },
   );
   return controls.length ? [{ title: "Buttons", controls }] : [];
 }
@@ -604,7 +621,7 @@ export function describeControls(brand: string, status: any, caps: DeviceCapabil
     .map((section) => ({ ...section, controls: section.controls.filter((c) => !remappable.has(c.id)) }))
     .filter((section) => section.controls.length > 0);
   const tabs = gatherButtons({
-    buttons: [...razerAndEgg(brand, status), ...genericButtons(status), ...more.buttons],
+    buttons: [...razerAndEgg(brand, status), ...genericButtons(status), ...logitechRemap(status), ...more.buttons],
     advanced: [...listed, ...hits(status, brand), ...extras(status), ...genericFeatures(status),
       ...keychron.advanced, ...more.advanced, ...deviceInfo(status)],
     performance: [...stageSections(status), ...performanceExtras(brand, status, caps), ...keychron.performance, ...more.performance],
@@ -672,6 +689,15 @@ export async function writeControl(info: HidInterfaceInfo, status: any, id: stri
   // Table-driven generic setting: `gen.set/<field>/<method>`.
   if (id.startsWith("gen.set/")) return callClientMethod(info, id.split("/")[2], value);
   const [family, kind, rest] = id.split(".");
+  // `logi.remap.<controlId>`: point a button at another control over 0x1B04.
+  // The library checks the target is allowed and reads the result back.
+  if (family === "logi" && kind === "remap") {
+    if (info.key.startsWith("mock:")) return;
+    // The mouse's read-back replaces what the Buttons tab shows.
+    const buttons = await withLogitechClient(info, "remap button", (client: any) => client.setButtonMapping(Number(rest), Number(value)));
+    if (Array.isArray(buttons)) status.logitechButtons = buttons;
+    return buttons;
+  }
   // Logitech button remap: `logi.button.<layer>.<n>` edits the running onboard
   // profile. The library checks the profile's CRC and format first, skips the
   // flash write when nothing changed, reads the sector back, and restores the
@@ -681,7 +707,7 @@ export async function writeControl(info: HidInterfaceInfo, status: any, id: stri
     if (info.key.startsWith("mock:")) return;
     return withLogitechClient(info, "set button", (client: any) =>
       client.writeActiveProfile({
-        buttonAssignments: [{ layer: layer === "g-shift" ? "g-shift" : "primary", button: Number(n), binding: { kind: "action", action: value } }],
+        buttonAssignments: [{ layer: layer === "g-shift" ? "g-shift" : "primary", button: Number(n), binding: bindingFor(String(value)) }],
       }),
     );
   }

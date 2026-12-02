@@ -8,6 +8,32 @@ impl AppView {
         self.hid.get_or_insert_with(crate::hid::HidService::start).clone()
     }
 
+    /// The rescue shortcut (`crate::rescue_hotkey`): gives the selected mouse's
+    /// left button its click back, in the running onboard profile or in an
+    /// MX-style remap. Other connected mice are left alone. Goes through the
+    /// ordinary write queue, so it lands after a write in flight and replaces a
+    /// waiting edit of the same button, and the mouse is read back after.
+    pub fn restore_left_click(&mut self, cx: &mut Context<Self>) {
+        let mut writes = Vec::new();
+        if let Some(TileStatus::Connected(r)) = self.devices.tiles.get(self.devices.selected).map(|t| &t.status) {
+            if r.onboard_profiles_writable && r.mode.as_deref() == Some("Onboard") {
+                writes.push(("logi.button.primary.0", serde_json::json!("Left click")));
+            }
+            // Not judged by the control's shown value: a remap still being
+            // written shows the old one.
+            if r.tabs.controls().any(|c| c.id == "logi.remap.80") {
+                writes.push(("logi.remap.80", serde_json::json!(80)));
+            }
+        }
+        if writes.is_empty() {
+            self.show_toast("The selected mouse has no left button to restore.", false, cx);
+            return;
+        }
+        for (id, value) in writes {
+            self.write_control(id.to_string(), value, cx);
+        }
+    }
+
     /// Lists supported devices, loads their artwork, and connects the first.
     /// Everything blocking runs on `crate::hid`'s threads or the background
     /// executor.

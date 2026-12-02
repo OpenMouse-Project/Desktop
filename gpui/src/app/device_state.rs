@@ -23,6 +23,9 @@ pub(super) struct Devices {
     pub(super) onboard_loading: bool,
     /// The long-list control whose options are currently unfolded.
     pub(super) expanded: Option<String>,
+    /// The Logitech button page's record box, and the press it heard (by button id).
+    pub(super) button_listen: Option<gpui_kit::FocusHandle>,
+    pub(super) button_heard: Option<(String, String)>,
     /// The DPI stage being edited; the active one until another is picked.
     pub(super) stage_picked: Option<usize>,
     /// A Logitech profile's DPI stages as edited, until saved.
