@@ -34,31 +34,48 @@ pub(super) struct PageColors {
 /// One release on the Updates page, as a card; the running version is tinted.
 /// The list is virtualized, so only the rows in view are ever laid out.
 pub(super) fn release_row(entry: &crate::changelog::Entry, current: bool, c: PageColors) -> AnyElement {
-    use crate::changelog::{display_date, grouped, Kind};
-    let mut changes = div().flex().flex_col().gap_3().flex_1().min_w_0();
-    for (kind, lines) in grouped(entry) {
-        let (label, tone) = match kind {
-            Some(Kind::New) => ("New", c.accent),
-            Some(Kind::Improved) => ("Improved", c.accent),
-            Some(Kind::Fixed) => ("Fixed", c.muted),
-            None => ("Changes", c.muted),
-        };
-        // The badge's dot and fill take the tone; its text stays readable.
-        let mut group = div()
-            .flex()
-            .flex_col()
-            .gap_1p5()
-            .child(div().flex().child(accent_badge(label, tone, c.fg)));
-        for line in lines {
-            group = group.child(
-                h_flex()
-                    .gap_2p5()
-                    .items_start()
-                    .child(div().mt(px(7.)).size(px(4.)).flex_none().rounded_full().bg(Hsla { a: 0.7, ..tone }))
-                    .child(div().flex_1().min_w_0().text_sm().line_height(relative(1.45)).text_color(c.fg).child(line.to_string())),
+    use crate::changelog::{display_date, grouped_by_platform, Kind};
+    let sections = grouped_by_platform(entry);
+    let mut changes = div().flex().flex_col().gap_4().flex_1().min_w_0();
+    for (idx, section) in sections.into_iter().enumerate() {
+        let mut section_el = div().flex().flex_col().gap_2p5();
+        if idx > 0 {
+            section_el = section_el.pt_3().border_t_1().border_color(Hsla { a: 0.35, ..c.border });
+        }
+        if let Some(platform_label) = section.label {
+            section_el = section_el.child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(c.muted)
+                    .child(platform_label),
             );
         }
-        changes = changes.child(group);
+        for (kind, lines) in section.groups {
+            let (label, tone) = match kind {
+                Some(Kind::New) => ("New", c.accent),
+                Some(Kind::Improved) => ("Improved", c.accent),
+                Some(Kind::Fixed) => ("Fixed", c.muted),
+                None => ("Changes", c.muted),
+            };
+            // The badge's dot and fill take the tone; its text stays readable.
+            let mut group = div()
+                .flex()
+                .flex_col()
+                .gap_1p5()
+                .child(div().flex().child(accent_badge(label, tone, c.fg)));
+            for line in lines {
+                group = group.child(
+                    h_flex()
+                        .gap_2p5()
+                        .items_start()
+                        .child(div().mt(px(7.)).size(px(4.)).flex_none().rounded_full().bg(Hsla { a: 0.7, ..tone }))
+                        .child(div().flex_1().min_w_0().text_sm().line_height(relative(1.45)).text_color(c.fg).child(line.to_string())),
+                );
+            }
+            section_el = section_el.child(group);
+        }
+        changes = changes.child(section_el);
     }
     h_flex()
         .gap_6()
