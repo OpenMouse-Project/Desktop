@@ -131,9 +131,15 @@ pub fn download_and_verify(
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' })
         .collect();
-    let ext = if cfg!(windows) { "exe" } else { "bin" };
-    let final_path = dir.join(format!("OpenMouseDesktopSetup-{safe_version}.{ext}"));
-    let part_path = dir.join(format!("OpenMouseDesktopSetup-{safe_version}.{ext}.part"));
+    let (prefix, ext) = if cfg!(windows) {
+        ("OpenMouseDesktopSetup", "exe")
+    } else if cfg!(target_os = "macos") {
+        ("OpenMouse", "dmg")
+    } else {
+        ("OpenMouseDesktopSetup", "bin")
+    };
+    let final_path = dir.join(format!("{prefix}-{safe_version}.{ext}"));
+    let part_path = dir.join(format!("{prefix}-{safe_version}.{ext}.part"));
 
     // Reuse an already-downloaded file only if its SHA-256 matches.
     if final_path.is_file() {
