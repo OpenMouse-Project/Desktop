@@ -210,6 +210,16 @@ fn open_main_window(
         window_min_size: Some(min_size),
         // Native compositor backdrop; scene tint supplies surface alpha.
         window_background: WindowBackgroundAppearance::Transparent,
+        // Linux only: client-side decorations, so the kit `TitleBar` owns the
+        // top strip (drag, double-click zoom, right-click window menu, and the
+        // min/max/close buttons it draws for client-decorated windows) instead
+        // of stacking under the window manager's own title bar. GPUI falls
+        // back to server-side decorations by itself where client mode cannot
+        // be honored (X11 without a compositor; Wayland compositors that
+        // refuse server mode grant client mode instead), and the kit then
+        // skips its own controls, so the fallback stays correct.
+        #[cfg(target_os = "linux")]
+        window_decorations: Some(WindowDecorations::Client),
         ..TitleBar::window_options()
     };
 
