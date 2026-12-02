@@ -73,8 +73,8 @@ use serde::Serialize;
 
 mod hid_descriptor;
 
-pub use hid_descriptor::CollectionInfo;
-use hid_descriptor::{parse_report_descriptor, ReportLayout};
+pub use hid_descriptor::{parse_report_descriptor, CollectionInfo, ReportInfo};
+use hid_descriptor::ReportLayout;
 
 /// Diagnostics hook. The host app points this at its own log (Tauri: `applog`).
 /// Unset, lines go to stderr.
