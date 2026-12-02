@@ -36,21 +36,108 @@ WITH_LAUNCHER=true
 START=false
 UNINSTALL=false
 ASSUME_YES=false
+PREVIEW=false
 
 # The hidraw udev rule and its helper. Kept byte-identical to RULE_TEMPLATE and
 # HELPER in gpui/src/hid_access.rs (a Rust unit test checks they match).
 UDEV_RULE="/etc/udev/rules.d/69-openmouse-desktop.rules"
 UDEV_HELPER="/etc/udev/openmouse-desktop-is-mouse"
 
-log() { printf '==> %s\n' "$*"; }
-warn() { printf 'warning: %s\n' "$*" >&2; }
-die() { printf 'error: %s\n' "$*" >&2; exit 1; }
+# Terminal styling (auto-disabled when stdout is not a TTY or NO_COLOR is set).
+if [ -z "${NO_COLOR:-}" ] && { [ -t 1 ] || [ "${FORCE_COLOR:-}" = "1" ]; }; then
+    C_RESET=$'\033[0m'
+    C_BOLD=$'\033[1m'
+    C_DIM=$'\033[2m'
+    C_ACCENT=$'\033[38;2;93;222;137m'
+    C_CYAN=$'\033[38;2;125;211;252m'
+    C_WARN=$'\033[38;2;251;191;36m'
+    C_ERR=$'\033[38;2;248;113;113m'
+else
+    C_RESET="" C_BOLD="" C_DIM="" C_ACCENT="" C_CYAN="" C_WARN="" C_ERR=""
+fi
+
+print_banner() {
+    printf '\n'
+    printf '  %s   ____                   __  __                       %s\n' "$C_ACCENT" "$C_RESET"
+    printf '  %s  / __ \\____  ___  ____  /  |/  /___  __  __________   %s\n' "$C_ACCENT" "$C_RESET"
+    printf '  %s / / / / __ \\/ _ \\/ __ \\/ /|_/ / __ \\/ / / / ___/ _ \\  %s\n' "$C_ACCENT" "$C_RESET"
+    printf '  %s/ /_/ / /_/ /  __/ / / / /  / / /_/ / /_/ (__  )  __/  %s\n' "$C_ACCENT" "$C_RESET"
+    printf '  %s\\____/ .___/\\___/_/ /_/_/  /_/\\____/\\__,_/____/\\___/   %s\n' "$C_ACCENT" "$C_RESET"
+    printf '  %s    /_/  %sDesktop Installer %s· Linux x86_64 · openmouse.app%s\n' "$C_ACCENT" "$C_BOLD" "$C_DIM" "$C_RESET"
+    printf '\n'
+}
+
+print_env_card() {
+    local distro="$1" session="$2" pm="$3" channel="$4" dir="$5"
+    printf '  %s┌─ Environment ────────────────────────────────────────────┐%s\n' "$C_DIM" "$C_RESET"
+    printf '  %s│%s  %-13s %s%-41s%s %s│%s\n' "$C_DIM" "$C_RESET" "Distro" "$C_BOLD" "$distro" "$C_RESET" "$C_DIM" "$C_RESET"
+    printf '  %s│%s  %-13s %-41s %s│%s\n' "$C_DIM" "$C_RESET" "Session" "$session" "$C_DIM" "$C_RESET"
+    printf '  %s│%s  %-13s %-41s %s│%s\n' "$C_DIM" "$C_RESET" "Package mgr" "$pm" "$C_DIM" "$C_RESET"
+    printf '  %s│%s  %-13s %s%-41s%s %s│%s\n' "$C_DIM" "$C_RESET" "Release" "$C_CYAN" "$channel" "$C_RESET" "$C_DIM" "$C_RESET"
+    printf '  %s│%s  %-13s %-41s %s│%s\n' "$C_DIM" "$C_RESET" "Install dir" "$dir" "$C_DIM" "$C_RESET"
+    printf '  %s└──────────────────────────────────────────────────────────┘%s\n' "$C_DIM" "$C_RESET"
+}
+
+detect_distro() {
+    if [ -r /etc/os-release ]; then
+        local name
+        name="$(sed -n 's/^PRETTY_NAME=//p' /etc/os-release | head -n1 | tr -d '"')"
+        if [ -n "$name" ]; then
+            printf '%s' "$name"
+            return
+        fi
+    fi
+    uname -sr
+}
+
+detect_session() {
+    local stype="${XDG_SESSION_TYPE:-unknown}"
+    local desktop="${XDG_CURRENT_DESKTOP:-}"
+    if [ -n "$desktop" ]; then
+        printf '%s (%s)' "$stype" "$desktop"
+    else
+        printf '%s' "$stype"
+    fi
+}
+
+step() {
+    local idx="$1" total="$2" msg="$3"
+    printf '\n  %s[%s/%s]%s %s%s%s\n' "$C_ACCENT" "$idx" "$total" "$C_RESET" "$C_BOLD" "$msg" "$C_RESET"
+}
+
+ok()   { printf '        %s✓%s %s\n' "$C_ACCENT" "$C_RESET" "$*"; }
+info() { printf '        %s·%s %s%s%s\n' "$C_DIM" "$C_RESET" "$C_DIM" "$*" "$C_RESET"; }
+note() { printf '        %s›%s %s\n' "$C_CYAN" "$C_RESET" "$*"; }
+log()  { printf '  %s==>%s %s\n' "$C_ACCENT" "$C_RESET" "$*"; }
+warn() { printf '        %s!%s %s%s%s\n' "$C_WARN" "$C_RESET" "$C_WARN" "$*" "$C_RESET" >&2; }
+die()  { printf '\n  %s✗ Error:%s %s\n\n' "$C_ERR" "$C_RESET" "$*" >&2; exit 1; }
+
+print_summary() {
+    local dir="$1" link="$2" udev_status="$3" launcher_status="$4" autostart_status="$5" elapsed="$6"
+    local timing="(installed in ${elapsed}s)"
+    printf '\n'
+    printf '  %s╭──────────────────────────────────────────────────────────╮%s\n' "$C_ACCENT" "$C_RESET"
+    printf '  %s│%s  %s✓ OpenMouse Desktop is ready!%s %s%-24s%s  %s│%s\n' \
+        "$C_ACCENT" "$C_RESET" "$C_BOLD" "$C_RESET" "$C_DIM" "$timing" "$C_RESET" "$C_ACCENT" "$C_RESET"
+    printf '  %s╰──────────────────────────────────────────────────────────╯%s\n' "$C_ACCENT" "$C_RESET"
+    printf '\n'
+    printf '    %sInstall dir%s   %s\n' "$C_DIM" "$C_RESET" "$dir"
+    printf '    %sCommand%s       %s%s%s\n' "$C_DIM" "$C_RESET" "$C_CYAN" "$link" "$C_RESET"
+    printf '    %sHID access%s    %s\n' "$C_DIM" "$C_RESET" "$udev_status"
+    printf '    %sApp menu%s      %s\n' "$C_DIM" "$C_RESET" "$launcher_status"
+    printf '    %sAutostart%s     %s\n' "$C_DIM" "$C_RESET" "$autostart_status"
+    printf '\n'
+    printf '    %sNext steps:%s\n' "$C_BOLD" "$C_RESET"
+    printf '      %s•%s Open from your app menu or run: %s%sopenmouse-desktop%s\n' "$C_ACCENT" "$C_RESET" "$C_BOLD" "$C_ACCENT" "$C_RESET"
+    printf '      %s•%s Update anytime by re-running this installer\n' "$C_DIM" "$C_RESET"
+    printf '      %s•%s Uninstall anytime with: %s--uninstall%s\n\n' "$C_DIM" "$C_RESET" "$C_DIM" "$C_RESET"
+}
 
 usage() {
     cat <<USAGE
 Usage: install-linux.sh [options]
 Options:
-  --tag TAG        Install release TAG, e.g. v1.1.0 or an Arch dev build such as
+  --tag TAG        Install release TAG, e.g. v1.1.2 or an Arch dev build such as
                    v1.0.3-arch-dev.1 (default: the latest stable release)
   --dir DIR        Install files to DIR (default: ~/.local/share/openmouse-desktop)
   --system         System-wide install to /opt/openmouse-desktop with a
@@ -62,6 +149,7 @@ Options:
   --start          Launch OpenMouse Desktop after installing
   --uninstall      Remove a previous install (dir, symlink, autostart, launcher, udev rule)
   --yes            Assume yes for package installs
+  --preview        Dry-run visual preview of the installer UI (no changes made)
   -h, --help       Show this help
 USAGE
 }
@@ -78,6 +166,7 @@ while [ $# -gt 0 ]; do
         --start) START=true; shift ;;
         --uninstall) UNINSTALL=true; shift ;;
         --yes) ASSUME_YES=true; shift ;;
+        --preview) PREVIEW=true; shift ;;
         -h|--help) usage; exit 0 ;;
         *) die "unknown option: $1 (see --help)" ;;
     esac
@@ -165,15 +254,25 @@ install_pkgs() {
 }
 
 download() {
-    local url="$1" dest="$2"
+    local url="$1" dest="$2" show_progress="${3:-false}"
     if command -v curl >/dev/null 2>&1; then
-        curl -fsSL "$url" -o "$dest"
+        if [ "$show_progress" = true ] && [ -t 1 ]; then
+            curl -fSL --progress-bar "$url" -o "$dest"
+        else
+            curl -fsSL "$url" -o "$dest"
+        fi
     elif command -v wget >/dev/null 2>&1; then
-        wget -qO "$dest" "$url"
+        if [ "$show_progress" = true ] && [ -t 1 ]; then
+            wget --show-progress -qO "$dest" "$url"
+        else
+            wget -qO "$dest" "$url"
+        fi
     else
         die "neither curl nor wget is installed"
     fi
 }
+
+VERIFIED_SHA256=""
 
 verify_sha256() {
     local file="$1" sumfile="$2" expected actual
@@ -186,6 +285,7 @@ verify_sha256() {
         die "neither sha256sum nor shasum is available to verify download"
     fi
     [ -n "$expected" ] && [ "$expected" = "$actual" ] || die "SHA-256 mismatch for $file (expected $expected, got $actual)"
+    VERIFIED_SHA256="$actual"
 }
 
 install_root_file() {
@@ -366,8 +466,78 @@ do_uninstall() {
     log "Uninstalled."
 }
 
+run_preview() {
+    print_banner
+    print_env_card \
+        "CachyOS Linux (preview)" \
+        "wayland (KDE Plasma)" \
+        "pacman" \
+        "${TAG:-latest stable}" \
+        "~/.local/share/openmouse-desktop"
+    info "Preview mode — no files or system settings will be modified."
+
+    step 1 5 "Checking system dependencies"
+    info "Required: udev, xkbcommon, xcb, wayland, vulkan, polkit, curl, tar"
+    ok "All runtime libraries already installed via pacman"
+
+    step 2 5 "Downloading OpenMouse Desktop (${TAG:-latest stable})"
+    info "Source: github.com/${REPO}/releases/latest"
+    info "Asset:  openmouse-desktop-linux-x86_64.tar.gz"
+    local p=0 bar_w=34 filled empty bar_f bar_e i
+    while [ "$p" -le 100 ]; do
+        filled=$((p * bar_w / 100))
+        empty=$((bar_w - filled))
+        bar_f=""
+        bar_e=""
+        i=0; while [ "$i" -lt "$filled" ]; do bar_f="${bar_f}█"; i=$((i + 1)); done
+        i=0; while [ "$i" -lt "$empty" ]; do bar_e="${bar_e}░"; i=$((i + 1)); done
+        printf '\r        %s%s%s%s%s %3d%%  %s18.4 MB%s' \
+            "$C_ACCENT" "$bar_f" "$C_DIM" "$bar_e" "$C_RESET" "$p" "$C_DIM" "$C_RESET"
+        p=$((p + 5))
+        sleep 0.04
+    done
+    printf '\n'
+    ok "SHA-256 verified (a5814b23…8001782)"
+
+    step 3 5 "Installing binary & verifying libraries"
+    ok "Extracted to ~/.local/share/openmouse-desktop"
+    ok "Linked command at ~/.local/bin/openmouse-desktop"
+    ok "All shared libraries resolved (ldd clean)"
+
+    step 4 5 "Configuring hidraw mouse permissions (udev)"
+    note "Password may be requested via sudo to allow non-root mouse access"
+    ok "Installed /etc/udev/rules.d/69-openmouse-desktop.rules"
+    ok "Reloaded udev rules — replug your mouse if already connected"
+
+    step 5 5 "Setting up desktop integration"
+    ok "App menu launcher installed (~/.local/share/applications)"
+    info "Autostart disabled (pass --autostart to enable on login)"
+
+    print_summary \
+        "~/.local/share/openmouse-desktop" \
+        "~/.local/bin/openmouse-desktop" \
+        "udev rule active (no root required)" \
+        "installed (GNOME / KDE)" \
+        "off (rerun with --autostart to enable)" \
+        "3"
+}
+
 main() {
-    local arch
+    if [ "$PREVIEW" = true ]; then
+        run_preview
+        return 0
+    fi
+
+    local start_ts
+    start_ts="$(date +%s)"
+
+    print_banner
+
+    local os arch
+    os="$(uname -s)"
+    if [ "$os" = "Darwin" ]; then
+        die "This script is for Linux. Download the macOS disk image instead: https://github.com/${REPO}/releases/latest/download/OpenMouse.dmg"
+    fi
     arch="$(uname -m)"
     [ "$arch" = "x86_64" ] || die "unsupported architecture: $arch (only x86_64 Linux builds are published)"
 
@@ -394,9 +564,15 @@ main() {
         return 0
     fi
 
-    # 1. System dependencies.
-    local pm
+    local pm distro session
     pm="$(detect_pm)"
+    distro="$(detect_distro)"
+    session="$(detect_session)"
+    print_env_card "$distro" "$session" "$pm" "${TAG:-latest stable}" "$INSTALL_DIR"
+
+    # 1. System dependencies.
+    step 1 5 "Checking system dependencies"
+    info "Required: udev, xkbcommon, xcb, wayland, vulkan, polkit, curl, tar"
     if [ "$WITH_DEPS" = true ]; then
         if [ "$pm" = "unknown" ]; then
             warn "no supported package manager found (pacman, apt, dnf, zypper); continuing without installing dependencies"
@@ -404,23 +580,26 @@ main() {
             local missing
             missing="$(missing_pkgs "$pm")"
             if [ -n "$missing" ]; then
-                log "Missing system packages: $missing"
+                note "Installing missing packages via $pm (may prompt for sudo password):"
+                info "$missing"
                 if [ "$sudo" = "none" ]; then
                     die "cannot install packages without root; rerun with sudo or pass --no-deps"
                 fi
                 # shellcheck disable=SC2086
                 install_pkgs "$pm" "$sudo" $missing
+                ok "System packages installed"
             else
-                log "All system packages already installed."
+                ok "All runtime libraries already installed via $pm"
             fi
         fi
     else
-        log "Skipping system package checks (--no-deps)."
+        info "Skipped (--no-deps)"
     fi
 
     # 2. Download + verify.
     # Stable releases carry a fixed-name tarball, so "latest" is a permanent
     # URL. Older Arch dev prereleases name it after the tag instead.
+    step 2 5 "Downloading OpenMouse Desktop (${TAG:-latest stable})"
     local asset="openmouse-desktop-linux-x86_64.tar.gz"
     local base_url="https://github.com/${REPO}/releases/latest/download"
     [ -z "$TAG" ] || base_url="https://github.com/${REPO}/releases/download/${TAG}"
@@ -428,20 +607,25 @@ main() {
     tmp="$(mktemp -d)"
     trap "rm -rf \"$tmp\"" EXIT
 
-    log "Downloading OpenMouse Desktop (${TAG:-latest stable release})..."
-    if ! download "${base_url}/${asset}" "$tmp/$asset"; then
+    info "Source: $base_url"
+    info "Asset:  $asset"
+    if ! download "${base_url}/${asset}" "$tmp/$asset" true; then
         [ -n "$TAG" ] || die "could not download ${base_url}/${asset}"
         asset="openmouse-desktop-${TAG}-arch-x86_64.tar.gz"
-        download "${base_url}/${asset}" "$tmp/$asset" || die "release $TAG has no Linux tarball (looked for openmouse-desktop-linux-x86_64.tar.gz and $asset)"
+        info "Retrying with Arch dev archive: $asset"
+        download "${base_url}/${asset}" "$tmp/$asset" true || die "release $TAG has no Linux tarball (looked for openmouse-desktop-linux-x86_64.tar.gz and $asset)"
     fi
-    download "${base_url}/${asset}.sha256" "$tmp/$asset.sha256" || die "could not download the checksum for $asset"
+    download "${base_url}/${asset}.sha256" "$tmp/$asset.sha256" false || die "could not download the checksum for $asset"
     verify_sha256 "$tmp/$asset" "$tmp/$asset.sha256"
+    local short_sha="${VERIFIED_SHA256:0:8}…${VERIFIED_SHA256: -7}"
+    ok "SHA-256 verified ($short_sha)"
 
     # 3. Extract.
-    log "Installing to $INSTALL_DIR..."
+    step 3 5 "Installing binary & verifying libraries"
     tar -C "$tmp" -xzf "$tmp/$asset"
     if [ ! -w "$(dirname "$INSTALL_DIR")" ]; then
         [ "$sudo" = "none" ] && die "cannot write to $(dirname "$INSTALL_DIR"); rerun with sudo or pick --dir"
+        note "Writing to $INSTALL_DIR requires sudo"
         $sudo mkdir -p "$INSTALL_DIR"
         $sudo cp -r "$tmp/openmouse-desktop/." "$INSTALL_DIR/"
         $sudo chmod +x "$binary"
@@ -460,22 +644,28 @@ main() {
         mkdir -p "$BIN_LINK_DIR"
         ln -sf "$binary" "$link"
     fi
-    log "Binary ready: $link"
+    ok "Extracted to $INSTALL_DIR"
+    ok "Linked command at $link"
 
-    # 4. Confirm the dynamic loader resolves everything.
+    # Confirm the dynamic loader resolves everything.
     local missing_lib
     missing_lib="$(missing_libs "$binary")"
     if [ -n "$missing_lib" ]; then
         warn "the loader still cannot find: $missing_lib"
         warn "install the distro packages providing them, then rerun"
+    else
+        ok "All shared libraries resolved (ldd clean)"
     fi
 
-    # 5. udev rule for non-root hidraw access.
+    # 4. udev rule for non-root hidraw access.
+    step 4 5 "Configuring hidraw mouse permissions (udev)"
+    local udev_status="skipped (--no-udev)"
     if [ "$WITH_UDEV" = true ]; then
         if [ "$sudo" = "none" ]; then
+            udev_status="will prompt via pkexec on launch"
             warn "skipping udev rule without root; OpenMouse Desktop will prompt via pkexec when opened."
         else
-            log "Installing hidraw udev rule..."
+            note "Password may be requested via sudo to allow non-root mouse access"
             write_udev_helper "$tmp/openmouse-desktop-is-mouse"
             write_udev_rule "$tmp/69-openmouse-desktop.rules"
             install_root_file "$tmp/openmouse-desktop-is-mouse" "$UDEV_HELPER" "$sudo" || die "could not install $UDEV_HELPER"
@@ -483,33 +673,43 @@ main() {
             $sudo udevadm control --reload-rules 2>/dev/null || true
             $sudo udevadm trigger --subsystem-match=hidraw --action=change 2>/dev/null || true
             $sudo udevadm settle --timeout=5 2>/dev/null || true
+            udev_status="udev rule active (no root required)"
+            ok "Installed $UDEV_RULE"
+            ok "Reloaded udev rules — replug your mouse if already connected"
         fi
     else
-        log "Skipping udev rule (--no-udev)."
+        info "Skipped (--no-udev)"
     fi
 
-    # 6. Optional autostart.
+    # 5. Desktop integration (autostart + launcher).
+    step 5 5 "Setting up desktop integration"
+    local autostart_status="off (rerun with --autostart to enable)"
     if [ "$WITH_AUTOSTART" = true ]; then
         write_autostart "$desktop" "$binary"
-        log "Login autostart enabled."
+        autostart_status="enabled ($desktop)"
+        ok "Login autostart enabled ($desktop)"
+    else
+        info "Autostart disabled (pass --autostart to enable on login)"
     fi
 
-    # 7. Desktop launcher entry.
+    local launcher_status="skipped (--no-launcher)"
     if [ "$WITH_LAUNCHER" = true ]; then
         write_launcher "$launcher" "$binary" "$icon"
         update_desktop_database
-        log "Launcher entry installed."
+        launcher_status="installed (GNOME / KDE)"
+        ok "App menu launcher installed ($(dirname "$launcher"))"
     else
-        log "Skipping launcher entry (--no-launcher)."
+        info "Launcher entry skipped (--no-launcher)"
     fi
 
     if [ "$START" = true ]; then
-        log "Starting OpenMouse Desktop..."
+        info "Starting OpenMouse Desktop..."
         nohup "$binary" >/dev/null 2>&1 &
         disown || true
     fi
 
-    log "Done! Launch OpenMouse Desktop from your app menu or run: openmouse-desktop"
+    local elapsed=$(( $(date +%s) - start_ts ))
+    print_summary "$INSTALL_DIR" "$link" "$udev_status" "$launcher_status" "$autostart_status" "$elapsed"
     case ":$PATH:" in
         *":$BIN_LINK_DIR:"*) ;;
         *) warn "$BIN_LINK_DIR is not on PATH; add it or run $binary directly" ;;
