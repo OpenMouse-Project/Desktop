@@ -83,7 +83,7 @@ impl AppView {
                     .ok()
                     .flatten();
                 let Some((name, has_art)) = current else { continue };
-                if has_art || c.kind == "keyboard" {
+                if has_art {
                     continue;
                 }
                 Self::load_art(&service, &c.info.key, &name, &view, cx).await;
@@ -146,7 +146,20 @@ impl AppView {
         view: &WeakEntity<Self>,
         cx: &mut AsyncApp,
     ) {
-        let Ok(Ok(art)) = service.device_image(key, name).await else { return };
+        let is_keyboard = view
+            .update(cx, |v: &mut Self, _| {
+                v.devices.tiles.iter().find(|t| t.key == key).is_some_and(|t| t.keyboard)
+            })
+            .unwrap_or(false);
+        let Ok(Ok(mut art)) = service.device_image(key, name).await else { return };
+        if is_keyboard {
+            // Keyboards keep their bundled `unknown-keyboard.png` placeholder
+            // when no real photo is found, rather than the mouse silhouette.
+            if art.filename == "unknown-device.png" {
+                return;
+            }
+            art.fallbacks.retain(|c| c.filename != "unknown-device.png");
+        }
         let placement = art.art.clone();
         let Some(path) = cx.background_executor().spawn(async move { art.fetch() }).await else {
             return;

@@ -468,6 +468,14 @@ mod linux_imp {
         }
     }
 
+    /// Shows the main window, reopening it if it was closed to the tray.
+    /// For a later launch of the app (see `single_instance`).
+    pub fn request_show() {
+        if let Some(commands) = COMMANDS.get() {
+            let _ = commands.unbounded_send(Command::Show(None));
+        }
+    }
+
     /// Starts a StatusNotifierItem without a GTK event loop. Closing the window
     /// closes it while the item is available, and quits if setup fails.
     pub fn install(
@@ -492,10 +500,13 @@ mod linux_imp {
 
         cx.spawn(async move |cx| {
             let app_view = view;
+            let mut window = initial_window;
+            // Without a tray the loop keeps running so later launches
+            // (`request_show`) still reach the window; closing it quits.
             let handle = match tray.spawn().await {
                 Ok(handle) => {
                     cx.update(|cx| cx.set_quit_mode(QuitMode::Explicit));
-                    handle
+                    Some(handle)
                 }
                 Err(error) => {
                     crate::logging::log(&format!("[tray] could not start StatusNotifierItem: {error}"));
@@ -504,17 +515,17 @@ mod linux_imp {
                         ACTIVITY.set_active(true);
                     } else {
                         cx.update(|cx| {
-                            let window = reopen(cx, &app_view, None);
-                            set_close_handler(cx, window);
-                            let _ = cx.update_window(window, |_, window, _| window.minimize_window());
+                            let reopened = reopen(cx, &app_view, None);
+                            set_close_handler(cx, reopened);
+                            let _ = cx.update_window(reopened, |_, window, _| window.minimize_window());
+                            window = Some(reopened);
                         });
                         ACTIVITY.set_active(false);
                     }
-                    return;
+                    None
                 }
             };
 
-            let mut window = initial_window;
             while let Some(command) = queue.next().await {
                 match command {
                     Command::Show(token) => {
@@ -553,7 +564,9 @@ mod linux_imp {
                         ACTIVITY.set_active(true);
                     }
                     Command::Battery(status) => {
-                        let _ = handle.update(|tray| tray.status = status).await;
+                        if let Some(handle) = &handle {
+                            let _ = handle.update(|tray| tray.status = status).await;
+                        }
                     }
                 }
             }
@@ -688,7 +701,9 @@ mod imp {
         ACTIVITY.set_active(false);
     }
 
-    fn show(window: &mut Window) {
+    /// Brings `window` back from the tray or from minimized, focuses it and
+    /// tells the background loops someone is looking again.
+    pub fn show(window: &mut Window) {
         platform::show_window(window);
         window.activate_window();
         ACTIVITY.set_active(true);
@@ -815,10 +830,10 @@ mod imp {
 }
 
 #[cfg(any(windows, target_os = "macos"))]
-pub use imp::{hide, install, set_battery};
+pub use imp::{hide, install, set_battery, show};
 
 #[cfg(target_os = "linux")]
-pub use linux_imp::{hide, install, set_battery};
+pub use linux_imp::{hide, install, request_show, set_battery};
 
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub fn install(_cx: &mut gpui_kit::App, _window: gpui_kit::AnyWindowHandle) -> bool {
@@ -827,6 +842,13 @@ pub fn install(_cx: &mut gpui_kit::App, _window: gpui_kit::AnyWindowHandle) -> b
 
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub fn hide(_window: &gpui_kit::Window) {}
+
+/// Without a tray the window is never hidden, only possibly minimized or
+/// behind others: ask the window manager to bring it forward.
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+pub fn show(window: &mut gpui_kit::Window) {
+    window.activate_window();
+}
 
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub fn set_battery(_status: Option<BatteryStatus>) {}

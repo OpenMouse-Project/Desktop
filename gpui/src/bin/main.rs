@@ -4,6 +4,7 @@
 use gpui_kit::component::TitleBar;
 use gpui_kit::*;
 use openmouse_gpui::app::AppView;
+use openmouse_gpui::single_instance::Launch;
 
 fn main() {
     // First, so that a crash anywhere below leaves a report.
@@ -14,7 +15,70 @@ fn main() {
         openmouse_gpui::supported_devices::write(&path);
         return;
     }
-    application().with_assets(assets::AllAssets).run(|cx| {
+    // One instance per user. A later launch wakes the running one instead of
+    // opening a second window; a login autostart that finds one running just
+    // leaves quietly. This comes after the installer's headless mode above,
+    // which must keep working while the app is open.
+    let instance = match openmouse_gpui::single_instance::acquire() {
+        Ok(Launch::Primary(primary)) => Some(primary),
+        Ok(Launch::Secondary) => {
+            if openmouse_gpui::autostart::launched_by_os()
+                || openmouse_gpui::single_instance::forward(openmouse_gpui::single_instance::SHOW)
+            {
+                return;
+            }
+            // Nobody answered: the owner most likely just died and Windows has
+            // not released its lock yet (it can lag). Try once more before
+            // giving up, so the user's launch is not silently lost.
+            match openmouse_gpui::single_instance::acquire() {
+                Ok(Launch::Primary(primary)) => Some(primary),
+                Ok(Launch::Secondary) => {
+                    openmouse_gpui::logging::log("[app] another instance holds the lock but did not answer");
+                    return;
+                }
+                Err(error) => {
+                    // Same as the first attempt: start rather than refuse to run.
+                    openmouse_gpui::logging::log(&format!("[app] single-instance lock unavailable: {error}"));
+                    None
+                }
+            }
+        }
+        Err(error) => {
+            // Better a possible duplicate than an app that will not start.
+            openmouse_gpui::logging::log(&format!("[app] single-instance lock unavailable: {error}"));
+            None
+        }
+    };
+    // Later launches (see `single_instance`) and, on macOS, a Dock or Finder
+    // reopen of the running app all queue a wake that shows the main window.
+    // The listener opens now, before the (possibly slow) window setup, so a
+    // launch made during startup is not turned away; its wake waits in the
+    // queue until the window exists.
+    let (wake, mut wakes) = futures::channel::mpsc::unbounded::<()>();
+    if let Some(instance) = instance {
+        let listener_wake = wake.clone();
+        let listening = instance.listen(move |message| {
+            if message == openmouse_gpui::single_instance::SHOW {
+                let _ = listener_wake.unbounded_send(());
+            }
+        });
+        match listening {
+            // The lock must outlive every window, so it lives until exit.
+            Ok(()) => std::mem::forget(instance),
+            // Unreachable, the lock would only make later launches give up
+            // (nobody answers them). Release it so they start normally: a
+            // possible duplicate beats a launch that silently does nothing.
+            Err(error) => {
+                openmouse_gpui::logging::log(&format!("[app] cannot listen for later launches: {error}"));
+                drop(instance);
+            }
+        }
+    }
+    let app = application().with_assets(assets::AllAssets);
+    app.on_reopen(move |_| {
+        let _ = wake.unbounded_send(());
+    });
+    app.run(move |cx| {
         init(cx);
 
         let launched_by_os = openmouse_gpui::autostart::launched_by_os();
@@ -43,10 +107,36 @@ fn main() {
             Some((handle, view))
         };
 
+        // Closing the window hides it to the tray icon (where there is one).
         #[cfg(target_os = "linux")]
         let has_tray = install_tray(cx, initial_window.as_ref().map(|(handle, _)| *handle), app_view.clone());
         #[cfg(not(target_os = "linux"))]
         let has_tray = install_tray(cx, initial_window.as_ref().map(|(handle, _)| *handle));
+
+        // Drains wakes queued since the listener opened, then keeps serving.
+        // Runs after this closure returns, so an autostart's hide below comes
+        // first and an explicit launch during startup still shows the window.
+        // On Linux the tray owns the main window (it may be closed), so it
+        // reopens or raises it.
+        #[cfg(target_os = "linux")]
+        cx.spawn(async move |_| {
+            use futures::StreamExt as _;
+            while wakes.next().await.is_some() {
+                openmouse_gpui::tray::request_show();
+            }
+        })
+        .detach();
+        #[cfg(not(target_os = "linux"))]
+        if let Some((handle, _)) = &initial_window {
+            let handle = *handle;
+            cx.spawn(async move |cx| {
+                use futures::StreamExt as _;
+                while wakes.next().await.is_some() {
+                    let _ = cx.update_window(handle, |_, window, _| openmouse_gpui::tray::show(window));
+                }
+            })
+            .detach();
+        }
 
         match initial_window {
             Some((handle, view)) => {
@@ -112,11 +202,12 @@ fn open_main_window(
     // Kit's custom `TitleBar` owns the top strip (drag, double-click
     // zoom, traffic lights), instead of rendering underneath it.
     // Three quarters of the screen in each direction, centered on it.
+    let min_size = size(px(980.), px(640.));
     let screen = cx.primary_display().map(|display| display.bounds().size).unwrap_or(size(px(1467.), px(960.)));
-    let window_size = size(screen.width * 0.75, screen.height * 0.75);
+    let window_size = size((screen.width * 0.75).max(min_size.width), (screen.height * 0.75).max(min_size.height));
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, window_size, cx))),
-        window_min_size: Some(size(px(720.), px(500.))),
+        window_min_size: Some(min_size),
         // Native compositor backdrop; scene tint supplies surface alpha.
         window_background: WindowBackgroundAppearance::Transparent,
         ..TitleBar::window_options()
@@ -149,21 +240,31 @@ fn open_main_window(
     // inside the build closure runs mid-construction and poisoned first
     // render (missing titlebar, voided components).
     openmouse_gpui::native_window::set_window_opacity(1.0);
+    // `apply_choice` refreshes every window itself; the view's
+    // `settings` already carries the same choice/vibrancy.
+    let custom_theme = stored
+        .custom_theme
+        .as_deref()
+        .and_then(openmouse_gpui::marketplace::load_installed_theme);
     let _ = cx.update_window(handle, |_, window, cx| {
         window.set_window_title("OpenMouse Desktop");
         window.set_background_appearance(openmouse_gpui::native_window::backdrop(
             stored.panel_blur,
             stored.window_opacity,
         ));
-        openmouse_gpui::theme::apply_choice(
-            theme,
-            wallpaper,
-            vibrancy,
-            stored.window_opacity / 100.0,
-            stored.accent,
-            Some(window),
-            cx,
-        );
+        if let Some(css) = &custom_theme {
+            openmouse_gpui::theme::apply_custom_theme(css, stored.window_opacity / 100.0, Some(window), cx);
+        } else {
+            openmouse_gpui::theme::apply_choice(
+                theme,
+                wallpaper,
+                vibrancy,
+                stored.window_opacity / 100.0,
+                stored.accent,
+                Some(window),
+                cx,
+            );
+        }
     });
 
     #[cfg(target_os = "linux")]

@@ -290,6 +290,13 @@ async function withClientLocked<T>(
     for (let attempt = 0; attempt < DEVICE_BUSY_RETRIES; attempt += 1) {
       try {
         await withTimeout(client.open(), OPEN_TIMEOUT_MS, `${name}.open()`);
+        if (typeof (client as { resolveDeviceIndex?: () => Promise<void> }).resolveDeviceIndex === "function") {
+          await withTimeout(
+            (client as unknown as { resolveDeviceIndex: () => Promise<void> }).resolveDeviceIndex(),
+            45000,
+            `${name}.resolveDeviceIndex()`,
+          );
+        }
         const result = await withTimeout(action(client), ACTION_TIMEOUT_MS, `${name}.${label}`);
         await client.close().catch(() => undefined);
         if (attempt > 0) {

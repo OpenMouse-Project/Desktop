@@ -22,6 +22,8 @@
 const DEVICE_IMAGES: ReadonlyMap<string, string> = new Map([
   ["3710:5405", "pulsar-pro-dongle.png"],
   ["046d:c07d", "logitech-g502.png"],
+  // G502 HERO SE (0xc08b) shares the existing G502 product artwork.
+  ["046d:c08b", "logitech-g502.png"],
   ["046d:c095", "logitech-g502-x-plus.png"],
   ["046d:c099", "logitech-g502-x.png"],
   ["046d:c0a8", "logitech-pro-x2-superstrike.png"],

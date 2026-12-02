@@ -424,6 +424,11 @@ struct OpenSplit {
 struct OpenGroup {
     splits: Vec<Arc<OpenSplit>>,
     readers: Vec<JoinHandle<()>>,
+    /// Set by any reader thread that observes a hardware disconnect error
+    /// (e.g. Windows `0x0000048F` "The device is not connected"), so `hid_open`
+    /// never hands back dead handles after an unplug/replug even if other
+    /// splits' readers are still backing off on unrelated errors.
+    disconnected: Arc<AtomicBool>,
     /// Which split answered a given report id last time. WebHID never has to
     /// guess this — the browser already knows which collection declares a
     /// report id from `device.collections` and routes straight to it.
@@ -497,6 +502,21 @@ static DESCRIPTORS: LazyLock<Mutex<HashMap<String, Vec<CollectionInfo>>>> =
 static LAYOUTS: LazyLock<Mutex<HashMap<String, ReportLayout>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
+/// The report descriptor of a Linux hidraw node (`/dev/hidrawN`), read from
+/// sysfs without opening the node. `None` on other platforms, for other path
+/// shapes, or when sysfs has nothing; callers then open the device instead.
+fn linux_sysfs_descriptor(path: &str) -> Option<Vec<u8>> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    let node = path.strip_prefix("/dev/")?;
+    if !node.starts_with("hidraw") || node.contains('/') {
+        return None;
+    }
+    let bytes = std::fs::read(format!("/sys/class/hidraw/{node}/device/report_descriptor")).ok()?;
+    (!bytes.is_empty()).then_some(bytes)
+}
+
 fn read_descriptor_for_path(
     api: &HidApi,
     vendor_id: u16,
@@ -517,25 +537,37 @@ fn read_descriptor_for_path(
     // replaces the path itself with `<device>`) and is NOT cached, so a
     // transient open failure (e.g. G HUB / Synapse holding the interface or USB
     // still settling) recovers on the next scan.
+    // Linux exposes every hidraw node's descriptor in sysfs, readable by any
+    // user, so read it there first. Opening the node needs write access to
+    // /dev/hidrawN, which a non-mouse interface (a Realtek hub or card reader
+    // sharing a known vendor id) usually does not grant: without its
+    // collections it fell back to vendor matching and was offered as a mouse.
+    // A sysfs copy that does not parse falls through to the open below, which
+    // logs the failure.
+    let sysfs = linux_sysfs_descriptor(path).and_then(|bytes| parse_report_descriptor(&bytes).ok());
     let mut buffer = vec![0u8; MAX_DESCRIPTOR_BYTES];
-    let parsed = match api.open_path(path_cstr) {
-        Err(error) => {
-            applog!("[hid] descriptor for {vendor_id:04x}:{product_id:04x} {path}: open failed: {error}");
-            None
-        }
-        Ok(device) => match device.get_report_descriptor(&mut buffer) {
+    let parsed = if let Some(parsed) = sysfs {
+        Some(parsed)
+    } else {
+        match api.open_path(path_cstr) {
             Err(error) => {
-                applog!("[hid] descriptor for {vendor_id:04x}:{product_id:04x} {path}: unreadable: {error}");
+                applog!("[hid] descriptor for {vendor_id:04x}:{product_id:04x} {path}: open failed: {error}");
                 None
             }
-            Ok(read) => match parse_report_descriptor(&buffer[..read]) {
+            Ok(device) => match device.get_report_descriptor(&mut buffer) {
                 Err(error) => {
-                    applog!("[hid] descriptor for {vendor_id:04x}:{product_id:04x} {path}: unparsable: {error}");
+                    applog!("[hid] descriptor for {vendor_id:04x}:{product_id:04x} {path}: unreadable: {error}");
                     None
                 }
-                Ok((collections, layout)) => Some((collections, layout)),
+                Ok(read) => match parse_report_descriptor(&buffer[..read]) {
+                    Err(error) => {
+                        applog!("[hid] descriptor for {vendor_id:04x}:{product_id:04x} {path}: unparsable: {error}");
+                        None
+                    }
+                    Ok((collections, layout)) => Some((collections, layout)),
+                },
             },
-        },
+        }
     };
     let (collections, layout) = parsed?;
     LAYOUTS.lock().insert(path.to_string(), layout);
@@ -843,7 +875,9 @@ pub fn hid_open(
             // itself is gone — treating partial death as staleness reopened the
             // device on nearly every request, which is the churn holding the
             // link is meant to remove.
-            if existing.readers.iter().any(|reader| !reader.is_finished()) {
+            if !existing.disconnected.load(Ordering::Relaxed)
+                && existing.readers.iter().any(|reader| !reader.is_finished())
+            {
                 applog!("[hid] hid_open: already open and alive, returning");
                 return Ok(());
             }
@@ -854,7 +888,7 @@ pub fn hid_open(
                     split.stop.store(true, Ordering::Relaxed);
                 }
                 for reader in stale.readers {
-                    let _ = reader.join();
+                    reader.thread().unpark();
                 }
             }
         }
@@ -989,6 +1023,7 @@ pub fn hid_open(
     // Shared across every split's reader thread for this group — see
     // `spawn_reader`'s own docs for why this exists.
     let last_reply = Arc::new(Mutex::new(None));
+    let disconnected = Arc::new(AtomicBool::new(false));
     let mut splits = Vec::new();
     let mut readers = Vec::new();
     for (index, (path, device)) in devices.into_iter().enumerate() {
@@ -1005,6 +1040,7 @@ pub fn hid_open(
             index,
             split.clone(),
             last_reply.clone(),
+            disconnected.clone(),
         ));
         splits.push(split);
     }
@@ -1014,6 +1050,7 @@ pub fn hid_open(
         OpenGroup {
             splits,
             readers,
+            disconnected,
             routes: Mutex::new(HashMap::new()),
             silent: Mutex::new(HashSet::new()),
             last_sent: Mutex::new(HashMap::new()),
@@ -1162,12 +1199,23 @@ fn split_report(layout: &ReportLayout, read: &[u8]) -> (u8, Vec<u8>) {
     }
 }
 
+fn is_disconnected_error(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    lower.contains("0x0000048f")
+        || lower.contains("not connected")
+        || lower.contains("disconnected")
+        || lower.contains("no such device")
+        || lower.contains("device removed")
+        || lower.contains("enodev")
+}
+
 fn spawn_reader(
     sink: ReportSink,
     key: String,
     split_index: usize,
     split: Arc<OpenSplit>,
     last_reply: Arc<Mutex<Option<LastReply>>>,
+    disconnected: Arc<AtomicBool>,
 ) -> JoinHandle<()> {
     thread::spawn(move || {
         let mut buffer = [0u8; 64];
@@ -1311,13 +1359,20 @@ fn spawn_reader(
                     });
                 }
                 Err(error) => {
+                    let message = error.to_string();
+                    if is_disconnected_error(&message) {
+                        applog!("[hid] reader {key}: device disconnected, stopping reader: {message}");
+                        disconnected.store(true, Ordering::Relaxed);
+                        split.stop.store(true, Ordering::Relaxed);
+                        break;
+                    }
                     // Not always transient: a collection Windows will not let
                     // this process read fails forever. Back off so a broken
                     // split cannot spin at the normal cadence, and report the
                     // first failure only.
                     read_errors = read_errors.saturating_add(1);
                     if read_errors == 1 {
-                        applog!("[hid] reader {key}: read failed, backing off: {error}");
+                        applog!("[hid] reader {key}: read failed, backing off: {message}");
                     }
                     let shift = read_errors.saturating_sub(1).min(6);
                     let backoff = READ_ERROR_BACKOFF_MS
@@ -1629,6 +1684,23 @@ fn send_each(
 /// (see `hid_close`): the readers stay blocked in `hid_read` on a vanished
 /// device rather than finishing, so reader liveness cannot be the staleness
 /// test, and without this the dead handles would be handed back forever.
+/// Drops cached handles for any `(vendor_id, product_id)` belonging to
+/// `queried_vendors` that is no longer present in the latest USB/HID
+/// enumeration, so a subsequent replug always opens fresh handles instead of
+/// hitting stale ones on the first read.
+pub fn hid_prune_disconnected(registry: &HidRegistry, queried_vendors: &[u16], present: &[(u16, u16)]) {
+    let missing: Vec<(u16, u16)> = {
+        let map = registry.0.lock();
+        map.keys()
+            .copied()
+            .filter(|&(vid, pid)| queried_vendors.contains(&vid) && !present.contains(&(vid, pid)))
+            .collect()
+    };
+    for (vid, pid) in missing {
+        drop_group(registry, vid, pid);
+    }
+}
+
 fn drop_group(registry: &HidRegistry, vendor_id: u16, product_id: u16) {
     if let Some(group) = registry.0.lock().remove(&(vendor_id, product_id)) {
         applog!("[hid] dropped the handles for {vendor_id:04x}:{product_id:04x}: they no longer work");
@@ -1921,5 +1993,14 @@ mod tests {
         assert!(!is_unprocessed_echo(&answered, Some(&request)));
         assert!(!is_unprocessed_echo(&request, None), "nothing sent, nothing to echo");
         assert!(!is_unprocessed_echo(&[], Some(&Vec::new())), "an empty request proves nothing");
+    }
+
+    /// Only a bare `/dev/hidrawN` path is looked up in sysfs; anything else
+    /// (other platforms' paths, traversal) goes straight to opening the device.
+    #[test]
+    fn sysfs_descriptor_only_reads_hidraw_nodes() {
+        for path in ["", "/dev/sda", "/dev/hidraw0/../../etc", "IOService:/x", r"\\?\hid#vid_0bda", "/dev/hidraw999999"] {
+            assert_eq!(linux_sysfs_descriptor(path), None, "{path}");
+        }
     }
 }

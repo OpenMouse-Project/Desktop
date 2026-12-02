@@ -63,7 +63,8 @@ fn settings_section(icon: IconName, title: &'static str, description: &'static s
 }
 
 /// Icon, title and description, with the control (if any) on the right.
-fn settings_row(icon: IconName, title: &'static str, description: &'static str, cx: &App) -> Div {
+fn settings_row(icon: IconName, title: &'static str, description: impl Into<SharedString>, cx: &App) -> Div {
+    let description: SharedString = description.into();
     h_flex()
         .items_center()
         .gap_3()
@@ -186,10 +187,14 @@ impl AppView {
 
     /// Theme, accent and backdrop. These keep their entities and save at once.
     fn render_appearance_card(&self, cx: &mut Context<Self>) -> Div {
-        let selected = THEME_CHOICES
-            .iter()
-            .position(|choice| *choice == self.settings.theme);
-        let show_vibrancy = self.settings.theme == ThemeChoice::Dynamic;
+        let selected = if self.settings.custom_theme.is_some() {
+            None
+        } else {
+            THEME_CHOICES
+                .iter()
+                .position(|choice| *choice == self.settings.theme)
+        };
+        let show_vibrancy = self.settings.custom_theme.is_none() && self.settings.theme == ThemeChoice::Dynamic;
         let themes = RadioGroup::horizontal("theme-choice")
             .children(THEME_CHOICES.into_iter().map(|choice| {
                 let description = match choice {
@@ -253,9 +258,36 @@ impl AppView {
                 cx.notify();
             }));
         let accents = self.render_accent_picker(cx);
+        let custom_subtitle = match self.settings.custom_theme.as_deref() {
+            Some(id) => {
+                let name = self
+                    .installed_themes
+                    .iter()
+                    .find(|t| t.theme.id == id)
+                    .map(|t| t.theme.name.clone())
+                    .unwrap_or_else(|| id.to_string());
+                format!("Active CSS theme: {name}")
+            }
+            None => "Install community CSS themes or drop your own .css files in the themes folder.".to_string(),
+        };
         settings_card(cx)
             .child(settings_row(IconName::SunMoon, "Theme", "How the app looks.", cx))
             .child(themes)
+            .child(settings_divider(cx))
+            .child(
+                settings_row(IconName::Palette, "Custom CSS themes", custom_subtitle, cx)
+                    .child(
+                        Button::new("open-theme-marketplace")
+                            .compact()
+                            .label("Browse themes")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.marketplace_tab = plugins_page::MarketplaceTab::Themes;
+                                this.plugin_open = None;
+                                this.set_page(Page::Plugins, cx);
+                                this.refresh_marketplace(cx);
+                            })),
+                    ),
+            )
             .child(settings_divider(cx))
             .child(
                 settings_row(

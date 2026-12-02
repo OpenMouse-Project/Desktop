@@ -273,6 +273,12 @@ impl AppView {
                 this.sidebar_collapsed = !this.sidebar_collapsed;
                 cx.notify();
             }));
+        let badge_label = match release_stage(APP_VERSION) {
+            "Public" => format!("v{APP_VERSION}"),
+            stage => format!("v{APP_VERSION} · {stage}"),
+        };
+        let fg = cx.theme().foreground;
+        let border = cx.theme().border;
         let brand = h_flex()
             .id("title-brand")
             .items_center()
@@ -286,7 +292,7 @@ impl AppView {
                 div()
                     .text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(cx.theme().foreground)
+                    .text_color(fg)
                     .child("OpenMouse Desktop"),
             )
             .child(
@@ -294,8 +300,10 @@ impl AppView {
                     .text_xs()
                     .px_1p5()
                     .py_0p5()
-                    .rounded_md()
-                    .bg(cx.theme().muted)
+                    .rounded_full()
+                    .border_1()
+                    .border_color(Hsla { a: 0.35, ..border })
+                    .bg(Hsla { a: 0.08, ..fg })
                     .text_color(cx.theme().muted_foreground)
                     .when(!hovered, |this| this.invisible())
                     .with_animation(
@@ -309,7 +317,7 @@ impl AppView {
                             this.opacity(progress).top(px(-4.0 * (1.0 - progress)))
                         },
                     )
-                    .child(format!("v{APP_VERSION} · {}", release_stage(APP_VERSION))),
+                    .child(badge_label),
             );
         // The kit's bar is a Windows caption (drag) region, which turns clicks
         // into window moves; occluding it makes the toggle a normal client hit.
