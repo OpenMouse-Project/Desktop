@@ -105,6 +105,8 @@ pub(super) struct Tile {
     pub(super) keyboard: bool,
     pub(super) key: String,
     pub(super) name: String,
+    /// Name reported by the device, before the optional user override.
+    pub(super) default_name: String,
     /// The registry's label for the driver; what gating and write routing use.
     pub(super) brand: String,
     /// The brand to show (the product's own — see `ConnectedDevice::display_brand`).

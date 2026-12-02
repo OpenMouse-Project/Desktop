@@ -57,6 +57,8 @@ impl AppView {
                     .child(facts),
             );
 
+        let header = header.child(self.render_device_custom_controls(tile, cx));
+
         let body = self.render_device_body(tile, view_width, view_height, false, cx);
 
         let show_bar = !instant && !staged.is_empty();

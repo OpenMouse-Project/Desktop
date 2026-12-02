@@ -26,6 +26,7 @@ mod controls;
 mod crash;
 mod curve_panel;
 mod custom_games;
+mod device_custom;
 mod device_io;
 mod device_overview;
 mod device_page;
@@ -56,6 +57,7 @@ use appearance::*;
 use chrome::*;
 use curve_panel::CurveEditor;
 use custom_games::NameEditor;
+use device_custom::DeviceNameEditor;
 use device_page::*;
 use device_state::*;
 use profile_ui::*;
@@ -159,6 +161,7 @@ pub struct AppView {
     confirm: Option<Confirm>,
     /// The name box on a custom game's profile page.
     name_editor: Option<NameEditor>,
+    device_name_editor: Option<DeviceNameEditor>,
     /// The boxes of the sensitivity curve on the open device page.
     curve_editor: Option<CurveEditor>,
     receiver: ReceiverPanel,
@@ -301,6 +304,7 @@ impl AppView {
             toast_seq: 0,
             confirm: None,
             name_editor: None,
+            device_name_editor: None,
             curve_editor: None,
             receiver: Default::default(),
             travel: Default::default(),
@@ -394,6 +398,7 @@ impl AppView {
             self.text_controls.names.insert(key, (made_with, state));
         }
         self.rebind_name_editor(window, cx);
+        self.rebind_device_name_editor(window, cx);
         self.rebind_curve_editor(window, cx);
 
         let opacity_slider = self.opacity_slider.as_ref().expect("opacity slider is built").clone();
@@ -478,6 +483,7 @@ impl Default for AppView {
             toast_seq: 0,
             confirm: None,
             name_editor: None,
+            device_name_editor: None,
             curve_editor: None,
             receiver: Default::default(),
             travel: Default::default(),
@@ -789,6 +795,7 @@ impl Render for AppView {
         self.ensure_text_controls(window, cx);
         self.ensure_macro_recorder(cx);
         self.ensure_name_editor(window, cx);
+        self.ensure_device_name_editor(window, cx);
         self.ensure_curve_editor(window, cx);
         self.ensure_receiver_panel(window, cx);
         self.ensure_travel(window, cx);

@@ -78,7 +78,7 @@ impl AppView {
                             .tiles
                             .iter()
                             .find(|t| t.key == c.info.key)
-                            .map(|t| (t.name.clone(), t.art.is_some()))
+                            .map(|t| (t.default_name.clone(), t.art.is_some()))
                     })
                     .ok()
                     .flatten();
@@ -146,11 +146,23 @@ impl AppView {
         view: &WeakEntity<Self>,
         cx: &mut AsyncApp,
     ) {
-        let is_keyboard = view
+        let (is_keyboard, custom_path) = view
             .update(cx, |v: &mut Self, _| {
-                v.devices.tiles.iter().find(|t| t.key == key).is_some_and(|t| t.keyboard)
+                let keyboard = v.devices.tiles.iter().find(|t| t.key == key).is_some_and(|t| t.keyboard);
+                let path = v.settings.device_overrides.get(key).and_then(|o| o.image_path.clone()).map(std::path::PathBuf::from);
+                (keyboard, path)
             })
-            .unwrap_or(false);
+            .unwrap_or((false, None));
+        if let Some(path) = custom_path.filter(|p| p.is_file()) {
+            let key = key.to_string();
+            let _ = view.update(cx, |v: &mut Self, cx| {
+                if let Some(tile) = v.devices.tiles.iter_mut().find(|t| t.key == key) {
+                    tile.art = Some(LoadedArt { path, placement: None });
+                    cx.notify();
+                }
+            });
+            return;
+        }
         let Ok(Ok(mut art)) = service.device_image(key, name).await else { return };
         if is_keyboard {
             // Keyboards keep their bundled `unknown-keyboard.png` placeholder
@@ -745,6 +757,7 @@ impl AppView {
             let mut new_name = None;
             let _ = view.update(cx, |v: &mut Self, cx| {
                 let mut connected_now = false;
+                let custom_name = v.settings.device_overrides.get(&key).and_then(|o| o.name.clone());
                 let Some(tile) = v.devices.tiles.iter_mut().find(|t| t.key == key) else { return };
                 match connected {
                     Ok(Ok(device)) => {
@@ -752,10 +765,11 @@ impl AppView {
                             .status
                             .get("name")
                             .and_then(|n| n.as_str())
-                            .filter(|n| !n.is_empty() && *n != tile.name)
+                            .filter(|n| !n.is_empty() && *n != tile.default_name)
                         {
-                            tile.name = name.to_string();
-                            new_name = Some(name.to_string());
+                            tile.default_name = name.to_string();
+                            tile.name = custom_name.unwrap_or_else(|| name.to_string());
+                            new_name = Some(tile.default_name.clone());
                         }
                         tile.brand = device.brand.clone();
                         tile.display_brand = device.display_brand.clone().filter(|b| !b.is_empty()).unwrap_or_else(|| device.brand.clone());
