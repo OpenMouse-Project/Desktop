@@ -57,9 +57,27 @@ impl Roots {
             roots.riot.push(data.join("Riot Games"));
             roots
         }
-        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        #[cfg(target_os = "linux")]
+        {
+            let mut roots = Self::default();
+            if let Some(home) = dirs::home_dir() {
+                roots.steam.extend(linux_steam_roots(&home));
+            }
+            roots
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
         Self::default()
     }
+}
+
+#[cfg(target_os = "linux")]
+fn linux_steam_roots(home: &Path) -> Vec<PathBuf> {
+    [
+        home.join(".local/share/Steam"),
+        home.join(".steam/steam"),
+        home.join(".var/app/com.valvesoftware.Steam/.local/share/Steam"),
+    ]
+    .into()
 }
 
 #[cfg(target_os = "windows")]

@@ -124,6 +124,36 @@ fn steam_scans_modern_and_legacy_extra_libraries_and_deduplicates_roots() {
     assert!(games.iter().all(|game| game.installed));
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_steam_roots_include_native_flatpak_and_symlinked_defaults() {
+    let f = Fixture::new();
+    let roots = linux_steam_roots(&f.path("home"));
+    assert_eq!(
+        roots,
+        vec![
+            f.path("home/.local/share/Steam"),
+            f.path("home/.steam/steam"),
+            f.path("home/.var/app/com.valvesoftware.Steam/.local/share/Steam"),
+        ]
+    );
+
+    f.steam("home/.local/share/Steam", 40, "Native");
+    std::fs::create_dir_all(f.path("home/.steam")).unwrap();
+    std::os::unix::fs::symlink(
+        f.path("home/.local/share/Steam"),
+        f.path("home/.steam/steam"),
+    )
+    .unwrap();
+    f.steam("home/.var/app/com.valvesoftware.Steam/.local/share/Steam", 50, "Flatpak");
+
+    let libraries = steam_libraries(&roots);
+    assert_eq!(libraries.len(), 2);
+    let mut games = [game(Some(40), None, None), game(Some(50), None, None)];
+    mark_with_roots(&mut games, &Roots { steam: roots, ..Roots::default() });
+    assert!(games.iter().all(|game| game.installed));
+}
+
 #[test]
 fn vdf_decodes_windows_paths_quotes_unicode_and_comments_without_mangling_paths() {
     let text = r#"// preamble
