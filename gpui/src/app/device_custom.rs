@@ -130,12 +130,17 @@ impl AppView {
             let Some(source) = paths.into_iter().next() else {
                 return;
             };
+            let fail = |view: &WeakEntity<Self>, cx: &mut AsyncApp, text: &str| {
+                let text = text.to_string();
+                let _ = view.update(cx, |this: &mut Self, cx| this.show_toast(text, true, cx));
+            };
             let Some(ext) = source.extension().and_then(|e| e.to_str()).filter(|e| {
                 matches!(
                     e.to_ascii_lowercase().as_str(),
                     "png" | "jpg" | "jpeg" | "webp" | "bmp"
                 )
             }) else {
+                fail(&view, cx, "Pick a PNG, JPG, WebP or BMP image.");
                 return;
             };
             if image::ImageReader::open(&source)
@@ -144,6 +149,7 @@ impl AppView {
                 .and_then(|r| r.into_dimensions().ok())
                 .is_none()
             {
+                fail(&view, cx, "That file isn't an image OpenMouse can read.");
                 return;
             }
             let Some(root) =
@@ -154,8 +160,13 @@ impl AppView {
             if std::fs::create_dir_all(&root).is_err() {
                 return;
             }
+            // A new name per pick: GPUI caches images by path, so reusing one
+            // would keep showing the previous picture until a restart.
+            let stamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis());
             let filename = format!(
-                "{}.{}",
+                "{}-{stamp}.{}",
                 key.chars()
                     .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
                     .collect::<String>(),
@@ -163,6 +174,7 @@ impl AppView {
             );
             let target = root.join(filename);
             if std::fs::copy(source, &target).is_err() {
+                fail(&view, cx, "Couldn't save the picture.");
                 return;
             }
             let _ = view.update(cx, |this: &mut Self, cx| {
