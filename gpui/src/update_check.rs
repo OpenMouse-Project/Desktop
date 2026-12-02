@@ -53,6 +53,10 @@ impl UpdateInfo {
         if let Some(asset) = self.platforms.get("macos-x86_64-dmg") {
             return Some(asset);
         }
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        if let Some(asset) = self.platforms.get("linux-x86_64-tarball") {
+            return Some(asset);
+        }
         self.platforms.get(current_platform_key())
     }
 }
@@ -143,6 +147,8 @@ pub fn download_and_verify(
         ("OpenMouseDesktopSetup", "exe")
     } else if cfg!(target_os = "macos") {
         ("OpenMouse", "dmg")
+    } else if cfg!(target_os = "linux") {
+        ("OpenMouse", "tar.gz")
     } else {
         ("OpenMouseDesktopSetup", "bin")
     };
@@ -255,7 +261,7 @@ fn find_enclosing_app_bundle(exe_path: &Path) -> Option<PathBuf> {
 }
 
 /// Returns true if `dir` allows creating and removing files as the current user.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn dir_is_writable(dir: &Path) -> bool {
     let probe = dir.join(format!(".openmouse-update-probe-{}", std::process::id()));
     match std::fs::OpenOptions::new().write(true).create_new(true).open(&probe) {
@@ -368,7 +374,75 @@ fi
         })?;
         return Ok(());
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    {
+        let exe = std::env::current_exe()
+            .and_then(std::fs::canonicalize)
+            .map_err(|e| format!("Could not locate running binary: {e}"))?;
+        let Some(install_dir) = exe.parent().filter(|d| dir_is_writable(d)) else {
+            return Err(
+                "Install directory is not writable (system install). Re-run install-linux.sh --system to update."
+                    .to_string(),
+            );
+        };
+        crate::logging::log(&format!(
+            "[update] staging automatic Linux update in {}",
+            install_dir.display()
+        ));
+        let script = r#"
+PID="$1"
+TARBALL="$2"
+EXE="$3"
+DIR="$(dirname "$EXE")"
+
+i=0
+while kill -0 "$PID" 2>/dev/null && [ "$i" -lt 80 ]; do
+  sleep 0.25
+  i=$((i + 1))
+done
+
+TMP=$(mktemp -d /tmp/openmouse-update.XXXXXX)
+cleanup() { rm -rf "$TMP"; }
+
+if ! tar -C "$TMP" -xzf "$TARBALL"; then
+  cleanup
+  exit 1
+fi
+
+SRC_DIR="$TMP/openmouse-desktop"
+SRC_BIN="$SRC_DIR/openmouse-desktop"
+if [ ! -f "$SRC_BIN" ]; then
+  cleanup
+  exit 1
+fi
+
+if cp "$SRC_BIN" "${EXE}.new" && chmod 0755 "${EXE}.new" && mv -f "${EXE}.new" "$EXE"; then
+  [ -f "$SRC_DIR/openmouse-app-icon.png" ] && cp "$SRC_DIR/openmouse-app-icon.png" "$DIR/openmouse-app-icon.png" 2>/dev/null || true
+  [ -f "$SRC_DIR/README-LINUX.txt" ] && cp "$SRC_DIR/README-LINUX.txt" "$DIR/README-LINUX.txt" 2>/dev/null || true
+  cleanup
+  rm -f "$TARBALL"
+  nohup "$EXE" >/dev/null 2>&1 &
+else
+  rm -f "${EXE}.new"
+  cleanup
+fi
+"#;
+        let mut cmd = std::process::Command::new("/bin/sh");
+        cmd.args(["-c", script, "openmouse-updater"])
+            .arg(std::process::id().to_string())
+            .arg(installer_path)
+            .arg(&exe)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        cmd.spawn().map_err(|e| {
+            let msg = format!("Could not start Linux updater: {e}");
+            crate::logging::log(&format!("[update] {msg}"));
+            msg
+        })?;
+        return Ok(());
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         crate::logging::log("[update] launching installer with --update");
         let mut cmd = std::process::Command::new(installer_path);

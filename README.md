@@ -26,7 +26,7 @@ Built with [GPUI](https://www.gpui.rs/) and Rust on top of [`@openmouse/protocol
 - **Native Performance** — GPU-accelerated Rust UI via GPUI with direct native HID access and an embedded QuickJS driver runtime. No Electron, no background bloat.
 - **Automatic Game Profiles** — Detects installed Steam, Epic, and Proton/Wine games and automatically switches mouse settings when you launch a game.
 - **Marketplace & Theme Studio** — Browse and install community CSS themes or design your own in the built-in visual **Theme Studio** with live app preview, color pickers, and synced CSS editing.
-- **Cross-Platform Tray & Updates** — System tray with live battery status on Windows, macOS, and Linux (`StatusNotifierItem`), plus SHA-256 verified in-app updates on Windows and macOS.
+- **Cross-Platform Tray & Updates** — System tray with live battery status on Windows, macOS, and Linux (`StatusNotifierItem`), plus SHA-256 verified automatic in-app updates across Windows, macOS, and Linux.
 - **Safe & Transparent** — Re-reads device state after writes, asks before destructive resets, and keeps serial numbers and personal paths out of local logs.
 
 ## Screenshots
@@ -195,7 +195,7 @@ Keyboards come from `@openmouse/keyboard-protocol` 1.8.0. Each shows what it rep
 - [x] System tray (`ksni`), Steam/Proton game detection, and autostart
 - [x] Add a Linux build workflow
 - [x] Package it and include it in every stable release (`openmouse-desktop-linux-x86_64.tar.gz`)
-- [ ] Update the app itself on Linux (currently links to the release page; re-run `install-linux.sh` to update)
+- [x] Automatic in-app self-updates on Linux (extracts verified tarball, atomically swaps the binary, and relaunches)
 
 </details>
 
