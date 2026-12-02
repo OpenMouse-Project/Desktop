@@ -120,8 +120,28 @@ the installer with its SHA-256.
 - [ ] Get HID access without root, with udev rules
 - [ ] Check the platform features: tray, autostart, overlay, wallpaper theme,
   game detection and opening links
-- [ ] Add a Linux build workflow
-- [ ] Package it and include it in releases and app updates
+- [x] Add a Linux build workflow
+- [x] Package it and include it in releases (a tarball)
+- [ ] Update the app itself on Linux: the update check only tells you a new
+  version exists and links the release page; re-run the installer to update
+
+#### Install on Linux
+
+x86_64 only. The tarball is built on Ubuntu 22.04, so it runs on any
+distribution with glibc 2.35 or newer (Ubuntu 22.04+, Debian 12+, Fedora,
+Arch, openSUSE). The installer fetches the latest stable release, checks its
+SHA-256, installs the runtime libraries and a udev rule so your mouse works
+without root, and adds an app-menu entry:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/OpenMouse-Project/Desktop/main/install-linux.sh | bash
+```
+
+`bash -s -- --help` lists the options (`--tag v1.1.0`, `--system`,
+`--autostart`, `--uninstall`, …). Or download
+`openmouse-desktop-linux-x86_64.tar.gz` and its `.sha256` from the
+[latest release](https://github.com/OpenMouse-Project/Desktop/releases/latest)
+and follow `README-LINUX.txt` inside it. Update by running the installer again.
 
 ## Layout
 

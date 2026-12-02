@@ -7,6 +7,13 @@
 //                downloaded.
 //   notes.md     the release description on GitHub.
 //
+// Platform keys: the app looks up its own key in `update_check::current_platform_key`
+// and self-updates only from entries it finds there (it runs the download as an
+// installer). Linux ships a tarball, which cannot be run, so its entry is
+// `linux-x86_64-tarball`, not `linux-x86_64`: the app never matches it, shows
+// "update available" and sends Linux users to the release page. Do not rename
+// it to `linux-x86_64` without writing a Linux updater first.
+//
 // Notes come from the app's own changelog (gpui/js/dist/changelog.json,
 // produced by gpui/build.rs from gpui/js/lib/changelog.ts), so the release
 // page and the in-app "What's new" always say the same thing.
@@ -18,7 +25,8 @@
 //   node make-release-files.mjs v1.0.0 OpenMouse-Project/Desktop release \
 //     gpui/js/dist/changelog.json \
 //     windows-x86_64=release/OpenMouseDesktopSetup.exe \
-//     macos-aarch64=release/OpenMouse.dmg
+//     macos-aarch64=release/OpenMouse.dmg \
+//     linux-x86_64-tarball=release/openmouse-desktop-linux-x86_64.tar.gz
 
 import { createHash } from "node:crypto";
 import { readFileSync, statSync, writeFileSync } from "node:fs";
