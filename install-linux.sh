@@ -6,15 +6,16 @@
 #
 # Flags go after `--`:
 #
-#   curl -fsSL https://raw.githubusercontent.com/OpenMouse-Project/Desktop/main/install-linux.sh | bash -s -- --tag v1.0.0-arch-dev.1 --yes
+#   curl -fsSL https://raw.githubusercontent.com/OpenMouse-Project/Desktop/main/install-linux.sh | bash -s -- --tag v1.1.0 --yes
 #
 # What it does:
 #   1. Detects the distro package manager and checks for the runtime
-#      libraries OpenMouse Desktop needs (hidapi/libusb, XCB/XKB/Wayland,
-#      Vulkan, fontconfig/freetype, OpenSSL, ALSA, polkit, tar, curl).
+#      libraries OpenMouse Desktop needs (udev, XCB/XKB/Wayland, Vulkan,
+#      polkit, tar, curl).
 #      Missing packages are installed with sudo (or skipped with --no-deps).
-#   2. Downloads the requested (or latest) Linux release tarball, verifies its
-#      SHA-256 checksum, and extracts it to the install dir.
+#   2. Downloads the Linux release tarball of the latest stable release (or of
+#      --tag, which also takes the Arch dev prereleases), verifies its SHA-256
+#      checksum, and extracts it to the install dir.
 #   3. Installs the mouse-only hidraw udev rule + helper so mice are accessible
 #      without root (same rule the app's built-in "Fix permissions" prompt uses).
 #   4. Optionally registers login autostart (~/.config/autostart/openmouse.desktop,
@@ -24,7 +25,7 @@
 set -euo pipefail
 
 REPO="OpenMouse-Project/Desktop"
-TAG="v1.1.0-arch-dev.1"
+TAG=""  # empty = latest stable release
 INSTALL_DIR=""
 BIN_LINK_DIR=""
 SYSTEM=false
@@ -49,7 +50,8 @@ usage() {
     cat <<USAGE
 Usage: install-linux.sh [options]
 Options:
-  --tag TAG        Install release TAG (default: ${TAG})
+  --tag TAG        Install release TAG, e.g. v1.1.0 or an Arch dev build such as
+                   v1.0.3-arch-dev.1 (default: the latest stable release)
   --dir DIR        Install files to DIR (default: ~/.local/share/openmouse-desktop)
   --system         System-wide install to /opt/openmouse-desktop with a
                    /usr/local/bin symlink (needs root/sudo)
@@ -101,10 +103,10 @@ detect_pm() {
 
 pm_packages() {
     case "$1" in
-        pacman) echo "hidapi libusb libxkbcommon libxkbcommon-x11 libxcb xcb-util-wm wayland vulkan-icd-loader fontconfig freetype2 openssl alsa-lib polkit curl tar ca-certificates" ;;
-        apt) echo "libhidapi-hidraw0 libusb-1.0-0 libxkbcommon0 libxkbcommon-x11-0 libxcb1 libxcb-ewmh2 libwayland-client0 libvulkan1 libfontconfig1 libfreetype6 libssl3 libasound2t64 policykit-1 curl tar ca-certificates" ;;
-        dnf) echo "hidapi libusb1 libxkbcommon libxkbcommon-x11 libxcb xcb-util-wm wayland-libs-client vulkan-loader fontconfig freetype openssl-libs alsa-lib polkit curl tar ca-certificates" ;;
-        zypper) echo "libhidapi-hidraw0 libusb-1_0-0 libxkbcommon0 libxkbcommon-x11-0 libxcb1 libxcb-ewmh2 libwayland-client0 libvulkan1 fontconfig libfreetype6 libopenssl3 libasound2 polkit curl tar ca-certificates" ;;
+        pacman) echo "systemd-libs libxkbcommon libxkbcommon-x11 libxcb wayland vulkan-icd-loader polkit curl tar ca-certificates" ;;
+        apt) echo "libudev1 libxkbcommon0 libxkbcommon-x11-0 libxcb1 libxcb-xkb1 libwayland-client0 libvulkan1 policykit-1 curl tar ca-certificates" ;;
+        dnf) echo "systemd-libs libxkbcommon libxkbcommon-x11 libxcb wayland-libs-client vulkan-loader polkit curl tar ca-certificates" ;;
+        zypper) echo "libudev1 libxkbcommon0 libxkbcommon-x11-0 libxcb1 libxcb-xkb1 libwayland-client0 libvulkan1 polkit curl tar ca-certificates" ;;
         *) return 1 ;;
     esac
 }
@@ -417,15 +419,22 @@ main() {
     fi
 
     # 2. Download + verify.
-    local asset="openmouse-desktop-${TAG}-arch-x86_64.tar.gz"
-    local base_url="https://github.com/${REPO}/releases/download/${TAG}"
+    # Stable releases carry a fixed-name tarball, so "latest" is a permanent
+    # URL. Older Arch dev prereleases name it after the tag instead.
+    local asset="openmouse-desktop-linux-x86_64.tar.gz"
+    local base_url="https://github.com/${REPO}/releases/latest/download"
+    [ -z "$TAG" ] || base_url="https://github.com/${REPO}/releases/download/${TAG}"
     local tmp
     tmp="$(mktemp -d)"
     trap "rm -rf \"$tmp\"" EXIT
 
-    log "Downloading OpenMouse Desktop ($TAG)..."
-    download "${base_url}/${asset}" "$tmp/$asset"
-    download "${base_url}/${asset}.sha256" "$tmp/$asset.sha256"
+    log "Downloading OpenMouse Desktop (${TAG:-latest stable release})..."
+    if ! download "${base_url}/${asset}" "$tmp/$asset"; then
+        [ -n "$TAG" ] || die "could not download ${base_url}/${asset}"
+        asset="openmouse-desktop-${TAG}-arch-x86_64.tar.gz"
+        download "${base_url}/${asset}" "$tmp/$asset" || die "release $TAG has no Linux tarball (looked for openmouse-desktop-linux-x86_64.tar.gz and $asset)"
+    fi
+    download "${base_url}/${asset}.sha256" "$tmp/$asset.sha256" || die "could not download the checksum for $asset"
     verify_sha256 "$tmp/$asset" "$tmp/$asset.sha256"
 
     # 3. Extract.

@@ -9,6 +9,12 @@ name: Release
 #   OpenMouse.dmg              the macOS Apple Silicon disk image
 #                              (ad-hoc signed until Apple Developer ID signing
 #                              and notarization are configured).
+#   openmouse-desktop-linux-x86_64.tar.gz (+ .sha256)
+#                              the Linux x86_64 build, in a fixed-name tarball
+#                              so releases/latest/download/<name> is permanent
+#                              (install-linux.sh uses it). Built on Ubuntu
+#                              22.04 so it runs on any distro with glibc 2.35
+#                              or newer.
 #   latest.json                what the app's update check reads
 #                              (releases/latest/download/latest.json): version,
 #                              notes, and each platform's URL and SHA-256.
@@ -158,8 +164,75 @@ jobs:
           path: release/OpenMouse.dmg
           if-no-files-found: error
 
+  build-linux:
+    # Ubuntu 22.04 on purpose: a binary links against the glibc of the machine
+    # that built it and only runs on that glibc or newer, so building here
+    # (2.35) keeps Debian 12, Ubuntu 22.04+, Fedora and Arch working. A build
+    # on ubuntu-latest or Arch would need a glibc about 2.39 to 2.43.
+    runs-on: ubuntu-22.04
+    env:
+      TAG: ${{ github.event.inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check the tag matches the app version
+        shell: bash
+        run: |
+          version="${TAG#v}"
+          cargo_version=$(sed -n 's/^version = "\(.*\)"/\1/p' gpui/Cargo.toml | head -1)
+          if [ "$version" != "$cargo_version" ]; then
+            echo "::error::Tag $TAG and gpui/Cargo.toml ($cargo_version) must be the same version."
+            exit 1
+          fi
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: gpui
+          shared-key: linux
+
+      - name: Install build libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libudev-dev libxcb1-dev libxcb-xkb-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev
+
+      - name: Install JS dependencies
+        run: npm ci
+
+      - name: Test
+        run: cargo test
+        working-directory: gpui
+
+      - name: Build release binary
+        run: cargo build --release
+        working-directory: gpui
+
+      - name: Package Linux tarball
+        run: |
+          .github/scripts/package-linux.sh \
+            gpui/target/release/openmouse-gpui \
+            release/openmouse-desktop-linux-x86_64.tar.gz
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          path: |
+            release/openmouse-desktop-linux-x86_64.tar.gz
+            release/openmouse-desktop-linux-x86_64.tar.gz.sha256
+          if-no-files-found: error
+
   publish:
-    needs: [build-windows, build-macos]
+    needs: [build-windows, build-macos, build-linux]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -182,6 +255,11 @@ jobs:
           name: release-macos
           path: release
 
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-linux
+          path: release
+
       - name: Generate release metadata
         shell: bash
         run: |
@@ -191,7 +269,8 @@ jobs:
             release \
             release/changelog.json \
             "windows-x86_64=release/OpenMouseDesktopSetup.exe" \
-            "macos-aarch64=release/OpenMouse.dmg"
+            "macos-aarch64=release/OpenMouse.dmg" \
+            "linux-x86_64-tarball=release/openmouse-desktop-linux-x86_64.tar.gz"
           cat release/latest.json
 
       - name: Publish release
@@ -202,6 +281,8 @@ jobs:
           gh release create "$TAG" \
             release/OpenMouseDesktopSetup.exe \
             release/OpenMouse.dmg \
+            release/openmouse-desktop-linux-x86_64.tar.gz \
+            release/openmouse-desktop-linux-x86_64.tar.gz.sha256 \
             release/latest.json \
             --title "OpenMouse Desktop $TAG" \
             --notes-file release/notes.md \
