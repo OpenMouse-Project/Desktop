@@ -45,6 +45,14 @@ impl UpdateInfo {
     /// Returns the downloadable installer asset for the current OS/arch, if the
     /// release published one.
     pub fn current_platform_asset(&self) -> Option<&PlatformAsset> {
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        if let Some(asset) = self.platforms.get("macos-aarch64-dmg") {
+            return Some(asset);
+        }
+        #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+        if let Some(asset) = self.platforms.get("macos-x86_64-dmg") {
+            return Some(asset);
+        }
         self.platforms.get(current_platform_key())
     }
 }

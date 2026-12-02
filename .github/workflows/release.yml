@@ -191,7 +191,7 @@ jobs:
             release \
             release/changelog.json \
             "windows-x86_64=release/OpenMouseDesktopSetup.exe" \
-            "macos-aarch64=release/OpenMouse.dmg"
+            "macos-aarch64-dmg=release/OpenMouse.dmg"
           cat release/latest.json
 
       - name: Publish release
