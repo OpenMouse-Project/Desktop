@@ -11,7 +11,7 @@ use gpui_kit::component::Icon;
 use gpui_kit::component::slider::Slider;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tag::Tag;
-use gpui_kit::component::{h_flex, window_border, ActiveTheme as _, Disableable as _, Sizable as _, TitleBar};
+use gpui_kit::component::{h_flex, ActiveTheme as _, Disableable as _, Sizable as _, TitleBar};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::time::Duration;
@@ -814,42 +814,34 @@ impl Render for AppView {
             .border_r_1()
             .border_color(Hsla { a: 0.7, ..cx.theme().border })
             .bg(Hsla { a: 0.35, ..cx.theme().sidebar });
-        // On Linux client-side decorations (see `main.rs`) the window manager
-        // draws no frame, so the kit's `window_border` supplies the shadow
-        // padding and the edge/corner resize hit bands around the content.
-        // With server-side decorations (the X11 no-compositor fallback, and
-        // every non-Linux platform) it is a pass-through that renders its
-        // child unchanged.
-        window_border().child(
-            div().relative().size_full().child(ascii).child(sidebar_backdrop).child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .size_full()
-                    .text_color(cx.theme().foreground)
-                    .child(TitleBar::new().bg(clear).border_b_0().child(self.render_titlebar(cx)))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .flex_1()
-                            .min_h_0()
-                            .child(self.render_sidebar(cx))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(self.render_page(window, cx)),
-                            ),
-                    ),
-            )
-            .children(crash_notice)
-            .children(app_picker)
-            // Last, so a message is never drawn underneath the page.
-            .children(toast)
-            .children(confirm),
+        div().relative().size_full().child(ascii).child(sidebar_backdrop).child(
+            div()
+                .flex()
+                .flex_col()
+                .size_full()
+                .text_color(cx.theme().foreground)
+                .child(TitleBar::new().bg(clear).border_b_0().child(self.render_titlebar(cx)))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .flex_1()
+                        .min_h_0()
+                        .child(self.render_sidebar(cx))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_1()
+                                .min_w_0()
+                                .child(self.render_page(window, cx)),
+                        ),
+                ),
         )
+        .children(crash_notice)
+        .children(app_picker)
+        // Last, so a message is never drawn underneath the page.
+        .children(toast)
+        .children(confirm)
     }
 }
 
