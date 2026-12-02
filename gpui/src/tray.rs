@@ -559,9 +559,11 @@ mod linux_imp {
                                 let reopened = reopen(cx, &app_view, None);
                                 set_close_handler(cx, reopened);
                                 window = Some(reopened);
+                                // An existing window keeps its own activity
+                                // state; only a new one is in front.
+                                ACTIVITY.set_active(true);
                             }
                         });
-                        ACTIVITY.set_active(true);
                     }
                     Command::Battery(status) => {
                         if let Some(handle) = &handle {
