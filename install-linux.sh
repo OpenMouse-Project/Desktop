@@ -271,7 +271,7 @@ pm_packages() {
     case "$1" in
         pacman) echo "systemd-libs libxkbcommon libxkbcommon-x11 libxcb wayland vulkan-icd-loader polkit curl tar ca-certificates" ;;
         apt) echo "libudev1 libxkbcommon0 libxkbcommon-x11-0 libxcb1 libxcb-xkb1 libwayland-client0 libvulkan1 policykit-1 curl tar ca-certificates" ;;
-        dnf) echo "systemd-libs libxkbcommon libxkbcommon-x11 libxcb wayland-libs-client vulkan-loader polkit curl tar ca-certificates" ;;
+        dnf) echo "systemd-libs libxkbcommon libxkbcommon-x11 libxcb libwayland-client vulkan-loader polkit curl tar ca-certificates" ;;
         zypper) echo "libudev1 libxkbcommon0 libxkbcommon-x11-0 libxcb1 libxcb-xkb1 libwayland-client0 libvulkan1 polkit curl tar ca-certificates" ;;
         *) return 1 ;;
     esac
@@ -669,8 +669,11 @@ main() {
                     die "cannot install packages without root; rerun with sudo or pass --no-deps"
                 fi
                 # shellcheck disable=SC2086
-                install_pkgs "$pm" "$sudo" $missing
-                ok "System packages installed"
+                if install_pkgs "$pm" "$sudo" $missing; then
+                    ok "System packages installed"
+                else
+                    warn "package installation via $pm failed; continuing (missing libraries will be checked after extract)"
+                fi
             else
                 ok "All runtime libraries already installed via $pm"
             fi
