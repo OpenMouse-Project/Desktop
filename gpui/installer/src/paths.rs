@@ -1,18 +1,49 @@
 //! Per-user install location and shortcut paths — no admin rights needed
 //! anywhere in this crate.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 pub const APP_DISPLAY_NAME: &str = "OpenMouse Desktop";
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const UNINSTALL_EXE_NAME: &str = "openmouse-uninstaller.exe";
 
 /// `%LOCALAPPDATA%\Programs\OpenMouse Desktop` on Windows.
-pub fn install_dir() -> PathBuf {
+pub fn default_install_dir() -> PathBuf {
     dirs::data_local_dir()
         .unwrap_or_else(std::env::temp_dir)
         .join("Programs")
         .join(APP_DISPLAY_NAME)
+}
+
+/// Settled on first use and kept for the whole run: uninstalling removes the
+/// registry entry it is read from, and the self-delete afterwards still has
+/// to find the same folder.
+static INSTALL_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+/// Where the app goes: the folder picked on the welcome screen, else where an
+/// earlier install went (so updates and the uninstaller follow it), else the
+/// default.
+pub fn install_dir() -> PathBuf {
+    let mut dir = INSTALL_DIR.lock().unwrap_or_else(|e| e.into_inner());
+    dir.get_or_insert_with(|| crate::registry::installed_location().unwrap_or_else(default_install_dir)).clone()
+}
+
+/// Installs into `parent`, always in a folder of the app's own: uninstalling
+/// deletes the install folder whole, so it must never be one shared with
+/// anything else (picking D:/Apps must not wipe D:/Apps).
+pub fn choose_install_dir(parent: &Path) -> PathBuf {
+    let dir = own_folder(parent);
+    *INSTALL_DIR.lock().unwrap_or_else(|e| e.into_inner()) = Some(dir.clone());
+    dir
+}
+
+fn own_folder(parent: &Path) -> PathBuf {
+    if parent.file_name().is_some_and(|name| name.eq_ignore_ascii_case(APP_DISPLAY_NAME)) {
+        parent.to_path_buf()
+    } else {
+        parent.join(APP_DISPLAY_NAME)
+    }
 }
 
 pub fn app_exe_path() -> PathBuf {
@@ -41,4 +72,17 @@ pub fn start_menu_shortcut_path() -> Option<PathBuf> {
 
 pub fn desktop_shortcut_path() -> Option<PathBuf> {
     dirs::desktop_dir().map(|dir| dir.join(format!("{APP_DISPLAY_NAME}.lnk")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_picked_folder_gets_its_own_subfolder() {
+        assert_eq!(own_folder(Path::new("D:/Apps")), Path::new("D:/Apps").join(APP_DISPLAY_NAME));
+        assert_eq!(own_folder(Path::new("D:/Apps/openmouse desktop")), Path::new("D:/Apps/openmouse desktop"));
+        // A drive root too: never the root itself.
+        assert_eq!(own_folder(Path::new("D:/")), Path::new("D:/").join(APP_DISPLAY_NAME));
+    }
 }

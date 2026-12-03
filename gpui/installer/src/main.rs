@@ -64,6 +64,9 @@ struct InstallerView {
     desktop_shortcut: bool,
     devices: DeviceScan,
     self_delete_on_exit: Arc<AtomicBool>,
+    install_dir: std::path::PathBuf,
+    /// An earlier install exists: it is updated where it is, not moved.
+    installed: bool,
 }
 
 impl InstallerView {
@@ -75,7 +78,29 @@ impl InstallerView {
             desktop_shortcut: true,
             devices: DeviceScan::Scanning,
             self_delete_on_exit,
+            install_dir: paths::install_dir(),
+            installed: openmouse_installer::registry::installed_location().is_some(),
         }
+    }
+
+    /// Lets the person pick where the app goes; it gets a folder of its own there.
+    fn choose_folder(&mut self, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Install here".into()),
+        });
+        cx.spawn(async move |view, cx| {
+            // Cancelled, or the dialog could not open.
+            let Ok(Ok(Some(folders))) = picked.await else { return };
+            let Some(folder) = folders.into_iter().next() else { return };
+            let _ = view.update(cx, |view, cx| {
+                view.install_dir = paths::choose_install_dir(&folder);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Looks for plugged-in supported devices in the background and shows them
@@ -277,15 +302,27 @@ impl Render for InstallerView {
                 .flex_col()
                 .gap_5()
                 .child(
-                    div()
+                    h_flex()
+                        .gap_3()
+                        .items_center()
                         .p_3()
                         .rounded_lg()
                         .bg(surface)
                         .border_1()
                         .border_color(border)
-                        .text_xs()
-                        .text_color(muted)
-                        .child(format!("Installs to {}", paths::install_dir().display())),
+                        .child(div().flex_1().min_w_0().text_xs().text_color(muted).child(format!(
+                            "{} {}",
+                            if self.installed { "Updates the copy in" } else { "Installs to" },
+                            self.install_dir.display()
+                        )))
+                        .when(!self.installed, |row| {
+                            row.child(
+                                Button::new("choose-folder")
+                                    .compact()
+                                    .label("Change…")
+                                    .on_click(cx.listener(|this, _, _, cx| this.choose_folder(cx))),
+                            )
+                        }),
                 )
                 .child(self.devices_card(cx))
                 .child(
