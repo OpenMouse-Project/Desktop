@@ -1,6 +1,6 @@
 // Keyboards, found and read through `@openmouse/keyboard-protocol`. Every board
-// shows what it says about itself; Wuque Studio ones can also be changed (see
-// keyboard-wuque.ts).
+// shows what it says about itself. Brand-specific editors use the same
+// native transport.
 //
 // A driver is only offered a board whose report collections it claims: there is
 // no guessing by vendor, so nothing unknown is ever opened. Any vendor can ship
@@ -13,9 +13,12 @@ import { DEVICE_DRIVERS, type DeviceDriver } from "@openmouse/keyboard-protocol/
 import { SUPPORTED_HID_FILTERS } from "@openmouse/keyboard-protocol/drivers/vendors";
 import { listHidInterfaces, TauriHidDevice, type HidInterfaceInfo } from "./native-hid/tauri-hid-device";
 import { withHidOpenLock } from "./native-hid/hid-open-lock";
+import { isLogitechKeyboardControl, logitechKeyboardSections, writeLogitechKeyboard } from "./keyboard-logitech";
+
+type KeyboardInterface = HidInterfaceInfo & { receiverKey?: string };
 
 export interface KeyboardCandidate {
-  info: HidInterfaceInfo;
+  info: KeyboardInterface;
   brands: string[];
   kind: "keyboard";
 }
@@ -58,7 +61,16 @@ export async function listKeyboards(taken: Set<string>): Promise<KeyboardCandida
   const vendors = [...new Set([...filters.flatMap((f) => (f.vendorId === undefined ? [] : [f.vendorId])), ...via])];
   const found: KeyboardCandidate[] = [];
   for (const info of await listHidInterfaces(vendors)) {
-    if (taken.has(info.key)) continue;
+    if (taken.has(info.key)) {
+      if (info.vendorId === 0x046d && info.productId === 0xc547) {
+        const status = await withKeyboard(info, client => client.readStatus()).catch(() => null);
+        if (status?.logitech?.productId === 0x40b6) {
+          found.push({ info: { ...info, key: `${info.key}/keyboard`, receiverKey: info.key, productString: status.name },
+            brands: ["Logitech"], kind: "keyboard" });
+        }
+      }
+      continue;
+    }
     const driver = driverFor(info);
     if (driver) found.push({ info, brands: [driver.brand], kind: "keyboard" });
   }
@@ -66,8 +78,8 @@ export async function listKeyboards(taken: Set<string>): Promise<KeyboardCandida
 }
 
 /** Opens the board, does one thing with its driver, and closes it again. */
-async function withKeyboard<T>(info: HidInterfaceInfo, work: (client: any, brand: string) => Promise<T>): Promise<T> {
-  return withHidOpenLock(info.key, async () => {
+async function withKeyboard<T>(info: KeyboardInterface, work: (client: any, brand: string) => Promise<T>): Promise<T> {
+  return withHidOpenLock(info.receiverKey ?? info.key, async () => {
     const driver = driverFor(info);
     const client = driver?.create(deviceFor(info)) as any;
     if (!driver || !client) throw new Error("No keyboard driver claims this device.");
@@ -140,10 +152,18 @@ export function describeKeyboard(key: string, brand: string, status: any) {
   };
 }
 
-export async function connectKeyboard(info: HidInterfaceInfo) {
+export async function connectKeyboard(info: KeyboardInterface) {
   return withKeyboard(info, async (client, brand) => {
     const status = await client.readStatus();
-    return describeKeyboard(info.key, brand, { ...status, ...(await polling(client)) });
+    const rates = status.logitech ?? await polling(client);
+    const readout = describeKeyboard(info.key, brand, {
+      ...status, pollingRateHz: rates.pollingRateHz, supportedPollingRates: rates.supportedPollingRates,
+    });
+    if (status.logitech?.onboardMemory) {
+      const sections = await logitechKeyboardSections(client, info.key, status.logitech);
+      readout.tabs.advanced.unshift(...sections);
+    }
+    return readout;
   });
 }
 
@@ -156,9 +176,27 @@ export async function keyboardOp(info: HidInterfaceInfo, op: string, args: any):
 }
 
 /** Writes a keyboard setting and resolves to what the board then reports. */
-export async function writeKeyboard(info: HidInterfaceInfo, action: string, value: unknown): Promise<unknown> {
+export async function writeKeyboard(info: KeyboardInterface, action: string, value: unknown): Promise<unknown> {
+  if (isLogitechKeyboardControl(action)) {
+    return withKeyboard(info, async (client, brand) => {
+      if (brand !== "Logitech") throw new Error("This control requires a Logitech keyboard.");
+      await writeLogitechKeyboard(client, info.key, action, value);
+      const status = await client.readStatus();
+      const readout = describeKeyboard(info.key, brand, status);
+      const sections = await logitechKeyboardSections(client, info.key, status.logitech);
+      return { tabs: { ...readout.tabs, advanced: [...sections, ...readout.tabs.advanced] } };
+    });
+  }
   if (action !== "pollingRate") throw new Error("This app can't change that on a keyboard yet.");
-  return withKeyboard(info, async (client) => {
+  return withKeyboard(info, async (client, brand) => {
+    if (brand === "Logitech") {
+      const { logitech } = await client.readStatus();
+      const rate = Number(value);
+      if (!logitech?.supportedPollingRates.includes(rate)) throw new Error(`This keyboard can't be set to ${value} Hz here.`);
+      await client.setPollingRate(rate);
+      if ((await client.readStatus()).logitech?.pollingRateHz !== rate) throw new Error("The keyboard did not confirm the polling rate.");
+      return rate;
+    }
     const name = Object.keys(RATES).find((key) => RATES[key] === Number(value));
     if (!name || typeof client.writeReportRate !== "function") {
       throw new Error(`This keyboard can't be set to ${value} Hz here.`);
