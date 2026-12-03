@@ -45,6 +45,7 @@ mod safety;
 mod settings_page;
 mod stage_panel;
 mod status_icons;
+mod supported_page;
 mod text_controls;
 mod theme_studio;
 mod travel_panel;
@@ -205,6 +206,10 @@ pub struct AppView {
     /// Sponsors, contributors and open-source credits for the About page.
     credits: crate::credits::Credits,
     credits_refreshed: bool,
+    /// Search box on the Supported mice page, made the first time the page renders.
+    supported_search: Option<(Entity<InputState>, Subscription)>,
+    /// Brand chip picked on the Supported mice page; `None` shows every brand.
+    supported_brand: Option<&'static str>,
     /// The on-screen game overlay while one is up.
     overlay: Option<AnyWindowHandle>,
     /// Newest scheduled presence update wins (Discord rate-limits them).
@@ -337,6 +342,8 @@ impl AppView {
             checking_for_updates: false,
             credits: crate::credits::load(),
             credits_refreshed: false,
+            supported_search: None,
+            supported_brand: None,
             overlay: None,
             presence_seq: 0,
             startup_error: None,
@@ -514,6 +521,8 @@ impl Default for AppView {
             checking_for_updates: false,
             credits: crate::credits::load(),
             credits_refreshed: false,
+            supported_search: None,
+            supported_brand: None,
             overlay: None,
             presence_seq: 0,
             startup_error: None,
@@ -748,30 +757,7 @@ impl AppView {
             let size = window.viewport_size();
             return self.render_overview(size.width.into(), size.height.into(), cx);
         }
-        let (title, body): (&str, &str) = match self.page {
-            Page::Supported => ("Supported mice", "Supported device catalog lives here."),
-            _ => unreachable!(),
-        };
-        div()
-            .flex()
-            .flex_col()
-            .size_full()
-            .p_4()
-            .gap_2()
-            .child(
-                div()
-                    .text_xl()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(cx.theme().foreground)
-                    .child(title),
-            )
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(body),
-            )
-            .into_any_element()
+        self.render_supported(cx)
     }
 }
 
@@ -788,6 +774,7 @@ impl Render for AppView {
         self.ensure_control_sliders(window, cx);
         self.ensure_text_controls(window, cx);
         self.ensure_macro_recorder(cx);
+        self.ensure_supported_search(window, cx);
         self.ensure_name_editor(window, cx);
         self.ensure_curve_editor(window, cx);
         self.ensure_receiver_panel(window, cx);
