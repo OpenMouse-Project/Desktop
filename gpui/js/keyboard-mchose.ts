@@ -8,7 +8,7 @@
 
 import {
   MCHOSE_LIGHT_OFF, MCHOSE_SPEED_MAX,
-  mchoseLayoutFromDefaults, mchoseMmToSteps, mchoseModel, mchoseProduct, mchoseRapidTriggerStep, mchoseStepsToMm,
+  mchoseDisplayProfileName, mchoseLayoutFromDefaults, mchoseMmToSteps, mchoseModel, mchoseProduct, mchoseRapidTriggerStep, mchoseStepsToMm,
   type MchoseKeyTravel, type MchoseKeyTravelUpdate, type MchoseLighting, type MchoseSettings,
 } from "@openmouse/keyboard-protocol/mchose";
 
@@ -267,9 +267,14 @@ const SETTINGS: Record<string, { field: keyof MchoseSettings; type: "boolean" | 
   sleeptime: { field: "sleepTime", type: "number", max: 255 },
 };
 
-/** The vendor app stores its own preset markers as names; those have no text to show. */
+/** The name to show: the user's own, or "Profile N" where the vendor app left a code. */
 const profileName = (name: string | null | undefined, index: number): string =>
-  name && !/^(i18n|EQ)</.test(name) ? name : `Profile ${index + 1}`;
+  mchoseDisplayProfileName(name ?? null) ?? `Profile ${index + 1}`;
+
+/** Longest profile name the vendor app accepts. */
+const NAME_LENGTH = 15;
+
+const text = (id: string, label: string, current: string, description?: string) => ({ id: PREFIX + id, label, kind: "text", current, description });
 
 /** Sleep delays offered, in the keyboard's 30-second steps; the current one is always among them. */
 const SLEEP_MINUTES = [1, 2, 5, 10, 30, 60];
@@ -290,6 +295,7 @@ export async function mchoseSections(client: any) {
       choice("profile", "Active profile", activeProfile,
         (order as number[]).slice(0, profileCount).map((slot) => ({ value: slot, label: profileName(names[slot], slot) })),
         "Each profile keeps its own lighting, actuation and settings."),
+      text("name", "Profile name", profileName(names[activeProfile], activeProfile), `Up to ${NAME_LENGTH} characters.`),
     ] },
     { title: "Performance", controls: [
       choice("polling", "Polling rate", performance.pollingHz ?? 0, [...rates].sort((a, b) => a - b).map((hz) => ({ value: hz, label: `${hz} Hz` }))),
@@ -325,6 +331,12 @@ export async function writeMchoseKeyboard(client: any, action: string, value: un
   if (id === "profile") {
     if (!Number.isInteger(value)) throw new RangeError("Pick a profile.");
     await client.setActiveProfile(value);
+    return;
+  }
+  if (id === "name") {
+    const name = typeof value === "string" ? value.trim() : "";
+    if (name === "" || [...name].length > NAME_LENGTH) throw new RangeError(`Use a name of 1 to ${NAME_LENGTH} characters.`);
+    await client.setProfileName(activeProfile, name);
     return;
   }
   if (id === "polling") {

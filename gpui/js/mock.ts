@@ -79,7 +79,8 @@ const mockMchoseActuation: Record<number, Record<string, number>> = Object.fromE
 /** Settings sections of the fake MCHOSE keyboard, the way the real adapter lists them. */
 export const mockMchoseSections = () => [
   { title: "Profile", controls: [{ id: "mchose.kb.profile", label: "Active profile", kind: "choice", current: 0,
-    options: [{ value: 0, label: "Profile 1" }, { value: 1, label: "Profile 2" }, { value: 2, label: "Profile 3" }] }] },
+    options: [{ value: 0, label: "Profile 1" }, { value: 1, label: "Profile 2" }, { value: 2, label: "Profile 3" }] },
+    { id: "mchose.kb.name", label: "Profile name", kind: "text", current: "MAIN", description: "Up to 15 characters." }] },
   { title: "Performance", controls: [
     { id: "mchose.kb.polling", label: "Polling rate", kind: "choice", current: 8000, options: [1000, 2000, 4000, 8000].map((hz) => ({ value: hz, label: `${hz} Hz` })) },
     { id: "mchose.kb.debounce", label: "Debounce optimisation", kind: "toggle", current: true },
