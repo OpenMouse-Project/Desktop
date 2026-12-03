@@ -236,6 +236,17 @@ pub struct OnboardProfiles {
     pub profiles: Vec<OnboardProfile>,
     #[serde(default)]
     pub actions: Vec<String>,
+    /// Everything a button can be set to (actions, shortcuts, media keys), in
+    /// groups; values are what a button's `action` reads back as.
+    #[serde(default)]
+    pub commands: Vec<CommandSection>,
+}
+
+/// One group of [`OnboardProfiles::commands`].
+#[derive(Debug, Clone, Deserialize)]
+pub struct CommandSection {
+    pub title: String,
+    pub options: Vec<OptionSpec>,
 }
 
 /// One reading of the two primary buttons' travel, as a share of full travel

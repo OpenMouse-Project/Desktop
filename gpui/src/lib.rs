@@ -26,5 +26,6 @@ pub mod supported_devices;
 pub mod theme;
 pub mod update_check;
 mod write_safety;
+pub mod rescue_hotkey;
 #[cfg(windows)]
 mod wallpaper_win;

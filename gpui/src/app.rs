@@ -384,6 +384,10 @@ impl AppView {
         self.control_sliders.clear();
         self.slider_live.clear();
         self.receiver.listen = None;
+        // The button picker's recording box belonged to the old window: close it.
+        self.devices.button_listen = None;
+        self.devices.expanded = None;
+        self.devices.button_heard = None;
         self.receiver.colour = None;
         self.macros.recorder = None;
         self.text_controls.listening.clear();

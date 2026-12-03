@@ -104,12 +104,14 @@ pub fn warning(id: &str, label: &str, current: &Value, value: &Value) -> Option<
             proceed: "Change",
         });
     }
-    let button = ["gen.button/", "razer.button.", "egg.button.", "logi.button.", "x.atkButton.", "keychron.button/"]
+    let button = ["gen.button/", "razer.button.", "egg.button.", "logi.button.", "logi.remap.", "x.atkButton.", "keychron.button/"]
         .iter()
         .any(|prefix| id.starts_with(prefix));
     let label = label.to_ascii_lowercase();
     let left = id == "logi.button.primary.0" || matches!(label.as_str(), "left" | "left button" | "left click");
-    (button && left).then_some(Warning {
+    // Giving the left button its click back is not a risk.
+    let restores = value.as_str() == Some("Left click") || (id == "logi.remap.80" && value.as_u64() == Some(0x50));
+    (button && left && !restores).then_some(Warning {
         title: "Remap the left button?",
         detail: "It will stop left-clicking unless the new action does. Make sure you have another way to click.",
         proceed: "Remap",
@@ -155,6 +157,10 @@ mod tests {
         assert!(ask("gen.button/Left", "Left", json!("Left click"), json!("Back")));
         assert!(ask("logi.button.primary.0", "", Value::Null, json!("Back")));
         assert!(!ask("logi.button.primary.3", "", Value::Null, json!("Back")));
+        assert!(ask("logi.remap.80", "Left click", Value::Null, json!(83)));
+        assert!(!ask("logi.remap.80", "Left click", json!(83), json!(80)));
+        assert!(ask("logi.button.primary.0", "", Value::Null, json!("Keyboard: Ctrl+C")));
+        assert!(!ask("logi.button.primary.0", "", json!("Back"), json!("Left click")));
         assert!(!ask("gen.button/Forward", "Forward", json!("Forward"), json!("Back")));
         assert!(!ask("slx.modeL", "Left", json!(0), json!(1)));
         assert!(ask("brand.factoryReset", "Factory reset", Value::Null, json!(true)));

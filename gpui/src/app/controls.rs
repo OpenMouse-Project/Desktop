@@ -10,6 +10,69 @@ pub(super) const LIGHT_SWATCHES: [&str; 14] = [
     "#0040ff", "#6a00ff", "#c800ff", "#ff00a0", "#ffffff", "#9aa0a6", "#000000",
 ];
 
+const BUTTON_NAMES: [&str; 5] = ["Left button", "Right button", "Middle button", "Back", "Forward"];
+/// What each onboard-profile button does out of the box.
+const BUTTON_DEFAULTS: [&str; 5] = ["Left click", "Right click", "Middle click", "Back", "Forward"];
+const BUTTON_ID: &str = "logi.button.primary.";
+
+fn name_of(n: usize) -> String {
+    BUTTON_NAMES.get(n).map(|s| s.to_string()).unwrap_or_else(|| format!("Button {}", n + 1))
+}
+
+/// A command's label from the list, else the recorded keys as written.
+fn command_label(read: &crate::hid::OnboardProfiles, value: &str) -> String {
+    read.commands
+        .iter()
+        .flat_map(|s| &s.options)
+        .find(|o| o.value.as_str() == Some(value))
+        .map(|o| o.label.clone())
+        .unwrap_or_else(|| value.trim_start_matches("Keyboard: ").to_string())
+}
+
+/// The reminder of the rescue shortcut, when the left button no longer
+/// left-clicks and the shortcut is actually live.
+fn left_click_note(changed: bool) -> Option<String> {
+    let label = crate::rescue_hotkey::label().filter(|_| changed)?;
+    Some(format!("The left button doesn't left-click right now. Press {label} to give it back."))
+}
+
+/// A pressed key or combination as a command value. Logitech buttons also
+/// take F20-F24, which the shared recorder (made for receivers) leaves out.
+fn recorded(keystroke: &gpui_kit::Keystroke) -> Option<String> {
+    let combination = super::receiver_panel::combination;
+    combination(keystroke).or_else(|| {
+        let n: u8 = keystroke.key.strip_prefix('f')?.parse().ok().filter(|n| (20..=24).contains(n))?;
+        let f1 = gpui_kit::Keystroke { key: "f1".into(), ..keystroke.clone() };
+        Some(format!("{}{n}", combination(&f1)?.strip_suffix('1')?))
+    })
+}
+
+/// What each button of a stored profile is set to, as command values.
+fn button_commands(profile: &crate::hid::OnboardProfile) -> Vec<String> {
+    profile
+        .button_assignments
+        .iter()
+        .map(|a| a.get("action").and_then(|v| v.as_str()).unwrap_or("Custom").to_string())
+        .collect()
+}
+
+impl AppView {
+    /// The buttons as this page shows them: the mouse's own assignments, with
+    /// the edited game profile's saved overrides on top in the Games editor.
+    fn shown_button_commands(&self, running: &crate::hid::OnboardProfile) -> Vec<String> {
+        let mut commands = button_commands(running);
+        let profile = self.editing_profile().and_then(|(game, device)| self.profile_for(&game, &device));
+        if let Some(profile) = profile {
+            for (n, command) in commands.iter_mut().enumerate() {
+                if let Some(saved) = profile.controls.get(&format!("{BUTTON_ID}{n}")).and_then(|v| v.as_str()) {
+                    *command = saved.to_string();
+                }
+            }
+        }
+        commands
+    }
+}
+
 pub(super) fn hex_color(hex: &str) -> Hsla {
     let h = hex.trim_start_matches('#');
     let v = u32::from_str_radix(h, 16).unwrap_or(0x888888);
@@ -314,12 +377,8 @@ impl AppView {
             return col.child(note("No stored profile is running.")).into_any_element();
         };
 
-        const NAMES: [&str; 5] = ["Left button", "Right button", "Middle button", "Back", "Forward"];
-        let options: Vec<crate::hid::OptionSpec> = read
-            .actions
-            .iter()
-            .map(|a| crate::hid::OptionSpec { value: serde_json::json!(a), label: a.clone() })
-            .collect();
+        let label_of = |value: &str| command_label(read, value);
+        let currents = self.shown_button_commands(running);
         let mut card = div()
             .flex()
             .flex_col()
@@ -336,28 +395,36 @@ impl AppView {
                     .text_color(fg)
                     .child(format!("Profile {} — buttons", running.sector)),
             );
-        for (n, assignment) in running.button_assignments.iter().enumerate() {
-            let label = NAMES.get(n).map(|s| s.to_string()).unwrap_or_else(|| format!("Button {}", n + 1));
-            // A macro or custom binding the protocol can't name shows as such.
-            let current = assignment.get("action").cloned().unwrap_or(serde_json::Value::Null);
+        for (n, current) in currents.iter().enumerate() {
+            let label = name_of(n);
             if r.onboard_profiles_writable {
-                let spec = crate::hid::ControlSpec {
-                    id: format!("logi.button.primary.{n}"),
-                    label,
-                    description: None,
-                    kind: "choice".to_string(),
-                    options: options.clone(),
-                    min: None,
-                    max: None,
-                    step: None,
-                    decimals: None,
-                    unit: None,
-                    zero_label: None,
-                    current,
-                };
-                card = card.child(self.render_control(&spec, cx));
+                // The whole row opens the button's picker (render_button_modal).
+                let id = format!("{BUTTON_ID}{n}");
+                let hover = Hsla { a: 0.06, ..fg };
+                card = card.child(
+                    h_flex()
+                        .id(SharedString::from(format!("choose-{id}")))
+                        .justify_between()
+                        .items_center()
+                        .gap_4()
+                        .px_2()
+                        .py_1p5()
+                        .rounded_lg()
+                        .cursor_pointer()
+                        .hover(move |style| style.bg(hover))
+                        .child(div().text_sm().text_color(fg).child(label))
+                        .child(div().text_sm().text_color(muted).child(format!("{}  ›", label_of(current))))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.devices.expanded = Some(id.clone());
+                            this.devices.button_heard = None;
+                            if this.devices.button_listen.is_none() {
+                                this.devices.button_listen = Some(cx.focus_handle());
+                            }
+                            cx.notify();
+                        })),
+                );
             } else {
-                let binding = current.as_str().unwrap_or("Custom").to_string();
+                let binding = label_of(current);
                 card = card.child(
                     h_flex()
                         .justify_between()
@@ -368,8 +435,60 @@ impl AppView {
                 );
             }
         }
+        if r.onboard_profiles_writable {
+            // The rescue shortcut fixes the mouse itself, not a saved game profile.
+            let live_left = button_commands(running).into_iter().next().filter(|_| self.editing_profile().is_none());
+            if let Some(note) = live_left.and_then(|c| left_click_note(c != "Left click")) {
+                card = card.child(div().text_xs().text_color(cx.theme().primary).child(note));
+            }
+            // Two buttons doing the same thing is usually a slip.
+            let mut same: Vec<(&str, Vec<String>)> = Vec::new();
+            for (n, current) in currents.iter().enumerate() {
+                if matches!(current.as_str(), "Disabled" | "Custom" | "Macro") {
+                    continue;
+                }
+                match same.iter_mut().find(|(c, _)| *c == current.as_str()) {
+                    Some((_, names)) => names.push(name_of(n)),
+                    None => same.push((current.as_str(), vec![name_of(n)])),
+                }
+            }
+            for (current, names) in same.iter().filter(|(_, names)| names.len() > 1) {
+                card = card.child(
+                    div().text_xs().text_color(cx.theme().warning).child(format!("{} both do {}.", names.join(" and "), label_of(current))),
+                );
+            }
+            let changed: Vec<(String, &'static str)> = currents
+                .iter()
+                .zip(BUTTON_DEFAULTS)
+                .enumerate()
+                .filter(|(_, (current, default))| current.as_str() != *default)
+                .map(|(n, (_, default))| (format!("{BUTTON_ID}{n}"), default))
+                .collect();
+            if !changed.is_empty() {
+                // Factory actions are only known for the first five buttons.
+                let reset_label =
+                    if currents.len() > BUTTON_DEFAULTS.len() { "Reset the first 5 buttons" } else { "Reset all buttons" };
+                // The shown assignments update only once a write lands, so a
+                // reset picked mid-write could skip a button that is about to change.
+                let writing = self.editing_profile().is_none()
+                    && (self.devices.writing.is_some() || !self.devices.queued.is_empty());
+                card = card.child(
+                    h_flex().justify_end().child(
+                        Button::new("buttons-reset-all").compact().label(reset_label).disabled(writing).on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                this.devices.expanded = None;
+                                // Each write waits its turn behind the one before.
+                                for (id, default) in &changed {
+                                    this.set_control(id.clone(), serde_json::json!(default), cx);
+                                }
+                            },
+                        )),
+                    ),
+                );
+            }
+        }
         let footer = if r.onboard_profiles_writable {
-            "Saved to the mouse's memory. Choose a different action for a button to remap it.".to_string()
+            "Saved to the mouse's memory. Pick a button to give it a command, a shortcut or a media key.".to_string()
         } else {
             let fmt = r
                 .onboard_profile_format_id
@@ -384,6 +503,166 @@ impl AppView {
             col = col.child(note(self.progress_label("Saving…")));
         }
         col.into_any_element()
+    }
+
+    /// The picker for the Logitech button whose row was clicked, over the whole
+    /// device page; none while no button is picked. Choosing closes it.
+    pub(super) fn render_button_modal(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let id = self.devices.expanded.clone()?;
+        let n: usize = id.strip_prefix(BUTTON_ID)?.parse().ok()?;
+        let read = self.devices.onboard.as_ref()?;
+        let current = self.shown_button_commands(read.profiles.iter().find(|p| p.is_current)?).get(n)?.clone();
+        let (fg, muted, border) = (cx.theme().foreground, cx.theme().muted_foreground, cx.theme().border);
+        let close = |this: &mut Self, cx: &mut Context<Self>| {
+            this.devices.expanded = None;
+            this.devices.button_heard = None;
+            cx.notify();
+        };
+        let panel = div()
+            .id("button-modal")
+            .w(px(640.))
+            .max_w_full()
+            .max_h(relative(0.88))
+            .flex()
+            .flex_col()
+            .gap_4()
+            .p_5()
+            .rounded_xl()
+            .border_1()
+            .border_color(Hsla { a: 0.65, ..border })
+            .bg(cx.theme().sidebar)
+            .child(
+                h_flex()
+                    .justify_between()
+                    .items_start()
+                    .gap_4()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_0p5()
+                            .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(name_of(n)))
+                            .child(div().text_xs().text_color(muted).child(format!("Now: {}", command_label(read, &current)))),
+                    )
+                    .child(Button::new("button-modal-close").compact().label("Close").on_click(cx.listener(move |this, _, _, cx| close(this, cx)))),
+            )
+            // Only the commands scroll; the name and Close stay in view.
+            .child(
+                div()
+                    .id("button-modal-commands")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(self.render_button_commands(&id, &current, BUTTON_DEFAULTS.get(n).copied(), read, cx)),
+            );
+        Some(
+            div()
+                .id("button-modal-backdrop")
+                .absolute()
+                .inset_0()
+                // The page behind takes no clicks or scrolling while this is open.
+                .occlude()
+                .bg(Hsla { h: 0.0, s: 0.0, l: 0.0, a: 0.65 })
+                .flex()
+                .items_center()
+                .justify_center()
+                .p_6()
+                .child(panel)
+                .into_any_element(),
+        )
+    }
+
+    /// One button's choices: a box to record a key or
+    /// shortcut, a reset to what the button does out of the box, and every
+    /// command by group.
+    fn render_button_commands(
+        &self,
+        id: &str,
+        current: &str,
+        default: Option<&'static str>,
+        read: &crate::hid::OnboardProfiles,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (fg, muted, accent) = (cx.theme().foreground, cx.theme().muted_foreground, cx.theme().primary);
+        let mut panel = div().flex().flex_col().gap_3().pl_2().pb_2();
+        if let Some(handle) = self.devices.button_listen.clone() {
+            let heard = self.devices.button_heard.as_ref().filter(|(at, _)| at == id).map(|(_, text)| text.clone());
+            let shown = heard
+                .as_deref()
+                .map(|h| h.trim_start_matches("Keyboard: ").to_string())
+                .unwrap_or_else(|| "Record a key or shortcut: click, then press it".to_string());
+            let (focus, at) = (handle.clone(), id.to_string());
+            let boxed = div()
+                .id(SharedString::from(format!("listen-{id}")))
+                .track_focus(&handle)
+                .flex_1()
+                .px_3()
+                .py_1()
+                .rounded_md()
+                .border_1()
+                .border_color(cx.theme().border)
+                .focus(move |style| style.border_color(accent))
+                .cursor_pointer()
+                .text_sm()
+                .text_color(if heard.is_some() { fg } else { muted })
+                .child(shown)
+                .on_click(cx.listener(move |_, _, window, cx| window.focus(&focus, cx)))
+                .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                    // The press is the value, not a shortcut for the app.
+                    cx.stop_propagation();
+                    if let Some(text) = recorded(&event.keystroke) {
+                        this.devices.button_heard = Some((at.clone(), text));
+                        cx.notify();
+                    }
+                }));
+            let cid = id.to_string();
+            let assign = Button::new(SharedString::from(format!("assign-{id}")))
+                .compact()
+                .label("Assign")
+                .disabled(heard.is_none())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some((_, text)) = this.devices.button_heard.take() {
+                        this.devices.expanded = None;
+                        this.set_control(cid.clone(), serde_json::json!(text), cx);
+                    }
+                }));
+            let mut row = h_flex().gap_2().items_center().child(boxed).child(assign);
+            if let Some(default) = default.filter(|d| *d != current) {
+                let cid = id.to_string();
+                row = row.child(Button::new(SharedString::from(format!("reset-{id}"))).compact().label("Reset").on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        this.devices.expanded = None;
+                        this.set_control(cid.clone(), serde_json::json!(default), cx);
+                    }),
+                ));
+            }
+            panel = panel.child(row);
+        }
+        for section in &read.commands {
+            let mut chips = segmented(cx);
+            for option in &section.options {
+                let (cid, sent) = (id.to_string(), option.value.clone());
+                chips = chips.child(self.chip(
+                    format!("{id}-{}", option.label),
+                    option.label.clone(),
+                    option.value.as_str() == Some(current),
+                    cx,
+                    move |this, cx| {
+                        this.devices.expanded = None;
+                        this.set_control(cid.clone(), sent.clone(), cx)
+                    },
+                ));
+            }
+            panel = panel.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(div().text_xs().text_color(muted).child(section.title.clone()))
+                    .child(chips),
+            );
+        }
+        panel.into_any_element()
     }
 
     /// The mouse's own stored profiles (Logitech): which one runs, and whether
@@ -576,6 +855,15 @@ impl AppView {
         if stored_buttons {
             col = col.child(self.render_logitech_buttons(r, cx));
         }
+        // An MX-style remap (0x1B04) that took the left click (0x50) away.
+        // Outside the Games editor only: there `r` carries the profile's saved
+        // values, and the rescue shortcut changes the mouse, not the profile.
+        let mx_left_moved = self.devices.tab == DeviceTab::Buttons
+            && self.editing_profile().is_none()
+            && r.tabs.controls().any(|c| c.id == "logi.remap.80" && c.current != serde_json::json!(80));
+        if let Some(note) = left_click_note(mx_left_moved) {
+            col = col.child(div().text_xs().text_color(cx.theme().primary).child(note));
+        }
         if let Some(sections) = sections {
             let macros = r.tabs.macros.as_ref().filter(|_| self.devices.tab == DeviceTab::Buttons);
             if sections.is_empty() && !stored_buttons && magnetic.is_none() && macros.is_none() {
@@ -709,5 +997,19 @@ impl AppView {
             col = col.child(div().text_sm().text_color(cx.theme().danger).child(format!("Could not apply: {error}")));
         }
         col.into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::Keystroke;
+
+    #[test]
+    fn records_every_function_key_up_to_f24() {
+        let heard = |text: &str| super::recorded(&Keystroke::parse(text).unwrap());
+        assert_eq!(heard("ctrl-f24").as_deref(), Some("Keyboard: Ctrl+F24"));
+        assert_eq!(heard("f20").as_deref(), Some("Keyboard: F20"));
+        assert_eq!(heard("f12").as_deref(), Some("Keyboard: F12"));
+        assert_eq!(heard("f25"), None);
     }
 }
