@@ -34,24 +34,30 @@ pub fn install_dir() -> PathBuf {
 /// anything else (picking D:/Apps must not wipe D:/Apps).
 pub fn choose_install_dir(parent: &Path) -> Result<PathBuf, String> {
     let dir = own_folder(parent);
-    if !holds_only_our_files(&dir) {
-        return Err(format!("{} already has other files in it. Pick another folder.", dir.display()));
-    }
+    holds_only_our_files(&dir).map_err(|why| format!("{why} Pick another folder."))?;
     *INSTALL_DIR.lock().unwrap_or_else(|e| e.into_inner()) = Some(dir.clone());
     Ok(dir)
 }
 
 /// New, empty, or an earlier copy of the app: the only folders the uninstaller
-/// may later delete whole. A folder that merely has the app's name is not enough.
-fn holds_only_our_files(dir: &Path) -> bool {
+/// may later delete whole. A folder that merely has the app's name is not enough,
+/// and one that can't be read through to the end is refused too.
+fn holds_only_our_files(dir: &Path) -> Result<(), String> {
     let ours = [crate::payload::APP_EXE_NAME, crate::payload::APP_PDB_NAME, UNINSTALL_EXE_NAME, "openmouse-gpui.exe"];
-    match std::fs::read_dir(dir) {
-        Ok(entries) => entries.flatten().all(|entry| {
-            entry.file_type().is_ok_and(|t| t.is_file())
-                && ours.iter().any(|name| entry.file_name().to_string_lossy().eq_ignore_ascii_case(name))
-        }),
-        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    let unreadable = |e: std::io::Error| format!("{} can't be read: {e}.", dir.display());
+    let entries = match std::fs::read_dir(dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        other => other.map_err(unreadable)?,
+    };
+    for entry in entries {
+        let entry = entry.map_err(unreadable)?;
+        let is_file = entry.file_type().map_err(unreadable)?.is_file();
+        let name = entry.file_name();
+        if !is_file || !ours.iter().any(|ours| name.to_string_lossy().eq_ignore_ascii_case(ours)) {
+            return Err(format!("{} already has other files in it.", dir.display()));
+        }
     }
+    Ok(())
 }
 
 fn own_folder(parent: &Path) -> PathBuf {
@@ -113,17 +119,17 @@ mod tests {
     fn only_new_empty_or_earlier_install_folders_are_taken() {
         let root = std::env::temp_dir().join(format!("openmouse-installer-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        assert!(holds_only_our_files(&root.join("missing")));
+        assert!(holds_only_our_files(&root.join("missing")).is_ok());
         std::fs::create_dir_all(&root).unwrap();
-        assert!(holds_only_our_files(&root));
+        assert!(holds_only_our_files(&root).is_ok());
         std::fs::write(root.join(crate::payload::APP_EXE_NAME), b"").unwrap();
         std::fs::write(root.join(UNINSTALL_EXE_NAME), b"").unwrap();
-        assert!(holds_only_our_files(&root));
+        assert!(holds_only_our_files(&root).is_ok());
         std::fs::write(root.join("backup.zip"), b"").unwrap();
-        assert!(!holds_only_our_files(&root));
+        assert!(holds_only_our_files(&root).is_err());
         std::fs::remove_file(root.join("backup.zip")).unwrap();
         std::fs::create_dir(root.join("sub")).unwrap();
-        assert!(!holds_only_our_files(&root));
+        assert!(holds_only_our_files(&root).is_err());
         let _ = std::fs::remove_dir_all(&root);
     }
 }
