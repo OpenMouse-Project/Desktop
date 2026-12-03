@@ -57,6 +57,13 @@ pub(super) struct Category {
     keys: Vec<Choice>,
 }
 
+/// One way a key can trigger (off, quick trigger, ...), where a board has them.
+#[derive(Debug, Clone, Deserialize)]
+pub(super) struct TriggerMode {
+    value: u32,
+    label: String,
+}
+
 /// One actuation setting a board offers, with its range in mm.
 #[derive(Debug, Clone, Deserialize)]
 pub(super) struct Field {
@@ -77,6 +84,9 @@ pub(super) struct Board {
     /// The settings and ranges this board has; the Wuque Studio ones when empty.
     #[serde(default)]
     fields: Vec<Field>,
+    /// How a key can trigger; a key's own is the "mode" among its settings.
+    #[serde(default)]
+    modes: Vec<TriggerMode>,
     /// Changes are in the keyboard as soon as they are made, so nothing needs saving.
     #[serde(default)]
     stored: bool,
@@ -561,6 +571,37 @@ impl AppView {
             return std::iter::once(keys).chain(save(self, cx)).collect();
         }
         let mut editor = panel(cx).child(super::device_overview::card_title("Selected keys", cx));
+        if !board.modes.is_empty() {
+            let shown = self.keyboard.draft.get("mode").copied().or_else(|| self.keyboard.shared("mode"));
+            let mut chips = segmented(cx);
+            for mode in &board.modes {
+                let value = mode.value;
+                chips = chips.child(self.chip(
+                    format!("kb-mode-{value}"),
+                    mode.label.clone(),
+                    shown.is_some_and(|m| m as u32 == value),
+                    cx,
+                    move |this, cx| {
+                        this.keyboard.draft.insert("mode".to_string(), f64::from(value));
+                        cx.notify();
+                    },
+                ));
+            }
+            editor = editor.child(
+                h_flex()
+                    .justify_between()
+                    .items_center()
+                    .gap_4()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(div().text_sm().text_color(fg).child("Trigger"))
+                            .child(div().text_xs().text_color(muted).child("Off keeps one actuation point. The trigger modes move it with the key.")),
+                    )
+                    .child(chips),
+            );
+        }
         for Field { id: field, name, hint, min, max } in board.fields() {
             let draft = self.keyboard.draft.get(&field).copied();
             let shown = draft.or_else(|| self.keyboard.shared(&field));
@@ -969,7 +1010,7 @@ mod tests {
     #[test]
     fn a_selection_shows_a_value_only_when_it_agrees() {
         let key = |col: u8, travel: f64| Key { col, actuation: Some(BTreeMap::from([("travel".to_string(), travel)])), ..Default::default() };
-        let board = Board { layer: 0, layers: 4, width: 15.0, keys: vec![key(0, 1.5), key(1, 1.5), key(2, 0.4)], categories: Vec::new(), fields: Vec::new(), stored: false };
+        let board = Board { layer: 0, layers: 4, width: 15.0, keys: vec![key(0, 1.5), key(1, 1.5), key(2, 0.4)], categories: Vec::new(), fields: Vec::new(), modes: Vec::new(), stored: false };
         let mut panel = KeyboardPanel { board: Some(board), selected: BTreeSet::from([(0, 0), (0, 1)]), ..Default::default() };
         assert_eq!(panel.shared("travel"), Some(1.5));
         panel.selected.insert((0, 2));

@@ -73,7 +73,7 @@ const mockMchoseKeys = [
 ];
 
 const mockMchoseActuation: Record<number, Record<string, number>> = Object.fromEntries(
-  mockMchoseKeys.map((k) => [k.col, { travel: 0.75, rtPress: 0.75, rtRelease: 0.75, deadPress: 0.15, deadRelease: 0.15 }]),
+  mockMchoseKeys.map((k) => [k.col, { travel: 0.75, rtPress: 0.75, rtRelease: 0.75, deadPress: 0.15, deadRelease: 0.15, mode: 2 }]),
 );
 
 /** Settings sections of the fake MCHOSE keyboard, the way the real adapter lists them. */
@@ -96,11 +96,12 @@ export const mockKeyboardOp = (op: string, args: any, device = "mock:kb"): unkno
         { id: "travel", name: "Actuation point", hint: "How far a key goes down before it registers.", min: 0.1, max: 3.4 },
         { id: "rtPress", name: "Rapid trigger: press", hint: "How far back down it registers again.", min: 0.02, max: 3.4 },
         { id: "rtRelease", name: "Rapid trigger: release", hint: "How far up it lets go.", min: 0.02, max: 3.4 },
-        { id: "deadPress", name: "Press dead zone", hint: "Dead zone for presses.", min: 0, max: 0.5 },
-        { id: "deadRelease", name: "Release dead zone", hint: "Dead zone for releases.", min: 0, max: 0.5 },
+        { id: "deadPress", name: "Top dead zone", hint: "Travel at the top that does not count.", min: 0, max: 0.5 },
+        { id: "deadRelease", name: "Bottom dead zone", hint: "Travel at the bottom that does not count.", min: 0, max: 0.5 },
       ];
       return {
         layer: 0, layers: 1, width: 5, categories: [], stored: true, fields,
+        modes: [{ value: 0, label: "Off" }, { value: 1, label: "Quick trigger" }, { value: 2, label: "Quick + rapid trigger" }],
         keys: mockMchoseKeys.map((k) => ({ ...k, code: 0, standard: 0, standardLabel: k.label, actuation: mockMchoseActuation[k.col] })),
       };
     }

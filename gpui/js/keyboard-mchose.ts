@@ -152,8 +152,15 @@ const FIELDS = [
   { id: "travel", name: "Actuation point", hint: "How far a key goes down before it registers.", min: 0.1, max: 3.4 },
   { id: "rtPress", name: "Rapid trigger: press", hint: "How far back down it registers again.", min: 0.02, max: 3.4 },
   { id: "rtRelease", name: "Rapid trigger: release", hint: "How far up it lets go.", min: 0.02, max: 3.4 },
-  { id: "deadPress", name: "Press dead zone", hint: "Dead zone for presses.", min: 0, max: 0.5 },
-  { id: "deadRelease", name: "Release dead zone", hint: "Dead zone for releases.", min: 0, max: 0.5 },
+  { id: "deadPress", name: "Top dead zone", hint: "Travel at the top that does not count, so a light touch can't register.", min: 0, max: 0.5 },
+  { id: "deadRelease", name: "Bottom dead zone", hint: "Travel at the bottom that does not count, so a key held down can't be missed.", min: 0, max: 0.5 },
+] as const;
+
+/** The key modes, as the vendor's trigger page names them (see MCHOSE_KEY_MODE in the driver). */
+const MODES = [
+  { value: 0, label: "Off" },
+  { value: 1, label: "Quick trigger" },
+  { value: 2, label: "Quick + rapid trigger" },
 ] as const;
 
 /** A key's settings in millimetres, by the names the page uses. */
@@ -166,6 +173,7 @@ function travelMm(record: MchoseKeyTravel) {
     rtRelease: mchoseStepsToMm(record.rapidTriggerRelease, release),
     deadPress: mchoseStepsToMm(record.pressDeadzone),
     deadRelease: mchoseStepsToMm(record.releaseDeadzone),
+    mode: record.keyMode,
   };
 }
 
@@ -180,6 +188,7 @@ async function readKeys(client: any) {
     // Changes are in the keyboard's profile as soon as they are made.
     stored: true,
     fields: FIELDS,
+    modes: MODES,
     categories: [],
     keys: layout.map((key) => ({
       row: key.row,
@@ -200,8 +209,7 @@ async function readKeys(client: any) {
 async function setActuation(client: any, args: any) {
   const keys: unknown[] = Array.isArray(args.keys) ? args.keys : [];
   const patch: Record<string, number> = args.patch ?? {};
-  // The key mode (what the keyboard calls rapid trigger on or off) is left as the keyboard has it.
-  const known = new Set<string>(FIELDS.map((f) => f.id));
+  const known = new Set<string>([...FIELDS.map((f) => f.id), "mode"]);
   if (keys.length === 0 || Object.keys(patch).length === 0 || Object.keys(patch).some((name) => !known.has(name) || !Number.isFinite(patch[name]))
     || !keys.every((key) => Array.isArray(key) && Number.isInteger(key[1]) && key[1] >= 0 && key[1] < 128)) {
     throw new RangeError("Those keys or values can't be set.");
@@ -210,6 +218,7 @@ async function setActuation(client: any, args: any) {
     const value = patch[field.id];
     if (value !== undefined && (value < field.min - 1e-9 || value > field.max + 1e-9)) throw new RangeError(`${field.name} must be ${field.min} to ${field.max} mm.`);
   }
+  if (patch.mode !== undefined && !MODES.some((mode) => mode.value === patch.mode)) throw new RangeError("That trigger mode does not exist.");
   const { profile } = await load(client);
   const before: MchoseKeyTravel[] = await client.readKeyTravel(profile);
   const updates: MchoseKeyTravelUpdate[] = (keys as [number, number][]).map(([, index]) => {
@@ -221,10 +230,15 @@ async function setActuation(client: any, args: any) {
     if (patch.rtRelease !== undefined) update.rapidTriggerRelease = mchoseMmToSteps(patch.rtRelease, mchoseRapidTriggerStep(record.releasePrecision).stepMm);
     if (patch.deadPress !== undefined) update.pressDeadzone = mchoseMmToSteps(patch.deadPress);
     if (patch.deadRelease !== undefined) update.releaseDeadzone = mchoseMmToSteps(patch.deadRelease);
+    if (patch.mode !== undefined) update.keyMode = patch.mode;
     return update;
   });
   // The driver checks every value against the vendor's limits and reads the whole table back.
   const now: MchoseKeyTravel[] = await client.setKeyTravel(profile, updates);
+  // An older driver ignores a key mode it does not know and would report success.
+  if (patch.mode !== undefined && updates.some(({ index }) => now[index].keyMode !== patch.mode)) {
+    throw new Error("This version of the keyboard library can't set that trigger mode.");
+  }
   return updates.map(({ index }) => ({ row: 0, col: index, actuation: travelMm(now[index]) }));
 }
 

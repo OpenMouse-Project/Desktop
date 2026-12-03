@@ -80,6 +80,9 @@ fn an_mchose_keyboard_offers_lighting_actuation_and_settings() {
     let keys = ask("keys", json!({ "layer": 0 }));
     assert_eq!(keys["stored"], json!(true), "nothing to save");
     assert_eq!(keys["fields"][0]["max"], json!(3.4));
+    assert_eq!(keys["modes"].as_array().unwrap().len(), 3, "off, quick trigger, quick and rapid");
+    let done = ask("setActuation", json!({ "keys": [[0, 26]], "patch": { "mode": 1 } }));
+    assert_eq!(done[0]["actuation"]["mode"], json!(1));
     let done = ask("setActuation", json!({ "keys": [[0, 26]], "patch": { "travel": 1.2 } }));
     assert_eq!(done[0]["actuation"]["travel"], json!(1.2));
     let keys = ask("keys", json!({ "layer": 0 }));
