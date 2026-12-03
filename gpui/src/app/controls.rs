@@ -493,7 +493,7 @@ impl AppView {
                                     )
                                     .child(div().text_xs().text_color(muted).child(facts.join("  ·  "))),
                             )
-                            .when(p.enabled && !running, |row| {
+                            .when(p.enabled && !running && p.crc_valid, |row| {
                                 row.child(
                                     Button::new(SharedString::from(format!("use-profile-{sector}")))
                                         .compact()
@@ -502,10 +502,19 @@ impl AppView {
                                             this.onboard_action("useProfile", serde_json::json!(sector), cx)
                                         })),
                                 )
+                            })
+                            .when(p.enabled && !p.crc_valid, |row| {
+                                row.child(Tag::secondary().small().child("Bad checksum"))
                             }),
                     );
                 }
+                let has_bad_crc = list.profiles.iter().any(|p| p.enabled && !p.crc_valid);
                 col = col.child(card().child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child("Stored profiles")).child(rows));
+                if has_bad_crc {
+                    col = col.child(div().text_xs().text_color(muted).child(
+                        "Profiles with a checksum mismatch can't be activated here because the mouse refuses corrupt slots.",
+                    ));
+                }
                 if r.onboard_profiles_writable {
                     let running = list.profiles.iter().find(|p| p.is_current && p.crc_valid && onboard_mode);
                     col = col.children(running.and_then(|p| self.render_logitech_stages(p, cx)));

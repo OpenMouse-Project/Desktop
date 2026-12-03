@@ -182,17 +182,37 @@ const mockWanted = (): string => String((globalThis as any).__mock ?? "");
     if (!candidate) throw new Error(`Unknown interface ${key}; list candidates first.`);
     return JSON.stringify(
       await withLogitechClient(candidate.info, `onboard ${action}`, async (client: any) => {
-        if (action === "useProfile") {
-          // A stored profile only runs while the mouse is in Onboard mode.
-          await client.setOnboardMode("Onboard");
-          await client.setCurrentProfile(Number(value));
-          return value;
+        try {
+          if (action === "useProfile") {
+            // A stored profile only runs while the mouse is in Onboard mode.
+            await client.setOnboardMode("Onboard");
+            await client.setCurrentProfile(Number(value));
+            return value;
+          }
+          if (action === "stages") {
+            await client.setProfileDpiStages(value);
+            return value;
+          }
+          return await client.setOnboardMode(value === "Onboard" ? "Onboard" : "Host");
+        } catch (error) {
+          // Log sector/mode + HID++ feature versions so field rejections (e.g. #53)
+          // are diagnosable from a single user log without a custom build.
+          const diag: Record<string, unknown> = {
+            action,
+            value,
+            vid: candidate.info.vendorId.toString(16).padStart(4, "0"),
+            pid: candidate.info.productId.toString(16).padStart(4, "0"),
+            deviceIndex: client.deviceIndex,
+          };
+          if (typeof client.getFeature === "function") {
+            const f8100 = await client.getFeature(0x8100).catch(() => null);
+            const f2201 = await client.getFeature(0x2201).catch(() => null);
+            if (f8100) diag.f8100 = { index: f8100.index, version: f8100.version };
+            if (f2201) diag.f2201 = { index: f2201.index, version: f2201.version };
+          }
+          console.warn(`[onboard] ${action} failed: ${error instanceof Error ? error.message : String(error)} diag=${JSON.stringify(diag)}`);
+          throw error;
         }
-        if (action === "stages") {
-          await client.setProfileDpiStages(value);
-          return value;
-        }
-        return client.setOnboardMode(value === "Onboard" ? "Onboard" : "Host");
       }),
     );
   },
