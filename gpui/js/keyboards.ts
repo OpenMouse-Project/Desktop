@@ -12,7 +12,7 @@ import { WUQUE_FEATURES, wuqueOp } from "./keyboard-wuque";
 import { DEVICE_DRIVERS, type DeviceDriver } from "@openmouse/keyboard-protocol/drivers/registry";
 import { SUPPORTED_HID_FILTERS } from "@openmouse/keyboard-protocol/drivers/vendors";
 import { listHidInterfaces, TauriHidDevice, type HidInterfaceInfo } from "./native-hid/tauri-hid-device";
-import { withHidOpenLock } from "./native-hid/hid-open-lock";
+import { isHidBusyError, withHidOpenLock } from "./native-hid/hid-open-lock";
 import { isLogitechKeyboardControl, logitechKeyboardSections, writeLogitechKeyboard } from "./keyboard-logitech";
 
 type KeyboardInterface = HidInterfaceInfo & { receiverKey?: string };
@@ -55,17 +55,21 @@ function driverFor(info: HidInterfaceInfo): DeviceDriver | undefined {
   });
 }
 
-/** The keyboards plugged in, leaving out anything already listed as a mouse. */
-export async function listKeyboards(taken: Set<string>): Promise<KeyboardCandidate[]> {
+/** Lists keyboards, including the keyboard endpoint of a shared receiver. */
+export async function listKeyboards(taken: Set<string>, previous: ReadonlyMap<string, { info: HidInterfaceInfo }>): Promise<KeyboardCandidate[]> {
   const via = await invoke<number[]>("hid_vendors_with_usage", { usagePage: VIA_USAGE_PAGE, usage: VIA_USAGE });
   const vendors = [...new Set([...filters.flatMap((f) => (f.vendorId === undefined ? [] : [f.vendorId])), ...via])];
   const found: KeyboardCandidate[] = [];
   for (const info of await listHidInterfaces(vendors)) {
     if (taken.has(info.key)) {
       if (info.vendorId === 0x046d && info.productId === 0xc547) {
-        const status = await withKeyboard(info, client => client.readStatus()).catch(() => null);
-        if (status?.logitech?.productId === 0x40b6) {
-          found.push({ info: { ...info, key: `${info.key}/keyboard`, receiverKey: info.key, productString: status.name },
+        const key = `${info.key}/keyboard`;
+        const name = await withKeyboard(info, async client => {
+          const status = await client.readStatus();
+          return status.logitech?.productId === 0x40b6 ? status.name : undefined;
+        }).catch(error => isHidBusyError(error) ? previous.get(key)?.info.productString : undefined);
+        if (name) {
+          found.push({ info: { ...info, key, receiverKey: info.key, productString: name },
             brands: ["Logitech"], kind: "keyboard" });
         }
       }
@@ -156,13 +160,15 @@ export async function connectKeyboard(info: KeyboardInterface) {
   return withKeyboard(info, async (client, brand) => {
     const status = await client.readStatus();
     const rates = status.logitech ?? await polling(client);
+    const sections = status.logitech?.onboardMemory
+      ? await logitechKeyboardSections(client, info.key, status.logitech)
+      : [];
     const readout = describeKeyboard(info.key, brand, {
       ...status, pollingRateHz: rates.pollingRateHz, supportedPollingRates: rates.supportedPollingRates,
+      // These controls are offered only after the hardware returns a profile.
+      ui: sections.length ? { ...status.ui, settingsReady: true, statusNote: undefined } : status.ui,
     });
-    if (status.logitech?.onboardMemory) {
-      const sections = await logitechKeyboardSections(client, info.key, status.logitech);
-      readout.tabs.advanced.unshift(...sections);
-    }
+    readout.tabs.advanced.unshift(...sections);
     return readout;
   });
 }
