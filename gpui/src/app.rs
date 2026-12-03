@@ -796,6 +796,7 @@ impl Render for AppView {
         self.ensure_curve_editor(window, cx);
         self.ensure_receiver_panel(window, cx);
         self.ensure_keyboard_colour(window, cx);
+        self.ensure_key_paint_picker(window, cx);
         self.ensure_travel(window, cx);
         // Kit's Root paints the translucent semantic background once.
         // Keep the app shell clear so overlapping layers do not compound alpha.

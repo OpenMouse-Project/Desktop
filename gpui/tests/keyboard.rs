@@ -64,4 +64,15 @@ fn an_mchose_keyboard_offers_lighting_and_nothing_else() {
     let done = ask("setLighting", wanted);
     assert_eq!((&done["effect"], &done["brightness"], &done["rgb"]), (&json!(7), &json!(60), &json!([1, 2, 3])));
     assert_eq!(ask("lighting", json!({}))["direction"], json!(1));
+
+    // Colouring keys one by one: the keys come with their colours, and painting
+    // returns the new colours and the effect that shows them.
+    let board = ask("keyColours", json!({}));
+    assert_eq!(board["keys"].as_array().unwrap().len(), 6);
+    let painted = ask("setKeyColours", json!({ "keys": [26, 4], "rgb": [0, 255, 0] }));
+    assert_eq!(painted["keys"], json!([{ "col": 26, "colour": [0, 255, 0] }, { "col": 4, "colour": [0, 255, 0] }]));
+    assert_eq!(painted["lights"]["effect"], json!(0), "the Custom effect shows them");
+    let board = ask("keyColours", json!({}));
+    let esc = board["keys"].as_array().unwrap().iter().find(|k| k["label"] == json!("Esc")).unwrap();
+    assert_eq!(esc["colour"], json!([0, 255, 0]));
 }

@@ -5,7 +5,7 @@
 // Only the main backlight is edited. A light box (side zone) is carried through
 // untouched.
 
-import { MCHOSE_LIGHT_OFF, MCHOSE_SPEED_MAX, mchoseModel, type MchoseLighting } from "@openmouse/keyboard-protocol/mchose";
+import { MCHOSE_LIGHT_OFF, MCHOSE_SPEED_MAX, mchoseLayoutFromDefaults, mchoseModel, type MchoseLighting } from "@openmouse/keyboard-protocol/mchose";
 
 export const MCHOSE_FEATURES = { actuation: false, remap: false, lighting: true };
 
@@ -91,12 +91,64 @@ async function setLights(client: any, wanted: any) {
   return describe(confirmed, model.effects.main);
 }
 
+/** The effect that shows the per-key colours. */
+const CUSTOM_EFFECT = 0;
+
+/**
+ * Every key with where it sits and its own colour, in the shape the keyboard
+ * pages draw. `col` is the key's slot in the colour table, which is what a
+ * colour is written to.
+ */
+async function readKeyColours(client: any) {
+  const { profile, model } = await load(client);
+  // The keyboard's own default keymap places each key, as the vendor app does.
+  const layout = mchoseLayoutFromDefaults(await client.readDefaultKeymap(0), model.layout);
+  const colours: { r: number; g: number; b: number }[] = await client.readKeyColors(profile);
+  return {
+    layer: 0,
+    layers: 1,
+    width: Math.max(...layout.map((key) => key.x + key.width)),
+    keys: layout.map((key) => {
+      const c = colours[key.index] ?? { r: 0, g: 0, b: 0 };
+      return { row: key.row, col: key.index, x: key.x, y: key.row, w: key.width, label: key.label, colour: [c.r, c.g, c.b] };
+    }),
+    categories: [],
+  };
+}
+
+/** Paints keys one colour. The Custom effect is the one that shows them, so it is switched to. */
+async function setKeyColours(client: any, args: any) {
+  const rgb: unknown[] = Array.isArray(args.rgb) ? args.rgb : [];
+  const slots: unknown[] = Array.isArray(args.keys) ? args.keys : [];
+  if (rgb.length !== 3 || !rgb.every(byte) || slots.length === 0 || !slots.every((slot) => Number.isInteger(slot) && (slot as number) >= 0 && (slot as number) < 128)) {
+    throw new RangeError("Those keys or that colour can't be set.");
+  }
+  const { profile, lighting, model } = await load(client);
+  const [r, g, b] = rgb as number[];
+  const written: { r: number; g: number; b: number }[] = await client.setKeyColors(
+    profile,
+    (slots as number[]).map((index) => ({ index, color: { r, g, b } })),
+  );
+  let shown = lighting;
+  if (lighting.main.effect !== CUSTOM_EFFECT) {
+    shown = await client.setLighting(profile, { ...lighting, main: { ...lighting.main, effect: CUSTOM_EFFECT } });
+  }
+  return {
+    keys: (slots as number[]).map((col) => ({ col, colour: [written[col].r, written[col].g, written[col].b] })),
+    lights: describe(shown, model.effects.main),
+  };
+}
+
 export async function mchoseOp(client: any, op: string, args: any): Promise<unknown> {
   switch (op) {
     case "lighting":
       return readLights(client);
     case "setLighting":
       return setLights(client, args);
+    case "keyColours":
+      return readKeyColours(client);
+    case "setKeyColours":
+      return setKeyColours(client, args);
     default:
       throw new Error(`Unknown keyboard operation ${op}`);
   }

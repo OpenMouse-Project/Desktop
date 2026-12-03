@@ -62,10 +62,27 @@ const mockMchoseLights = {
   ] as unknown[],
 };
 
+/** The keys of the fake MCHOSE keyboard and their colours. */
+const mockMchoseKeys = [
+  { row: 0, col: 26, x: 0, y: 0, w: 1, label: "Esc", colour: [0, 0, 0] },
+  { row: 0, col: 64, x: 1, y: 0, w: 1, label: "1", colour: [255, 0, 86] },
+  { row: 0, col: 22, x: 2, y: 0, w: 1, label: "2", colour: [0, 0, 0] },
+  { row: 1, col: 66, x: 0, y: 1, w: 1.5, label: "Tab", colour: [0, 0, 0] },
+  { row: 1, col: 4, x: 1.5, y: 1, w: 1, label: "Q", colour: [0, 0, 0] },
+  { row: 2, col: 63, x: 0, y: 2, w: 4, label: "Space", colour: [0, 0, 0] },
+];
+
 /** A made-up two-row board for the keyboard pages. Nothing is remembered. */
 export const mockKeyboardOp = (op: string, args: any, device = "mock:kb"): unknown => {
   if (device === "mock:mchose") {
     if (op === "setLighting") Object.assign(mockMchoseLights, args);
+    if (op === "keyColours") return { layer: 0, layers: 1, width: 5, categories: [], keys: mockMchoseKeys };
+    if (op === "setKeyColours") {
+      for (const key of mockMchoseKeys) if (args.keys.includes(key.col)) key.colour = args.rgb;
+      mockMchoseLights.effect = 0;
+      mockMchoseLights.on = true;
+      return { keys: args.keys.map((col: number) => ({ col, colour: args.rgb })), lights: mockMchoseLights };
+    }
     return mockMchoseLights;
   }
   const actuation = { travel: 1.5, rtPress: 0.3, rtRelease: 0.3, deadPress: 0.2, deadRelease: 0.2 };

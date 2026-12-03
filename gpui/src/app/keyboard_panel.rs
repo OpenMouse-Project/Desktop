@@ -9,6 +9,9 @@ use serde_json::{json, Value};
 use gpui_kit::component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// The colour painted on keys until another is picked.
+const WHITE: [u8; 3] = [255, 255, 255];
+
 /// Height of one row of keys.
 const KEY_H: f32 = 44.0;
 
@@ -38,6 +41,8 @@ pub(super) struct Key {
     standard_label: String,
     /// Millimetres, by the names in `FIELDS`.
     actuation: Option<BTreeMap<String, f64>>,
+    /// The key's own backlight colour, where the keyboard has one.
+    colour: Option<[u8; 3]>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -128,6 +133,12 @@ pub(super) struct KeyboardPanel {
     round: u64,
     /// The colour picker of a keyboard that takes any colour.
     colour: Option<(Entity<ColorPickerState>, Subscription)>,
+    /// Every key's own colour, for keyboards that colour keys one by one.
+    colours: Option<Board>,
+    /// The colour the next "paint" puts on keys (white until one is picked),
+    /// and the picker that chooses it.
+    paint: Option<[u8; 3]>,
+    paint_picker: Option<(Entity<ColorPickerState>, Subscription)>,
 }
 
 impl KeyboardPanel {
@@ -214,15 +225,69 @@ impl AppView {
     /// Reads what a tab shows, unless it is already here.
     pub(super) fn load_keyboard_tab(&mut self, tab: DeviceTab, cx: &mut Context<Self>) {
         if tab == DeviceTab::Lighting {
-            if self.keyboard.lights.is_none() {
-                self.keyboard_run("lighting", json!({}), cx, |v, value, _| {
-                    v.keyboard.lights = Some(serde_json::from_value(value).map_err(|e| e.to_string())?);
+            match &self.keyboard.lights {
+                None => self.keyboard_run("lighting", json!({}), cx, |v, value, cx| {
+                    let lights: Lights = serde_json::from_value(value).map_err(|e| e.to_string())?;
+                    // A keyboard that lists its effects can also colour keys one by one.
+                    let per_key = !lights.effects.is_empty();
+                    v.keyboard.lights = Some(lights);
+                    if per_key {
+                        v.load_key_colours(cx);
+                    }
                     Ok(())
-                });
+                }),
+                Some(lights) if !lights.effects.is_empty() && self.keyboard.colours.is_none() => self.load_key_colours(cx),
+                Some(_) => {}
             }
         } else if self.keyboard.board.is_none() {
             self.load_layer(0, cx);
         }
+    }
+
+    fn load_key_colours(&mut self, cx: &mut Context<Self>) {
+        self.keyboard_run("keyColours", json!({}), cx, |v, value, _| {
+            v.keyboard.colours = Some(serde_json::from_value(value).map_err(|e| e.to_string())?);
+            Ok(())
+        });
+    }
+
+    /// Puts the chosen colour on the selected keys (or on every key).
+    fn paint_keys(&mut self, all: bool, cx: &mut Context<Self>) {
+        let Some(board) = &self.keyboard.colours else { return };
+        let slots: Vec<u8> = board
+            .keys
+            .iter()
+            .filter(|k| all || self.keyboard.selected.contains(&(k.row, k.col)))
+            .map(|k| k.col)
+            .collect();
+        if slots.is_empty() {
+            return;
+        }
+        let args = json!({ "keys": slots, "rgb": self.keyboard.paint.unwrap_or(WHITE) });
+        self.keyboard_run("setKeyColours", args, cx, |v, value, cx| {
+            #[derive(Deserialize)]
+            struct Painted {
+                col: u8,
+                colour: [u8; 3],
+            }
+            #[derive(Deserialize)]
+            struct Done {
+                keys: Vec<Painted>,
+                lights: Lights,
+            }
+            let done: Done = serde_json::from_value(value).map_err(|e| e.to_string())?;
+            let count = done.keys.len();
+            if let Some(board) = &mut v.keyboard.colours {
+                for painted in done.keys {
+                    if let Some(key) = board.keys.iter_mut().find(|k| k.col == painted.col) {
+                        key.colour = Some(painted.colour);
+                    }
+                }
+            }
+            v.keyboard.lights = Some(done.lights);
+            v.show_toast(format!("Coloured {count} {}.", if count == 1 { "key" } else { "keys" }), false, cx);
+            Ok(())
+        });
     }
 
     fn load_layer(&mut self, layer: u8, cx: &mut Context<Self>) {
@@ -339,14 +404,24 @@ impl AppView {
                 .rounded_md()
                 .border_1()
                 .border_color(if selected { accent } else { Hsla { a: 0.0, ..accent } })
-                .bg(if selected { Hsla { a: 0.22, ..accent } } else { Hsla { a: 0.07, ..fg } })
+                .when(selected && key.colour.is_some(), |face| face.border_2())
+                .bg(match key.colour.filter(|c| *c != [0, 0, 0]) {
+                    Some(c) => rgb_hsla(c),
+                    None if selected => Hsla { a: 0.22, ..accent },
+                    None => Hsla { a: 0.07, ..fg },
+                })
                 .cursor_pointer()
-                .when(!selected, |face| face.hover(move |face| face.bg(Hsla { a: 0.13, ..fg })))
+                .when(!selected && key.colour.is_none(), |face| face.hover(move |face| face.bg(Hsla { a: 0.13, ..fg })))
                 .child(
                     div()
                         .text_xs()
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(if marked(key) { accent } else { fg })
+                        .text_color(match key.colour.filter(|c| *c != [0, 0, 0]) {
+                            // Dark letters on a light key, light letters on a dark one.
+                            Some([r, g, b]) => if u32::from(r) * 299 + u32::from(g) * 587 + u32::from(b) * 114 > 140_000 { gpui::black() } else { gpui::white() },
+                            None if marked(key) => accent,
+                            None => fg,
+                        })
                         .child(key.label.clone()),
                 )
                 .children(caption(key).map(|text| div().text_size(px(9.)).text_color(muted).child(text)))
@@ -649,6 +724,26 @@ impl AppView {
         self.keyboard.colour = Some((state, changed));
     }
 
+    /// The picker for the colour put on single keys, made once per page.
+    pub(super) fn ensure_key_paint_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let wanted = self.devices.tab == DeviceTab::Lighting && self.keyboard.colours.is_some();
+        if !wanted {
+            self.keyboard.paint_picker = None;
+            return;
+        }
+        if self.keyboard.paint_picker.is_some() {
+            return;
+        }
+        let state = cx.new(|cx| ColorPickerState::new(window, cx).default_value(rgb_hsla(self.keyboard.paint.unwrap_or(WHITE))));
+        let changed = cx.subscribe(&state, |this: &mut Self, _, event: &ColorPickerEvent, cx| {
+            if let ColorPickerEvent::Change(Some(colour)) = event {
+                this.keyboard.paint = Some(hsla_rgb(*colour));
+                cx.notify();
+            }
+        });
+        self.keyboard.paint_picker = Some((state, changed));
+    }
+
     /// The backlight of a keyboard that lists its effects and takes any colour.
     fn render_mchose_lights(&self, lights: &Lights, cx: &mut Context<Self>) -> Div {
         let fg = cx.theme().foreground;
@@ -719,7 +814,66 @@ impl AppView {
             .text_xs()
             .text_color(cx.theme().muted_foreground)
             .child("Changes work at once and stay on the keyboard.");
-        div().flex().flex_col().gap_3().child(card).child(note)
+        let mut page = div().flex().flex_col().gap_3().child(card).child(note);
+        if let Some(board) = &self.keyboard.colours {
+            page = page.child(self.render_key_paint(board, cx));
+        }
+        page
+    }
+
+    /// Every key drawn in its own colour, to pick keys and colour them.
+    fn render_key_paint(&self, board: &Board, cx: &mut Context<Self>) -> Div {
+        let muted = cx.theme().muted_foreground;
+        let chosen = self.keyboard.selected.len();
+        let pick = |id: &'static str, label: &'static str, all: bool, cx: &mut Context<Self>| {
+            Button::new(id).compact().ghost().label(label).on_click(cx.listener(move |this, _, _, cx| {
+                let Some(board) = &this.keyboard.colours else { return };
+                this.keyboard.selected = if all { board.keys.iter().map(|k| (k.row, k.col)).collect() } else { BTreeSet::new() };
+                cx.notify();
+            }))
+        };
+        let grid = self.key_grid(
+            board,
+            |_| None,
+            |_| false,
+            cx,
+            |this, row, col, cx| {
+                if !this.keyboard.selected.remove(&(row, col)) {
+                    this.keyboard.selected.insert((row, col));
+                }
+                cx.notify();
+            },
+        );
+        let mut paint = h_flex().gap_3().items_center().flex_wrap();
+        if let Some((state, _)) = &self.keyboard.paint_picker {
+            paint = paint.child(ColorPicker::new(state));
+        }
+        paint = paint
+            .child(
+                Button::new("kb-paint-selected")
+                    .compact()
+                    .label(format!("Colour {chosen} selected"))
+                    .disabled(chosen == 0 || self.keyboard.busy)
+                    .on_click(cx.listener(|this, _, _, cx| this.paint_keys(false, cx))),
+            )
+            .child(
+                Button::new("kb-paint-all")
+                    .compact()
+                    .label("Colour every key")
+                    .disabled(self.keyboard.busy)
+                    .on_click(cx.listener(|this, _, _, cx| this.paint_keys(true, cx))),
+            );
+        panel(cx)
+            .child(super::device_overview::card_title("Per-key colours", cx))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(muted)
+                    .child("Pick keys, choose a colour and colour them. The keyboard shows these with the Custom effect, which is switched on for you."),
+            )
+            .child(h_flex().gap_1().child(pick("kb-colour-all", "All", true, cx)).child(pick("kb-colour-none", "Clear", false, cx)))
+            .child(grid)
+            .child(paint)
     }
 
     fn render_key_lights(&self, lights: &Lights, cx: &mut Context<Self>) -> Div {
@@ -822,5 +976,19 @@ mod tests {
         for rgb in [[0, 0, 0], [255, 255, 255], [255, 0, 255], [1, 2, 3], [128, 64, 200]] {
             assert_eq!(hsla_rgb(rgb_hsla(rgb)), rgb);
         }
+    }
+
+    #[test]
+    fn keys_carry_their_own_colour() {
+        let board: Board = serde_json::from_value(serde_json::json!({
+            "layer": 0, "layers": 1, "width": 17.7, "categories": [],
+            "keys": [
+                { "row": 0, "col": 26, "x": 0.3, "y": 0, "w": 1, "label": "Esc", "colour": [0, 255, 0] },
+                { "row": 0, "col": 64, "x": 1.4, "y": 0, "w": 1, "label": "1" },
+            ],
+        }))
+        .unwrap();
+        assert_eq!(board.keys[0].colour, Some([0, 255, 0]));
+        assert_eq!(board.keys[1].colour, None, "a Wuque key has none");
     }
 }
