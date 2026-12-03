@@ -55,6 +55,36 @@ function driverFor(info: HidInterfaceInfo): DeviceDriver | undefined {
   });
 }
 
+/** How long a keyboard found on a shared receiver stays listed before it is asked again. */
+const RECEIVER_KEYBOARD_TTL_MS = 60000;
+const receiverKeyboards = new Map<string, { name: string; at: number }>();
+
+/**
+ * Names the G915 X TKL paired to a shared receiver. Listing runs on every
+ * rescan, so a recent answer is reused and a new one reads the identity only.
+ */
+async function sharedReceiverKeyboard(info: HidInterfaceInfo, listed: string | undefined): Promise<string | undefined> {
+  const known = receiverKeyboards.get(info.key);
+  if (listed && known && Date.now() - known.at < RECEIVER_KEYBOARD_TTL_MS) return known.name;
+  try {
+    const name = await withKeyboard(info, async client => {
+      // Drivers older than identify() can only answer with a full status read.
+      const identity = typeof client.identify === "function"
+        ? await client.identify()
+        : await client.readStatus().then((status: any) => ({ productId: status.logitech?.productId, name: status.name }));
+      return identity?.productId === 0x40b6 ? identity.name as string : undefined;
+    });
+    if (name) receiverKeyboards.set(info.key, { name, at: Date.now() });
+    else receiverKeyboards.delete(info.key);
+    return name;
+  } catch (error) {
+    // The mouse on the same receiver is being read. Keep what was listed.
+    if (isHidBusyError(error)) return listed;
+    receiverKeyboards.delete(info.key);
+    return undefined;
+  }
+}
+
 /** Lists keyboards, including the keyboard endpoint of a shared receiver. */
 export async function listKeyboards(taken: Set<string>, previous: ReadonlyMap<string, { info: HidInterfaceInfo }>): Promise<KeyboardCandidate[]> {
   const via = await invoke<number[]>("hid_vendors_with_usage", { usagePage: VIA_USAGE_PAGE, usage: VIA_USAGE });
@@ -64,10 +94,7 @@ export async function listKeyboards(taken: Set<string>, previous: ReadonlyMap<st
     if (taken.has(info.key)) {
       if (info.vendorId === 0x046d && info.productId === 0xc547) {
         const key = `${info.key}/keyboard`;
-        const name = await withKeyboard(info, async client => {
-          const status = await client.readStatus();
-          return status.logitech?.productId === 0x40b6 ? status.name : undefined;
-        }).catch(error => isHidBusyError(error) ? previous.get(key)?.info.productString : undefined);
+        const name = await sharedReceiverKeyboard(info, previous.get(key)?.info.productString);
         if (name) {
           found.push({ info: { ...info, key, receiverKey: info.key, productString: name },
             brands: ["Logitech"], kind: "keyboard" });
