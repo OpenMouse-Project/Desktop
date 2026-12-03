@@ -57,6 +57,16 @@ pub(super) struct Category {
     keys: Vec<Choice>,
 }
 
+/// One actuation setting a board offers, with its range in mm.
+#[derive(Debug, Clone, Deserialize)]
+pub(super) struct Field {
+    id: String,
+    name: String,
+    hint: String,
+    min: f64,
+    max: f64,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub(super) struct Board {
     layer: u8,
@@ -64,6 +74,24 @@ pub(super) struct Board {
     width: f32,
     keys: Vec<Key>,
     categories: Vec<Category>,
+    /// The settings and ranges this board has; the Wuque Studio ones when empty.
+    #[serde(default)]
+    fields: Vec<Field>,
+    /// Changes are in the keyboard as soon as they are made, so nothing needs saving.
+    #[serde(default)]
+    stored: bool,
+}
+
+impl Board {
+    fn fields(&self) -> Vec<Field> {
+        if !self.fields.is_empty() {
+            return self.fields.clone();
+        }
+        FIELDS
+            .iter()
+            .map(|&(id, name, hint, min, max)| Field { id: id.into(), name: name.into(), hint: hint.into(), min, max })
+            .collect()
+    }
 }
 
 /// One backlight effect a keyboard offers, with the settings it responds to.
@@ -124,7 +152,7 @@ pub(super) struct KeyboardPanel {
     /// Selected keys, by matrix row and column.
     selected: BTreeSet<(u8, u8)>,
     /// Actuation values chosen but not yet written.
-    draft: BTreeMap<&'static str, f64>,
+    draft: BTreeMap<String, f64>,
     /// The group of assignable keys on show.
     category: usize,
     busy: bool,
@@ -527,21 +555,24 @@ impl AppView {
             .child(div().text_xs().text_color(muted).child("Click keys to select them. Each shows its actuation point in mm."));
 
         let count = self.keyboard.selected.len();
+        // A board that keeps changes as they are made has nothing to save.
+        let save = |this: &Self, cx: &mut Context<Self>| (!board.stored).then(|| this.save_button("performance", cx));
         if count == 0 {
-            return vec![keys, self.save_button("performance", cx)];
+            return std::iter::once(keys).chain(save(self, cx)).collect();
         }
         let mut editor = panel(cx).child(super::device_overview::card_title("Selected keys", cx));
-        for (field, name, hint, min, max) in FIELDS {
-            let draft = self.keyboard.draft.get(field).copied();
-            let shown = draft.or_else(|| self.keyboard.shared(field));
+        for Field { id: field, name, hint, min, max } in board.fields() {
+            let draft = self.keyboard.draft.get(&field).copied();
+            let shown = draft.or_else(|| self.keyboard.shared(&field));
             // A mixed selection steps from the first key's value.
             let from = shown.unwrap_or_else(|| {
                 let first = board.keys.iter().find(|k| self.keyboard.selected.contains(&(k.row, k.col)));
-                first.and_then(|k| k.actuation.as_ref()?.get(field).copied()).unwrap_or(min)
+                first.and_then(|k| k.actuation.as_ref()?.get(&field).copied()).unwrap_or(min)
             });
             let step = |label: &'static str, by: f64, cx: &mut Context<Self>| {
+                let field = field.clone();
                 self.chip(format!("kb-{field}-{label}"), label.to_string(), false, cx, move |this, cx| {
-                    this.keyboard.draft.insert(field, nudged(from, by, min, max));
+                    this.keyboard.draft.insert(field.clone(), nudged(from, by, min, max));
                     cx.notify();
                 })
             };
@@ -594,7 +625,7 @@ impl AppView {
                         .on_click(cx.listener(|this, _, _, cx| this.apply_actuation(cx))),
                 ),
         );
-        vec![keys, editor, self.save_button("performance", cx)]
+        [keys, editor].into_iter().chain(save(self, cx)).collect()
     }
 
     fn render_key_assignments(&self, board: &Board, cx: &mut Context<Self>) -> Vec<Div> {
@@ -938,7 +969,7 @@ mod tests {
     #[test]
     fn a_selection_shows_a_value_only_when_it_agrees() {
         let key = |col: u8, travel: f64| Key { col, actuation: Some(BTreeMap::from([("travel".to_string(), travel)])), ..Default::default() };
-        let board = Board { layer: 0, layers: 4, width: 15.0, keys: vec![key(0, 1.5), key(1, 1.5), key(2, 0.4)], categories: Vec::new() };
+        let board = Board { layer: 0, layers: 4, width: 15.0, keys: vec![key(0, 1.5), key(1, 1.5), key(2, 0.4)], categories: Vec::new(), fields: Vec::new(), stored: false };
         let mut panel = KeyboardPanel { board: Some(board), selected: BTreeSet::from([(0, 0), (0, 1)]), ..Default::default() };
         assert_eq!(panel.shared("travel"), Some(1.5));
         panel.selected.insert((0, 2));

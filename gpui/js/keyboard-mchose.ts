@@ -1,13 +1,18 @@
-// Backlight for MCHOSE keyboards: effect, brightness, speed, direction and
-// colour of the active profile. Every change is read back by the driver before
+// MCHOSE keyboards: the backlight (effect, brightness, speed, direction, colour
+// and a colour for every key), each key's actuation and rapid trigger, and the
+// keyboard's settings, all for the active profile. Every change is read back by the driver before
 // it is reported as made, and settings live on the keyboard at once.
 //
 // Only the main backlight is edited. A light box (side zone) is carried through
-// untouched.
+// untouched. Settings are edited in place and live on the keyboard at once.
 
-import { MCHOSE_LIGHT_OFF, MCHOSE_SPEED_MAX, mchoseLayoutFromDefaults, mchoseModel, type MchoseLighting } from "@openmouse/keyboard-protocol/mchose";
+import {
+  MCHOSE_LIGHT_OFF, MCHOSE_SPEED_MAX,
+  mchoseLayoutFromDefaults, mchoseMmToSteps, mchoseModel, mchoseProduct, mchoseRapidTriggerStep, mchoseStepsToMm,
+  type MchoseKeyTravel, type MchoseKeyTravelUpdate, type MchoseLighting, type MchoseSettings,
+} from "@openmouse/keyboard-protocol/mchose";
 
-export const MCHOSE_FEATURES = { actuation: false, remap: false, lighting: true };
+export const MCHOSE_FEATURES = { actuation: true, remap: false, lighting: true };
 
 /**
  * What an effect's direction switch does, from sampling the live colours of an
@@ -94,6 +99,7 @@ async function setLights(client: any, wanted: any) {
 /** The effect that shows the per-key colours. */
 const CUSTOM_EFFECT = 0;
 
+
 /**
  * Every key with where it sits and its own colour, in the shape the keyboard
  * pages draw. `col` is the key's slot in the colour table, which is what a
@@ -139,12 +145,201 @@ async function setKeyColours(client: any, args: any) {
   };
 }
 
+// --- Actuation and rapid trigger -------------------------------------------
+
+/** The numbers the actuation page edits, in millimetres, with the keyboard's limits. */
+const FIELDS = [
+  { id: "travel", name: "Actuation point", hint: "How far a key goes down before it registers.", min: 0.1, max: 3.4 },
+  { id: "rtPress", name: "Rapid trigger: press", hint: "How far back down it registers again.", min: 0.02, max: 3.4 },
+  { id: "rtRelease", name: "Rapid trigger: release", hint: "How far up it lets go.", min: 0.02, max: 3.4 },
+  { id: "deadPress", name: "Press dead zone", hint: "Dead zone for presses.", min: 0, max: 0.5 },
+  { id: "deadRelease", name: "Release dead zone", hint: "Dead zone for releases.", min: 0, max: 0.5 },
+] as const;
+
+/** A key's settings in millimetres, by the names the page uses. */
+function travelMm(record: MchoseKeyTravel) {
+  const press = mchoseRapidTriggerStep(record.pressPrecision).stepMm;
+  const release = mchoseRapidTriggerStep(record.releasePrecision).stepMm;
+  return {
+    travel: mchoseStepsToMm(record.actuation),
+    rtPress: mchoseStepsToMm(record.rapidTriggerPress, press),
+    rtRelease: mchoseStepsToMm(record.rapidTriggerRelease, release),
+    deadPress: mchoseStepsToMm(record.pressDeadzone),
+    deadRelease: mchoseStepsToMm(record.releaseDeadzone),
+  };
+}
+
+async function readKeys(client: any) {
+  const { profile, model } = await load(client);
+  const layout = mchoseLayoutFromDefaults(await client.readDefaultKeymap(0), model.layout);
+  const travel: MchoseKeyTravel[] = await client.readKeyTravel(profile);
+  return {
+    layer: 0,
+    layers: 1,
+    width: Math.max(...layout.map((key) => key.x + key.width)),
+    // Changes are in the keyboard's profile as soon as they are made.
+    stored: true,
+    fields: FIELDS,
+    categories: [],
+    keys: layout.map((key) => ({
+      row: key.row,
+      col: key.index,
+      x: key.x,
+      y: key.row,
+      w: key.width,
+      code: key.usage,
+      label: key.label,
+      standard: key.usage,
+      standardLabel: key.label,
+      actuation: travelMm(travel[key.index]),
+    })),
+  };
+}
+
+/** Changes the given fields on each key, keeping the rest as the keyboard has them. */
+async function setActuation(client: any, args: any) {
+  const keys: unknown[] = Array.isArray(args.keys) ? args.keys : [];
+  const patch: Record<string, number> = args.patch ?? {};
+  // The key mode (what the keyboard calls rapid trigger on or off) is left as the keyboard has it.
+  const known = new Set<string>(FIELDS.map((f) => f.id));
+  if (keys.length === 0 || Object.keys(patch).length === 0 || Object.keys(patch).some((name) => !known.has(name) || !Number.isFinite(patch[name]))
+    || !keys.every((key) => Array.isArray(key) && Number.isInteger(key[1]) && key[1] >= 0 && key[1] < 128)) {
+    throw new RangeError("Those keys or values can't be set.");
+  }
+  for (const field of FIELDS) {
+    const value = patch[field.id];
+    if (value !== undefined && (value < field.min - 1e-9 || value > field.max + 1e-9)) throw new RangeError(`${field.name} must be ${field.min} to ${field.max} mm.`);
+  }
+  const { profile } = await load(client);
+  const before: MchoseKeyTravel[] = await client.readKeyTravel(profile);
+  const updates: MchoseKeyTravelUpdate[] = (keys as [number, number][]).map(([, index]) => {
+    const record = before[index];
+    const update: MchoseKeyTravelUpdate = { index };
+    // Distances are written in the key's own steps; its precision is kept.
+    if (patch.travel !== undefined) update.actuation = mchoseMmToSteps(patch.travel);
+    if (patch.rtPress !== undefined) update.rapidTriggerPress = mchoseMmToSteps(patch.rtPress, mchoseRapidTriggerStep(record.pressPrecision).stepMm);
+    if (patch.rtRelease !== undefined) update.rapidTriggerRelease = mchoseMmToSteps(patch.rtRelease, mchoseRapidTriggerStep(record.releasePrecision).stepMm);
+    if (patch.deadPress !== undefined) update.pressDeadzone = mchoseMmToSteps(patch.deadPress);
+    if (patch.deadRelease !== undefined) update.releaseDeadzone = mchoseMmToSteps(patch.deadRelease);
+    return update;
+  });
+  // The driver checks every value against the vendor's limits and reads the whole table back.
+  const now: MchoseKeyTravel[] = await client.setKeyTravel(profile, updates);
+  return updates.map(({ index }) => ({ row: 0, col: index, actuation: travelMm(now[index]) }));
+}
+
+// --- Settings --------------------------------------------------------------
+
+const PREFIX = "mchose.kb.";
+export const isMchoseKeyboardControl = (action: string) => action.startsWith(`control:${PREFIX}`);
+
+const toggle = (id: string, label: string, current: boolean, description?: string) => ({ id: PREFIX + id, label, kind: "toggle", current, description });
+const choice = (id: string, label: string, current: number, options: { value: number; label: string }[], description?: string) =>
+  ({ id: PREFIX + id, label, kind: "choice", current, options, description });
+
+/** Settings that are one field of the keyboard's settings block. */
+const SETTINGS: Record<string, { field: keyof MchoseSettings; type: "boolean" | "number"; max?: number }> = {
+  scan: { field: "scanRateRaw", type: "number", max: 3 },
+  debounce: { field: "debounce", type: "boolean" },
+  stability: { field: "bottomRapidTrigger", type: "boolean" },
+  check: { field: "travelCheck", type: "boolean" },
+  berserk: { field: "tachyonMode", type: "boolean" },
+  rtsmart: { field: "rtSmart", type: "number", max: 15 },
+  lockwin: { field: "lockWin", type: "boolean" },
+  lockalttab: { field: "lockAltTab", type: "boolean" },
+  lockaltf4: { field: "lockAltF4", type: "boolean" },
+  mac: { field: "macMode", type: "boolean" },
+  sleep: { field: "sleepEnabled", type: "boolean" },
+  sleeptime: { field: "sleepTime", type: "number", max: 255 },
+};
+
+/** The vendor app stores its own preset markers as names; those have no text to show. */
+const profileName = (name: string | null | undefined, index: number): string =>
+  name && !/^(i18n|EQ)</.test(name) ? name : `Profile ${index + 1}`;
+
+/** Sleep delays offered, in the keyboard's 30-second steps; the current one is always among them. */
+const SLEEP_MINUTES = [1, 2, 5, 10, 30, 60];
+
+export async function mchoseSections(client: any) {
+  const { activeProfile, profileCount, order } = await client.readBase();
+  const product = mchoseProduct(client.device.vendorId, client.device.productId);
+  const [settings, performance, names]: [MchoseSettings, any, (string | null)[]] = await Promise.all([
+    client.readSettings(activeProfile),
+    client.readPerformance(activeProfile),
+    client.readProfileNames().catch(() => []),
+  ]);
+  const rates = new Set<number>(product?.pollingRatesHz ?? []);
+  if (performance.pollingHz) rates.add(performance.pollingHz);
+  const sleeps = new Set<number>([...SLEEP_MINUTES.map((m) => m * 2), settings.sleepTime]);
+  return [
+    { title: "Profile", controls: [
+      choice("profile", "Active profile", activeProfile,
+        (order as number[]).slice(0, profileCount).map((slot) => ({ value: slot, label: profileName(names[slot], slot) })),
+        "Each profile keeps its own lighting, actuation and settings."),
+    ] },
+    { title: "Performance", controls: [
+      choice("polling", "Polling rate", performance.pollingHz ?? 0, [...rates].sort((a, b) => a - b).map((hz) => ({ value: hz, label: `${hz} Hz` }))),
+      choice("scan", "Key scan rate", settings.scanRateRaw, [0, 1, 2, 3].map((n) => ({ value: n, label: `${[1, 2, 4, 8][n]} kHz` })),
+        "How often the keyboard checks its keys."),
+      toggle("debounce", "Debounce optimisation", settings.debounce),
+      toggle("stability", "Stability mode", settings.bottomRapidTrigger),
+      toggle("check", "Travel self-check", settings.travelCheck),
+    ] },
+    { title: "Rapid trigger", controls: [
+      choice("rtsmart", "Smart rapid trigger", settings.rtSmart,
+        Array.from({ length: 16 }, (_, n) => ({ value: n, label: n === 0 ? "Off" : String(n) }))),
+      toggle("berserk", "Berserk mode", settings.tachyonMode, "Allows the smallest rapid-trigger distances."),
+    ] },
+    { title: "Locks", controls: [
+      toggle("lockwin", "Lock the Windows key", settings.lockWin),
+      toggle("lockalttab", "Lock Alt+Tab", settings.lockAltTab),
+      toggle("lockaltf4", "Lock Alt+F4", settings.lockAltF4),
+      toggle("mac", "Mac layout", settings.macMode, "Uses the Mac layer; turning it on also releases the Windows key lock."),
+    ] },
+    { title: "Power", controls: [
+      toggle("sleep", "Sleep when idle", settings.sleepEnabled),
+      choice("sleeptime", "Sleep after", settings.sleepTime,
+        [...sleeps].sort((a, b) => a - b).map((steps) => ({ value: steps, label: steps % 2 === 0 ? `${steps / 2} min` : `${steps * 30} s` }))),
+    ] },
+  ];
+}
+
+/** Writes one setting; the driver reads it back before this returns. */
+export async function writeMchoseKeyboard(client: any, action: string, value: unknown): Promise<void> {
+  const id = action.slice(`control:${PREFIX}`.length);
+  const { activeProfile } = await client.readBase();
+  if (id === "profile") {
+    if (!Number.isInteger(value)) throw new RangeError("Pick a profile.");
+    await client.setActiveProfile(value);
+    return;
+  }
+  if (id === "polling") {
+    if (!Number.isInteger(value)) throw new RangeError("Pick a polling rate.");
+    await client.setPollingRate(activeProfile, value);
+    return;
+  }
+  const setting = SETTINGS[id];
+  if (!setting) throw new Error("Unknown MCHOSE keyboard control.");
+  const valid = setting.type === "boolean" ? typeof value === "boolean"
+    : Number.isInteger(value) && (value as number) >= 0 && (value as number) <= (setting.max ?? 255);
+  if (!valid) throw new RangeError("That setting value is out of range.");
+  const current: MchoseSettings = await client.readSettings(activeProfile);
+  await client.setSettings(activeProfile, { ...current, [setting.field]: value });
+}
+
 export async function mchoseOp(client: any, op: string, args: any): Promise<unknown> {
   switch (op) {
     case "lighting":
       return readLights(client);
     case "setLighting":
       return setLights(client, args);
+    case "keys":
+      return readKeys(client);
+    case "setActuation":
+      return setActuation(client, args);
+    // Every change is already on the keyboard.
+    case "save":
+      return true;
     case "keyColours":
       return readKeyColours(client);
     case "setKeyColours":

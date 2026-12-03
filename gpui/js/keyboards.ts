@@ -9,7 +9,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { VIA_USAGE, VIA_USAGE_PAGE } from "@openmouse/keyboard-protocol/via";
 import { WUQUE_FEATURES, wuqueOp } from "./keyboard-wuque";
-import { MCHOSE_FEATURES, mchoseOp } from "./keyboard-mchose";
+import { isMchoseKeyboardControl, MCHOSE_FEATURES, mchoseOp, mchoseSections, writeMchoseKeyboard } from "./keyboard-mchose";
 import { DEVICE_DRIVERS, type DeviceDriver } from "@openmouse/keyboard-protocol/drivers/registry";
 import { SUPPORTED_HID_FILTERS } from "@openmouse/keyboard-protocol/drivers/vendors";
 import { listHidInterfaces, TauriHidDevice, type HidInterfaceInfo } from "./native-hid/tauri-hid-device";
@@ -190,7 +190,7 @@ export async function connectKeyboard(info: KeyboardInterface) {
     const rates = status.logitech ?? await polling(client);
     const sections = status.logitech?.onboardMemory
       ? await logitechKeyboardSections(client, info.key, status.logitech)
-      : [];
+      : brand === "MCHOSE" ? await mchoseSections(client) : [];
     const readout = describeKeyboard(info.key, brand, {
       ...status, pollingRateHz: rates.pollingRateHz, supportedPollingRates: rates.supportedPollingRates,
       // These controls are offered only after the hardware returns a profile.
@@ -220,6 +220,15 @@ export async function writeKeyboard(info: KeyboardInterface, action: string, val
       const readout = describeKeyboard(info.key, brand, status);
       const sections = await logitechKeyboardSections(client, info.key, status.logitech);
       return { tabs: { ...readout.tabs, advanced: [...sections, ...readout.tabs.advanced] } };
+    });
+  }
+  if (isMchoseKeyboardControl(action)) {
+    return withKeyboard(info, async (client, brand) => {
+      if (brand !== "MCHOSE") throw new Error("This control requires an MCHOSE keyboard.");
+      await writeMchoseKeyboard(client, action, value);
+      const status = await client.readStatus();
+      const readout = describeKeyboard(info.key, brand, status);
+      return { tabs: { ...readout.tabs, advanced: [...await mchoseSections(client), ...readout.tabs.advanced] } };
     });
   }
   if (action !== "pollingRate") throw new Error("This app can't change that on a keyboard yet.");

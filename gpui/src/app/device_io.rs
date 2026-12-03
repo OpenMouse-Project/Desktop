@@ -414,7 +414,8 @@ impl AppView {
                     Ok(Ok(applied)) => {
                         // Keyboard profile edits return verified tabs with canonical values.
                         // The typed expression may differ from the value stored by the device.
-                        let confirmed_tabs = id.starts_with("logi.keyboard.");
+                        let confirmed_tabs = id.starts_with("logi.keyboard.")
+                            || (id.starts_with("mchose.kb.") && applied.get("tabs").is_some());
                         if !confirmed_tabs {
                             expected.push(Expected { action: format!("control:{id}"), value: value.clone() });
                         }

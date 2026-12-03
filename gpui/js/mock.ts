@@ -72,10 +72,44 @@ const mockMchoseKeys = [
   { row: 2, col: 63, x: 0, y: 2, w: 4, label: "Space", colour: [0, 0, 0] },
 ];
 
+const mockMchoseActuation: Record<number, Record<string, number>> = Object.fromEntries(
+  mockMchoseKeys.map((k) => [k.col, { travel: 0.75, rtPress: 0.75, rtRelease: 0.75, deadPress: 0.15, deadRelease: 0.15 }]),
+);
+
+/** Settings sections of the fake MCHOSE keyboard, the way the real adapter lists them. */
+export const mockMchoseSections = () => [
+  { title: "Profile", controls: [{ id: "mchose.kb.profile", label: "Active profile", kind: "choice", current: 0,
+    options: [{ value: 0, label: "Profile 1" }, { value: 1, label: "Profile 2" }, { value: 2, label: "Profile 3" }] }] },
+  { title: "Performance", controls: [
+    { id: "mchose.kb.polling", label: "Polling rate", kind: "choice", current: 8000, options: [1000, 2000, 4000, 8000].map((hz) => ({ value: hz, label: `${hz} Hz` })) },
+    { id: "mchose.kb.debounce", label: "Debounce optimisation", kind: "toggle", current: true },
+  ] },
+  { title: "Locks", controls: [{ id: "mchose.kb.lockwin", label: "Lock the Windows key", kind: "toggle", current: false }] },
+];
+
 /** A made-up two-row board for the keyboard pages. Nothing is remembered. */
 export const mockKeyboardOp = (op: string, args: any, device = "mock:kb"): unknown => {
   if (device === "mock:mchose") {
     if (op === "setLighting") Object.assign(mockMchoseLights, args);
+    if (op === "keys") {
+      const fields = [
+        { id: "travel", name: "Actuation point", hint: "How far a key goes down before it registers.", min: 0.1, max: 3.4 },
+        { id: "rtPress", name: "Rapid trigger: press", hint: "How far back down it registers again.", min: 0.02, max: 3.4 },
+        { id: "rtRelease", name: "Rapid trigger: release", hint: "How far up it lets go.", min: 0.02, max: 3.4 },
+        { id: "deadPress", name: "Press dead zone", hint: "Dead zone for presses.", min: 0, max: 0.5 },
+        { id: "deadRelease", name: "Release dead zone", hint: "Dead zone for releases.", min: 0, max: 0.5 },
+      ];
+      return {
+        layer: 0, layers: 1, width: 5, categories: [], stored: true, fields,
+        keys: mockMchoseKeys.map((k) => ({ ...k, code: 0, standard: 0, standardLabel: k.label, actuation: mockMchoseActuation[k.col] })),
+      };
+    }
+    if (op === "setActuation") {
+      return args.keys.map(([row, col]: number[]) => {
+        mockMchoseActuation[col] = { ...mockMchoseActuation[col], ...args.patch };
+        return { row, col, actuation: mockMchoseActuation[col] };
+      });
+    }
     if (op === "keyColours") return { layer: 0, layers: 1, width: 5, categories: [], keys: mockMchoseKeys };
     if (op === "setKeyColours") {
       for (const key of mockMchoseKeys) if (args.keys.includes(key.col)) key.colour = args.rgb;

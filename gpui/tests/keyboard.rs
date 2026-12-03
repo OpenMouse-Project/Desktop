@@ -41,7 +41,7 @@ fn a_keyboard_is_listed_read_and_changed() {
 }
 
 #[test]
-fn an_mchose_keyboard_offers_lighting_and_nothing_else() {
+fn an_mchose_keyboard_offers_lighting_actuation_and_settings() {
     let _turn = MOCK_ENV.lock().unwrap_or_else(|e| e.into_inner());
     std::env::set_var("OPENMOUSE_MOCK", "mchose!");
     let service = HidService::start();
@@ -53,7 +53,7 @@ fn an_mchose_keyboard_offers_lighting_and_nothing_else() {
     assert_eq!(device.brand, "MCHOSE");
     let features = &device.status["keyboardFeatures"];
     assert_eq!(features["lighting"], json!(true));
-    assert_eq!(features["actuation"], json!(false));
+    assert_eq!(features["actuation"], json!(true));
     assert_eq!(features["remap"], json!(false));
 
     // The effects it lists and a change to one of them, kept for the next read.
@@ -75,4 +75,18 @@ fn an_mchose_keyboard_offers_lighting_and_nothing_else() {
     let board = ask("keyColours", json!({}));
     let esc = board["keys"].as_array().unwrap().iter().find(|k| k["label"] == json!("Esc")).unwrap();
     assert_eq!(esc["colour"], json!([0, 255, 0]));
+
+    // Actuation: the board's own fields and ranges, and a change that is kept.
+    let keys = ask("keys", json!({ "layer": 0 }));
+    assert_eq!(keys["stored"], json!(true), "nothing to save");
+    assert_eq!(keys["fields"][0]["max"], json!(3.4));
+    let done = ask("setActuation", json!({ "keys": [[0, 26]], "patch": { "travel": 1.2 } }));
+    assert_eq!(done[0]["actuation"]["travel"], json!(1.2));
+    let keys = ask("keys", json!({ "layer": 0 }));
+    let esc = keys["keys"].as_array().unwrap().iter().find(|k| k["label"] == json!("Esc")).unwrap();
+    assert_eq!(esc["actuation"]["travel"], json!(1.2));
+
+    // Settings come as controls on the Advanced tab.
+    let advanced: Vec<_> = device.tabs.expect("tabs").advanced.iter().flat_map(|s| &s.controls).map(|c| c.id.clone()).collect();
+    assert!(advanced.contains(&"mchose.kb.polling".to_string()) && advanced.contains(&"mchose.kb.lockwin".to_string()));
 }
