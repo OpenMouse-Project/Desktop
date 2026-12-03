@@ -23,15 +23,20 @@ export const mockCandidates = (wanted: string) => [
     brands: ["Wuque Studio"],
     kind: "keyboard",
   }] : []),
+  ...(wanted.includes("mchose") ? [{
+    info: { key: "mock:mchose", vendorId: 0x3837, productId: 0x3024, productString: "Ace 68 V2-III (mock)", manufacturerString: "MCHOSE", collections: [] },
+    brands: ["MCHOSE"],
+    kind: "keyboard",
+  }] : []),
   ...(wanted.includes("x3") ? [{
     info: { key: "mock:x3", vendorId: 0x046d, productId: 0xc0a9, productString: "PRO X 3 Superstrike (mock)", manufacturerString: "Logitech", collections: [] },
     brands: ["Logitech"],
   }] : []),
 ];
 
-export const mockKeyboard = () => ({
-  brand: "Wuque Studio",
-  name: "Mock keyboard",
+export const mockKeyboard = (key = "mock:kb") => ({
+  brand: key === "mock:mchose" ? "MCHOSE" : "Wuque Studio",
+  name: key === "mock:mchose" ? "Ace 68 V2 III" : "Mock keyboard",
   connectionType: "Wired",
   firmwareVersion: "1.0.0.0",
   serial: "KB-0001",
@@ -41,8 +46,28 @@ export const mockKeyboard = () => ({
 });
 
 
+/** The backlight of the fake MCHOSE keyboard; changes are kept for the session. */
+const mockEffect = (value: number, name: string, speed: boolean, colour: boolean, directions: [string, string] | null = null) =>
+  ({ value, name, speed, direction: directions !== null, colour, directions });
+const mockMchoseLights = {
+  on: true, effect: 6, brightness: 100, speed: 2, speedMax: 4, direction: 0, rainbow: false, rgb: [255, 0, 255],
+  effects: [
+    mockEffect(0, "Custom", false, false),
+    mockEffect(6, "Horiz Wave", true, true, ["Left to right", "Right to left"]),
+    mockEffect(7, "Vert Wave", true, true, ["Top to bottom", "Bottom to top"]),
+    mockEffect(8, "Center Spread", true, true, ["Outward", "Inward"]),
+    mockEffect(4, "Breath", true, true),
+    mockEffect(1, "RainbowCycle", true, false),
+    mockEffect(3, "Constant On", false, true),
+  ] as unknown[],
+};
+
 /** A made-up two-row board for the keyboard pages. Nothing is remembered. */
-export const mockKeyboardOp = (op: string, args: any): unknown => {
+export const mockKeyboardOp = (op: string, args: any, device = "mock:kb"): unknown => {
+  if (device === "mock:mchose") {
+    if (op === "setLighting") Object.assign(mockMchoseLights, args);
+    return mockMchoseLights;
+  }
   const actuation = { travel: 1.5, rtPress: 0.3, rtRelease: 0.3, deadPress: 0.2, deadRelease: 0.2 };
   const key = (row: number, col: number, x: number, w: number, code: number, label: string) =>
     ({ row, col, x, y: row, w, code, label, standard: code, standardLabel: label, actuation });

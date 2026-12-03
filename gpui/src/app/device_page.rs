@@ -424,7 +424,9 @@ impl AppView {
                 cx,
                 move |this, cx| {
                     this.devices.tab = tab;
-                    if features.actuation && matches!(tab, DeviceTab::Actuation | DeviceTab::Keys | DeviceTab::Lighting) {
+                    if (features.actuation || features.remap || features.lighting)
+                        && matches!(tab, DeviceTab::Actuation | DeviceTab::Keys | DeviceTab::Lighting)
+                    {
                         // Selections mean different things on each of these.
                         this.keyboard.clear_selection();
                         this.load_keyboard_tab(tab, cx);

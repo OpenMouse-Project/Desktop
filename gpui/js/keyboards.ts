@@ -9,6 +9,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { VIA_USAGE, VIA_USAGE_PAGE } from "@openmouse/keyboard-protocol/via";
 import { WUQUE_FEATURES, wuqueOp } from "./keyboard-wuque";
+import { MCHOSE_FEATURES, mchoseOp } from "./keyboard-mchose";
 import { DEVICE_DRIVERS, type DeviceDriver } from "@openmouse/keyboard-protocol/drivers/registry";
 import { SUPPORTED_HID_FILTERS } from "@openmouse/keyboard-protocol/drivers/vendors";
 import { listHidInterfaces, TauriHidDevice, type HidInterfaceInfo } from "./native-hid/tauri-hid-device";
@@ -171,7 +172,7 @@ export function describeKeyboard(key: string, brand: string, status: any) {
     status: {
       ...status,
       firmware: version ? [version] : status.firmware ?? [],
-      keyboardFeatures: brand === "Wuque Studio" ? WUQUE_FEATURES : null,
+      keyboardFeatures: brand === "Wuque Studio" ? WUQUE_FEATURES : brand === "MCHOSE" ? MCHOSE_FEATURES : null,
     },
     controls: null,
     tabs: {
@@ -200,11 +201,12 @@ export async function connectKeyboard(info: KeyboardInterface) {
   });
 }
 
-/** Keys, actuation and lighting, where this app can change them. */
+/** Keys, actuation and lighting, where this app can change them (Wuque Studio; MCHOSE lighting). */
 export async function keyboardOp(info: HidInterfaceInfo, op: string, args: any): Promise<unknown> {
   return withKeyboard(info, async (client, brand) => {
-    if (brand !== "Wuque Studio") throw new Error("This app can't change that on this keyboard yet.");
-    return wuqueOp(client, op, args);
+    if (brand === "Wuque Studio") return wuqueOp(client, op, args);
+    if (brand === "MCHOSE") return mchoseOp(client, op, args);
+    throw new Error("This app can't change that on this keyboard yet.");
   });
 }
 

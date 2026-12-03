@@ -112,7 +112,7 @@ const mockWanted = (): string => String((globalThis as any).__mock ?? "");
     const { key, action, args } = JSON.parse(argsJson) as { key: string; action: string; args: any };
     const candidate = lastList.get(key);
     if (!candidate) throw new Error(`Unknown interface ${key}; list candidates first.`);
-    if (isMockKey(key)) return JSON.stringify(mockKeyboardOp(action, args));
+    if (isMockKey(key)) return JSON.stringify(mockKeyboardOp(action, args, key));
     return JSON.stringify(await keyboardOp(candidate.info, action, args));
   },
   async connect(key: string): Promise<string> {
@@ -121,7 +121,7 @@ const mockWanted = (): string => String((globalThis as any).__mock ?? "");
     if (!candidate) throw new Error(`Unknown interface ${key}; list candidates first.`);
     const mock = isMockKey(key);
     if ((candidate as any).kind === "keyboard") {
-      return JSON.stringify(mock ? describeKeyboard(key, "Wuque Studio", mockKeyboard()) : await connectKeyboard(candidate.info));
+      return JSON.stringify(mock ? describeKeyboard(key, mockKeyboard(key).brand, mockKeyboard(key)) : await connectKeyboard(candidate.info));
     }
     const device = mock ? { key, brand: mockBrand(key), driver: "Mock", status: mockStatus(key) as any } : await connectToInterface(candidate.info);
     const caps = mock ? ({ sleepTimeouts: null, lowPowerThresholds: null, debounceMaxMs: null, debounceOptions: null, dpiMax: 26000 } as any) : deviceCapabilities(candidate.info);
