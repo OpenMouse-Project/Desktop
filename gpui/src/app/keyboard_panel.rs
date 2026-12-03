@@ -84,6 +84,9 @@ pub(super) struct Board {
     /// The settings and ranges this board has; the Wuque Studio ones when empty.
     #[serde(default)]
     fields: Vec<Field>,
+    /// What the layers are called; "Layer N" where a board does not say.
+    #[serde(default, rename = "layerNames")]
+    layer_names: Vec<String>,
     /// How a key can trigger; a key's own is the "mode" among its settings.
     #[serde(default)]
     modes: Vec<TriggerMode>,
@@ -518,16 +521,17 @@ impl AppView {
     fn render_actuation(&self, board: &Board, cx: &mut Context<Self>) -> Vec<Div> {
         let fg = cx.theme().foreground;
         let muted = cx.theme().muted_foreground;
-        let pick = |id: &'static str, label: &'static str, codes: Option<&'static [u32]>, cx: &mut Context<Self>| {
+        let pick = |id: &'static str, label: &'static str, names: Option<&'static [&'static str]>, cx: &mut Context<Self>| {
             Button::new(id).compact().ghost().label(label).on_click(cx.listener(move |this, _, _, cx| {
-                // `None` selects nothing; an empty list, every key.
+                // `None` selects nothing; an empty list, every key; otherwise the keys
+                // the board ships with those names.
                 let Some(board) = &this.keyboard.board else { return };
-                this.keyboard.selected = match codes {
+                this.keyboard.selected = match names {
                     None => BTreeSet::new(),
-                    Some(codes) => board
+                    Some(names) => board
                         .keys
                         .iter()
-                        .filter(|k| codes.is_empty() || codes.contains(&k.standard))
+                        .filter(|k| names.is_empty() || names.contains(&k.standard_label.as_str()))
                         .map(|k| (k.row, k.col))
                         .collect(),
                 };
@@ -538,8 +542,7 @@ impl AppView {
         let choose = h_flex()
             .gap_1()
             .child(pick("kb-all", "All", Some(&[]), cx))
-            // HID codes of W, A, S and D.
-            .child(pick("kb-wasd", "WASD", Some(&[26, 4, 22, 7]), cx))
+            .child(pick("kb-wasd", "WASD", Some(&["W", "A", "S", "D"]), cx))
             .child(pick("kb-none", "Clear", None, cx));
         let grid = self.key_grid(
             board,
@@ -675,7 +678,7 @@ impl AppView {
         for layer in 0..board.layers {
             layers = layers.child(self.chip(
                 format!("kb-layer-{layer}"),
-                format!("Layer {}", layer + 1),
+                board.layer_names.get(layer as usize).cloned().unwrap_or_else(|| format!("Layer {}", layer + 1)),
                 board.layer == layer,
                 cx,
                 move |this, cx| this.load_layer(layer, cx),
@@ -706,7 +709,8 @@ impl AppView {
         let picked = (self.keyboard.selected.len() == 1)
             .then(|| board.keys.iter().find(|k| self.keyboard.selected.contains(&(k.row, k.col))))
             .flatten();
-        let Some(key) = picked else { return vec![keys, self.save_button("layout", cx)] };
+        let save = |this: &Self, cx: &mut Context<Self>| (!board.stored).then(|| this.save_button("layout", cx));
+        let Some(key) = picked else { return std::iter::once(keys).chain(save(self, cx)).collect() };
         let (row, col, standard, now) = (key.row, key.col, key.standard, key.code);
         let mut groups = segmented(cx);
         for (i, category) in board.categories.iter().enumerate() {
@@ -751,7 +755,7 @@ impl AppView {
             )
             .child(h_flex().child(groups))
             .child(choices);
-        vec![keys, picker, self.save_button("layout", cx)]
+        [keys, picker].into_iter().chain(save(self, cx)).collect()
     }
 
     /// − value + for one of the backlight's numbers.
@@ -1010,7 +1014,7 @@ mod tests {
     #[test]
     fn a_selection_shows_a_value_only_when_it_agrees() {
         let key = |col: u8, travel: f64| Key { col, actuation: Some(BTreeMap::from([("travel".to_string(), travel)])), ..Default::default() };
-        let board = Board { layer: 0, layers: 4, width: 15.0, keys: vec![key(0, 1.5), key(1, 1.5), key(2, 0.4)], categories: Vec::new(), fields: Vec::new(), modes: Vec::new(), stored: false };
+        let board = Board { layer: 0, layers: 4, width: 15.0, keys: vec![key(0, 1.5), key(1, 1.5), key(2, 0.4)], categories: Vec::new(), fields: Vec::new(), modes: Vec::new(), layer_names: Vec::new(), stored: false };
         let mut panel = KeyboardPanel { board: Some(board), selected: BTreeSet::from([(0, 0), (0, 1)]), ..Default::default() };
         assert_eq!(panel.shared("travel"), Some(1.5));
         panel.selected.insert((0, 2));

@@ -41,7 +41,7 @@ fn a_keyboard_is_listed_read_and_changed() {
 }
 
 #[test]
-fn an_mchose_keyboard_offers_lighting_actuation_and_settings() {
+fn an_mchose_keyboard_offers_lighting_actuation_settings_and_keys() {
     let _turn = MOCK_ENV.lock().unwrap_or_else(|e| e.into_inner());
     std::env::set_var("OPENMOUSE_MOCK", "mchose!");
     let service = HidService::start();
@@ -54,7 +54,7 @@ fn an_mchose_keyboard_offers_lighting_actuation_and_settings() {
     let features = &device.status["keyboardFeatures"];
     assert_eq!(features["lighting"], json!(true));
     assert_eq!(features["actuation"], json!(true));
-    assert_eq!(features["remap"], json!(false));
+    assert_eq!(features["remap"], json!(true));
 
     // The effects it lists and a change to one of them, kept for the next read.
     let ask = |op: &str, args| block_on(service.keyboard("mock:mchose", op, args)).unwrap().unwrap();
@@ -92,4 +92,13 @@ fn an_mchose_keyboard_offers_lighting_actuation_and_settings() {
     // Settings come as controls on the Advanced tab.
     let advanced: Vec<_> = device.tabs.expect("tabs").advanced.iter().flat_map(|s| &s.controls).map(|c| c.id.clone()).collect();
     assert!(advanced.contains(&"mchose.kb.polling".to_string()) && advanced.contains(&"mchose.kb.lockwin".to_string()));
+
+    // Key assignments: four named layers, and a key set on one layer only.
+    let layer1 = ask("keys", json!({ "layer": 1 }));
+    assert_eq!(layer1["layerNames"][1], json!("Windows Fn"));
+    let assigned = ask("setKey", json!({ "layer": 1, "row": 0, "col": 26, "code": 0x100068 }));
+    assert_eq!(assigned["label"], json!("F13"));
+    let key = |board: &serde_json::Value| board["keys"].as_array().unwrap().iter().find(|k| k["col"] == json!(26)).unwrap()["label"].clone();
+    assert_eq!(key(&ask("keys", json!({ "layer": 1 }))), json!("F13"));
+    assert_eq!(key(&ask("keys", json!({ "layer": 0 }))), json!("Esc"), "the other layer keeps its key");
 }

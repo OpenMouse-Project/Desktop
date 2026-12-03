@@ -8,11 +8,12 @@
 
 import {
   MCHOSE_LIGHT_OFF, MCHOSE_SPEED_MAX,
-  mchoseDisplayProfileName, mchoseLayoutFromDefaults, mchoseMmToSteps, mchoseModel, mchoseProduct, mchoseRapidTriggerStep, mchoseStepsToMm,
-  type MchoseKeyTravel, type MchoseKeyTravelUpdate, type MchoseLighting, type MchoseSettings,
+  MCHOSE_ACTION_TYPE, MCHOSE_MEDIA_NAMES, MCHOSE_MODIFIER, MCHOSE_MOUSE_NAMES, MCHOSE_SPECIAL_NAMES, MCHOSE_SYSTEM_NAMES, MCHOSE_USAGE_NAMES,
+  mchoseActionFromValue, mchoseActionLabel, mchoseActionValue, mchoseDisplayProfileName, mchoseKeyAction, mchoseLayoutFromDefaults, mchoseMmToSteps, mchoseModel, mchoseProduct, mchoseRapidTriggerStep, mchoseStepsToMm,
+  type MchoseAction, type MchoseKeyTravel, type MchoseKeyTravelUpdate, type MchoseLighting, type MchoseSettings,
 } from "@openmouse/keyboard-protocol/mchose";
 
-export const MCHOSE_FEATURES = { actuation: true, remap: false, lighting: true };
+export const MCHOSE_FEATURES = { actuation: true, remap: true, lighting: true };
 
 /**
  * What an effect's direction switch does, from sampling the live colours of an
@@ -177,32 +178,84 @@ function travelMm(record: MchoseKeyTravel) {
   };
 }
 
-async function readKeys(client: any) {
+/** The layers of a profile, in the order the keyboard stores them. */
+const LAYERS = ["Windows", "Windows Fn", "Mac", "Mac Fn"];
+
+/** Functions that are safe to put on a key; the factory reset function is left out on purpose. */
+const SPECIAL_HIDDEN = new Set([0x0800]);
+
+/** What a key can be set to, grouped as the vendor's key mapping page groups them. */
+function categories() {
+  const entry = (action: MchoseAction, label: string) => ({ code: mchoseActionValue(action), label });
+  const key = (usage: number) => entry(mchoseKeyAction(usage), MCHOSE_USAGE_NAMES[usage]);
+  const named = (names: Readonly<Record<number, string>>, make: (code: number) => MchoseAction) =>
+    Object.entries(names).map(([code, label]) => entry(make(Number(code)), label));
+  const modifiers: [number, string][] = [
+    [MCHOSE_MODIFIER.leftCtrl, "Ctrl"], [MCHOSE_MODIFIER.leftShift, "Shift"], [MCHOSE_MODIFIER.leftAlt, "Alt"], [MCHOSE_MODIFIER.leftWin, "Win"],
+    [MCHOSE_MODIFIER.rightCtrl, "Right Ctrl"], [MCHOSE_MODIFIER.rightShift, "Right Shift"], [MCHOSE_MODIFIER.rightAlt, "Right Alt"], [MCHOSE_MODIFIER.rightWin, "Right Win"],
+  ];
+  return [
+    { name: "Keys", keys: [entry({ type: MCHOSE_ACTION_TYPE.key, code1: 0, code2: 0 }, "Disabled"), ...Object.keys(MCHOSE_USAGE_NAMES).map((usage) => key(Number(usage)))] },
+    { name: "Modifiers", keys: modifiers.map(([mask, label]) => entry({ type: MCHOSE_ACTION_TYPE.key, code1: mask, code2: 0 }, label)) },
+    { name: "Mouse", keys: [
+      ...named(MCHOSE_MOUSE_NAMES, (mask) => ({ type: MCHOSE_ACTION_TYPE.mouse, code1: mask, code2: 0 })),
+      entry({ type: MCHOSE_ACTION_TYPE.wheel, code1: 0, code2: 1 }, "Wheel up"),
+      entry({ type: MCHOSE_ACTION_TYPE.wheel, code1: 0, code2: 0xff }, "Wheel down"),
+    ] },
+    { name: "Media", keys: named(MCHOSE_MEDIA_NAMES, (usage) => ({ type: MCHOSE_ACTION_TYPE.media, code1: usage & 0xff, code2: usage >> 8 })) },
+    { name: "System", keys: named(MCHOSE_SYSTEM_NAMES, (code) => ({ type: MCHOSE_ACTION_TYPE.system, code1: code, code2: 0 })) },
+    { name: "Keyboard", keys: Object.entries(MCHOSE_SPECIAL_NAMES)
+      .filter(([code]) => !SPECIAL_HIDDEN.has(Number(code)))
+      .map(([code, label]) => entry({ type: MCHOSE_ACTION_TYPE.special, code1: Number(code) >> 8, code2: Number(code) & 0xff }, label)) },
+  ];
+}
+
+/** Every key with where it sits, what it does on `layer`, and its actuation settings. */
+async function readKeys(client: any, layerArg?: unknown) {
+  const layer = Number.isInteger(layerArg) && (layerArg as number) >= 0 && (layerArg as number) < LAYERS.length ? (layerArg as number) : 0;
   const { profile, model } = await load(client);
   const layout = mchoseLayoutFromDefaults(await client.readDefaultKeymap(0), model.layout);
   const travel: MchoseKeyTravel[] = await client.readKeyTravel(profile);
+  const now: MchoseAction[] = await client.readKeymap(profile, layer);
+  const factory: MchoseAction[] = await client.readDefaultKeymap(layer);
+  const name = (action: MchoseAction) => mchoseActionLabel(action) ?? "?";
   return {
-    layer: 0,
-    layers: 1,
+    layer,
+    layers: LAYERS.length,
+    layerNames: LAYERS,
     width: Math.max(...layout.map((key) => key.x + key.width)),
     // Changes are in the keyboard's profile as soon as they are made.
     stored: true,
     fields: FIELDS,
     modes: MODES,
-    categories: [],
+    categories: categories(),
     keys: layout.map((key) => ({
       row: key.row,
       col: key.index,
       x: key.x,
       y: key.row,
       w: key.width,
-      code: key.usage,
-      label: key.label,
-      standard: key.usage,
-      standardLabel: key.label,
+      code: mchoseActionValue(now[key.index]),
+      label: name(now[key.index]),
+      standard: mchoseActionValue(factory[key.index]),
+      standardLabel: name(factory[key.index]),
       actuation: travelMm(travel[key.index]),
     })),
   };
+}
+
+/** Puts an action on a key of one layer; the driver reads the layer back. */
+async function setKey(client: any, args: any) {
+  const { layer, col, code } = args;
+  if (![layer, col, code].every(Number.isInteger) || layer < 0 || layer >= LAYERS.length || col < 0 || col >= 128 || code < 0 || code > 0xffffff) {
+    throw new RangeError("That key can't be assigned.");
+  }
+  const action = mchoseActionFromValue(code);
+  const known = action.type === MCHOSE_ACTION_TYPE.key || mchoseActionLabel(action) !== null;
+  if (!known) throw new RangeError("That action is not one this keyboard offers.");
+  const { profile } = await load(client);
+  const written: MchoseAction[] = await client.setKeymap(profile, layer, [{ index: col, action }]);
+  return { row: args.row ?? 0, col, code: mchoseActionValue(written[col]), label: mchoseActionLabel(written[col]) ?? "?" };
 }
 
 /** Changes the given fields on each key, keeping the rest as the keyboard has them. */
@@ -360,7 +413,9 @@ export async function mchoseOp(client: any, op: string, args: any): Promise<unkn
     case "setLighting":
       return setLights(client, args);
     case "keys":
-      return readKeys(client);
+      return readKeys(client, args?.layer);
+    case "setKey":
+      return setKey(client, args);
     case "setActuation":
       return setActuation(client, args);
     // Every change is already on the keyboard.

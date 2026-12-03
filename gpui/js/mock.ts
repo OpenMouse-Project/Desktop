@@ -64,14 +64,17 @@ const mockMchoseLights = {
 
 /** The keys of the fake MCHOSE keyboard and their colours. */
 const mockMchoseKeys = [
-  { row: 0, col: 26, x: 0, y: 0, w: 1, label: "Esc", colour: [0, 0, 0] },
-  { row: 0, col: 64, x: 1, y: 0, w: 1, label: "1", colour: [255, 0, 86] },
-  { row: 0, col: 22, x: 2, y: 0, w: 1, label: "2", colour: [0, 0, 0] },
-  { row: 1, col: 66, x: 0, y: 1, w: 1.5, label: "Tab", colour: [0, 0, 0] },
-  { row: 1, col: 4, x: 1.5, y: 1, w: 1, label: "Q", colour: [0, 0, 0] },
-  { row: 2, col: 63, x: 0, y: 2, w: 4, label: "Space", colour: [0, 0, 0] },
+  { row: 0, col: 26, x: 0, y: 0, w: 1, label: "Esc", standard: 0x100029, standardLabel: "Esc", colour: [0, 0, 0] },
+  { row: 0, col: 64, x: 1, y: 0, w: 1, label: "1", standard: 0x10001e, standardLabel: "1", colour: [255, 0, 86] },
+  { row: 0, col: 22, x: 2, y: 0, w: 1, label: "2", standard: 0x10001f, standardLabel: "2", colour: [0, 0, 0] },
+  { row: 1, col: 66, x: 0, y: 1, w: 1.5, label: "Tab", standard: 0x10002b, standardLabel: "Tab", colour: [0, 0, 0] },
+  { row: 1, col: 4, x: 1.5, y: 1, w: 1, label: "Q", standard: 0x100014, standardLabel: "Q", colour: [0, 0, 0] },
+  { row: 2, col: 63, x: 0, y: 2, w: 4, label: "Space", standard: 0x10002c, standardLabel: "Space", colour: [0, 0, 0] },
 ];
 
+/** Codes put on keys of the fake keyboard by layer, and the names of the codes it knows. */
+const mockMchoseCodes: Record<number, Record<number, number>> = {};
+const mockMchoseLabels: Record<number, string> = { 0x100004: "A", 0x100005: "B", 0x100068: "F13" };
 const mockMchoseActuation: Record<number, Record<string, number>> = Object.fromEntries(
   mockMchoseKeys.map((k) => [k.col, { travel: 0.75, rtPress: 0.75, rtRelease: 0.75, deadPress: 0.15, deadRelease: 0.15, mode: 2 }]),
 );
@@ -100,11 +103,17 @@ export const mockKeyboardOp = (op: string, args: any, device = "mock:kb"): unkno
         { id: "deadPress", name: "Top dead zone", hint: "Travel at the top that does not count.", min: 0, max: 0.5 },
         { id: "deadRelease", name: "Bottom dead zone", hint: "Travel at the bottom that does not count.", min: 0, max: 0.5 },
       ];
+      const layer = Number.isInteger(args.layer) ? args.layer : 0;
       return {
-        layer: 0, layers: 1, width: 5, categories: [], stored: true, fields,
+        layer, layers: 4, layerNames: ["Windows", "Windows Fn", "Mac", "Mac Fn"], width: 5, stored: true, fields,
+        categories: [{ name: "Keys", keys: [{ code: 0x100004, label: "A" }, { code: 0x100005, label: "B" }, { code: 0x100068, label: "F13" }] }],
         modes: [{ value: 0, label: "Off" }, { value: 1, label: "Quick trigger" }, { value: 2, label: "Quick + rapid trigger" }],
-        keys: mockMchoseKeys.map((k) => ({ ...k, code: 0, standard: 0, standardLabel: k.label, actuation: mockMchoseActuation[k.col] })),
+        keys: mockMchoseKeys.map((k) => ({ ...k, code: mockMchoseCodes[layer]?.[k.col] ?? k.standard, label: mockMchoseLabels[mockMchoseCodes[layer]?.[k.col] ?? k.standard] ?? k.label, actuation: mockMchoseActuation[k.col] })),
       };
+    }
+    if (op === "setKey") {
+      (mockMchoseCodes[args.layer] ??= {})[args.col] = args.code;
+      return { row: args.row, col: args.col, code: args.code, label: mockMchoseLabels[args.code] ?? "?" };
     }
     if (op === "setActuation") {
       return args.keys.map(([row, col]: number[]) => {
