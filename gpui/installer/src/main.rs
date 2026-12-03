@@ -67,6 +67,8 @@ struct InstallerView {
     /// Uninstall also removes settings, profiles, logs and caches.
     delete_data: bool,
     install_dir: std::path::PathBuf,
+    /// Why the last folder picked can't be used.
+    folder_error: Option<String>,
     /// An earlier install exists: it is updated where it is, not moved.
     installed: bool,
 }
@@ -82,6 +84,7 @@ impl InstallerView {
             self_delete_on_exit,
             delete_data: false,
             install_dir: paths::install_dir(),
+            folder_error: None,
             installed: openmouse_installer::registry::installed_location().is_some(),
         }
     }
@@ -99,7 +102,13 @@ impl InstallerView {
             let Ok(Ok(Some(folders))) = picked.await else { return };
             let Some(folder) = folders.into_iter().next() else { return };
             let _ = view.update(cx, |view, cx| {
-                view.install_dir = paths::choose_install_dir(&folder);
+                match paths::choose_install_dir(&folder) {
+                    Ok(dir) => {
+                        view.install_dir = dir;
+                        view.folder_error = None;
+                    }
+                    Err(error) => view.folder_error = Some(error),
+                }
                 cx.notify();
             });
         })
@@ -206,9 +215,18 @@ impl InstallerView {
         cx.notify();
         let delete_data = self.delete_data;
         cx.spawn(async move |view, cx| {
-            let result = cx.background_executor().spawn(async move { openmouse_installer::uninstall(delete_data) }).await;
+            let (removed, result) = cx
+                .background_executor()
+                .spawn(async move {
+                    let removed = openmouse_installer::uninstall();
+                    let data = if removed.is_ok() && delete_data { openmouse_installer::delete_data() } else { Ok(()) };
+                    (removed.is_ok(), removed.and(data))
+                })
+                .await;
             let _ = view.update(cx, |view, cx| {
-                if result.is_ok() {
+                // Once the app is gone the install folder goes too, even if
+                // some data could not be deleted.
+                if removed {
                     view.self_delete_on_exit.store(true, Ordering::SeqCst);
                 }
                 view.screen = Screen::Done;
@@ -339,6 +357,9 @@ impl Render for InstallerView {
                             )
                         }),
                 )
+                .when_some(self.folder_error.clone(), |col, error| {
+                    col.child(div().text_xs().text_color(cx.theme().danger).child(error))
+                })
                 .child(self.devices_card(cx))
                 .child(
                     Checkbox::new("desktop-shortcut")

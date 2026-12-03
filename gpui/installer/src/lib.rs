@@ -78,7 +78,7 @@ pub fn install(desktop_shortcut: bool, mut report: impl FnMut(StepUpdate)) -> Re
 /// Removes everything `install` created except the running uninstaller binary
 /// and its containing directory, which the caller must remove via
 /// [`spawn_self_delete`] right as this process exits.
-pub fn uninstall(delete_data: bool) -> Result<(), String> {
+pub fn uninstall() -> Result<(), String> {
     // Release any working-directory handle on the install folder so the
     // self-delete helper can remove it cleanly once we exit.
     let _ = std::env::set_current_dir(std::env::temp_dir());
@@ -90,19 +90,24 @@ pub fn uninstall(delete_data: bool) -> Result<(), String> {
 
     shortcuts::remove_start_menu();
     shortcuts::remove_desktop();
-    registry::remove()?;
+    registry::remove()
+}
 
-    if delete_data {
-        for dir in paths::data_dirs() {
-            match std::fs::remove_dir_all(&dir) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                    return Err(format!("OpenMouse was removed, but its data in {} couldn't be: {e}", dir.display()));
-                }
-                _ => {}
-            }
-        }
+/// Deletes the app's settings and data folders, after [`uninstall`]. Tries
+/// every folder and names each one that could not go.
+pub fn delete_data() -> Result<(), String> {
+    let failed: Vec<String> = paths::data_dirs()
+        .into_iter()
+        .filter_map(|dir| match std::fs::remove_dir_all(&dir) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Some(format!("{}: {e}", dir.display())),
+            _ => None,
+        })
+        .collect();
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("OpenMouse Desktop was removed, but some of its data couldn't be. {}", failed.join("; ")))
     }
-    Ok(())
 }
 
 /// Windows won't let a running .exe delete its own containing directory.
