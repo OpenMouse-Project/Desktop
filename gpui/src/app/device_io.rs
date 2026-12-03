@@ -386,7 +386,12 @@ impl AppView {
                 let mut expected = Vec::new();
                 match result {
                     Ok(Ok(applied)) => {
-                        expected.push(Expected { action: format!("control:{id}"), value: value.clone() });
+                        // Keyboard profile edits return verified tabs with canonical values.
+                        // The typed expression may differ from the value stored by the device.
+                        let confirmed_tabs = id.starts_with("logi.keyboard.");
+                        if !confirmed_tabs {
+                            expected.push(Expected { action: format!("control:{id}"), value: value.clone() });
+                        }
                         let name = v.control_name(&key, &id);
                         v.saved(&name, cx);
                         // A control that reshapes the page (a switch gaining analog settings) returns the new layout.
@@ -409,7 +414,7 @@ impl AppView {
                                 }
                             }
                         }
-                        if let Some(tile) = v.devices.tiles.iter_mut().find(|t| t.key == key) {
+                        if let Some(tile) = v.devices.tiles.iter_mut().find(|t| t.key == key).filter(|_| !confirmed_tabs) {
                             if let TileStatus::Connected(r) = &mut tile.status {
                                 for section in r.tabs.buttons.iter_mut().chain(r.tabs.advanced.iter_mut()).chain(r.tabs.performance.iter_mut()).chain(r.tabs.receiver.iter_mut()) {
                                     for control in &mut section.controls {

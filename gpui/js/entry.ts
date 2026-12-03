@@ -42,7 +42,7 @@ const mockWanted = (): string => String((globalThis as any).__mock ?? "");
     if (!mockWanted().endsWith("!")) {
       // Mice come first, and a failure to look for keyboards leaves them listed.
       const mice = new Set(candidates.map((candidate) => candidate.info.key));
-      const keyboards = await listKeyboards(mice).catch((error) => {
+      const keyboards = await listKeyboards(mice, lastList).catch((error) => {
         console.error("listing keyboards failed:", String(error));
         return [];
       });
