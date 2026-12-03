@@ -174,44 +174,24 @@ const SUPPORTED_MICE: &[(&str, &str)] = &[
 
 const SUPPORTED_URL: &str = "https://openmouse.app/supported";
 
-/// True when every word of `query` appears in the brand or model, so
-/// "logi superlight" and "superlight 2" both work.
-fn matches(brand: &str, model: &str, query: &str) -> bool {
-    let haystack = format!("{brand} {model}").to_lowercase();
-    query.to_lowercase().split_whitespace().all(|word| haystack.contains(word))
+/// True when every one of `words` (already lowercase) appears in the brand or
+/// model, so "logi superlight" and "superlight 2" both work.
+fn matches(brand: &str, model: &str, words: &[&str]) -> bool {
+    words.is_empty() || {
+        let haystack = format!("{brand} {model}").to_lowercase();
+        words.iter().all(|word| haystack.contains(word))
+    }
 }
 
-fn brands() -> impl Iterator<Item = (&'static str, usize)> {
-    SUPPORTED_MICE.chunk_by(|a, b| a.0 == b.0).map(|group| (group[0].0, group.len()))
-}
-
-fn pill(id: SharedString, selected: bool, cx: &App) -> Stateful<Div> {
-    let fg = cx.theme().foreground;
-    let accent = cx.theme().primary;
-    let border = cx.theme().border;
-    div()
-        .id(id)
-        .px_3()
-        .py_1()
-        .rounded_full()
-        .border_1()
-        .text_xs()
-        .font_weight(FontWeight::MEDIUM)
-        .cursor_pointer()
-        .map(|pill| {
-            if selected {
-                pill.border_color(accent).bg(Hsla { a: 0.16, ..accent }).text_color(accent)
-            } else {
-                pill.border_color(Hsla { a: 0.45, ..border })
-                    .bg(Hsla { a: 0.04, ..fg })
-                    .text_color(fg)
-                    .hover(move |h| h.bg(Hsla { a: 0.10, ..fg }))
-            }
-        })
+/// A brand filter button: a real `Button` so it takes keyboard focus.
+fn brand_button(id: String, label: String, selected: bool) -> Button {
+    let button = Button::new(SharedString::from(id)).small().label(label);
+    if selected { button.primary() } else { button.outline() }
 }
 
 impl AppView {
-    /// The search box needs a `Window`, which `render_page` doesn't get.
+    /// Creating an `InputState` needs `&mut self` and a `Window`; `render_page`
+    /// only has `&self`, so `Render::render` calls this first.
     pub(super) fn ensure_supported_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.page != Page::Supported || self.supported_search.is_some() {
             return;
@@ -229,14 +209,14 @@ impl AppView {
         let fg = cx.theme().foreground;
         let muted = cx.theme().muted_foreground;
         let border = cx.theme().border;
-        let query = self.supported_search.as_ref().map(|(state, _)| state.read(cx).value().to_string()).unwrap_or_default();
+        let query = self.supported_search.as_ref().map(|(state, _)| state.read(cx).value().to_lowercase()).unwrap_or_default();
+        let words: Vec<&str> = query.split_whitespace().collect();
         let picked = self.supported_brand;
-        let shown: Vec<(&str, &str)> = SUPPORTED_MICE
-            .iter()
-            .copied()
-            .filter(|(brand, model)| picked.is_none_or(|p| p == *brand) && matches(brand, model, &query))
-            .collect();
-        let filtering = picked.is_some() || !query.trim().is_empty();
+        // Search hits across all brands drive the brand counts; `shown` adds the brand filter.
+        let hits: Vec<(&str, &str)> =
+            SUPPORTED_MICE.iter().copied().filter(|(brand, model)| matches(brand, model, &words)).collect();
+        let shown: Vec<(&str, &str)> = hits.iter().copied().filter(|(brand, _)| picked.is_none_or(|p| p == *brand)).collect();
+        let filtering = picked.is_some() || !words.is_empty();
 
         let header = h_flex()
             .justify_between()
@@ -251,7 +231,7 @@ impl AppView {
                     .child(div().text_sm().text_color(muted).child(format!(
                         "{} mice from {} brands work with OpenMouse. Plug one in and it shows up on Overview.",
                         SUPPORTED_MICE.len(),
-                        brands().count()
+                        SUPPORTED_MICE.chunk_by(|a, b| a.0 == b.0).count()
                     ))),
             )
             .child(
@@ -268,17 +248,17 @@ impl AppView {
         });
 
         let mut brand_row = h_flex().flex_wrap().gap_2().child(
-            pill("brand-all".into(), picked.is_none(), cx)
-                .child(format!("All {}", SUPPORTED_MICE.len()))
-                .on_click(cx.listener(|this, _, _, cx| {
+            brand_button("brand-all".into(), format!("All {}", hits.len()), picked.is_none()).on_click(cx.listener(
+                |this, _, _, cx| {
                     this.supported_brand = None;
                     cx.notify();
-                })),
+                },
+            )),
         );
-        for (brand, count) in brands() {
+        for group in hits.chunk_by(|a, b| a.0 == b.0) {
+            let brand = group[0].0;
             brand_row = brand_row.child(
-                pill(format!("brand-{brand}").into(), picked == Some(brand), cx)
-                    .child(format!("{brand} {count}"))
+                brand_button(format!("brand-{brand}"), format!("{brand} {}", group.len()), picked == Some(brand))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         // Clicking the picked brand again goes back to all.
                         this.supported_brand = if this.supported_brand == Some(brand) { None } else { Some(brand) };
@@ -286,16 +266,27 @@ impl AppView {
                     })),
             );
         }
+        // A picked brand with no search hits keeps its button, so it can still be unpicked.
+        if let Some(brand) = picked.filter(|p| !hits.iter().any(|(b, _)| b == p)) {
+            brand_row = brand_row.child(brand_button(format!("brand-{brand}"), format!("{brand} 0"), true).on_click(
+                cx.listener(|this, _, _, cx| {
+                    this.supported_brand = None;
+                    cx.notify();
+                }),
+            ));
+        }
 
-        let clear = Button::new("supported-clear").ghost().small().label("Clear filters").on_click(cx.listener(
-            |this, _, window, cx| {
-                this.supported_brand = None;
-                if let Some((state, _)) = &this.supported_search {
-                    state.update(cx, |state, cx| state.set_value("", window, cx));
-                }
-                cx.notify();
-            },
-        ));
+        let clear = |cx: &mut Context<Self>| {
+            Button::new("supported-clear").ghost().small().label("Clear filters").on_click(cx.listener(
+                |this, _, window, cx| {
+                    this.supported_brand = None;
+                    if let Some((state, _)) = &this.supported_search {
+                        state.update(cx, |state, cx| state.set_value("", window, cx));
+                    }
+                    cx.notify();
+                },
+            ))
+        };
 
         let mut results = div().flex().flex_col().gap_4();
         if shown.is_empty() {
@@ -314,7 +305,7 @@ impl AppView {
                     .child(
                         h_flex()
                             .gap_2()
-                            .child(clear)
+                            .child(clear(cx))
                             .child(
                                 Button::new("supported-empty-site")
                                     .ghost()
@@ -332,7 +323,7 @@ impl AppView {
                         .justify_between()
                         .items_center()
                         .child(div().text_xs().text_color(muted).child(format!("Showing {} of {}", shown.len(), SUPPORTED_MICE.len())))
-                        .child(clear),
+                        .child(clear(cx)),
                 );
             }
             for group in shown.chunk_by(|a, b| a.0 == b.0) {
@@ -402,9 +393,10 @@ mod tests {
 
     #[test]
     fn search_matches_every_word_in_any_order() {
-        assert!(matches("Logitech", "PRO X SUPERLIGHT 2", "superlight 2"));
-        assert!(matches("Logitech", "PRO X SUPERLIGHT 2", "LOGI superlight"));
-        assert!(matches("Logitech", "PRO X SUPERLIGHT 2", "  "));
-        assert!(!matches("Logitech", "PRO X SUPERLIGHT 2", "razer superlight"));
+        let mouse = ("Logitech", "PRO X SUPERLIGHT 2");
+        assert!(matches(mouse.0, mouse.1, &["superlight", "2"]));
+        assert!(matches(mouse.0, mouse.1, &["logi", "superlight"]));
+        assert!(matches(mouse.0, mouse.1, &[]));
+        assert!(!matches(mouse.0, mouse.1, &["razer", "superlight"]));
     }
 }
