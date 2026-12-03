@@ -627,6 +627,7 @@ impl AppView {
         };
 
         div()
+            .relative()
             .flex()
             .flex_col()
             .size_full()
@@ -636,6 +637,8 @@ impl AppView {
             .child(header)
             .children(picker)
             .child(body)
+            // The device body's button rows open their picker here too.
+            .children(self.render_button_modal(cx))
             .into_any_element()
     }
 }

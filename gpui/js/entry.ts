@@ -18,6 +18,7 @@ import { deviceCapabilities, dpiBounds } from "./native-hid/write";
 import { DPI_MAX, DPI_MIN, DPI_PRESETS, DPI_STEP, GAMING_SURFACE_MODES } from "./lib/logitech-controls";
 import { withLogitechClient } from "./native-hid/logitech-actions";
 import { LOGITECH_BUTTON_ACTIONS } from "@openmouse/protocol/drivers/logitech/onboard-profiles";
+import { LOGITECH_COMMANDS, commandFor } from "./lib/logitech-commands";
 import { applyGameProfile } from "./lib/game-profiles";
 import { describeControls, setPrefs, writeControl, writeLighting } from "./controls";
 import { connectToInterface, listCandidateInterfaces, type CandidateInterface } from "./native-hid/scan";
@@ -149,6 +150,12 @@ const mockWanted = (): string => String((globalThis as any).__mock ?? "");
       const layer = napeEditedLayer(device.status, writtenTo(key));
       (device.status as any).napeKeymap = await readNapeLayer(candidate.info, layer).catch(() => null);
     }
+    // A Logitech mouse without onboard profiles (MX, office) remaps its buttons
+    // over 0x1B04 instead; reading what each one does is not part of the status.
+    if (!mock && device.brand === "Logitech" && (device.status as any).onboardProfileFormat?.supported !== true) {
+      (device.status as any).logitechButtons = await withLogitechClient(candidate.info, "readButtons", (client: any) => client.readButtons())
+        .catch(() => null);
+    }
     lastStatus.set(key, device.status);
     lastCaps.set(key, caps);
     return JSON.stringify({
@@ -166,12 +173,19 @@ const mockWanted = (): string => String((globalThis as any).__mock ?? "");
   async onboardProfiles(argsJson: string): Promise<string> {
     const { key } = JSON.parse(argsJson) as { key: string };
     await travel.stop(key);
-    if (isMockKey(key)) return JSON.stringify(mockOnboard(LOGITECH_BUTTON_ACTIONS as string[]));
+    if (isMockKey(key)) return JSON.stringify({ ...mockOnboard(LOGITECH_BUTTON_ACTIONS as string[]), commands: LOGITECH_COMMANDS });
     const candidate = lastList.get(key);
     if (!candidate) throw new Error(`Unknown interface ${key}; list candidates first.`);
     const profiles: any[] = await withLogitechClient(candidate.info, "readOnboardProfiles", (client: any) => client.readOnboardProfiles());
     // `raw` is a Uint8Array kept for maintainers' captures; the page has no use for it.
-    return JSON.stringify({ profiles: profiles.map(({ raw, ...rest }) => rest), actions: LOGITECH_BUTTON_ACTIONS });
+    // Each button's `action` becomes the page's command value (a shortcut or media
+    // key reads as one, not as "Custom").
+    const asCommands = (list: any[] = []) => list.map((a) => ({ ...a, action: commandFor(a.action, a.raw ?? []) }));
+    return JSON.stringify({
+      profiles: profiles.map(({ raw, ...rest }) => ({ ...rest, buttonAssignments: asCommands(rest.buttonAssignments) })),
+      actions: LOGITECH_BUTTON_ACTIONS,
+      commands: LOGITECH_COMMANDS,
+    });
   },
   /** Switch the running onboard profile (volatile, no flash write) or Onboard/Host mode. */
   async onboardAction(argsJson: string): Promise<string> {
@@ -278,7 +292,7 @@ const mockWanted = (): string => String((globalThis as any).__mock ?? "");
       // A few controls decide which others are shown (a Starlight X switch in
       // TMR mode gains its analog settings, a magnetic button's rapid trigger its
       // sensitivity); their write returns the new layout.
-      if (id.startsWith("slx.mode") || id === "slx.link" || id === "hits.link" || id === "perf.stageCount" || id.startsWith("mag.") || id.startsWith("x.nape.") || id.startsWith("x.xm.") || id.startsWith("x.fmp.name.") || id === "x.lg.name" || id.endsWith(".curve") || id.endsWith("/mode")) return JSON.stringify({ tabs: describeControls(brand, status, lastCaps.get(key)) });
+      if (id.startsWith("slx.mode") || id === "slx.link" || id === "hits.link" || id === "perf.stageCount" || id.startsWith("logi.remap.") || id.startsWith("mag.") || id.startsWith("x.nape.") || id.startsWith("x.xm.") || id.startsWith("x.fmp.name.") || id === "x.lg.name" || id.endsWith(".curve") || id.endsWith("/mode")) return JSON.stringify({ tabs: describeControls(brand, status, lastCaps.get(key)) });
       return JSON.stringify(value);
     }
     if (action === "lighting") {

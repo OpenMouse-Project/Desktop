@@ -200,7 +200,7 @@ const mockSlx = () => ({
 /** Stored profiles of the fake Superstrike, so the Profiles and Buttons tabs have something to show. */
 let mockCurrent = 1;
 let mockMode = "Onboard";
-const actions = ["Left Click", "Right Click", "Middle Click", "Back", "Forward", "DPI Cycle"];
+const actions = ["Left click", "Right click", "Middle click", "Back", "Keyboard: Ctrl+C"];
 export const mockOnboard = (allActions: string[]) => ({
   profiles: [1, 2, 3].map((sector) => ({
     sector,
