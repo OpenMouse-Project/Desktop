@@ -89,6 +89,7 @@ fn main() {
             let wallpaper = openmouse_gpui::theme::cached_dynamic_accent();
             let view = cx.new(|cx| AppView::build_headless(stored.theme, wallpaper, cx));
             spawn_background_tasks(cx, &view);
+            listen_for_rescue(&view, cx);
             view
         };
 
@@ -104,6 +105,7 @@ fn main() {
         let initial_window = {
             let (handle, view) = open_main_window(cx, None, None);
             set_start_page(&view, cx);
+            listen_for_rescue(&view, cx);
             Some((handle, view))
         };
 
@@ -295,6 +297,23 @@ fn open_main_window(
 #[cfg(target_os = "linux")]
 fn reopen_main_window(cx: &mut App, view: &Entity<AppView>, activation_token: Option<String>) -> AnyWindowHandle {
     open_main_window(cx, Some(view), activation_token).0
+}
+
+/// The rescue shortcut (Ctrl+Alt+Shift+L) gives the selected mouse's
+/// remapped left button its click back.
+fn listen_for_rescue(view: &Entity<AppView>, cx: &mut App) {
+    let (press, mut presses) = futures::channel::mpsc::unbounded::<()>();
+    openmouse_gpui::rescue_hotkey::listen(move || {
+        let _ = press.unbounded_send(());
+    });
+    let view = view.clone();
+    cx.spawn(async move |cx| {
+        use futures::StreamExt as _;
+        while presses.next().await.is_some() {
+            let _ = view.update(cx, |v, cx| v.restore_left_click(cx));
+        }
+    })
+    .detach();
 }
 
 fn set_start_page(view: &Entity<AppView>, cx: &mut App) {
