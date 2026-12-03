@@ -58,6 +58,13 @@ pub fn uninstaller_exe_path() -> PathBuf {
     install_dir().join(UNINSTALL_EXE_NAME)
 }
 
+/// What the app keeps between runs: settings, game profiles, themes and custom
+/// games under `%APPDATA%\openmouse`; logs, caches and downloaded updates under
+/// `%LOCALAPPDATA%\openmouse`. Must match the folders the app itself uses.
+pub fn data_dirs() -> Vec<PathBuf> {
+    [dirs::config_dir(), dirs::data_local_dir()].into_iter().flatten().map(|dir| dir.join("openmouse")).collect()
+}
+
 /// `%APPDATA%\Microsoft\Windows\Start Menu\Programs\OpenMouse Desktop.lnk`.
 pub fn start_menu_shortcut_path() -> Option<PathBuf> {
     dirs::data_dir().map(|appdata| {

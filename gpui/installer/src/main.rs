@@ -64,6 +64,8 @@ struct InstallerView {
     desktop_shortcut: bool,
     devices: DeviceScan,
     self_delete_on_exit: Arc<AtomicBool>,
+    /// Uninstall also removes settings, profiles, logs and caches.
+    delete_data: bool,
     install_dir: std::path::PathBuf,
     /// An earlier install exists: it is updated where it is, not moved.
     installed: bool,
@@ -78,6 +80,7 @@ impl InstallerView {
             desktop_shortcut: true,
             devices: DeviceScan::Scanning,
             self_delete_on_exit,
+            delete_data: false,
             install_dir: paths::install_dir(),
             installed: openmouse_installer::registry::installed_location().is_some(),
         }
@@ -201,8 +204,9 @@ impl InstallerView {
     fn start_uninstall(&mut self, cx: &mut Context<Self>) {
         self.screen = Screen::Working;
         cx.notify();
+        let delete_data = self.delete_data;
         cx.spawn(async move |view, cx| {
-            let result = cx.background_executor().spawn(async move { openmouse_installer::uninstall() }).await;
+            let result = cx.background_executor().spawn(async move { openmouse_installer::uninstall(delete_data) }).await;
             let _ = view.update(cx, |view, cx| {
                 if result.is_ok() {
                     view.self_delete_on_exit.store(true, Ordering::SeqCst);
@@ -281,9 +285,20 @@ impl Render for InstallerView {
                 .flex()
                 .flex_col()
                 .gap_5()
-                .child(div().text_sm().text_color(muted).child(
-                    "This removes OpenMouse Desktop, its shortcuts, and its Add/Remove Programs entry. Your settings and paired-device data are not touched.",
-                ))
+                .child(div().text_sm().text_color(muted).child(if self.delete_data {
+                    "This removes OpenMouse Desktop, its shortcuts, its Add/Remove Programs entry, and your settings, game profiles, themes, logs and caches."
+                } else {
+                    "This removes OpenMouse Desktop, its shortcuts, and its Add/Remove Programs entry. Your settings and paired-device data are not touched."
+                }))
+                .child(
+                    Checkbox::new("delete-data")
+                        .checked(self.delete_data)
+                        .label("Also delete my settings and data")
+                        .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                            this.delete_data = *checked;
+                            cx.notify();
+                        })),
+                )
                 .child(
                     h_flex()
                         .gap_3()
