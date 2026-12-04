@@ -93,6 +93,23 @@ pub fn uninstall() -> Result<(), String> {
     registry::remove()
 }
 
+/// Deletes the app's settings and data folders, after [`uninstall`]. Tries
+/// every folder and names each one that could not go.
+pub fn delete_data() -> Result<(), String> {
+    let failed: Vec<String> = paths::data_dirs()
+        .into_iter()
+        .filter_map(|dir| match std::fs::remove_dir_all(&dir) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Some(format!("{}: {e}", dir.display())),
+            _ => None,
+        })
+        .collect();
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("OpenMouse Desktop was removed, but some of its data couldn't be. {}", failed.join("; ")))
+    }
+}
+
 /// Windows won't let a running .exe delete its own containing directory.
 /// Spawns a detached helper from `%TEMP%` that retries removing the install
 /// directory until this process has exited and released its file lock.

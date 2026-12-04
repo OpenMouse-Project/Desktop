@@ -74,18 +74,52 @@ function readCargoVersion() {
   return match ? match[1] : "0.0.0";
 }
 
+const PLATFORM_ORDER = ["windows", "macos", "linux"];
+
+function detectPlatforms(scope, text) {
+  const found = new Set();
+  if (scope) {
+    for (const token of scope.toLowerCase().split(/[,/|+&\s]+/)) {
+      if (token === "windows" || token === "win" || token === "win32") found.add("windows");
+      else if (token === "macos" || token === "mac" || token === "osx" || token === "darwin") found.add("macos");
+      else if (
+        token === "linux" ||
+        token === "arch" ||
+        token === "aur" ||
+        token === "ubuntu" ||
+        token === "fedora" ||
+        token === "debian" ||
+        token === "wayland" ||
+        token === "x11"
+      ) {
+        found.add("linux");
+      }
+    }
+  }
+  if (/\bwindows\b/i.test(text)) found.add("windows");
+  if (/\bmacos\b/i.test(text)) found.add("macos");
+  if (/\blinux\b/i.test(text)) found.add("linux");
+
+  if (found.size === 0 || found.size === PLATFORM_ORDER.length) return null;
+  return PLATFORM_ORDER.filter((p) => found.has(p));
+}
+
 function formatCommitSubject(subject) {
   if (/^Merge\b/i.test(subject)) return null;
-  const match = subject.match(/^([a-z]+)(?:\([^)]+\))?(!)?:\s*(.+)$/i);
+  const match = subject.match(/^([a-z]+)(?:\(([^)]+)\))?(!)?:\s*(.+)$/i);
   if (!match) return null;
   const type = match[1].toLowerCase();
-  const text = match[3].trim();
+  const scope = (match[2] ?? "").trim();
+  const text = match[4].trim();
   if (!text) return null;
-  if (type === "feat") return `New: ${text}`;
-  if (type === "perf") return `Improved: ${text}`;
-  if (type === "fix") return `Fixed: ${text}`;
+  let formatted = null;
+  if (type === "feat") formatted = `New: ${text}`;
+  else if (type === "perf") formatted = `Improved: ${text}`;
+  else if (type === "fix") formatted = `Fixed: ${text}`;
   // Skip internal commits (chore, ci, docs, refactor, test, build, style)
-  return null;
+  if (!formatted) return null;
+  const platforms = detectPlatforms(scope, text);
+  return platforms ? { text: formatted, platforms } : formatted;
 }
 
 function collectChanges(range, maxCount = 30) {
@@ -97,8 +131,9 @@ function collectChanges(range, maxCount = 30) {
   const changes = [];
   for (const line of raw.split(/\r?\n/)) {
     const formatted = formatCommitSubject(line.trim());
-    if (formatted && !seen.has(formatted)) {
-      seen.add(formatted);
+    const key = typeof formatted === "string" ? formatted : formatted?.text;
+    if (formatted && key && !seen.has(key)) {
+      seen.add(key);
       changes.push(formatted);
     }
   }

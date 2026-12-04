@@ -9,6 +9,9 @@ pub(super) struct Devices {
     pub(super) rescan: bool,
     pub(super) error: Option<String>,
     pub(super) tiles: Vec<Tile>,
+    /// Device keys that proved not to be configurable mice/keyboards (e.g. a
+    /// Logitech HID++ headset) and should stay hidden for this session.
+    pub(super) ignored_keys: std::collections::HashSet<String>,
     pub(super) selected: usize,
     /// Key of the device whose settings page is open, if any.
     pub(super) open: Option<String>,
@@ -23,6 +26,9 @@ pub(super) struct Devices {
     pub(super) onboard_loading: bool,
     /// The long-list control whose options are currently unfolded.
     pub(super) expanded: Option<String>,
+    /// The Logitech button page's record box, and the press it heard (by button id).
+    pub(super) button_listen: Option<gpui_kit::FocusHandle>,
+    pub(super) button_heard: Option<(String, String)>,
     /// The DPI stage being edited; the active one until another is picked.
     pub(super) stage_picked: Option<usize>,
     /// A Logitech profile's DPI stages as edited, until saved.

@@ -8,6 +8,32 @@ impl AppView {
         self.hid.get_or_insert_with(crate::hid::HidService::start).clone()
     }
 
+    /// The rescue shortcut (`crate::rescue_hotkey`): gives the selected mouse's
+    /// left button its click back, in the running onboard profile or in an
+    /// MX-style remap. Other connected mice are left alone. Goes through the
+    /// ordinary write queue, so it lands after a write in flight and replaces a
+    /// waiting edit of the same button, and the mouse is read back after.
+    pub fn restore_left_click(&mut self, cx: &mut Context<Self>) {
+        let mut writes = Vec::new();
+        if let Some(TileStatus::Connected(r)) = self.devices.tiles.get(self.devices.selected).map(|t| &t.status) {
+            if r.onboard_profiles_writable && r.mode.as_deref() == Some("Onboard") {
+                writes.push(("logi.button.primary.0", serde_json::json!("Left click")));
+            }
+            // Not judged by the control's shown value: a remap still being
+            // written shows the old one.
+            if r.tabs.controls().any(|c| c.id == "logi.remap.80") {
+                writes.push(("logi.remap.80", serde_json::json!(80)));
+            }
+        }
+        if writes.is_empty() {
+            self.show_toast("The selected mouse has no left button to restore.", false, cx);
+            return;
+        }
+        for (id, value) in writes {
+            self.write_control(id.to_string(), value, cx);
+        }
+    }
+
     /// Lists supported devices, loads their artwork, and connects the first.
     /// Everything blocking runs on `crate::hid`'s threads or the background
     /// executor.
@@ -52,6 +78,7 @@ impl AppView {
                 let mut old: Vec<Tile> = std::mem::take(&mut v.devices.tiles);
                 v.devices.tiles = candidates
                     .iter()
+                    .filter(|c| !v.devices.ignored_keys.contains(&c.info.key))
                     .map(|c| {
                         match old.iter().position(|t| t.key == c.info.key) {
                             Some(i) => old.swap_remove(i),
@@ -88,7 +115,11 @@ impl AppView {
                 }
                 Self::load_art(&service, &c.info.key, &name, &view, cx).await;
             }
-            let _ = view.update(cx, |v: &mut Self, cx| v.reconnect(cx));
+            let _ = view.update(cx, |v: &mut Self, cx| {
+                v.reconnect(cx);
+                v.ensure_usb_topology(cx);
+                v.check_conflicting_apps(cx);
+            });
         })
         .detach();
     }
@@ -121,7 +152,15 @@ impl AppView {
                         break;
                     }
                 }
-                if view.update(cx, |v: &mut Self, cx| v.scan_devices(cx)).is_err() {
+                if view
+                    .update(cx, |v: &mut Self, cx| {
+                        v.scan_devices(cx);
+                        if v.page == Page::UsbMap {
+                            v.scan_usb_topology(cx);
+                        }
+                    })
+                    .is_err()
+                {
                     return;
                 }
             }
@@ -172,8 +211,7 @@ impl AppView {
             }
             art.fallbacks.retain(|c| c.filename != "unknown-device.png");
         }
-        let placement = art.art.clone();
-        let Some(path) = cx.background_executor().spawn(async move { art.fetch() }).await else {
+        let Some((path, placement)) = cx.background_executor().spawn(async move { art.fetch_placed() }).await else {
             return;
         };
         let key = key.to_string();
@@ -398,7 +436,12 @@ impl AppView {
                 let mut expected = Vec::new();
                 match result {
                     Ok(Ok(applied)) => {
-                        expected.push(Expected { action: format!("control:{id}"), value: value.clone() });
+                        // Keyboard profile edits return verified tabs with canonical values.
+                        // The typed expression may differ from the value stored by the device.
+                        let confirmed_tabs = id.starts_with("logi.keyboard.");
+                        if !confirmed_tabs {
+                            expected.push(Expected { action: format!("control:{id}"), value: value.clone() });
+                        }
                         let name = v.control_name(&key, &id);
                         v.saved(&name, cx);
                         // A control that reshapes the page (a switch gaining analog settings) returns the new layout.
@@ -421,7 +464,7 @@ impl AppView {
                                 }
                             }
                         }
-                        if let Some(tile) = v.devices.tiles.iter_mut().find(|t| t.key == key) {
+                        if let Some(tile) = v.devices.tiles.iter_mut().find(|t| t.key == key).filter(|_| !confirmed_tabs) {
                             if let TileStatus::Connected(r) = &mut tile.status {
                                 for section in r.tabs.buttons.iter_mut().chain(r.tabs.advanced.iter_mut()).chain(r.tabs.performance.iter_mut()).chain(r.tabs.receiver.iter_mut()) {
                                     for control in &mut section.controls {
@@ -788,6 +831,21 @@ impl AppView {
                         tile.status = TileStatus::Connected(readout);
                     }
                     Ok(Err(error)) => {
+                        if error.to_ascii_lowercase().contains("is not a mouse") {
+                            crate::logging::log(&format!(
+                                "[device] hiding non-mouse interface {key}: {error}"
+                            ));
+                            v.devices.ignored_keys.insert(key.clone());
+                            v.devices.tiles.retain(|t| t.key != key);
+                            v.devices.selected =
+                                v.devices.selected.min(v.devices.tiles.len().saturating_sub(1));
+                            if v.devices.open.as_deref() == Some(key.as_str()) {
+                                v.devices.open = None;
+                            }
+                            v.refresh_presence(cx);
+                            cx.notify();
+                            return;
+                        }
                         if !(quiet && matches!(tile.status, TileStatus::Connected(_))) {
                             tile.status = TileStatus::Failed(error);
                         }

@@ -37,7 +37,7 @@ By hand, install the runtime libraries first:
       libxcb-xkb1 libwayland-client0 libvulkan1 policykit-1 curl
   Fedora:
     sudo dnf install systemd-libs libxkbcommon libxkbcommon-x11 libxcb \
-      wayland-libs-client vulkan-loader polkit curl
+      libwayland-client vulkan-loader polkit curl
   Arch:
     sudo pacman -S --needed systemd-libs libxkbcommon libxkbcommon-x11 libxcb \
       wayland vulkan-icd-loader polkit curl

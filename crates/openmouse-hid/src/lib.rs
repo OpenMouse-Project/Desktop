@@ -278,6 +278,38 @@ mod windows_hid_enumerate {
 /// descriptors it does not inspect) writes to every interface instead.
 const RAZER_VENDOR_ID: u16 = 0x1532;
 
+/// Razer Viper 8KHz (wired). Its control channel is interface 0, the only one
+/// whose descriptor declares a feature report (the 90-byte report 0 on usage
+/// page 0xff00); interfaces 1 and 2 declare none. A SET_REPORT(Feature) sent to
+/// interface 1 or 2 makes the mouse drop off the bus within a millisecond, or
+/// stall the control pipe for the full 5 s timeout and then drop — CONFIRMED
+/// with usbmon against the kernel log (bcdDevice 1.01, firmware 1.3): every `USB disconnect`
+/// followed a write to interface 1 or 2, never one to interface 0. The Razer
+/// fan-out in `send_each` therefore re-enumerated the mouse on the first
+/// command of every connect. OpenRazer only ever uses wIndex 0 for this model.
+const RAZER_VIPER_8K_PRODUCT_ID: u16 = 0x0091;
+
+/// Devices whose feature reports must go *only* to an interface whose
+/// descriptor declares the report, never to a sibling, for writes and reads
+/// alike: no Razer fan-out and no falling through to the other interfaces.
+/// Deliberately a single model: every other device keeps its existing routing.
+fn feature_reports_declaring_only(vendor_id: u16, product_id: u16) -> bool {
+    (vendor_id, product_id) == (RAZER_VENDOR_ID, RAZER_VIPER_8K_PRODUCT_ID)
+}
+
+/// The split indices a declaring-only request may use: those that declare the
+/// report. When no split declares it (descriptors unreadable on this platform)
+/// there is nothing to go on, so every split stays allowed, as before.
+fn declaring_only_splits(declares: &[bool]) -> Vec<usize> {
+    let declaring: Vec<usize> = (0..declares.len()).filter(|index| declares[*index]).collect();
+    if declaring.is_empty() {
+        applog!("[hid] declaring-only routing: no interface declares the report, trying all of them");
+        (0..declares.len()).collect()
+    } else {
+        declaring
+    }
+}
+
 /// How long each blocking read waits before checking the stop flag again.
 ///
 /// This is also the floor on how long a *write* waits, which is why it is
@@ -740,6 +772,40 @@ pub fn hid_vendors_with_usage(api_handle: &HidApiHandle, usage_page: u16, usage:
 // (those have run on a spawned thread since the very start of this file's
 // history without incident). Left blocking here; the high-frequency calls
 // during a `readStatus()` walk — the ones that actually caused the original
+const LOGITECH_VENDOR_ID: u16 = 0x046d;
+
+/// On Linux, `hid-logitech-dj` exposes every mouse paired to a Lightspeed/Unifying
+/// receiver (`046d:c5xx`) as a *second* virtual hidraw node with a wireless PID
+/// in `0x4000..=0x40FF` (e.g. `046d:40a9` alongside `046d:c547`). Skip those
+/// duplicates when a Logitech receiver is already present.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn is_linux_logitech_dj_duplicate(
+    vendor_id: u16,
+    product_id: u16,
+    has_logitech_receiver: bool,
+) -> bool {
+    vendor_id == LOGITECH_VENDOR_ID
+        && (0x4000..=0x40FF).contains(&product_id)
+        && has_logitech_receiver
+}
+
+/// Logitech wireless headsets, speakers, microphones, and webcams expose the
+/// same HID++ vendor usage page as Logitech mice (e.g. `046d:0aba` PRO X
+/// Wireless Gaming Headset). Skip them up front so they don't show up as
+/// broken mouse cards.
+fn is_non_mouse_logitech_audio(vendor_id: u16, product_id: u16, product_string: &str) -> bool {
+    if vendor_id != LOGITECH_VENDOR_ID {
+        return false;
+    }
+    if (0x0A00..=0x0AFF).contains(&product_id) {
+        return true;
+    }
+    let lower = product_string.to_ascii_lowercase();
+    ["headset", "headphone", "speaker", "microphone", "webcam", "camera"]
+        .iter()
+        .any(|kw| lower.contains(kw))
+}
+
 // UI freeze — are the ones below that stayed async.
 pub fn hid_list_interfaces(
     api_handle: &HidApiHandle,
@@ -813,14 +879,37 @@ pub fn hid_list_interfaces(
             extra_paths
         };
 
+        #[cfg(target_os = "linux")]
+        let has_logitech_receiver = groups
+            .keys()
+            .any(|&(vid, pid)| vid == LOGITECH_VENDOR_ID && (0xC500..=0xC5FF).contains(&pid));
+
         let mut result: Vec<HidInterface> = groups
             .into_iter()
-            .map(|((vendor_id, product_id), infos)| {
+            .filter_map(|((vendor_id, product_id), infos)| {
+                #[cfg(target_os = "linux")]
+                if is_linux_logitech_dj_duplicate(vendor_id, product_id, has_logitech_receiver) {
+                    applog!(
+                        "[hid] skipping Linux hid-logitech-dj virtual sub-device {:04x}:{:04x} (already exposed via USB receiver)",
+                        vendor_id,
+                        product_id
+                    );
+                    return None;
+                }
                 let product_string = infos
                     .iter()
                     .find_map(|info| info.product_string())
                     .unwrap_or("")
                     .to_string();
+                if is_non_mouse_logitech_audio(vendor_id, product_id, &product_string) {
+                    applog!(
+                        "[hid] skipping non-mouse Logitech audio/video device {:04x}:{:04x} ({})",
+                        vendor_id,
+                        product_id,
+                        product_string
+                    );
+                    return None;
+                }
                 let manufacturer_string = infos
                     .iter()
                     .find_map(|info| info.manufacturer_string())
@@ -833,14 +922,14 @@ pub fn hid_list_interfaces(
                     .unwrap_or(&[]);
                 #[cfg(not(target_os = "windows"))]
                 let extra: &[String] = &[];
-                HidInterface {
+                Some(HidInterface {
                     key: interface_key(vendor_id, product_id),
                     vendor_id,
                     product_id,
                     product_string,
                     manufacturer_string,
                     collections: interface_collections(api, vendor_id, product_id, &infos, extra),
-                }
+                })
             })
             .collect();
         result.sort_by(|a, b| a.key.cmp(&b.key));
@@ -1425,7 +1514,7 @@ pub fn hid_send_report(
         let mut frame = Vec::with_capacity(data.len() + 1);
         frame.push(report_id);
         frame.extend_from_slice(&data);
-        send_each(&group.splits, &frame, false, vendor_id == RAZER_VENDOR_ID)
+        send_each(&group.splits, &frame, false, vendor_id == RAZER_VENDOR_ID, false)
     });
     if result.is_err() {
         drop_group(registry, vendor_id, product_id);
@@ -1452,8 +1541,17 @@ pub fn hid_send_feature_report(
         // Remembered so a read that echoes these bytes back is recognised as
         // silence rather than an answer — see `is_unprocessed_echo`.
         group.last_sent.lock().insert(report_id, data.clone());
-        // Fan out for Razer only: see `send_each`.
-        send_each(&group.splits, &frame, true, vendor_id == RAZER_VENDOR_ID)
+        // Fan out for Razer only: see `send_each`. Except the Viper 8KHz,
+        // which a feature report on any interface but its control one knocks
+        // off the bus: see `RAZER_VIPER_8K_PRODUCT_ID`.
+        let declaring_only = feature_reports_declaring_only(vendor_id, product_id);
+        send_each(
+            &group.splits,
+            &frame,
+            true,
+            vendor_id == RAZER_VENDOR_ID && !declaring_only,
+            declaring_only,
+        )
     });
     if result.is_err() {
         drop_group(registry, vendor_id, product_id);
@@ -1472,13 +1570,16 @@ pub fn hid_get_input_report(
     applog!("[hid] hid_get_input_report {vendor_id:04x}:{product_id:04x} reportId=0x{report_id:02x} length={length}");
     let result = with_open_group(registry, vendor_id, product_id, |group| {
         let mut result: Option<Vec<u8>> = None;
-        let outcome = try_each(&group.splits, &group.routes, &group.silent, report_id, false, |device, _layout| {
+        let outcome = try_each(&group.splits, &group.routes, &group.silent, report_id, false, false, |device, _layout| {
             let mut buffer = vec![0u8; length + 1];
             buffer[0] = report_id;
             let read = device
                 .get_input_report(&mut buffer)
                 .map_err(|error| error.to_string())?;
             let data_end = read.min(buffer.len());
+            if data_end == 0 {
+                return Err("input report read returned 0 bytes".to_string());
+            }
             result = Some(buffer[1..data_end].to_vec());
             // Input reports are noise-prone by nature — a mouse's idle report
             // really is zeros — so an empty one is not treated as silence.
@@ -1502,7 +1603,14 @@ pub fn hid_get_feature_report(
     applog!("[hid] hid_get_feature_report {vendor_id:04x}:{product_id:04x} reportId=0x{report_id:02x} length={length}");
     let result = with_open_group(registry, vendor_id, product_id, |group| {
         let mut result: Option<Vec<u8>> = None;
-        let outcome = try_each(&group.splits, &group.routes, &group.silent, report_id, true, |device, layout| {
+        let outcome = try_each(
+            &group.splits,
+            &group.routes,
+            &group.silent,
+            report_id,
+            true,
+            feature_reports_declaring_only(vendor_id, product_id),
+            |device, layout| {
             // `length` is the caller's idea of how much to ask for and is often
             // far too small: the adapter in this app passes a flat 90 for every
             // feature read, while a device can declare a much longer report
@@ -1522,8 +1630,7 @@ pub fn hid_get_feature_report(
             // bytes placed in the buffer; Windows returns the same).
             // WebHID's receiveFeatureReport strips the report ID, so we
             // must strip it here to match the browser API contract.
-            let data_end = read.min(buffer.len());
-            let data = buffer[1..data_end].to_vec();
+            let data = feature_payload(&buffer, read)?;
             // An interface that accepted the request but does not carry the
             // device's traffic either answers with an all-zero packet or echoes
             // the request straight back. CONFIRMED for this app's own Razer:
@@ -1623,11 +1730,14 @@ fn declaring_first(declares: &[bool]) -> Vec<usize> {
 /// says only that they have no such report, which is why the message the user
 /// saw named a mouse collection while the vendor collection's real failure went
 /// unreported.
+/// With `declaring_only` (see `feature_reports_declaring_only`), the interfaces
+/// that do not declare the report are never written to at all.
 fn send_each(
     splits: &[Arc<OpenSplit>],
     frame: &[u8],
     feature: bool,
     fan_out: bool,
+    declaring_only: bool,
 ) -> Result<(), String> {
     let mut sent = false;
     let mut last_error = None;
@@ -1637,7 +1747,12 @@ fn send_each(
         .iter()
         .map(|split| split.layout.declares(report_id, feature))
         .collect();
-    for index in declaring_first(&declares) {
+    let order = if declaring_only {
+        declaring_only_splits(&declares)
+    } else {
+        declaring_first(&declares)
+    };
+    for index in order {
         let split = &splits[index];
         let declares = declares[index];
         applog!(
@@ -1739,6 +1854,22 @@ fn is_unprocessed_echo(reply: &[u8], last_sent: Option<&Vec<u8>>) -> bool {
     }
 }
 
+/// The payload of a feature-report read: `buffer[1..read]`, with the
+/// report-ID byte stripped and `read` clamped to the buffer.
+///
+/// A 0-byte read carries not even the report-ID byte, so there is nothing to
+/// strip. It happens while a device is dropping off the bus (seen on a Razer
+/// Viper 8KHz mid-re-enumeration), and slicing `buffer[1..0]` used to panic
+/// the HID I/O thread. It is reported as this split's error instead, so
+/// `try_each` moves on to the next split.
+fn feature_payload(buffer: &[u8], read: usize) -> Result<Vec<u8>, String> {
+    let data_end = read.min(buffer.len());
+    if data_end == 0 {
+        return Err("feature report read returned 0 bytes".to_string());
+    }
+    Ok(buffer[1..data_end].to_vec())
+}
+
 /// Buffer size for a feature-report read of `report_id` on one interface,
 /// including the report-id byte.
 ///
@@ -1760,6 +1891,7 @@ fn try_each(
     silent: &Mutex<HashSet<usize>>,
     report_id: u8,
     feature: bool,
+    declaring_only: bool,
     mut operation: impl FnMut(&hidapi::HidDevice, &ReportLayout) -> Result<SplitAnswer, String>,
 ) -> Result<(), String> {
     // Try whichever split answered this exact report id last time first —
@@ -1768,17 +1900,11 @@ fn try_each(
     // so this is a pure optimization, never a correctness change.
     let hinted = routes.lock().get(&report_id).copied();
     let known_silent = silent.lock().clone();
-    // Splits already known to answer with an empty packet go last — but never
-    // dropped entirely: a device that has since been replugged deserves
-    // another chance, so when every split is marked silent the slate is wiped
-    // instead of leaving nothing to try.
-    let mut candidates: Vec<usize> = (0..splits.len())
-        .filter(|index| !known_silent.contains(index))
-        .collect();
-    // Within each of those groups, an interface whose descriptor declares this
-    // report id comes first: it is the one that can answer, and asking the
-    // others first is what made a feature read report "Incorrect function"
-    // from a collection that never had the report (see `send_each`).
+    // An interface whose descriptor declares this report id comes first: it is
+    // the one that can answer, and asking the others first is what made a
+    // feature read report "Incorrect function" from a collection that never
+    // had the report (see `send_each`). With `declaring_only` the others are
+    // not asked at all (see `feature_reports_declaring_only`).
     let declares: Vec<bool> = splits
         .iter()
         .map(|split| {
@@ -1789,18 +1915,25 @@ fn try_each(
             }
         })
         .collect();
-    candidates.sort_by_key(|index| !declares[*index]);
-    let order: Vec<usize> = if candidates.is_empty() {
-        silent.lock().clear();
-        (0..splits.len()).collect()
+    let allowed: Vec<usize> = if declaring_only {
+        declaring_only_splits(&declares)
     } else {
-        match hinted {
-            Some(hint) if candidates.contains(&hint) => std::iter::once(hint)
-                .chain(candidates.iter().copied().filter(|index| *index != hint))
-                .collect(),
-            _ => candidates,
-        }
+        (0..splits.len()).collect()
     };
+    // Order: hinted route (when not silent) -> declaring non-silent ->
+    // declaring silent -> non-declaring non-silent -> non-declaring silent.
+    // Crucially, a silent split is ranked *after* non-silent ones rather than
+    // dropped: if a device's only declaring feature-report interface answers
+    // with zeros/echo on the first poll while a wireless receiver is still
+    // processing (e.g. Keychron 1k's ~200ms delay), subsequent retries must
+    // still poll that interface instead of skipping it for non-declaring splits.
+    let mut order: Vec<usize> = allowed;
+    order.sort_by_key(|&index| {
+        let is_hint = hinted == Some(index) && !known_silent.contains(&index);
+        let is_declaring = declares[index];
+        let is_silent = known_silent.contains(&index);
+        (!is_hint, !is_declaring, is_silent)
+    });
 
     let mut last_error = None;
     let mut declaring_error = None;
@@ -1817,6 +1950,7 @@ fn try_each(
         applog!("[hid] try_each: split {index} operation returned: {outcome:?}");
         match outcome {
             Ok(SplitAnswer::Answered) => {
+                silent.lock().remove(&index);
                 routes.lock().insert(report_id, index);
                 return Ok(());
             }
@@ -1995,6 +2129,92 @@ mod tests {
         assert!(!is_unprocessed_echo(&[], Some(&Vec::new())), "an empty request proves nothing");
     }
 
+    /// The Razer Viper 8KHz's three report descriptors, byte for byte from a
+    /// real unit (bcdDevice 1.01, `/sys/class/hidraw/hidrawN/device/report_descriptor`).
+    /// Interface 0: boot mouse plus the 90-byte vendor feature report 0 that
+    /// carries Razer's protocol. Interface 1: numbered input reports 1-5.
+    /// Interface 2: boot keyboard with an LED output report. Only interface 0
+    /// declares any feature report.
+    fn viper_8k_descriptors() -> [Vec<u8>; 3] {
+        [
+            vec![
+                0x05, 0x01, 0x09, 0x02, 0xa1, 0x01, 0x09, 0x01, 0xa1, 0x00, 0x05, 0x09, 0x19, 0x01, 0x29, 0x05,
+                0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x05, 0x81, 0x02, 0x75, 0x01, 0x95, 0x03, 0x81, 0x03,
+                0x06, 0x00, 0xff, 0x09, 0x40, 0x75, 0x08, 0x95, 0x02, 0x15, 0x81, 0x25, 0x7f, 0x81, 0x02, 0x05,
+                0x01, 0x09, 0x38, 0x15, 0x81, 0x25, 0x7f, 0x75, 0x08, 0x95, 0x01, 0x81, 0x06, 0x09, 0x30, 0x09,
+                0x31, 0x16, 0x00, 0x80, 0x26, 0xff, 0x7f, 0x75, 0x10, 0x95, 0x02, 0x81, 0x06, 0xc0, 0x06, 0x00,
+                0xff, 0x09, 0x02, 0x15, 0x00, 0x25, 0x01, 0x75, 0x08, 0x95, 0x5a, 0xb1, 0x01, 0xc0,
+            ],
+            vec![
+                0x05, 0x01, 0x09, 0x06, 0xa1, 0x01, 0x85, 0x01, 0x05, 0x07, 0x19, 0xe0, 0x29, 0xe7, 0x15, 0x00,
+                0x25, 0x01, 0x75, 0x01, 0x95, 0x08, 0x81, 0x02, 0x19, 0x00, 0x2a, 0xff, 0x00, 0x15, 0x00, 0x26,
+                0xff, 0x00, 0x75, 0x08, 0x95, 0x0e, 0x81, 0x00, 0xc0, 0x05, 0x0c, 0x09, 0x01, 0xa1, 0x01, 0x85,
+                0x02, 0x19, 0x00, 0x2a, 0x3c, 0x02, 0x15, 0x00, 0x26, 0x3c, 0x02, 0x95, 0x01, 0x75, 0x10, 0x81,
+                0x00, 0x75, 0x08, 0x95, 0x0d, 0x81, 0x01, 0xc0, 0x05, 0x01, 0x09, 0x80, 0xa1, 0x01, 0x85, 0x03,
+                0x19, 0x81, 0x29, 0x83, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x03, 0x81, 0x02, 0x95, 0x05,
+                0x81, 0x01, 0x75, 0x08, 0x95, 0x0e, 0x81, 0x01, 0xc0, 0x05, 0x01, 0x09, 0x00, 0xa1, 0x01, 0x85,
+                0x04, 0x09, 0x03, 0x15, 0x00, 0x26, 0xff, 0x00, 0x35, 0x00, 0x46, 0xff, 0x00, 0x75, 0x08, 0x95,
+                0x0f, 0x81, 0x00, 0xc0, 0x05, 0x01, 0x09, 0x00, 0xa1, 0x01, 0x85, 0x05, 0x09, 0x03, 0x15, 0x00,
+                0x26, 0xff, 0x00, 0x35, 0x00, 0x46, 0xff, 0x00, 0x75, 0x08, 0x95, 0x0f, 0x81, 0x00, 0xc0,
+            ],
+            vec![
+                0x05, 0x01, 0x09, 0x06, 0xa1, 0x01, 0x05, 0x07, 0x19, 0xe0, 0x29, 0xe7, 0x15, 0x00, 0x25, 0x01,
+                0x75, 0x01, 0x95, 0x08, 0x81, 0x02, 0x81, 0x01, 0x19, 0x00, 0x2a, 0xff, 0x00, 0x15, 0x00, 0x26,
+                0xff, 0x00, 0x75, 0x08, 0x95, 0x06, 0x81, 0x00, 0x05, 0x08, 0x19, 0x01, 0x29, 0x03, 0x15, 0x00,
+                0x25, 0x01, 0x75, 0x01, 0x95, 0x03, 0x91, 0x02, 0x95, 0x05, 0x91, 0x01, 0xc0,
+            ],
+        ]
+    }
+
+    /// A feature report sent to interface 1 or 2 knocks the Viper 8KHz off the
+    /// bus (usbmon + kernel log). Pin that its Razer feature report 0 can only
+    /// ever be routed to interface 0, for writes and reads, in the split order
+    /// the app really opened it in (hidraw2, hidraw1, hidraw3 = interfaces 1, 0, 2).
+    #[test]
+    fn viper_8k_feature_reports_only_go_to_its_control_interface() {
+        let [intf0, intf1, intf2] = viper_8k_descriptors();
+        let layout = |bytes: &[u8]| parse_report_descriptor(bytes).expect("real descriptor parses").1;
+        let splits_in_app_order = [layout(&intf1), layout(&intf0), layout(&intf2)];
+        let declares: Vec<bool> = splits_in_app_order.iter().map(|l| l.declares(0, true)).collect();
+        assert_eq!(declares, vec![false, true, false], "only interface 0 declares feature report 0");
+        assert_eq!(splits_in_app_order[1].feature_buffer_len(0), Some(91), "90 bytes plus the report id");
+
+        assert!(feature_reports_declaring_only(RAZER_VENDOR_ID, RAZER_VIPER_8K_PRODUCT_ID));
+        assert_eq!(declaring_only_splits(&declares), vec![1], "interface 0's split, and nothing else");
+        // Unknown descriptors (another platform): nothing to go on, nothing excluded.
+        assert_eq!(declaring_only_splits(&[false, false, false]), vec![0, 1, 2]);
+    }
+
+    /// The Viper 8KHz rule is one model's, not Razer's: every other Razer keeps
+    /// the fan-out, and other brands are untouched.
+    #[test]
+    fn declaring_only_routing_is_limited_to_the_viper_8k() {
+        assert!(!feature_reports_declaring_only(RAZER_VENDOR_ID, 0x0078), "Viper");
+        assert!(!feature_reports_declaring_only(RAZER_VENDOR_ID, 0x00c0), "Viper V3 Pro");
+        assert!(!feature_reports_declaring_only(0x046d, RAZER_VIPER_8K_PRODUCT_ID), "same pid, other vendor");
+    }
+
+    /// A device dropping off the bus can answer a feature read with 0 bytes —
+    /// not even the report id. That used to panic the I/O thread on
+    /// `buffer[1..0]`; it must be an ordinary error instead.
+    #[test]
+    fn a_zero_byte_feature_read_is_an_error_not_a_panic() {
+        let buffer = vec![0u8; 91];
+        assert!(feature_payload(&buffer, 0).is_err());
+        assert!(feature_payload(&[], 5).is_err(), "an empty buffer has no report id either");
+        // Just the report id: an empty payload, which is not an error.
+        assert_eq!(feature_payload(&buffer, 1), Ok(Vec::new()));
+        // A full read strips the id; an over-long `read` is clamped.
+        let mut full = vec![0u8; 91];
+        full[0] = 0x00;
+        full[1] = 0x02;
+        full[90] = 0xaa;
+        let payload = feature_payload(&full, 91).unwrap();
+        assert_eq!(payload.len(), 90);
+        assert_eq!((payload[0], payload[89]), (0x02, 0xaa));
+        assert_eq!(feature_payload(&full, 4096).unwrap().len(), 90);
+    }
+
     /// Only a bare `/dev/hidrawN` path is looked up in sysfs; anything else
     /// (other platforms' paths, traversal) goes straight to opening the device.
     #[test]
@@ -2002,5 +2222,26 @@ mod tests {
         for path in ["", "/dev/sda", "/dev/hidraw0/../../etc", "IOService:/x", r"\\?\hid#vid_0bda", "/dev/hidraw999999"] {
             assert_eq!(linux_sysfs_descriptor(path), None, "{path}");
         }
+    }
+
+    #[test]
+    fn skips_linux_logitech_dj_virtual_subdevice_when_receiver_present() {
+        // 046d:40a9 (PRO X Superlight dj child) is skipped when 046d:c547 receiver is present
+        assert!(is_linux_logitech_dj_duplicate(0x046d, 0x40a9, true));
+        // Not skipped if no Logitech receiver is present
+        assert!(!is_linux_logitech_dj_duplicate(0x046d, 0x40a9, false));
+        // Real Logitech receiver (046d:c547) and wired mouse (046d:c09d) are never skipped
+        assert!(!is_linux_logitech_dj_duplicate(0x046d, 0xc547, true));
+        assert!(!is_linux_logitech_dj_duplicate(0x046d, 0xc09d, true));
+    }
+
+    #[test]
+    fn skips_logitech_headsets_and_keeps_mice() {
+        assert!(is_non_mouse_logitech_audio(0x046d, 0x0aba, "PRO X Wireless Gaming Headset"));
+        assert!(is_non_mouse_logitech_audio(0x046d, 0x0ab5, "G733 Gaming Headset"));
+        assert!(is_non_mouse_logitech_audio(0x046d, 0x1234, "Logitech USB Webcam"));
+        assert!(!is_non_mouse_logitech_audio(0x046d, 0xc547, "USB Receiver"));
+        assert!(!is_non_mouse_logitech_audio(0x046d, 0xc09d, "G102 LIGHTSYNC Gaming Mouse"));
+        assert!(!is_non_mouse_logitech_audio(0x1532, 0x0aba, "Some Other Vendor"));
     }
 }
