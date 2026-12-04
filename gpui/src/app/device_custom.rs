@@ -137,6 +137,9 @@ impl AppView {
             let Some(source) = paths.into_iter().next() else {
                 return;
             };
+            let Ok(generation) = view.update(cx, |this: &mut Self, _| this.bump_device_image_import(&key)) else {
+                return;
+            };
             let import_key = key.clone();
             let imported = cx
                 .background_executor()
@@ -176,6 +179,10 @@ impl AppView {
                 }
             };
             let _ = view.update(cx, |this: &mut Self, cx| {
+                if this.device_image_imports.get(&key) != Some(&generation) {
+                    let _ = std::fs::remove_file(&target);
+                    return;
+                }
                 let old = this
                     .settings
                     .device_overrides
@@ -205,7 +212,14 @@ impl AppView {
         .detach();
     }
 
+    fn bump_device_image_import(&mut self, key: &str) -> u64 {
+        let generation = self.device_image_imports.entry(key.to_string()).or_default();
+        *generation += 1;
+        *generation
+    }
+
     pub(super) fn reset_device_image(&mut self, key: &str, cx: &mut Context<Self>) {
+        self.bump_device_image_import(key);
         if let Some(override_) = self.settings.device_overrides.get_mut(key) {
             if let Some(path) = override_.image_path.take() {
                 let _ = std::fs::remove_file(path);

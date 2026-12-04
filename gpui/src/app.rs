@@ -166,6 +166,7 @@ pub struct AppView {
     /// The name box on a custom game's profile page.
     name_editor: Option<NameEditor>,
     device_name_editor: Option<DeviceNameEditor>,
+    device_image_imports: std::collections::HashMap<String, u64>,
     /// The boxes of the sensitivity curve on the open device page.
     curve_editor: Option<CurveEditor>,
     receiver: ReceiverPanel,
@@ -312,6 +313,7 @@ impl AppView {
             confirm: None,
             name_editor: None,
             device_name_editor: None,
+            device_image_imports: Default::default(),
             curve_editor: None,
             receiver: Default::default(),
             travel: Default::default(),
@@ -498,6 +500,7 @@ impl Default for AppView {
             confirm: None,
             name_editor: None,
             device_name_editor: None,
+            device_image_imports: Default::default(),
             curve_editor: None,
             receiver: Default::default(),
             travel: Default::default(),
