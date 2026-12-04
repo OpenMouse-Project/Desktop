@@ -83,6 +83,7 @@ impl AppView {
     /// Creates the sliders the selected device's number controls need. The write
     /// waits until the drag pauses, so a sweep sends one command, not hundreds.
     pub(super) fn ensure_control_sliders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_selected();
         if self.devices.open.is_none() && self.profile_editor.is_none() {
             return;
         }
@@ -172,16 +173,23 @@ impl AppView {
 
     /// Shows a slider's new position at once and writes it when it stops moving.
     pub(super) fn schedule_control(&mut self, id: String, live_key: String, position: f64, sent: serde_json::Value, cx: &mut Context<Self>) {
-        self.slider_live.insert(live_key, position);
+        self.slider_live.insert(live_key.clone(), position);
         self.slider_seq += 1;
         let seq = self.slider_seq;
+        let target = (self.editing_profile(), self.selected_key());
         cx.notify();
         cx.spawn(async move |view, cx| {
             cx.background_executor().timer(std::time::Duration::from_millis(350)).await;
             let _ = view.update(cx, |this: &mut Self, cx| {
-                if this.slider_seq == seq {
-                    this.set_control(id, sent, cx);
+                if this.slider_seq != seq {
+                    return;
                 }
+                if (this.editing_profile(), this.selected_key()) != target {
+                    this.slider_live.remove(&live_key);
+                    cx.notify();
+                    return;
+                }
+                this.set_control(id, sent, cx);
             });
         })
         .detach();
@@ -378,7 +386,7 @@ impl AppView {
                 )
                 .into_any_element();
         }
-        let Some(read) = &self.devices.onboard else {
+        let Some(read) = self.onboard() else {
             return col
                 .child(note(if self.devices.onboard_loading {
                     "Reading the mouse's buttons…"
@@ -524,7 +532,7 @@ impl AppView {
     pub(super) fn render_button_modal(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let id = self.devices.expanded.clone()?;
         let n: usize = id.strip_prefix(BUTTON_ID)?.parse().ok()?;
-        let read = self.devices.onboard.as_ref()?;
+        let read = self.onboard()?;
         let current = self.shown_button_commands(read.profiles.iter().find(|p| p.is_current)?).get(n)?.clone();
         let (fg, muted, border) = (cx.theme().foreground, cx.theme().muted_foreground, cx.theme().border);
         let close = |this: &mut Self, cx: &mut Context<Self>| {
@@ -726,7 +734,7 @@ impl AppView {
             ),
         );
 
-        match &self.devices.onboard {
+        match self.onboard() {
             None => {
                 col = col.child(div().text_sm().text_color(muted).child(if self.devices.onboard_loading {
                     "Reading the mouse's profiles…"

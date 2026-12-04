@@ -64,23 +64,18 @@ impl AppView {
                         .background_executor()
                         .spawn(async { crate::theme::dynamic_accent() })
                         .await;
-                    // Fallback green only if sampling truly fails.
-                    let accent = accent.unwrap_or((93, 222, 137));
                     let _ = view.update(cx, |view: &mut Self, cx| {
-                        if view.settings.theme != ThemeChoice::Dynamic {
+                        if view.settings.theme != ThemeChoice::Dynamic
+                            || view.settings.custom_theme.is_some()
+                            || view.marketplace_preview.is_some()
+                        {
                             return;
                         }
-                        view.settings.dynamic_hex = Some(accent);
-                        view.settings.save();
-                        crate::theme::apply_choice(
-                            ThemeChoice::Dynamic,
-                            Some(accent),
-                            vibrancy,
-                            view.settings.window_opacity / 100.0,
-                            view.settings.accent,
-                            None,
-                            cx,
-                        );
+                        if accent.is_some() {
+                            view.settings.dynamic_hex = accent;
+                            view.settings.save();
+                        }
+                        view.repaint_theme(None, cx);
                         cx.notify();
                     });
                 }

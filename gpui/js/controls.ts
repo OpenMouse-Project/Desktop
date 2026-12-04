@@ -252,7 +252,7 @@ function extras(s: any): Section[] {
     const rel = [{ value: 0, label: "Normal" }, { value: 1, label: "Early" }, { value: 2, label: "Late" }];
     // Edit both switches as one, or each on its own. Starts linked when they already match.
     const keys = ["ClickMode", "ClickRelease", "TmrThr", "TmrHyst"];
-    if (s.slxLinked === undefined) s.slxLinked = linkLeftRight ?? keys.every((k) => s[`finalmouse${k}L`] === s[`finalmouse${k}R`]);
+    if (s.slxLinked === undefined) s.slxLinked = linkLeftRight !== false && keys.every((k) => s[`finalmouse${k}L`] === s[`finalmouse${k}R`]);
     const linked: boolean = s.slxLinked;
     out.push({ title: "Starlight X", controls: [{ id: "slx.link", label: "Link left & right", description: "Change both buttons together.", kind: "toggle", current: linked }] });
     for (const side of linked ? (["L"] as const) : (["L", "R"] as const)) {
@@ -342,7 +342,7 @@ function hits(s: any, brand: string): Section[] {
   const t = s.analogButtonTuning;
   if (brand !== "Logitech" || !t || !Array.isArray(t.buttons) || t.buttons.length === 0) return [];
   const same = (k: string) => t.buttons.every((b: any) => b[k] === t.buttons[0][k]);
-  if (s.hitsLinked === undefined) s.hitsLinked = t.buttons.length > 1 && (linkLeftRight ?? ["actuation", "rapidTrigger", "haptics", "rapidTriggerEnabled"].every(same));
+  if (s.hitsLinked === undefined) s.hitsLinked = t.buttons.length > 1 && linkLeftRight !== false && ["actuation", "rapidTrigger", "haptics", "rapidTriggerEnabled"].every(same);
   const linked: boolean = s.hitsLinked && t.buttons.length > 1;
   const out: Section[] = [];
   if (t.buttons.length > 1) {
@@ -455,7 +455,7 @@ function deviceInfo(status: any): Section[] {
     const slot = typeof status.currentHost === "number" ? `slot ${status.currentHost + 1} of ${status.hostCount}` : `${status.hostCount} slots`;
     info("hosts", "Easy-Switch", paired === null ? slot : `${slot} · ${paired} paired`);
   }
-  info("nape", "Layer", typeof status.napeLayer === "number" && status.napeLayerCount ? `${status.napeLayer + 1} of ${status.napeLayerCount}` : null);
+  info("nape", "Layer", typeof status.napeLayer === "number" && status.napeLayerCount ? `${status.napeLayer} of ${status.napeLayerCount}` : null);
   return c.length ? [{ title: "Device info", controls: c }] : [];
 }
 
@@ -617,12 +617,12 @@ export function describeControls(brand: string, status: any, caps: DeviceCapabil
   const keychron = keychronControls(status);
   // A remapper replaces the read-only list of the same buttons.
   const remappable = new Set(more.buttons.flatMap((s) => s.controls).map((c) => c.id.replace("x.atkButton.", "atk.info.")));
-  const listed = advanced(status, brand)
+  const unlisted = (sections: Section[]) => sections
     .map((section) => ({ ...section, controls: section.controls.filter((c) => !remappable.has(c.id)) }))
     .filter((section) => section.controls.length > 0);
   const tabs = gatherButtons({
     buttons: [...razerAndEgg(brand, status), ...genericButtons(status), ...logitechRemap(status), ...more.buttons],
-    advanced: [...listed, ...hits(status, brand), ...extras(status), ...genericFeatures(status),
+    advanced: [...unlisted(advanced(status, brand)), ...hits(status, brand), ...unlisted(extras(status)), ...genericFeatures(status),
       ...keychron.advanced, ...more.advanced, ...deviceInfo(status)],
     performance: [...stageSections(status), ...performanceExtras(brand, status, caps), ...keychron.performance, ...more.performance],
   });
@@ -671,6 +671,7 @@ async function applyHits(info: HidInterfaceInfo, t: any, buttons: Iterable<numbe
 
 /** Writes one control by id (the dispatch for everything `describeControls` emits). */
 export async function writeControl(info: HidInterfaceInfo, status: any, id: string, value: any): Promise<unknown> {
+  if (info.key.startsWith("mock:")) return value;
   if (isStageControl(id)) return writeStage(info, status, id, value);
   if (isExtraControl(id)) return writeExtra(info, status, id, value);
   if (id.startsWith("keychron.")) return writeKeychron(info, status, id, value);
@@ -723,7 +724,7 @@ export async function writeControl(info: HidInterfaceInfo, status: any, id: stri
         const l = (k: string) => status[`finalmouse${k}L`];
         await callClientMethod(info, "setClickMode", l("ClickMode"), l("ClickMode"), l("ClickRelease"), l("ClickRelease"));
         if (l("TmrThr") != null) await callClientMethod(info, "setTmrActuation", l("TmrThr") / 100, l("TmrThr") / 100, l("TmrHyst"), l("TmrHyst"));
-        for (const k of ["ClickMode", "ClickRelease", "TmrThr", "TmrHyst", "TmrMsp"]) status[`finalmouse${k}R`] = status[`finalmouse${k}L`];
+        for (const k of ["ClickMode", "ClickRelease", "TmrThr", "TmrHyst"]) status[`finalmouse${k}R`] = status[`finalmouse${k}L`];
       }
       return;
     }

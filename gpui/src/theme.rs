@@ -479,6 +479,28 @@ fn dark_ramp(hue: f32, vibrancy: f32) -> (Hsla, Hsla, Hsla, Hsla, Hsla) {
     )
 }
 
+type SystemParams = (Option<(u8, u8, u8)>, f32, f32, Option<(u8, u8, u8)>);
+
+thread_local! {
+    static SYSTEM_LIVE: std::cell::Cell<Option<SystemParams>> = const { std::cell::Cell::new(None) };
+    static APPEARANCE_WATCHED: std::cell::RefCell<std::collections::HashSet<gpui_kit::WindowId>> =
+        std::cell::RefCell::new(std::collections::HashSet::new());
+}
+
+fn watch_appearance(window: &mut Window) {
+    let id = window.window_handle().window_id();
+    if !APPEARANCE_WATCHED.with_borrow_mut(|watched| watched.insert(id)) {
+        return;
+    }
+    window
+        .observe_window_appearance(|window, cx| {
+            if let Some((wallpaper, vibrancy, opacity, picked)) = SYSTEM_LIVE.get() {
+                apply_choice(ThemeChoice::System, wallpaper, vibrancy, opacity, picked, Some(window), cx);
+            }
+        })
+        .detach();
+}
+
 /// Apply a theme choice through the live [`Theme`]: set the mode, then paint
 /// the Matt/Dynamic palette onto the public color fields.
 ///
@@ -494,6 +516,11 @@ pub fn apply_choice(
     window: Option<&mut Window>,
     cx: &mut App,
 ) {
+    let mut window = window;
+    if let Some(w) = window.as_deref_mut() {
+        watch_appearance(w);
+    }
+    SYSTEM_LIVE.set((choice == ThemeChoice::System).then_some((wallpaper_hex, vibrancy, opacity, picked)));
     if choice == ThemeChoice::System {
         // Resolve the OS appearance, then paint the Matt palette for it.
         // `sync_system_appearance` alone only flips the mode (Kit default
@@ -537,6 +564,11 @@ pub fn apply_custom_theme(
     window: Option<&mut Window>,
     cx: &mut App,
 ) {
+    let mut window = window;
+    if let Some(w) = window.as_deref_mut() {
+        watch_appearance(w);
+    }
+    SYSTEM_LIVE.set(None);
     let mode = if css.is_light { ThemeMode::Light } else { ThemeMode::Dark };
     Theme::change(mode, window, cx);
     paint_shared(
@@ -573,6 +605,7 @@ pub(crate) fn best_contrast_ink(accent: Hsla) -> Hsla {
 /// Tint the scene background without fading foreground text or controls.
 /// Kit's Root owns the background paint; app shell layers remain clear.
 pub fn set_surface_opacity(opacity: f32, cx: &mut App) {
+    SYSTEM_LIVE.set(SYSTEM_LIVE.get().map(|(w, v, _, p)| (w, v, opacity, p)));
     Theme::update(cx, |theme| {
         theme.colors.background.a = opacity.clamp(0.0, 1.0);
     });
@@ -1047,19 +1080,34 @@ pub fn crossfade_colors(from: ThemeColor, to: ThemeColor, cx: &mut App) {
     // applied the target, and letting one frame paint with it first shows up
     // as a flash of the new theme before the fade begins.
     Theme::update(cx, |theme| theme.colors = from);
+    let first = cx.theme().colors;
     let duration = Duration::from_millis(THEME_FADE_MS).as_secs_f32();
     cx.spawn(async move |cx| {
         let start = Instant::now();
+        let (mut from, mut to, mut last) = (from, to, first);
         loop {
             if THEME_FADE_SEQ.load(Ordering::Relaxed) != seq {
                 return;
+            }
+            let current = cx.update(|cx| cx.theme().colors);
+            if current != last {
+                let mut alpha_only = current;
+                alpha_only.background.a = last.background.a;
+                if alpha_only != last {
+                    return;
+                }
+                from.background.a = current.background.a;
+                to.background.a = current.background.a;
             }
             let t = (start.elapsed().as_secs_f32() / duration).clamp(0.0, 1.0);
             // Ease-out cubic: most of the color movement lands early, like the
             // web transition, instead of crawling through the middle.
             let eased = 1.0 - (1.0 - t).powi(3);
             let colors = lerp_colors(from, to, eased);
-            cx.update(move |cx| Theme::update(cx, |theme| theme.colors = colors));
+            last = cx.update(move |cx| {
+                Theme::update(cx, |theme| theme.colors = colors);
+                cx.theme().colors
+            });
             if t >= 1.0 {
                 return;
             }

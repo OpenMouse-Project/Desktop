@@ -172,15 +172,25 @@ impl AppView {
                     .any(|c| c.id.starts_with("perf.stage.x."));
                 let profile_stages = r.onboard_profiles_writable && r.mode.as_deref() == Some("Onboard") && self.editing_profile().is_none();
                 if profile_stages {
-                    let running = self.devices.onboard.as_ref().and_then(|list| list.profiles.iter().find(|p| p.is_current && p.crc_valid));
-                    let note = if self.devices.onboard.is_none() || self.devices.onboard_loading {
+                    let running = self.onboard().and_then(|list| list.profiles.iter().find(|p| p.is_current && p.crc_valid));
+                    let unread = self.onboard().is_none() && !self.devices.onboard_loading;
+                    let note = if self.devices.onboard_loading {
                         "Reading the profile's DPI stages…"
+                    } else if unread {
+                        "DPI stages haven't been read yet."
                     } else {
                         "The running profile has no DPI stages this app can edit. Pick or set up a profile on the Profiles tab."
                     };
                     match running.and_then(|p| self.render_logitech_stages(p, cx)) {
                         Some(stages) => col = col.child(stages),
                         None => col = col.child(div().text_sm().text_color(muted).child(note)),
+                    }
+                    if unread {
+                        col = col.child(
+                            Button::new("stages-read-again")
+                                .label("Read DPI stages")
+                                .on_click(cx.listener(|this, _, _, cx| this.load_onboard_profiles(cx))),
+                        );
                     }
                 }
                 if let (Some(current), Some(c), false) = (r.dpi.filter(|d| *d > 0.0), &r.controls, staged_dpi || profile_stages) {
@@ -442,7 +452,7 @@ impl AppView {
                     // Logitech's stored profiles back both tabs; read them once.
                     if has_profiles
                         && matches!(tab, DeviceTab::Profiles | DeviceTab::Buttons | DeviceTab::Performance)
-                        && this.devices.onboard.is_none()
+                        && this.onboard().is_none()
                     {
                         this.load_onboard_profiles(cx);
                     }

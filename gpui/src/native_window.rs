@@ -184,6 +184,8 @@ pub fn configure_overlay(width: f64, height: f64, corner: OverlayCorner, margin:
                 // canJoinAllSpaces | stationary | ignoresCycle | fullScreenAuxiliary
                 let behavior: usize = (1 << 0) | (1 << 4) | (1 << 6) | (1 << 8);
                 let _: () = msg_send![window, setCollectionBehavior: behavior];
+                let _: () = msg_send![window, setCanHide: objc::runtime::NO];
+                let _: () = msg_send![window, orderFrontRegardless];
                 return;
             }
         }

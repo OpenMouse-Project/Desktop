@@ -14,27 +14,38 @@ const MOST: usize = 5;
 
 #[derive(Clone, PartialEq)]
 pub(super) struct StageDraft {
+    key: String,
     sector: u32,
     stages: Vec<Value>,
     default: usize,
 }
 
 impl StageDraft {
-    fn from_profile(p: &OnboardProfile) -> Option<Self> {
+    fn from_profile(key: &str, p: &OnboardProfile) -> Option<Self> {
         let stages: Vec<Value> =
             p.dpi_stages.iter().filter(|s| s["x"].as_i64().is_some_and(|x| x > 0)).cloned().collect();
         let default = (p.default_dpi_index.unwrap_or(0) as usize).min(stages.len().saturating_sub(1));
-        (!stages.is_empty()).then_some(Self { sector: p.sector, stages, default })
+        (!stages.is_empty()).then_some(Self { key: key.to_string(), sector: p.sector, stages, default })
     }
 
     fn set_dpi(&mut self, index: usize, value: i64) {
         let Some(stage) = self.stages.get_mut(index) else { return };
         let (Some(x), Some(y)) = (stage["x"].as_i64(), stage["y"].as_i64()) else { return };
-        let next = value.clamp(100, 32_000);
+        let next = value.max(1);
         stage["x"] = json!(next);
         if y == x {
             stage["y"] = json!(next);
         }
+    }
+
+    pub(super) fn set_lod(&mut self, lod: i64) {
+        for stage in &mut self.stages {
+            stage["lod"] = json!(lod);
+        }
+    }
+
+    pub(super) fn set_default_dpi(&mut self, value: i64) {
+        self.set_dpi(self.default, value);
     }
 
     fn x(&self, index: usize) -> Option<i64> {
@@ -91,16 +102,40 @@ impl AppView {
         if !r.onboard_profiles_writable || r.mode.as_deref() != Some("Onboard") || self.editing_profile().is_some() {
             return None;
         }
-        self.devices.onboard.as_ref()?.profiles.iter().find(|p| p.is_current && p.crc_valid)
+        self.onboard()?.profiles.iter().find(|p| p.is_current && p.crc_valid)
     }
 
     fn stage_draft_for(&self, profile: &OnboardProfile) -> Option<StageDraft> {
-        let saved = StageDraft::from_profile(profile)?;
-        Some(self.devices.stage_draft.clone().filter(|d| d.sector == profile.sector).unwrap_or(saved))
+        let key = &self.devices.tiles.get(self.devices.selected)?.key;
+        let saved = StageDraft::from_profile(key, profile)?;
+        Some(self.devices.stage_draft.clone().filter(|d| d.sector == profile.sector && &d.key == key).unwrap_or(saved))
+    }
+
+    fn stages_locked(&self, draft: &StageDraft) -> bool {
+        self.profile_overrides.iter().any(|o| o.device == draft.key)
+    }
+
+    pub(super) fn flush_stages(&mut self, cx: &mut Context<Self>) {
+        if self.stage_seq == self.stage_sent {
+            return;
+        }
+        let Some(draft) = self.devices.stage_draft.clone() else { return };
+        if self.stages_locked(&draft) {
+            return;
+        }
+        if self.devices.writing.is_some() {
+            self.show_toast("The mouse was busy, so your last DPI stage change wasn't saved.", true, cx);
+            return;
+        }
+        self.stage_sent = self.stage_seq;
+        self.onboard_action_for(draft.key, "stages", json!({ "stages": draft.stages, "defaultIndex": draft.default, "sector": draft.sector }), cx);
     }
 
     fn edit_stages(&mut self, draft: StageDraft, cx: &mut Context<Self>) {
-        self.devices.stage_draft = Some(draft.clone());
+        if self.blocked_by_profile(cx) {
+            return;
+        }
+        self.devices.stage_draft = Some(draft);
         self.stage_seq += 1;
         let seq = self.stage_seq;
         cx.notify();
@@ -110,11 +145,15 @@ impl AppView {
                 if this.stage_seq != seq {
                     return;
                 }
+                let Some(draft) = this.devices.stage_draft.clone() else { return };
+                if this.stages_locked(&draft) {
+                    return;
+                }
                 if this.devices.writing.is_some() {
                     this.edit_stages(draft, cx);
                 } else {
                     this.stage_sent = seq;
-                    this.onboard_action("stages", json!({ "stages": draft.stages, "defaultIndex": draft.default, "sector": draft.sector }), cx);
+                    this.onboard_action_for(draft.key, "stages", json!({ "stages": draft.stages, "defaultIndex": draft.default, "sector": draft.sector }), cx);
                 }
             });
         })
@@ -392,7 +431,7 @@ mod tests {
             "dpiStages": [{ "x": 400, "y": 400, "lod": 2 }, { "x": 800, "y": 900, "lod": 1 }, { "x": 0, "y": 0, "lod": 0 }],
         }))
         .unwrap();
-        let mut draft = StageDraft::from_profile(&profile).unwrap();
+        let mut draft = StageDraft::from_profile("k", &profile).unwrap();
         assert_eq!((draft.stages.len(), draft.default), (2, 1), "unused slots are left out");
         draft.set_dpi(0, 450);
         draft.set_dpi(1, 850);

@@ -20,10 +20,12 @@ const GROUP_NAMES: Record<ViaKeycodeGroupId, string> = {
 };
 
 const definitions = new Map<string, ViaDefinition | null>();
+const missing = new Map<string, number>();
 
 export async function viaDefinition(info: HidInterfaceInfo): Promise<ViaDefinition | null> {
   const id = `${info.vendorId}:${info.productId}`;
   if (definitions.has(id)) return definitions.get(id)!;
+  if (Date.now() - (missing.get(id) ?? -Infinity) < 60000) return null;
   const text = await invoke<string | null>("via_definition", { vendorId: info.vendorId, productId: info.productId });
   let definition: ViaDefinition | null = null;
   try {
@@ -31,7 +33,8 @@ export async function viaDefinition(info: HidInterfaceInfo): Promise<ViaDefiniti
   } catch {
     definition = null;
   }
-  definitions.set(id, definition);
+  if (definition) definitions.set(id, definition);
+  else missing.set(id, Date.now());
   return definition;
 }
 
@@ -195,16 +198,17 @@ export async function viaSections(client: any, info: HidInterfaceInfo) {
   return { lighting, advanced: sections };
 }
 
-function encoderIds(definition: ViaDefinition, choices: number[]): number[] {
-  return [...new Set(viaActiveKeys(definition, choices).filter((key) => key.encoder !== undefined).map((key) => key.encoder as number))].sort((a, b) => a - b);
+function encoderIds(definition: ViaDefinition): number[] {
+  const keys = [...definition.keys, ...Object.values(definition.optionKeys).flatMap((options) => Object.values(options).flat())];
+  return [...new Set(keys.filter((key) => key.encoder !== undefined).map((key) => key.encoder as number))].sort((a, b) => a - b);
 }
 
 async function layoutFile(client: any, info: HidInterfaceInfo) {
-  const { via, definition, choices } = await context(client, info);
+  const { via, definition } = await context(client, info);
   const name = (code: number) => viaKeycodeToLayoutName(code, via.protocolVersion);
   const keymap: number[][] = await client.readKeymap(definition.matrix, via.layerCount);
   const macros = (via.macroCount ?? 0) > 0 ? await client.readMacros() : null;
-  const ids = encoderIds(definition, choices);
+  const ids = encoderIds(definition);
   const encoders: [string, string][][] = Array.from({ length: ids.length ? ids[ids.length - 1] + 1 : 0 }, () => []);
   for (const id of ids) {
     for (let layer = 0; layer < via.layerCount; layer++) {
@@ -221,7 +225,7 @@ async function layoutFile(client: any, info: HidInterfaceInfo) {
 }
 
 async function loadLayoutFile(client: any, info: HidInterfaceInfo, text: string) {
-  const { via, definition, choices } = await context(client, info);
+  const { via, definition } = await context(client, info);
   let file: any;
   try {
     file = JSON.parse(text);
@@ -247,7 +251,7 @@ async function loadLayoutFile(client: any, info: HidInterfaceInfo, text: string)
     encoded = file.macros.map((expression: unknown) => encodeViaMacro(parseViaMacroExpression(String(expression), via.protocolVersion), via.protocolVersion));
     joinViaMacros(encoded!, macros.bufferSize);
   }
-  const ids = new Set(encoderIds(definition, choices));
+  const ids = new Set(encoderIds(definition));
   const turns: { layer: number; id: number; clockwise: boolean; code: number }[] = [];
   for (const [id, perLayer] of (Array.isArray(file.encoders) ? file.encoders : []).entries()) {
     if (!ids.has(id) || !Array.isArray(perLayer)) continue;
@@ -267,9 +271,9 @@ export async function viaWrite(client: any, info: HidInterfaceInfo, id: string, 
     await loadLayoutFile(client, info, String(value));
     return null;
   }
-  const { via, definition, choices, items } = await menuState(client, info);
   const layout = /^via\.layout\.(\d+)$/.exec(id);
   if (layout) {
+    const { definition, choices } = await context(client, info);
     const index = Number(layout[1]);
     const label = definition.labels[index];
     if (label === undefined) throw new RangeError("That layout option doesn't exist.");
@@ -278,6 +282,7 @@ export async function viaWrite(client: any, info: HidInterfaceInfo, id: string, 
     await client.setLayoutOptions(viaPackLayoutChoices(definition.labels, next));
     return null;
   }
+  const { via, definition, choices, items } = await menuState(client, info);
   const item = items.find((entry) => `via.v.${valueKey(entry.ids)}` === id);
   if (!item) throw new Error("That setting isn't on this keyboard.");
   const control = item.control;
@@ -309,7 +314,7 @@ export async function viaWrite(client: any, info: HidInterfaceInfo, id: string, 
   return null;
 }
 
-export const viaMacroPanel = (count: number) => ({
+export const viaMacroPanel = (count: number, protocol: number) => ({
   slots: numbered(count, "Macro"),
   buttons: [],
   maxSteps: 128,
@@ -317,7 +322,9 @@ export const viaMacroPanel = (count: number) => ({
   mouse: false,
   readable: true,
   warning: null,
-  note: "Put a macro on a key from the Macros group on the Keys tab. Saving keeps it on the keyboard.",
+  note: protocol >= VIA_MACRO_DELAY_PROTOCOL
+    ? "Put a macro on a key from the Macros group on the Keys tab. Saving keeps it on the keyboard."
+    : "Put a macro on a key from the Macros group on the Keys tab. This keyboard's firmware can't store pauses, so the delays are left out when you save.",
 });
 
 const usageOf = (key: string) => MODIFIERS[key] ?? hidUsage(key);
@@ -337,7 +344,7 @@ function toSteps(actions: ViaMacroAction[]): MacroStep[] {
       press(action.keycode, false);
     } else if (action.type === "down" || action.type === "up") {
       press(action.keycode, action.type === "down");
-    } else {
+    } else if (action.type === "text") {
       for (const char of action.text) {
         const upper = char.toUpperCase();
         const shifted = /[A-Z]/.test(char);
@@ -352,6 +359,8 @@ function toSteps(actions: ViaMacroAction[]): MacroStep[] {
         press(hidUsage(upper), false);
         if (shifted) press(MODIFIERS.Shift!, false);
       }
+    } else {
+      throw new Error("This macro has a step this editor can't show, so it is left as it is. Edit it in VIA.");
     }
   }
   return steps;
@@ -366,7 +375,6 @@ export async function viaMacroOp(client: any, op: string, args: any): Promise<un
   if (op !== "save") throw new Error(`Unknown macro operation ${op}`);
   const delays = via.protocolVersion >= VIA_MACRO_DELAY_PROTOCOL;
   const actions: ViaMacroAction[] = [];
-  if (!delays && (args.steps as MacroStep[]).some((step) => step.delay > 0)) throw new Error("This keyboard's firmware can't store pauses in macros. Remove the delays and save again.");
   for (const step of args.steps as MacroStep[]) {
     actions.push({ type: step.down ? "down" : "up", keycode: usageOf(step.key) });
     if (delays && step.delay > 0) actions.push({ type: "delay", ms: step.delay });

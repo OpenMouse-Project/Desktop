@@ -107,7 +107,7 @@ g.TextDecoder ??= class TextDecoder {
       else if (c < 0xe0) cp = ((c & 31) << 6) | (b[i++] & 63);
       else if (c < 0xf0) { cp = ((c & 15) << 12) | ((b[i++] & 63) << 6) | (b[i++] & 63); }
       else { cp = ((c & 7) << 18) | ((b[i++] & 63) << 12) | ((b[i++] & 63) << 6) | (b[i++] & 63); }
-      out += String.fromCodePoint(cp);
+      out += c >= 0xf8 || cp > 0x10ffff || i > b.length ? String.fromCharCode(0xfffd) : String.fromCodePoint(cp);
     }
     return out;
   }

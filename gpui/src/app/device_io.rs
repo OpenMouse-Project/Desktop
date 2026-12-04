@@ -30,7 +30,10 @@ impl AppView {
             return;
         }
         for (id, value) in writes {
-            self.write_control(id.to_string(), value, cx);
+            match self.selected_key().filter(|_| self.devices.writing.is_some()) {
+                Some(key) => self.queue(Queued::Control { key, id: id.to_string(), value, rescue: true }),
+                None => self.write_control(id.to_string(), value, cx),
+            }
         }
     }
 
@@ -75,6 +78,7 @@ impl AppView {
             };
             let _ = view.update(cx, |v: &mut Self, cx| {
                 // Keep what is already known about devices that are still here.
+                let keep = v.selected_key();
                 let mut old: Vec<Tile> = std::mem::take(&mut v.devices.tiles);
                 v.devices.tiles = candidates
                     .iter()
@@ -86,7 +90,7 @@ impl AppView {
                         }
                     })
                     .collect();
-                v.devices.selected = v.devices.selected.min(v.devices.tiles.len().saturating_sub(1));
+                v.reselect(keep);
                 v.devices.scanning = false;
                 v.close_unplugged_page(&old, cx);
                 cx.notify();
@@ -223,14 +227,42 @@ impl AppView {
         });
     }
 
+    pub(super) fn selected_key(&self) -> Option<String> {
+        self.devices.tiles.get(self.devices.selected).map(|t| t.key.clone())
+    }
+
+    pub(super) fn onboard(&self) -> Option<&crate::hid::OnboardProfiles> {
+        let selected = self.devices.tiles.get(self.devices.selected)?;
+        self.devices.onboard.as_ref().filter(|_| self.devices.onboard_key.as_deref() == Some(selected.key.as_str()))
+    }
+
+    pub(super) fn sync_selected(&mut self) {
+        if self.editing_profile().is_some() {
+            return;
+        }
+        if let Some(i) = self.devices.open.as_ref().and_then(|k| self.devices.tiles.iter().position(|t| &t.key == k)) {
+            self.devices.selected = i;
+        }
+    }
+
+    fn reselect(&mut self, key: Option<String>) {
+        self.devices.selected = key
+            .and_then(|k| self.devices.tiles.iter().position(|t| t.key == k))
+            .unwrap_or_else(|| self.devices.selected.min(self.devices.tiles.len().saturating_sub(1)));
+    }
+
     /// Opens a device's settings page, connecting it first if needed.
     pub(super) fn open_device(&mut self, key: &str, cx: &mut Context<Self>) {
         let Some(index) = self.devices.tiles.iter().position(|t| t.key == key) else { return };
+        if self.devices.tiles.get(self.devices.selected).is_some_and(|t| t.key != key) {
+            self.flush_stages(cx);
+        }
         self.remember_device(key);
         self.devices.open = Some(key.to_string());
         self.devices.selected = index;
         self.devices.staged = Staged::default();
         self.devices.unlinked_axes = false;
+        self.devices.dpi_pending = None;
         self.devices.tab = DeviceTab::Overview;
         self.devices.expanded = None;
         self.devices.stage_picked = None;
@@ -311,6 +343,23 @@ impl AppView {
             // Which profile is running is no longer what we last read.
             self.devices.onboard = None;
         }
+        let selected = self.devices.tiles.get(self.devices.selected).is_some_and(|t| t.key == key);
+        if into_profile && selected && action == "dpi" {
+            if let (Some(dpi), Some(draft)) = (applied.as_f64(), self.devices.stage_draft.as_mut()) {
+                draft.set_default_dpi(dpi.round() as i64);
+            }
+        }
+        if into_profile && selected && action == "liftOff" {
+            let lod = match applied.as_str() {
+                Some("Low") => Some(1),
+                Some("Medium") => Some(2),
+                Some("High") => Some(3),
+                _ => None,
+            };
+            if let (Some(lod), Some(draft)) = (lod, self.devices.stage_draft.as_mut()) {
+                draft.set_lod(lod);
+            }
+        }
         if into_profile && matches!(action, "dpi" | "pollingRate" | "liftOff") {
             self.load_onboard_profiles(cx);
         }
@@ -334,7 +383,7 @@ impl AppView {
                 let selected = v.devices.tiles.get(v.devices.selected);
                 if selected.map(|t| t.key.as_str()) != Some(key.as_str()) {
                     let wants = selected.is_some_and(|t| matches!(&t.status, TileStatus::Connected(r) if r.onboard_profiles));
-                    if wants && v.devices.onboard.is_none() {
+                    if wants && v.onboard().is_none() {
                         v.load_onboard_profiles(cx);
                     }
                     cx.notify();
@@ -343,6 +392,7 @@ impl AppView {
                 match result {
                     Ok(Ok(list)) => {
                         v.devices.onboard = Some(list);
+                        v.devices.onboard_key = Some(key.clone());
                         if v.stage_seq == v.stage_sent {
                             v.devices.stage_draft = None;
                         }
@@ -360,11 +410,14 @@ impl AppView {
     /// also puts the mouse in Onboard mode, which is the only mode that runs
     /// them). Neither writes flash.
     pub(super) fn onboard_action(&mut self, action: &'static str, value: serde_json::Value, cx: &mut Context<Self>) {
+        let Some(tile) = self.devices.tiles.get(self.devices.selected) else { return };
+        self.onboard_action_for(tile.key.clone(), action, value, cx);
+    }
+
+    pub(super) fn onboard_action_for(&mut self, key: String, action: &'static str, value: serde_json::Value, cx: &mut Context<Self>) {
         if self.busy(cx) {
             return;
         }
-        let Some(tile) = self.devices.tiles.get(self.devices.selected) else { return };
-        let key = tile.key.clone();
         self.devices.writing = Some(action.to_string());
         self.devices.write_error = None;
         cx.notify();
@@ -458,7 +511,7 @@ impl AppView {
         let Some(tile) = self.devices.tiles.get(self.devices.selected) else { return };
         let (key, brand) = (tile.key.clone(), tile.brand.clone());
         if self.devices.writing.is_some() {
-            self.queue(Queued::Control { key, id, value });
+            self.queue(Queued::Control { key, id, value, rescue: false });
             return;
         }
         // "Link left & right" is one preference for every device that has it.
@@ -477,6 +530,11 @@ impl AppView {
             let result = service.write(&key, &brand, &format!("control:{id}"), value.clone()).await;
             let _ = view.update(cx, |v: &mut Self, cx| {
                 v.devices.writing = None;
+                if !matches!(result, Ok(Ok(_))) {
+                    if let Some(entry) = v.text_controls.colours.get_mut(&format!("{key}/{id}")) {
+                        entry.0.clear();
+                    }
+                }
                 let mut expected = Vec::new();
                 match result {
                     Ok(Ok(applied)) => {
@@ -502,7 +560,8 @@ impl AppView {
                             }
                         }
                         // A Logitech button: reflect it in the stored profile we hold.
-                        if let Some(n) = id.strip_prefix("logi.button.primary.").and_then(|n| n.parse::<usize>().ok()) {
+                        let ours = v.devices.onboard_key.as_deref() == Some(key.as_str());
+                        if let Some(n) = id.strip_prefix("logi.button.primary.").and_then(|n| n.parse::<usize>().ok()).filter(|_| ours) {
                             if let Some(running) = v
                                 .devices
                                 .onboard
@@ -603,6 +662,9 @@ impl AppView {
                 let mut expected = Vec::new();
                 match result {
                     Ok(Ok(applied)) => {
+                        if action == "dpi" && !v.devices.queued.iter().any(|q| matches!(q, Queued::Setting { action: "dpi", .. })) {
+                            v.devices.dpi_pending = None;
+                        }
                         v.patch_readout(&key, action, &applied, cx);
                         if let Some(y) = requested_y {
                             v.patch_dpi_y(&key, y);
@@ -703,13 +765,15 @@ impl AppView {
             }
             let _ = view.update(cx, |v: &mut Self, cx| {
                 v.devices.writing = None;
-                let s = &mut v.devices.staged;
-                if done.dpi.is_some() { s.dpi = None; }
-                if done.dpi_y.is_some() { s.dpi_y = None; }
-                if done.polling.is_some() { s.polling = None; }
-                if done.lod.is_some() { s.lod = None; }
-                if done.surface.is_some() { s.surface = None; }
-                if done.light != LightEdit::default() { s.light = LightEdit::default(); }
+                if v.selected_key().as_deref() == Some(key.as_str()) {
+                    let s = &mut v.devices.staged;
+                    if done.dpi.is_some() && s.dpi == done.dpi { s.dpi = None; }
+                    if done.dpi_y.is_some() && s.dpi_y == done.dpi_y { s.dpi_y = None; }
+                    if done.polling.is_some() && s.polling == done.polling { s.polling = None; }
+                    if done.lod.is_some() && s.lod == done.lod { s.lod = None; }
+                    if done.surface.is_some() && s.surface == done.surface { s.surface = None; }
+                    if done.light != LightEdit::default() && s.light == done.light { s.light = LightEdit::default(); }
+                }
                 match &failure {
                     Some(error) => v.write_failed(&key, error, cx),
                     None => v.saved("Changes", cx),
@@ -886,9 +950,9 @@ impl AppView {
                                 "[device] hiding non-mouse interface {key}: {error}"
                             ));
                             v.devices.ignored_keys.insert(key.clone());
+                            let keep = v.selected_key();
                             v.devices.tiles.retain(|t| t.key != key);
-                            v.devices.selected =
-                                v.devices.selected.min(v.devices.tiles.len().saturating_sub(1));
+                            v.reselect(keep);
                             if v.devices.open.as_deref() == Some(key.as_str()) {
                                 v.devices.open = None;
                             }

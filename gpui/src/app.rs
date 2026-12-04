@@ -384,6 +384,7 @@ impl AppView {
         };
         // The OS entry is the truth for launch-on-startup, not the saved flag.
         view.profiles = crate::profiles::Profiles::load();
+        crate::autostart::refresh();
         view.settings.launch_on_startup = crate::autostart::is_enabled();
         if view.settings.tray_pinned {
             crate::tray::pin(true);
@@ -416,6 +417,7 @@ impl AppView {
         self.stage_inputs.clear();
         self.profile_name = None;
         self.receiver.colour = None;
+        self.text_controls.colours.clear();
         self.macros.recorder = None;
         self.text_controls.listening.clear();
         // Theme Studio's inputs belong to the old window, and the new window

@@ -190,6 +190,16 @@ impl ThemeStudio {
         let desc = self.description.read(cx).value().trim().to_string();
         let id = self.editing_id.clone().unwrap_or_else(|| sanitize_id(&name));
 
+        let raw = self.css_editor.read(cx).value().to_string();
+        let version = crate::marketplace::parse_metadata_comments(&raw)
+            .remove("version")
+            .unwrap_or_else(|| "1.0.0".to_string());
+        let mut extras: Vec<(String, String)> = crate::marketplace::parse_css_variables(&raw)
+            .into_iter()
+            .filter(|(k, _)| !COLOR_SLOTS.iter().any(|(var, _, _)| var == k))
+            .collect();
+        extras.sort();
+
         let values: Vec<String> = self
             .colors
             .iter()
@@ -199,8 +209,9 @@ impl ThemeStudio {
             .iter()
             .zip(values.iter())
             .map(|((var, _, _), val)| (*var, val.as_str()))
+            .chain(extras.iter().map(|(k, v)| (k.as_str(), v.as_str())))
             .collect();
-        let css = build_theme_css(&name, &author, "1.0.0", &desc, self.is_light, &pairs);
+        let css = build_theme_css(&name, &author, &version, &desc, self.is_light, &pairs);
         (id, css)
     }
 
@@ -397,7 +408,17 @@ impl AppView {
 
     fn save_studio_theme(&mut self, also_upload: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(studio) = &self.theme_studio else { return };
-        let (id, css) = studio.current_css(cx);
+        let (mut id, css) = studio.current_css(cx);
+        if studio.editing_id.is_none() {
+            if let Some(dir) = crate::marketplace::themes_dir() {
+                let base = id.clone();
+                let mut n = 2;
+                while dir.join(format!("{id}.css")).exists() {
+                    id = format!("{base}-{n}");
+                    n += 1;
+                }
+            }
+        }
         let missing = crate::marketplace::missing_theme_fields(&css);
         if !missing.is_empty() {
             self.show_toast(

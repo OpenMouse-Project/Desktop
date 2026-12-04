@@ -111,25 +111,20 @@ export async function listKeyboards(taken: Set<string>, previous: ReadonlyMap<st
 
 /** Opens the board, does one thing with its driver, and closes it again. */
 async function withKeyboard<T>(info: KeyboardInterface, work: (client: any, brand: string) => Promise<T>): Promise<T> {
-  return withHidOpenLock(info.receiverKey ?? info.key, async () => {
-    const driver = driverFor(info);
-    const client = driver?.create(deviceFor(info)) as any;
-    if (!driver || !client) throw new Error("No keyboard driver claims this device.");
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      return await Promise.race([
-        (async () => {
-          await client.open();
-          return work(client, driver.brand);
-        })(),
-        new Promise<never>((_, reject) => {
-          timer = setTimeout(() => reject(new Error("The keyboard took too long to answer.")), READ_TIMEOUT_MS);
-        }),
-      ]);
-    } finally {
-      clearTimeout(timer);
-      await client.close().catch(() => undefined);
-    }
+  return new Promise<T>((resolve, reject) => {
+    withHidOpenLock(info.receiverKey ?? info.key, async () => {
+      const driver = driverFor(info);
+      const client = driver?.create(deviceFor(info)) as any;
+      if (!driver || !client) throw new Error("No keyboard driver claims this device.");
+      const timer = setTimeout(() => reject(new Error("The keyboard took too long to answer.")), READ_TIMEOUT_MS);
+      try {
+        await client.open();
+        resolve(await work(client, driver.brand));
+      } finally {
+        clearTimeout(timer);
+        await client.close().catch(() => undefined);
+      }
+    }).catch(reject);
   });
 }
 
@@ -180,7 +175,7 @@ export function describeKeyboard(key: string, brand: string, status: any) {
       buttons: [],
       advanced: controls.length ? [{ title: "Keyboard", controls }] : [],
       lighting: null,
-      macros: brand === "VIA" && (status.via?.macroCount ?? 0) > 0 ? viaMacroPanel(status.via.macroCount) : null,
+      macros: brand === "VIA" && (status.via?.macroCount ?? 0) > 0 ? viaMacroPanel(status.via.macroCount, status.via.protocolVersion) : null,
     },
   };
 }

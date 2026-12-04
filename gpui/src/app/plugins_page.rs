@@ -809,7 +809,18 @@ impl AppView {
         let local_only: Vec<&crate::marketplace::InstalledTheme> = self
             .installed_themes
             .iter()
-            .filter(|t| !self.marketplace_catalog.themes.iter().any(|c| c.id == t.theme.id))
+            .filter(|t| {
+                let own = self
+                    .settings
+                    .marketplace_session
+                    .as_ref()
+                    .is_some_and(|s| s.username == t.theme.author);
+                own || !self
+                    .marketplace_catalog
+                    .themes
+                    .iter()
+                    .any(|c| c.id == t.theme.id && c.author == t.theme.author)
+            })
             .collect();
         if !local_only.is_empty() {
             let mut local_grid = h_flex().flex_wrap().gap_4().items_stretch();

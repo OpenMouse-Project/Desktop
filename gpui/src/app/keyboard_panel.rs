@@ -94,6 +94,7 @@ impl KeyboardPanel {
 
     pub(super) fn drop_board(&mut self) {
         self.board = None;
+        self.busy = false;
         self.round += 1;
     }
 
@@ -153,6 +154,11 @@ impl AppView {
                     Err(_) => Err("device runtime stopped".to_string()),
                 };
                 if let Err(error) = result {
+                    if op == "setActuation" {
+                        if let Some(layer) = v.keyboard.board.as_ref().map(|b| b.layer) {
+                            v.load_layer(layer, cx);
+                        }
+                    }
                     v.keyboard.error = Some(error);
                 }
                 cx.notify();
@@ -170,7 +176,7 @@ impl AppView {
                     Ok(())
                 });
             }
-        } else if self.keyboard.board.is_none() {
+        } else if self.keyboard.board.as_ref().is_none_or(|b| tab == DeviceTab::Actuation && b.layer != 0) {
             self.load_layer(0, cx);
         }
     }

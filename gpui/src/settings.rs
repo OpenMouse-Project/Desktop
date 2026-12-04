@@ -9,7 +9,7 @@
 //! (release/apply), matching the Tauri `save*` call sites.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -293,6 +293,24 @@ fn theme_to_str(choice: ThemeChoice) -> &'static str {
     }
 }
 
+pub(crate) fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
+    let part = path.with_extension("json.part");
+    std::fs::write(&part, text)?;
+    std::fs::rename(part, path)
+}
+
+pub(crate) fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
+    let text = std::fs::read_to_string(path).ok()?;
+    match serde_json::from_str(&text) {
+        Ok(value) => Some(value),
+        Err(error) => {
+            crate::logging::log(&format!("[settings] {} unreadable, moved to .bad: {error}", path.display()));
+            let _ = std::fs::rename(path, path.with_extension("json.bad"));
+            None
+        }
+    }
+}
+
 fn settings_path() -> Option<PathBuf> {
     dirs::config_dir().map(|dir| dir.join("openmouse").join(SETTINGS_FILE))
 }
@@ -300,8 +318,7 @@ fn settings_path() -> Option<PathBuf> {
 impl Settings {
     pub fn load() -> Self {
         let stored: StoredSettings = settings_path()
-            .and_then(|path| std::fs::read_to_string(path).ok())
-            .and_then(|text| serde_json::from_str(&text).ok())
+            .and_then(|path| read_json(&path))
             .unwrap_or_default();
         Self {
             dynamic_hex: stored.dynamic_hex.map(|[r, g, b]| (r, g, b)),
@@ -389,7 +406,7 @@ impl Settings {
             auto_check_updates: self.auto_check_updates,
         };
         if let Ok(text) = serde_json::to_string_pretty(&stored) {
-            let _ = std::fs::write(path, text);
+            let _ = write_atomic(&path, &text);
         }
     }
 }

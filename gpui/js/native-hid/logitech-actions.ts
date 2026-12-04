@@ -27,10 +27,6 @@ const OPEN_TIMEOUT_MS = 10000;
 // cost specific to reading every feature. It's a strict subset of that walk,
 // so it can never exceed this budget.
 const RESOLVE_INDEX_TIMEOUT_MS = 45000;
-// A single write, once the index is resolved, is one request/response round
-// trip, not the 20-30 of a full readStatus() walk - generous, but far short
-// of that budget.
-const ACTION_TIMEOUT_MS = 15000;
 
 function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
   return new Promise<T>((resolve, reject) => {
@@ -118,7 +114,7 @@ async function withClientLocked<T>(
   try {
     await withTimeout(client.open(), OPEN_TIMEOUT_MS, "LogitechHidppClient.open()");
     await withTimeout(client.resolveDeviceIndex(), RESOLVE_INDEX_TIMEOUT_MS, "LogitechHidppClient.resolveDeviceIndex()");
-    return await withTimeout(action(client), ACTION_TIMEOUT_MS, label);
+    return await action(client);
   } finally {
     await client.close().catch(() => undefined);
   }

@@ -105,14 +105,19 @@ pub(crate) fn render_battery_rgba(
 static PIN_REQUEST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 #[cfg(windows)]
+static PIN_WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(windows)]
 pub fn pin(on: bool) {
     use std::sync::atomic::Ordering;
     let request = PIN_REQUEST.fetch_add(1, Ordering::SeqCst) + 1;
     std::thread::spawn(move || {
         for _ in 0..15 {
+            let write = PIN_WRITE.lock().unwrap_or_else(|e| e.into_inner());
             if PIN_REQUEST.load(Ordering::SeqCst) != request || set_promoted(on) {
                 return;
             }
+            drop(write);
             std::thread::sleep(std::time::Duration::from_secs(2));
         }
     });
@@ -676,6 +681,7 @@ mod imp {
         extern "system" {
             fn ShowWindow(hwnd: isize, cmd: i32) -> i32;
             fn SetForegroundWindow(hwnd: isize) -> i32;
+            fn IsIconic(hwnd: isize) -> i32;
         }
 
         #[link(name = "kernel32")]
@@ -685,6 +691,7 @@ mod imp {
         }
 
         const SW_HIDE: i32 = 0;
+        const SW_SHOW: i32 = 5;
         /// Shows a hidden window and un-minimizes a minimized one.
         const SW_RESTORE: i32 = 9;
         /// The app icon `build.rs` embeds as the exe's first icon resource.
@@ -715,7 +722,7 @@ mod imp {
         pub fn show_window(window: &mut Window) {
             if let Some(hwnd) = hwnd_of(window) {
                 unsafe {
-                    ShowWindow(hwnd, SW_RESTORE);
+                    ShowWindow(hwnd, if IsIconic(hwnd) != 0 { SW_RESTORE } else { SW_SHOW });
                     SetForegroundWindow(hwnd);
                 }
             }

@@ -202,6 +202,11 @@ impl AppView {
         }
         let should_toast = is_new
             && self.settings.last_notified_update_version.as_deref() != Some(info.version.as_str());
+        if matches!(self.update_state, UpdateState::Failed(_))
+            && self.update_available.as_ref().map(|u| u.version.as_str()) != Some(info.version.as_str())
+        {
+            self.update_state = UpdateState::Idle;
+        }
         self.update_available = is_new.then(|| info.clone());
         if should_toast {
             self.settings.last_notified_update_version = Some(info.version.clone());

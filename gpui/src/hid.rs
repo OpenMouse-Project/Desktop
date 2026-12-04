@@ -265,6 +265,8 @@ pub struct DpiBounds {
     pub min: f64,
     pub max: f64,
     pub step: f64,
+    #[serde(default)]
+    pub options: Vec<f64>,
 }
 
 /// What the device page may offer, resolved by the shared JS (per-product DPI
@@ -1053,12 +1055,18 @@ fn via_definition(vendor_id: u16, product_id: u16) -> Result<Option<String>, Str
                 .stderr(std::process::Stdio::null()),
         )
         .output();
-        let Ok(output) = output.map_err(|_| ()).and_then(|o| if o.status.success() { Ok(o) } else { Err(()) }) else {
+        let Ok(output) = output else {
             continue;
         };
+        if output.status.code() == Some(22) {
+            reached = true;
+        }
+        if !output.status.success() {
+            continue;
+        }
         reached = true;
         let text = String::from_utf8_lossy(&output.stdout).into_owned();
-        if text.trim_start().starts_with('{') {
+        if serde_json::from_str::<serde_json::Value>(&text).is_ok_and(|v| v.is_object()) {
             if let Some(cache) = &cache {
                 let _ = cache.parent().map(std::fs::create_dir_all);
                 let _ = std::fs::write(cache, &text);

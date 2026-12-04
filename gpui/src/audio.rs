@@ -188,19 +188,37 @@ mod other {
             }
         }
         // PulseAudio/PipeWire first, then ALSA; whichever exists plays it.
-        for player in [("paplay", vec![]), ("aplay", vec!["-q"])] {
-            let mut command = std::process::Command::new(player.0);
-            command
-                .args(&player.1)
-                .arg(&path)
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null());
-            if crate::proc::quiet(&mut command).spawn().is_ok() {
-                return true;
+        let aplay = |path: &std::path::Path| spawn("aplay", &["-q"], path);
+        match spawn("paplay", &[], &path) {
+            Ok(mut child) => {
+                std::thread::spawn(move || {
+                    if !child.wait().is_ok_and(|status| status.success()) {
+                        if let Ok(mut child) = aplay(&path) {
+                            let _ = child.wait();
+                        }
+                    }
+                });
+                true
             }
+            Err(_) => match aplay(&path) {
+                Ok(mut child) => {
+                    std::thread::spawn(move || child.wait());
+                    true
+                }
+                Err(_) => false,
+            },
         }
-        false
+    }
+
+    fn spawn(player: &str, args: &[&str], path: &std::path::Path) -> std::io::Result<std::process::Child> {
+        let mut command = std::process::Command::new(player);
+        command
+            .args(args)
+            .arg(path)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        crate::proc::quiet(&mut command).spawn()
     }
 }
 

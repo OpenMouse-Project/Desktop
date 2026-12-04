@@ -153,22 +153,55 @@ fn path() -> Option<PathBuf> {
     dirs::config_dir().map(|dir| dir.join("openmouse").join("game-profiles.json"))
 }
 
+fn restores_path() -> Option<PathBuf> {
+    dirs::config_dir().map(|dir| dir.join("openmouse").join("game-restores.json"))
+}
+
+fn save_json(path: Option<PathBuf>, value: &impl Serialize) {
+    let Some(path) = path else { return };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(text) = serde_json::to_string_pretty(value) {
+        let _ = crate::settings::write_atomic(&path, &text);
+    }
+}
+
+pub fn restores() -> BTreeMap<String, GameProfile> {
+    restores_path().and_then(|p| crate::settings::read_json(&p)).unwrap_or_default()
+}
+
+pub fn set_restore(device: &str, restore: Option<GameProfile>) {
+    let mut all = restores();
+    match restore {
+        Some(r) => all.insert(device.to_string(), r),
+        None => all.remove(device),
+    };
+    save_json(restores_path(), &all);
+}
+
+impl GameProfile {
+    pub fn or(mut self, other: &GameProfile) -> GameProfile {
+        self.dpi = self.dpi.or(other.dpi);
+        self.dpi_y = self.dpi_y.or(other.dpi_y);
+        self.polling = self.polling.or(other.polling);
+        self.lod = self.lod.or_else(|| other.lod.clone());
+        self.surface = self.surface.or_else(|| other.surface.clone());
+        for (id, value) in &other.controls {
+            self.controls.entry(id.clone()).or_insert_with(|| value.clone());
+        }
+        self.lighting = self.lighting.or_else(|| other.lighting.clone());
+        self
+    }
+}
+
 impl Profiles {
     pub fn load() -> Self {
-        path()
-            .and_then(|p| std::fs::read_to_string(p).ok())
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default()
+        path().and_then(|p| crate::settings::read_json(&p)).unwrap_or_default()
     }
 
     pub fn save(&self) {
-        let Some(path) = path() else { return };
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        if let Ok(text) = serde_json::to_string_pretty(self) {
-            let _ = std::fs::write(path, text);
-        }
+        save_json(path(), self);
     }
 
     /// This device's own profile for the game, if it has one.
@@ -198,12 +231,13 @@ impl Profiles {
     }
 
     /// Stores `profile` for the device, or drops it when it no longer does
-    /// anything. A legacy profile is superseded once the game has a device one.
-    pub fn set(&mut self, game_id: &str, device: &str, profile: GameProfile) {
+    pub fn set(&mut self, game_id: &str, device: &str, profile: GameProfile, inherits_legacy: bool) {
         if profile.is_meaningful() || profile.auto_apply {
             let per = self.0.entry(game_id.to_string()).or_default();
             per.insert(device.to_string(), profile);
-            per.remove(ANY_DEVICE);
+            if inherits_legacy {
+                per.remove(ANY_DEVICE);
+            }
         } else {
             self.clear(game_id, device);
         }
@@ -251,8 +285,8 @@ mod tests {
     #[test]
     fn profiles_are_per_device() {
         let mut ps = Profiles::default();
-        ps.set("cs2", "046d:c54d", dpi(400.0));
-        ps.set("cs2", "31e3:1322", dpi(1600.0));
+        ps.set("cs2", "046d:c54d", dpi(400.0), false);
+        ps.set("cs2", "31e3:1322", dpi(1600.0), false);
         assert_eq!(ps.get("cs2", "046d:c54d").unwrap().dpi, Some(400.0));
         assert_eq!(ps.get("cs2", "31e3:1322").unwrap().dpi, Some(1600.0));
         ps.clear("cs2", "046d:c54d");
@@ -264,8 +298,8 @@ mod tests {
     #[test]
     fn empty_profiles_are_dropped() {
         let mut ps = Profiles::default();
-        ps.set("cs2", "a:b", dpi(400.0));
-        ps.set("cs2", "a:b", GameProfile::default());
+        ps.set("cs2", "a:b", dpi(400.0), false);
+        ps.set("cs2", "a:b", GameProfile::default(), false);
         assert!(ps.get("cs2", "a:b").is_none() && !ps.has_any("cs2"));
     }
 
@@ -283,7 +317,9 @@ mod tests {
         // Editing under a device takes it over.
         let mut mine = ps.effective("valorant", "046d:c54d", true).cloned().unwrap();
         mine.dpi = Some(1600.0);
-        ps.set("valorant", "046d:c54d", mine);
+        ps.set("valorant", "31e3:1322", dpi(400.0), false);
+        assert!(ps.legacy("valorant").is_some());
+        ps.set("valorant", "046d:c54d", mine, true);
         assert!(ps.legacy("valorant").is_none());
         assert_eq!(ps.get("valorant", "046d:c54d").unwrap().polling, Some(8000));
     }
@@ -303,7 +339,7 @@ mod tests {
         assert_eq!(js["lighting"]["mode"], "static");
 
         let mut ps = Profiles::default();
-        ps.set("valorant", "3434:d05a", p.clone());
+        ps.set("valorant", "3434:d05a", p.clone(), false);
         let back: Profiles = serde_json::from_str(&serde_json::to_string(&ps).unwrap()).unwrap();
         assert_eq!(back.get("valorant", "3434:d05a"), Some(&p));
     }
@@ -311,7 +347,7 @@ mod tests {
     #[test]
     fn round_trips_the_new_format() {
         let mut ps = Profiles::default();
-        ps.set("cs2", "046d:c54d", dpi(400.0));
+        ps.set("cs2", "046d:c54d", dpi(400.0), false);
         let back: Profiles = serde_json::from_str(&serde_json::to_string(&ps).unwrap()).unwrap();
         assert_eq!(back.get("cs2", "046d:c54d").unwrap().dpi, Some(400.0));
     }

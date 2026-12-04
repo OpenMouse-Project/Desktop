@@ -117,6 +117,15 @@ impl AppView {
                     this.set_launch_on_startup(*enabled);
                 } else if switch_id == "auto-updates-switch" {
                     this.settings.auto_check_updates = *enabled;
+                    if *enabled {
+                        cx.spawn(async move |view, cx| {
+                            let info = cx.background_executor().spawn(async { crate::update_check::fetch_latest() }).await;
+                            if let Some(info) = info {
+                                let _ = view.update(cx, |view, cx| view.note_update_available(info, cx));
+                            }
+                        })
+                        .detach();
+                    }
                 } else if switch_id == "discord-device" {
                     this.settings.discord_show_device = *enabled;
                     this.refresh_presence(cx);
@@ -170,8 +179,9 @@ impl AppView {
                     this.check_low_battery_alerts(cx);
                 } else if switch_id == "instant-apply-switch" {
                     this.settings.instant_apply = *enabled;
-                    // Nothing may stay staged once edits stop being staged.
-                    this.devices.staged = Staged::default();
+                    if *enabled {
+                        this.apply_staged(cx);
+                    }
                 } else {
                     this.settings.discord_presence = *enabled;
                     this.set_discord(*enabled, cx);

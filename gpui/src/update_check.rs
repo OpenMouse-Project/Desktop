@@ -174,7 +174,7 @@ pub fn download_and_verify(
 
     let mut child = crate::proc::quiet(
         std::process::Command::new("curl")
-            .args(["-sSfL", "--connect-timeout", "15", "-m", "600", "-o"])
+            .args(["-sSfL", "--connect-timeout", "15", "--speed-limit", "1024", "--speed-time", "120", "-o"])
             .arg(&part_path)
             .arg(&asset.url)
             .stdin(std::process::Stdio::null())
@@ -401,20 +401,20 @@ while kill -0 "$PID" 2>/dev/null && [ "$i" -lt 80 ]; do
   i=$((i + 1))
 done
 
-TMP=$(mktemp -d /tmp/openmouse-update.XXXXXX)
+TMP=$(mktemp -d /tmp/openmouse-update.XXXXXX) || { nohup "$EXE" >/dev/null 2>&1 & exit 1; }
 cleanup() { rm -rf "$TMP"; }
-
-if ! tar -C "$TMP" -xzf "$TARBALL"; then
+fail() {
+  rm -f "${EXE}.new"
   cleanup
+  nohup "$EXE" >/dev/null 2>&1 &
   exit 1
-fi
+}
+
+tar -C "$TMP" -xzf "$TARBALL" || fail
 
 SRC_DIR="$TMP/openmouse-desktop"
 SRC_BIN="$SRC_DIR/openmouse-desktop"
-if [ ! -f "$SRC_BIN" ]; then
-  cleanup
-  exit 1
-fi
+[ -f "$SRC_BIN" ] || fail
 
 if cp "$SRC_BIN" "${EXE}.new" && chmod 0755 "${EXE}.new" && mv -f "${EXE}.new" "$EXE"; then
   [ -f "$SRC_DIR/openmouse-app-icon.png" ] && cp "$SRC_DIR/openmouse-app-icon.png" "$DIR/openmouse-app-icon.png" 2>/dev/null || true
@@ -423,8 +423,7 @@ if cp "$SRC_BIN" "${EXE}.new" && chmod 0755 "${EXE}.new" && mv -f "${EXE}.new" "
   rm -f "$TARBALL"
   nohup "$EXE" >/dev/null 2>&1 &
 else
-  rm -f "${EXE}.new"
-  cleanup
+  fail
 fi
 "#;
         let mut cmd = std::process::Command::new("/bin/sh");

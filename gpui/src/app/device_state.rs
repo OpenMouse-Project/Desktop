@@ -20,9 +20,11 @@ pub(super) struct Devices {
     /// X and Y DPI edited separately (mice with separate axes); linked by default,
     /// since a single number on screen hides a differing Y.
     pub(super) unlinked_axes: bool,
+    pub(super) dpi_pending: Option<f64>,
     pub(super) tab: DeviceTab,
     /// Stored profiles of the open Logitech device, once read (on demand).
     pub(super) onboard: Option<crate::hid::OnboardProfiles>,
+    pub(super) onboard_key: Option<String>,
     pub(super) onboard_loading: bool,
     /// The long-list control whose options are currently unfolded.
     pub(super) expanded: Option<String>,
@@ -42,6 +44,7 @@ pub(super) struct Devices {
     pub(super) queued: Vec<super::safety::Queued>,
     /// Writes made to each device, so only the latest one reads it back.
     pub(super) write_rounds: std::collections::HashMap<String, u64>,
+    pub(super) polling_written: std::collections::HashSet<String>,
     pub(super) write_error: Option<String>,
 }
 

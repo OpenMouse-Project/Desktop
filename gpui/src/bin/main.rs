@@ -222,6 +222,8 @@ fn open_main_window(
         // skips its own controls, so the fallback stays correct.
         #[cfg(target_os = "linux")]
         window_decorations: Some(WindowDecorations::Client),
+        #[cfg(not(target_os = "linux"))]
+        focus: !openmouse_gpui::autostart::launched_by_os(),
         ..TitleBar::window_options()
     };
 

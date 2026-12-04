@@ -31,14 +31,13 @@ pub(super) struct Confirm {
 /// replaces it.
 pub(super) enum Queued {
     Setting { key: String, action: &'static str, value: Value },
-    Control { key: String, id: String, value: Value },
+    Control { key: String, id: String, value: Value, rescue: bool },
     Apply { key: String },
 }
 
 impl Queued {
     pub(super) fn is_rescue(&self) -> bool {
-        matches!(self, Queued::Control { id, value, .. }
-            if (id == "logi.button.primary.0" && value.as_str() == Some("Left click")) || (id == "logi.remap.80" && value.as_i64() == Some(80)))
+        matches!(self, Queued::Control { rescue: true, .. })
     }
 
     fn target(&self) -> (&str, &str) {
@@ -73,7 +72,12 @@ impl AppView {
         let target = self.devices.tiles.iter().position(|t| t.key == edit.target().0 && matches!(t.status, TileStatus::Connected(_)));
         if let (true, Some(index)) = (rescue, target) {
             if index != self.devices.selected {
-                self.devices.selected = index;
+                let key = edit.target().0.to_string();
+                if self.devices.open.is_some() {
+                    self.open_device(&key, cx);
+                } else {
+                    self.devices.selected = index;
+                }
                 self.show_toast("Restoring the left click on the mouse the shortcut was pressed for.", false, cx);
             }
         }
@@ -150,8 +154,9 @@ impl AppView {
     /// Shows a failed write on the device's page, or as a message if the user
     /// has moved elsewhere.
     pub(super) fn write_failed(&mut self, key: &str, error: &str, cx: &mut Context<Self>) {
+        self.devices.dpi_pending = None;
         // Later edits were made expecting this one; writing them could mislead.
-        self.devices.queued.clear();
+        self.devices.queued.retain(Queued::is_rescue);
         let problem = write_safety::problem(error);
         let on_its_page = self.page == Page::Overview && self.devices.open.as_deref() == Some(key);
         if on_its_page {
@@ -180,6 +185,9 @@ impl AppView {
         // Made-up devices have nothing to read.
         if key.starts_with("mock:") {
             return;
+        }
+        if expected.iter().any(|e| e.action == "pollingRate") {
+            self.devices.polling_written.insert(key.to_string());
         }
         let round = {
             let round = self.devices.write_rounds.entry(key.to_string()).or_default();
@@ -246,7 +254,8 @@ impl AppView {
         let mut new = DeviceReadout::from_status(&device.status, device.controls.clone(), device.tabs.unwrap_or_default());
         // A Logitech mouse answers with the old polling rate just after a live
         // change (see `patch_readout`): keep the confirmed one.
-        let stale_polling = tile.brand == "Logitech" && expected.iter().any(|e| e.action == "pollingRate");
+        let polling_written = self.devices.polling_written.remove(key);
+        let stale_polling = tile.brand == "Logitech" && polling_written;
         if stale_polling {
             new.polling_hz = old.polling_hz;
         }

@@ -128,16 +128,27 @@ impl AppView {
             rows.push(div().child(self.render_control(picker, cx)));
         } else if let (Some(current), Some(c)) = (r.dpi.filter(|d| *d > 0.0), &r.controls) {
             let (min, max, step) = (c.dpi.min, c.dpi.max, c.dpi.step.max(1.0));
-            let shown = staged.dpi.unwrap_or(current);
+            let options = c.dpi.options.clone();
+            let shown = self.devices.dpi_pending.or(staged.dpi).unwrap_or(current);
             let cur_y = r.dpi_y.unwrap_or(current);
             let set = move |this: &mut Self, x: f64, cx: &mut Context<Self>| {
                 let y = this.devices.unlinked_axes.then(|| this.devices.staged.dpi_y.unwrap_or(cur_y));
                 this.edit_dpi(x, y, cx);
             };
             let nudge = |id: &'static str, label: &'static str, by: f64, cx: &mut Context<Self>| {
+                let options = options.clone();
                 Button::new(id).compact().label(label).on_click(cx.listener(move |this, _, _, cx| {
-                    let from = this.devices.staged.dpi.unwrap_or(current);
-                    set(this, (from + by).clamp(min, max), cx);
+                    let from = this.devices.dpi_pending.or(this.devices.staged.dpi).unwrap_or(current);
+                    let next = if by > 0.0 {
+                        options.iter().copied().find(|o| *o > from).unwrap_or(from + by)
+                    } else {
+                        options.iter().rev().copied().find(|o| *o < from).unwrap_or(from + by)
+                    }
+                    .clamp(min, max);
+                    if this.settings.instant_apply {
+                        this.devices.dpi_pending = Some(next);
+                    }
+                    set(this, next, cx);
                 }))
             };
             let stepper = h_flex()

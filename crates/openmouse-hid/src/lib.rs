@@ -241,7 +241,7 @@ mod windows_hid_enumerate {
                 }
                 let mut buf: Vec<u8> = vec![0u8; required as usize];
                 let detail = buf.as_mut_ptr() as *mut SP_DEVICE_INTERFACE_DETAIL_DATA_W;
-                (*detail).cbSize = mem::size_of::<SP_DEVICE_INTERFACE_DETAIL_DATA_W>() as DWORD;
+                (*detail).cbSize = if cfg!(target_pointer_width = "64") { 8 } else { 6 };
                 if SetupDiGetDeviceInterfaceDetailW(
                     dev_info,
                     &iface,
@@ -495,7 +495,7 @@ impl Default for HidApiHandle {
 }
 
 #[derive(Default)]
-pub struct HidRegistry(Mutex<HashMap<(u16, u16), OpenGroup>>);
+pub struct HidRegistry(Mutex<HashMap<(u16, u16), Arc<OpenGroup>>>);
 
 /// Extra device-interface paths discovered on Windows via `SetupDi*` that
 /// hidapi's own enumeration missed (sub-collection paths with `&colNN` in
@@ -549,6 +549,10 @@ fn linux_sysfs_descriptor(path: &str) -> Option<Vec<u8>> {
     (!bytes.is_empty()).then_some(bytes)
 }
 
+fn descriptor_cache_key(vendor_id: u16, product_id: u16, path: &str) -> String {
+    format!("{} {path}", interface_key(vendor_id, product_id))
+}
+
 fn read_descriptor_for_path(
     api: &HidApi,
     vendor_id: u16,
@@ -556,7 +560,8 @@ fn read_descriptor_for_path(
     path_cstr: &std::ffi::CStr,
     path: &str,
 ) -> Option<Vec<CollectionInfo>> {
-    if let Some(cached) = DESCRIPTORS.lock().get(path) {
+    let cache_key = descriptor_cache_key(vendor_id, product_id, path);
+    if let Some(cached) = DESCRIPTORS.lock().get(&cache_key) {
         return Some(cached.clone());
     }
     // A brief open, closed by the drop below: it is the only way to ask an
@@ -602,14 +607,14 @@ fn read_descriptor_for_path(
         }
     };
     let (collections, layout) = parsed?;
-    LAYOUTS.lock().insert(path.to_string(), layout);
+    LAYOUTS.lock().insert(cache_key.clone(), layout);
     if !collections.is_empty() {
         applog!(
             "[hid] descriptor for {vendor_id:04x}:{product_id:04x} {path}: {} collection(s)",
             collections.len()
         );
     }
-    DESCRIPTORS.lock().insert(path.to_string(), collections.clone());
+    DESCRIPTORS.lock().insert(cache_key, collections.clone());
     Some(collections)
 }
 
@@ -652,7 +657,7 @@ fn interface_collections(
     // On Windows, also inspect SetupDi sub-collection paths (`&colNN`) that
     // hidapi's own enumeration may have skipped.
     for path in extra_paths {
-        if seen_paths.contains(path.as_str()) {
+        if seen_paths.iter().any(|seen| seen.eq_ignore_ascii_case(path)) {
             continue;
         }
         if let Ok(cpath) = CString::new(path.as_str()) {
@@ -976,7 +981,7 @@ pub fn hid_open(
                 for split in &stale.splits {
                     split.stop.store(true, Ordering::Relaxed);
                 }
-                for reader in stale.readers {
+                for reader in &stale.readers {
                     reader.thread().unpark();
                 }
             }
@@ -1059,10 +1064,10 @@ pub fn hid_open(
         // hidapi missed but SetupDi enumerated.
         #[cfg(target_os = "windows")]
         {
-            if let Some(extra) = EXTRA_WINDOWS_PATHS.lock().remove(&(vendor_id, product_id))
+            if let Some(extra) = EXTRA_WINDOWS_PATHS.lock().get(&(vendor_id, product_id)).cloned()
             {
                 for path in &extra {
-                    if !paths.iter().any(|p| p == path) {
+                    if !paths.iter().any(|p| p.eq_ignore_ascii_case(path)) {
                         applog!(
                             "[hid] hid_open: extra windows path for {vendor_id:04x}:{product_id:04x}: {path}"
                         );
@@ -1117,7 +1122,11 @@ pub fn hid_open(
     let mut readers = Vec::new();
     for (index, (path, device)) in devices.into_iter().enumerate() {
         let stop = Arc::new(AtomicBool::new(false));
-        let layout = LAYOUTS.lock().get(&path).cloned().unwrap_or_default();
+        let layout = LAYOUTS
+            .lock()
+            .get(&descriptor_cache_key(vendor_id, product_id, &path))
+            .cloned()
+            .unwrap_or_default();
         let split = Arc::new(OpenSplit {
             device: Mutex::new(device),
             stop: stop.clone(),
@@ -1136,14 +1145,14 @@ pub fn hid_open(
 
     registry.0.lock().insert(
         group_key,
-        OpenGroup {
+        Arc::new(OpenGroup {
             splits,
             readers,
             disconnected,
             routes: Mutex::new(HashMap::new()),
             silent: Mutex::new(HashSet::new()),
             last_sent: Mutex::new(HashMap::new()),
-        },
+        }),
     );
     applog!("[hid] hid_open: done, registered group");
     Ok(())
@@ -1516,8 +1525,8 @@ pub fn hid_send_report(
         frame.extend_from_slice(&data);
         send_each(&group.splits, &frame, false, vendor_id == RAZER_VENDOR_ID, false)
     });
-    if result.is_err() {
-        drop_group(registry, vendor_id, product_id);
+    if let Err(error) = &result {
+        drop_group_if_disconnected(registry, vendor_id, product_id, error);
     }
     applog!("[hid] hid_send_report done: {result:?}");
     result
@@ -1553,8 +1562,8 @@ pub fn hid_send_feature_report(
             declaring_only,
         )
     });
-    if result.is_err() {
-        drop_group(registry, vendor_id, product_id);
+    if let Err(error) = &result {
+        drop_group_if_disconnected(registry, vendor_id, product_id, error);
     }
     applog!("[hid] hid_send_feature_report done: {result:?}");
     result
@@ -1587,8 +1596,8 @@ pub fn hid_get_input_report(
         });
         outcome.and(result.ok_or_else(|| "no split returned data".to_string()))
     });
-    if result.is_err() {
-        drop_group(registry, vendor_id, product_id);
+    if let Err(error) = &result {
+        drop_group_if_disconnected(registry, vendor_id, product_id, error);
     }
     applog!("[hid] hid_get_input_report done: {result:?}");
     result
@@ -1664,8 +1673,8 @@ pub fn hid_get_feature_report(
             },
         }
     });
-    if result.is_err() {
-        drop_group(registry, vendor_id, product_id);
+    if let Err(error) = &result {
+        drop_group_if_disconnected(registry, vendor_id, product_id, error);
     }
     applog!("[hid] hid_get_feature_report done: {result:?}");
     result
@@ -1682,12 +1691,14 @@ fn with_open_group<T>(
     product_id: u16,
     operation: impl FnOnce(&OpenGroup) -> Result<T, String>,
 ) -> Result<T, String> {
-    let map = registry.0.lock();
-    let group = map
+    let group = registry
+        .0
+        .lock()
         .get(&(vendor_id, product_id))
+        .cloned()
         .ok_or_else(|| "This HID interface is not open.".to_string())?;
-    wake_readers(group);
-    operation(group)
+    wake_readers(&group);
+    operation(&group)
 }
 
 /// Every split index, with the interfaces whose descriptor declares the report
@@ -1814,6 +1825,17 @@ pub fn hid_prune_disconnected(registry: &HidRegistry, queried_vendors: &[u16], p
     };
     for (vid, pid) in missing {
         drop_group(registry, vid, pid);
+    }
+}
+
+fn drop_group_if_disconnected(registry: &HidRegistry, vendor_id: u16, product_id: u16, error: &str) {
+    let flagged = registry
+        .0
+        .lock()
+        .get(&(vendor_id, product_id))
+        .is_some_and(|group| group.disconnected.load(Ordering::Relaxed));
+    if flagged || is_disconnected_error(error) {
+        drop_group(registry, vendor_id, product_id);
     }
 }
 

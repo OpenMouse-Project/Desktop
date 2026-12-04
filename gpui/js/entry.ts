@@ -106,6 +106,7 @@ const mockWanted = (): string => String((globalThis as any).__mock ?? "");
     const candidate = lastList.get(key);
     if (!candidate) throw new Error(`Unknown interface ${key}; list candidates first.`);
     await travel.stop(key);
+    if (isMockKey(key)) return JSON.stringify(action === "read" ? [] : true);
     if (candidate.kind === "keyboard") return JSON.stringify(await keyboardMacroOp(candidate.info, action, args));
     return JSON.stringify(await macroOp(candidate.info, lastStatus.get(key) ?? {}, action, args));
   },
@@ -144,7 +145,7 @@ const mockWanted = (): string => String((globalThis as any).__mock ?? "");
         const sorted = [...options].sort((a, b) => a - b);
         status.dpiOptions = sorted;
         const gaps = sorted.slice(1).map((v, i) => v - sorted[i]).filter((gap) => gap > 0);
-        Object.assign(bounds, { min: sorted[0], max: sorted[sorted.length - 1], step: Math.min(...gaps) });
+        Object.assign(bounds, { min: sorted[0], max: sorted[sorted.length - 1], step: Math.min(...gaps), options: sorted });
       }
       if (status.onboardProfileFormat) status.onboardProfileFormat.factory = factoryDirectoryForFormat(status.onboardProfileFormat.id, 255) !== null;
     }
@@ -276,6 +277,7 @@ const mockWanted = (): string => String((globalThis as any).__mock ?? "");
     await travel.stop(key);
     const candidate = lastList.get(key);
     if (!candidate) throw new Error(`Unknown interface ${key}; list candidates first.`);
+    if (isMockKey(key)) return "{}";
     const applied: Record<string, unknown> = {};
     const errors: string[] = [];
     try {
@@ -341,8 +343,14 @@ const mockWanted = (): string => String((globalThis as any).__mock ?? "");
     const onboard = lastStatus.get(key);
     const options: number[] | undefined = onboard?.dpiOptions;
     if (brand === "Logitech" && action === "dpi" && options?.length) {
-      const snap = (v: number) => options.reduce((best, o) => (Math.abs(o - v) < Math.abs(best - v) ? o : best));
-      value = typeof value === "number" ? snap(value) : { ...value, x: snap(value.x), y: snap(value.y) };
+      const snap = (v: number, from: unknown) => {
+        const near = options.reduce((best, o) => (Math.abs(o - v) < Math.abs(best - v) ? o : best));
+        if (typeof from !== "number" || near !== from || v === from) return near;
+        return (v > from ? options.find((o) => o > from) : [...options].reverse().find((o) => o < from)) ?? near;
+      };
+      value = typeof value === "number" ? snap(value, onboard.dpi) : { ...value, x: snap(value.x, onboard.dpi), y: snap(value.y, onboard.dpiY ?? onboard.dpi) };
+      onboard.dpi = typeof value === "number" ? value : value.x;
+      if (typeof value !== "number") onboard.dpiY = value.y;
     }
     if (brand === "Logitech" && (action === "dpi" || action === "pollingRate" || action === "liftOff") && onboard?.deviceMode === "Onboard" && onboard?.onboardProfileFormat?.writable) {
       return JSON.stringify(await withLogitechClient(info, `profile ${action}`, async (client: any) => {
