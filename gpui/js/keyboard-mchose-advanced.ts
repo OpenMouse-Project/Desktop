@@ -264,3 +264,55 @@ export async function setPair(client: any, profile: number, pairId: string, opti
   await client.setKeyTravel(profile, [{ index: colA, priority: rule }, { index: colB, priority: MIRROR(rule) }]);
   await freeUnusedSlots(client, profile);
 }
+
+// --- Calibration -----------------------------------------------------------
+
+/** Progress of a calibration this session started: reports are collected while it runs. */
+const calibration: { stop: (() => void) | null; seen: Map<string, string> } = { stop: null, seen: new Map() };
+
+const reportKey = (r: { type: number; code1: number; code2: number }) => `${r.type}:${r.code1}:${r.code2}`;
+
+export async function calibrationControl(client: any, profile: number) {
+  const running = calibration.stop !== null;
+  const done = [...calibration.seen.values()].filter((state) => state === "done").length;
+  const factory: MchoseAction[] = await client.readDefaultKeymap(0);
+  const total = factory.filter((a) => a.type !== 0 && !(a.type === MCHOSE_ACTION_TYPE.key && a.code1 === 0 && a.code2 === 0)).length;
+  void profile;
+  return {
+    id: "mchose.kb.calibrate",
+    label: "Calibrate keys",
+    kind: "choice",
+    current: -1,
+    options: [{ value: -1, label: running ? `Running: ${done} of ${total} keys done` : "Choose…" },
+      ...(running ? [{ value: 1, label: "Finish" }, { value: 2, label: "Start over" }] : [{ value: 0, label: "Start" }])],
+    description: "Start, then press every key all the way down twice (the key lights go blue, then green), then Finish. Don't touch settings while it runs.",
+  };
+}
+
+/** Starts, restarts or ends calibration of the active profile. */
+export async function runCalibration(client: any, profile: number, step: number): Promise<void> {
+  const listen = () => {
+    calibration.seen.clear();
+    calibration.stop = client.onKeyReport((r: { type: number; code1: number; code2: number; calibration: string }) => {
+      if (r.calibration !== "none") calibration.seen.set(reportKey(r), r.calibration);
+    });
+  };
+  if (step === 0) {
+    if (calibration.stop) throw new RangeError("A calibration is already running.");
+    await client.setDebugMode(profile, true);
+    listen();
+    await client.calibrate("start");
+  } else if (step === 2) {
+    if (!calibration.stop) throw new RangeError("No calibration is running.");
+    calibration.seen.clear();
+    await client.calibrate("restart");
+  } else if (step === 1) {
+    if (!calibration.stop) throw new RangeError("No calibration is running.");
+    await client.calibrate("end");
+    calibration.stop();
+    calibration.stop = null;
+    await client.setDebugMode(profile, false);
+  } else {
+    throw new RangeError("Pick what to do.");
+  }
+}

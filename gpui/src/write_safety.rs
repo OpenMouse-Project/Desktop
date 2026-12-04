@@ -71,6 +71,13 @@ pub fn warning(id: &str, label: &str, current: &Value, value: &Value) -> Option<
             proceed: "Reset",
         });
     }
+    if id == "mchose.kb.calibrate" {
+        return matches!(value.as_i64(), Some(0) | Some(2)).then_some(Warning {
+            title: "Calibrate the keys?",
+            detail: "The keyboard forgets its key calibration and relearns it as you press every key twice.",
+            proceed: "Start",
+        });
+    }
     if id == "mchose.kb.deleteprofile" {
         return (value.as_i64() != Some(-1)).then_some(Warning {
             title: "Delete this profile?",
@@ -167,6 +174,8 @@ mod tests {
         assert!(ask("mchose.kb.deleteprofile", "Delete profile", json!(-1), json!(1)));
         assert!(!ask("mchose.kb.deleteprofile", "Delete profile", json!(-1), json!(-1)));
         assert!(ask("mchose.kb.resetprofile", "Reset profile", json!(-1), json!(2)));
+        assert!(ask("mchose.kb.calibrate", "Calibrate keys", json!(-1), json!(0)));
+        assert!(!ask("mchose.kb.calibrate", "Calibrate keys", json!(-1), json!(1)));
         assert!(ask("omni.pair", "Pairing", Value::Null, json!(1)));
         assert!(!ask("omni.pair", "Pairing", Value::Null, json!(0)));
         assert!(ask("perf.primaryButton", "Primary button", json!("Left"), json!("Right")));

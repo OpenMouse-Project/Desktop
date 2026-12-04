@@ -13,7 +13,7 @@ import {
   type MchoseAction, type MchoseKeyTravel, type MchoseMacro, type MchoseKeyTravelUpdate, type MchoseLighting, type MchoseSettings,
 } from "@openmouse/keyboard-protocol/mchose";
 import {
-  MACRO_MODES, VIRTUAL_MOD_TAP, VIRTUAL_TOGGLE, advancedCategories, describeSlot, formatMacro, freeUnusedSlots, PAIRS, PAIR_OPTIONS, readPairs, setPair, parseMacro, setSlotKey,
+  MACRO_MODES, VIRTUAL_MOD_TAP, VIRTUAL_TOGGLE, advancedCategories, describeSlot, formatMacro, calibrationControl, freeUnusedSlots, runCalibration, PAIRS, PAIR_OPTIONS, readPairs, setPair, parseMacro, setSlotKey,
 } from "./keyboard-mchose-advanced";
 
 export const MCHOSE_FEATURES = { actuation: true, remap: true, lighting: true };
@@ -393,6 +393,7 @@ export async function mchoseSections(client: any) {
     { title: "Opposing keys", controls: PAIRS.map((pair) =>
       choice(`pair.${pair.id}`, pair.label, pairs[pair.id], PAIR_OPTIONS,
         "SOCD decides what happens when both keys are held; rapid snap releases the first the moment the second goes down.")) },
+    { title: "Calibration", controls: [await calibrationControl(client, activeProfile)] },
     { title: "Macros", controls: macroControls },
     { title: "Performance", controls: [
       choice("polling", "Polling rate", performance.pollingHz ?? 0, [...rates].sort((a, b) => a - b).map((hz) => ({ value: hz, label: `${hz} Hz` }))),
@@ -449,6 +450,12 @@ export async function writeMchoseKeyboard(client: any, action: string, value: un
     if (value === activeProfile) throw new RangeError("The active profile can't be removed or reset here.");
     if (id === "deleteprofile") await client.deleteProfile(value);
     else await client.factoryReset(value);
+    return;
+  }
+  if (id === "calibrate") {
+    if (!Number.isInteger(value)) throw new RangeError("Pick what to do.");
+    if (value === -1) return;
+    await runCalibration(client, activeProfile, value as number);
     return;
   }
   const pairId = /^pair\.(.+)$/.exec(id);
