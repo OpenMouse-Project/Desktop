@@ -2334,41 +2334,6 @@ mod linux {
     use std::fs;
     use std::path::{Path, PathBuf};
 
-    /// Checks whether Windows USB Selective Suspend is enabled on the active AC
-    /// power scheme (read-only registry lookup, no admin required).
-    pub fn detect_usb_selective_suspend() -> Option<bool> {
-        use winreg::enums::HKEY_LOCAL_MACHINE;
-        use winreg::RegKey;
-
-        const POWER_SCHEMES: &str =
-            r"SYSTEM\CurrentControlSet\Control\Power\User\PowerSchemes";
-        const USB_SUBGROUP: &str = "2a737441-1930-4402-8d77-b2bebba308a3";
-        const SELECTIVE_SUSPEND: &str = "48e6b7a6-50f5-4782-a5d4-53bb8f07e226";
-
-        let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
-        let schemes = hklm.open_subkey(POWER_SCHEMES).ok()?;
-        let active_guid: String = schemes.get_value("ActivePowerScheme").ok()?;
-
-        // Check active user override first, then fall back to default value for that scheme.
-        let user_path = format!(r"{active_guid}\{USB_SUBGROUP}\{SELECTIVE_SUSPEND}");
-        if let Ok(key) = schemes.open_subkey(&user_path) {
-            if let Ok(val) = key.get_value::<u32, _>("ACSettingIndex") {
-                return Some(val != 0);
-            }
-        }
-
-        let default_path = format!(
-            r"SYSTEM\CurrentControlSet\Control\Power\PowerSettings\{USB_SUBGROUP}\{SELECTIVE_SUSPEND}\DefaultPowerSchemeValues\{active_guid}"
-        );
-        if let Ok(key) = hklm.open_subkey(&default_path) {
-            if let Ok(val) = key.get_value::<u32, _>("ACSettingIndex") {
-                return Some(val != 0);
-            }
-        }
-
-        None
-    }
-
     pub fn scan_controllers(supported: &SupportedDeviceMap) -> Vec<HostController> {
         let Ok(entries) = fs::read_dir("/sys/bus/usb/devices") else {
             return Vec::new();
