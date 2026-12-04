@@ -66,10 +66,6 @@ pub struct ArtPlacement {
 }
 
 impl ArtPlacement {
-    /// Placement from the image's visible (alpha > 16) bounding box, with the
-    /// same normalisation as `deviceImage` in entry.ts (target 0.5, cap 50%), so
-    /// unlisted art comes out the same size as listed art. An opaque photo
-    /// measures as its whole canvas, which still leaves the usual margin.
     pub fn measure(img: &image::RgbaImage) -> Option<Self> {
         let (cw, ch) = img.dimensions();
         let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0, 0);
@@ -99,11 +95,9 @@ mod art_tests {
 
     #[test]
     fn full_bleed_art_is_shrunk_and_centred() {
-        // A tall opaque photo with no margin (like the DeathAdder V2 X shot) must not fill the box.
         let p = ArtPlacement::measure(&image::RgbaImage::from_pixel(60, 100, image::Rgba([0, 0, 0, 255]))).unwrap();
         assert!(p.height <= 50.0 && p.height * p.aspect <= 50.0, "{p:?}");
         assert!(p.offset_x.abs() < 1e-3 && p.offset_y.abs() < 1e-3);
-        // A subject in the top-left quarter is shifted back toward the centre.
         let mut img = image::RgbaImage::new(100, 100);
         for x in 0..50 { for y in 0..50 { img.put_pixel(x, y, image::Rgba([0, 0, 0, 255])); } }
         let p = ArtPlacement::measure(&img).unwrap();
@@ -135,9 +129,6 @@ impl DeviceArt {
         Some(Self::shrunk(path, filename))
     }
 
-    /// `fetch` plus where to draw it. The JS table's placement only describes the
-    /// primary file, so a fallback, or a file the table doesn't know, is measured
-    /// from its own pixels instead of being stretched edge to edge.
     pub fn fetch_placed(&self) -> Option<(std::path::PathBuf, Option<ArtPlacement>)> {
         let (path, filename) = self.fetch_original()?;
         let known = self.art.clone().filter(|_| filename == self.filename);
