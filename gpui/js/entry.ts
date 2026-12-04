@@ -2,6 +2,7 @@
 // the same list/connect flow the Tauri app runs (src/native-hid/scan.ts),
 // bundled unmodified, behind two JSON-in/JSON-out functions for Rust.
 
+import { snapDpi } from "@openmouse/protocol/logitech";
 import "./globals";
 import "./wlmouse-apply";
 import { macroOp } from "./macros";
@@ -241,10 +242,7 @@ const mockWanted = (): string => String((globalThis as any).__mock ?? "");
           if (action === "stages") {
             const { sector, ...plan } = value;
             const options: number[] | null = lastStatus.get(key)?.dpiOptions ?? await client.getDpiOptions().catch(() => null);
-            if (options?.length) {
-              const snap = (v: number) => options.reduce((best, o) => (Math.abs(o - v) < Math.abs(best - v) ? o : best));
-              plan.stages = plan.stages.map((stage: any) => ({ ...stage, x: snap(stage.x), y: snap(stage.y) }));
-            }
+            if (options?.length) plan.stages = plan.stages.map((stage: any) => ({ ...stage, x: snapDpi(options, stage.x), y: snapDpi(options, stage.y) }));
             await client.writeActiveProfile({ sector, dpiStages: plan });
             return value;
           }
@@ -346,11 +344,7 @@ const mockWanted = (): string => String((globalThis as any).__mock ?? "");
     const onboard = lastStatus.get(key);
     const options: number[] | undefined = onboard?.dpiOptions;
     if (brand === "Logitech" && action === "dpi" && options?.length) {
-      const snap = (v: number, from: unknown) => {
-        const near = options.reduce((best, o) => (Math.abs(o - v) < Math.abs(best - v) ? o : best));
-        if (typeof from !== "number" || near !== from || v === from) return near;
-        return (v > from ? options.find((o) => o > from) : [...options].reverse().find((o) => o < from)) ?? near;
-      };
+      const snap = (v: number, from: unknown) => snapDpi(options, v, typeof from === "number" ? from : undefined);
       value = typeof value === "number" ? snap(value, onboard.dpi) : { ...value, x: snap(value.x, onboard.dpi), y: snap(value.y, onboard.dpiY ?? onboard.dpi) };
       onboard.dpi = typeof value === "number" ? value : value.x;
       if (typeof value !== "number") onboard.dpiY = value.y;
