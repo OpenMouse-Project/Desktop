@@ -1742,6 +1742,7 @@ fn send_each(
     let mut sent = false;
     let mut last_error = None;
     let mut declaring_error = None;
+    let mut split_errors: Vec<(usize, String)> = Vec::new();
     let report_id = frame.first().copied().unwrap_or(0);
     let declares: Vec<bool> = splits
         .iter()
@@ -1755,17 +1756,12 @@ fn send_each(
     for index in order {
         let split = &splits[index];
         let declares = declares[index];
-        applog!(
-            "[hid] send_each: split {index}/{} waiting for lock… (declares 0x{report_id:02x}: {declares})",
-            splits.len()
-        );
         let device = split.device.lock();
         let outcome = if feature {
             device.send_feature_report(frame)
         } else {
             device.write(frame).map(|_| ())
         };
-        applog!("[hid] send_each: split {index} returned: {outcome:?}");
         match outcome {
             Ok(_) => {
                 sent = true;
@@ -1774,16 +1770,21 @@ fn send_each(
                 }
             }
             Err(error) => {
+                let msg = error.to_string();
                 if declares && declaring_error.is_none() {
-                    declaring_error = Some(error.to_string());
+                    declaring_error = Some(msg.clone());
                 }
-                last_error = Some(error.to_string());
+                split_errors.push((index, msg.clone()));
+                last_error = Some(msg);
             }
         }
     }
     if sent {
         Ok(())
     } else {
+        for (index, msg) in split_errors {
+            applog!("[hid] send_each: split {index} failed: {msg}");
+        }
         Err(declaring_error
             .or(last_error)
             .unwrap_or_else(|| "No HID interface accepted the request.".to_string()))
