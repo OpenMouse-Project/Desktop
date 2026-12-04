@@ -186,8 +186,7 @@ impl AppView {
             }
             art.fallbacks.retain(|c| c.filename != "unknown-device.png");
         }
-        let placement = art.art.clone();
-        let Some(path) = cx.background_executor().spawn(async move { art.fetch() }).await else {
+        let Some((path, placement)) = cx.background_executor().spawn(async move { art.fetch_placed() }).await else {
             return;
         };
         let key = key.to_string();

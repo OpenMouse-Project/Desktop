@@ -1,5 +1,5 @@
 // A fake Finalmouse Starlight X for looking at the UI without hardware
-// (OPENMOUSE_MOCK=slx, ulx, x3 or mag; a trailing "!" hides the real devices). Nothing here talks to a device: writes are accepted
+// (OPENMOUSE_MOCK=slx, ulx, x3, mag or dav2x; a trailing "!" hides the real devices). Nothing here talks to a device: writes are accepted
 // and only the in-memory status changes.
 
 export const isMockKey = (key: string) => key.startsWith("mock:");
@@ -22,6 +22,10 @@ export const mockCandidates = (wanted: string) => [
     info: { key: "mock:kb", vendorId: 0x1ca6, productId: 0x1b10, productString: "Keyboard (mock)", manufacturerString: "Wuque Studio", collections: [] },
     brands: ["Wuque Studio"],
     kind: "keyboard",
+  }] : []),
+  ...(wanted.includes("dav2x") ? [{
+    info: { key: "mock:dav2x", vendorId: 0x1532, productId: 0x009c, productString: "DeathAdder V2 X HyperSpeed (mock)", manufacturerString: "Razer", collections: [] },
+    brands: ["Razer"],
   }] : []),
   ...(wanted.includes("x3") ? [{
     info: { key: "mock:x3", vendorId: 0x046d, productId: 0xc0a9, productString: "PRO X 3 Superstrike (mock)", manufacturerString: "Logitech", collections: [] },
@@ -67,9 +71,9 @@ export const mockDepths = () => {
   return [{ ageMs: 0, depths: [press(0), press(2)] }];
 };
 
-export const mockBrand = (key: string) => (key === "mock:x3" ? "Logitech" : key === "mock:mag" ? "Lamzu" : "Finalmouse");
+export const mockBrand = (key: string) => (key === "mock:dav2x" ? "Razer" : key === "mock:x3" ? "Logitech" : key === "mock:mag" ? "Lamzu" : "Finalmouse");
 
-export const mockStatus = (key: string) => (key === "mock:x3" ? mockX3() : key === "mock:mag" ? mockMag() : key === "mock:ulx" ? mockUlx() : mockSlx());
+export const mockStatus = (key: string) => (key === "mock:dav2x" ? mockDav2x() : key === "mock:x3" ? mockX3() : key === "mock:mag" ? mockMag() : key === "mock:ulx" ? mockUlx() : mockSlx());
 
 // Ultralight X as FinalmouseHidClient.readStatus() reports it: the whole
 // polling ladder and Motion Sync are adjustable, lift-off is the legacy 1/2 mm
@@ -135,6 +139,18 @@ const mockMag = () => ({
     canChooseSwitchType: true,
     calibration: "calibrated",
   },
+});
+
+const mockDav2x = () => ({
+  brand: "Razer",
+  name: "DeathAdder V2 X HyperSpeed",
+  batteryPercent: 71,
+  batteryState: "Discharging",
+  connectionType: "Wireless",
+  dpi: 1600,
+  pollingRateHz: 1000,
+  supportedPollingRates: [125, 500, 1000],
+  supportsSeparateDpiAxes: false,
 });
 
 const mockX3 = () => ({
