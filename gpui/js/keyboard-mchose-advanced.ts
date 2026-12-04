@@ -101,7 +101,8 @@ export async function freeUnusedSlots(client: any, profile: number): Promise<voi
 
 // --- Macros ----------------------------------------------------------------
 
-const NAME_TO_USAGE = new Map<string, number>(Object.entries(MCHOSE_USAGE_NAMES).map(([usage, name]) => [name.toLowerCase(), Number(usage)]));
+const tokenName = (name: string) => name.replace(/\s+/g, "");
+const NAME_TO_USAGE = new Map<string, number>(Object.entries(MCHOSE_USAGE_NAMES).map(([usage, name]) => [tokenName(name).toLowerCase(), Number(usage)]));
 const MODIFIER_USAGES: Record<string, number> = { ctrl: 0xe0, shift: 0xe1, alt: 0xe2, win: 0xe3 };
 const MOUSE: Record<string, number> = { lmb: 1, rmb: 2, mmb: 4 };
 
@@ -119,13 +120,14 @@ function codeOf(token: string): { kind: "key" | "mouse"; code: number } {
  */
 export function parseMacro(text: string): MchoseMacroStep[] {
   const steps: MchoseMacroStep[] = [];
-  for (const token of text.split(/[\s,]+/).filter(Boolean)) {
+  for (const token of text.split(/\s+/).filter(Boolean)) {
     if (/^\d+$/.test(token)) {
       const ms = Number(token);
       if (ms < MCHOSE_MACRO_MIN_DELAY_MS || ms > MCHOSE_MACRO_MAX_DELAY_MS) throw new RangeError(`A wait must be ${MCHOSE_MACRO_MIN_DELAY_MS} to ${MCHOSE_MACRO_MAX_DELAY_MS} ms.`);
       if (steps.length === 0) throw new RangeError("Start the macro with a key, not a wait.");
       const last = steps[steps.length - 1];
-      last.delayMs = Math.min(MCHOSE_MACRO_MAX_DELAY_MS, last.delayMs + ms);
+      if (last.delayMs + ms > MCHOSE_MACRO_MAX_DELAY_MS) throw new RangeError(`A wait must be ${MCHOSE_MACRO_MIN_DELAY_MS} to ${MCHOSE_MACRO_MAX_DELAY_MS} ms.`);
+      last.delayMs += ms;
       continue;
     }
     const sign = token[0] === "+" || token[0] === "-" ? token[0] : "";
@@ -144,8 +146,10 @@ const nameOf = (step: MchoseMacroStep): string => {
   if (step.kind === "mouse") return Object.entries(MOUSE).find(([, bit]) => bit === step.code)?.[0].toUpperCase() ?? `Button${step.code}`;
   const modifier = Object.entries(MODIFIER_USAGES).find(([, code]) => code === step.code)?.[0];
   if (modifier) return modifier[0].toUpperCase() + modifier.slice(1);
-  return MCHOSE_USAGE_NAMES[step.code] ?? `Key${step.code}`;
+  return tokenName(MCHOSE_USAGE_NAMES[step.code] ?? `Key${step.code}`);
 };
+
+const tapSafe = (name: string) => !/^\d+$/.test(name) && name[0] !== "+" && name[0] !== "-";
 
 /** The macro as text, folding press-and-release pairs into one tap. */
 export function formatMacro(steps: readonly MchoseMacroStep[]): string {
@@ -153,7 +157,7 @@ export function formatMacro(steps: readonly MchoseMacroStep[]): string {
   for (let i = 0; i < steps.length; i += 1) {
     const step = steps[i];
     const next = steps[i + 1];
-    const tapped = step.down && step.delayMs === 0 && next && !next.down && next.kind === step.kind && next.code === step.code;
+    const tapped = step.down && step.delayMs === 0 && next && !next.down && next.kind === step.kind && next.code === step.code && tapSafe(nameOf(step));
     out.push(tapped ? nameOf(step) : `${step.down ? "+" : "-"}${nameOf(step)}`);
     const wait = tapped ? next.delayMs : step.delayMs;
     if (tapped) i += 1;
@@ -221,6 +225,27 @@ export async function setPair(client: any, profile: number, pairId: string, opti
   const pair = PAIRS.find((p) => p.id === pairId);
   if (!pair) throw new RangeError("That key pair does not exist.");
   if (option !== PAIR_OFF && option !== PAIR_SNAP && !(Number.isInteger(option) && option >= 0 && option <= 3)) throw new RangeError("Pick how the pair behaves.");
+  const plans = new Map<number, { slotA: number; slotB: number }>();
+  if (option !== PAIR_OFF) {
+    const tables = await client.readAdvancedKeys(profile);
+    const claimed = new Set<number>();
+    const slotFor = (keymap: MchoseAction[], col: number): number => {
+      const now = keymap[col];
+      if ((now.type === 0x93 || now.type === 0x94) && !claimed.has(now.code1)) return now.code1;
+      for (let s = 0; s < MCHOSE_ADVANCED_SLOTS; s += 1) {
+        if (!claimed.has(s) && empty(tables.modTap[s].tap) && empty(tables.modTap[s].hold)) return s;
+      }
+      throw new RangeError("All mod-tap slots are in use.");
+    };
+    for (const layer of PAIR_LAYERS) {
+      const keymap: MchoseAction[] = await client.readKeymap(profile, layer);
+      const slotA = slotFor(keymap, await colOf(client, layer, pair.a));
+      claimed.add(slotA);
+      const slotB = slotFor(keymap, await colOf(client, layer, pair.b));
+      claimed.add(slotB);
+      plans.set(layer, { slotA, slotB });
+    }
+  }
   for (const layer of PAIR_LAYERS) {
     const colA = await colOf(client, layer, pair.a);
     const colB = await colOf(client, layer, pair.b);
@@ -231,24 +256,7 @@ export async function setPair(client: any, profile: number, pairId: string, opti
       await client.setKeymap(profile, layer, [{ index: colA, action: plainA }, { index: colB, action: plainB }]);
       continue;
     }
-    const tables = await client.readAdvancedKeys(profile);
-    const free = (): number => tables.modTap.findIndex((m: any) => empty(m.tap) && empty(m.hold));
-    const claimed = new Set<number>();
-    // A key already in this pair keeps its slot; otherwise take the next free one.
-    const keymap: MchoseAction[] = await client.readKeymap(profile, layer);
-    const slotFor = (col: number): number => {
-      const now = keymap[col];
-      if ((now.type === 0x93 || now.type === 0x94) && !claimed.has(now.code1)) return now.code1;
-      for (let s = 0; s < MCHOSE_ADVANCED_SLOTS; s += 1) {
-        if (!claimed.has(s) && empty(tables.modTap[s].tap) && empty(tables.modTap[s].hold)) return s;
-      }
-      throw new RangeError("All mod-tap slots are in use.");
-    };
-    void free;
-    const slotA = slotFor(colA);
-    claimed.add(slotA);
-    const slotB = slotFor(colB);
-    claimed.add(slotB);
+    const { slotA, slotB } = plans.get(layer)!;
     await client.setModTap(profile, slotA, { tap: plainA, hold: plainB });
     await client.setModTap(profile, slotB, { tap: plainB, hold: plainA });
     const type = option === PAIR_SNAP ? 0x93 : 0x94;
@@ -268,7 +276,21 @@ export async function setPair(client: any, profile: number, pairId: string, opti
 // --- Calibration -----------------------------------------------------------
 
 /** Progress of a calibration this session started: reports are collected while it runs. */
-const calibration: { stop: (() => void) | null; seen: Map<string, string>; total: number } = { stop: null, seen: new Map(), total: 0 };
+const calibration: { stop: (() => void) | null; seen: Map<string, string>; total: number; client: any; profile: number } =
+  { stop: null, seen: new Map(), total: 0, client: null, profile: 0 };
+
+function endCalibrationSession(): void {
+  calibration.stop?.();
+  calibration.stop = null;
+  const client = calibration.client;
+  calibration.client = null;
+  if (client) {
+    client.keepOpen = false;
+    client.close().catch(() => undefined);
+  }
+}
+
+const sameKeyboard = (a: any, b: any) => a?.device?.vendorId === b?.device?.vendorId && a?.device?.productId === b?.device?.productId;
 
 const reportKey = (r: { type: number; code1: number; code2: number }) => `${r.type}:${r.code1}:${r.code2}`;
 
@@ -292,29 +314,41 @@ export const calibrationControl = async (_client: unknown, _profile: number) => 
 
 /** Starts, restarts or ends calibration of the active profile. */
 export async function runCalibration(client: any, profile: number, step: number): Promise<void> {
-  const listen = () => {
-    calibration.seen.clear();
-    calibration.stop = client.onKeyReport((r: { type: number; code1: number; code2: number; calibration: string }) => {
-      if (r.calibration !== "none") calibration.seen.set(reportKey(r), r.calibration);
-    });
-  };
   if (step === 0) {
     if (calibration.stop) throw new RangeError("A calibration is already running.");
-    await client.setDebugMode(profile, true);
-    const factory: MchoseAction[] = await client.readDefaultKeymap(0);
-    calibration.total = factory.filter((a) => a.type !== 0 && !(a.type === MCHOSE_ACTION_TYPE.key && a.code1 === 0 && a.code2 === 0)).length;
-    listen();
-    await client.calibrate("start");
+    try {
+      await client.setDebugMode(profile, true);
+      const factory: MchoseAction[] = await client.readDefaultKeymap(0);
+      calibration.total = factory.filter((a) => a.type !== 0 && !(a.type === MCHOSE_ACTION_TYPE.key && a.code1 === 0 && a.code2 === 0)).length;
+      calibration.seen.clear();
+      client.keepOpen = true;
+      calibration.client = client;
+      calibration.profile = profile;
+      calibration.stop = client.onKeyReport((r: { type: number; code1: number; code2: number; calibration: string }) => {
+        if (r.calibration !== "none") calibration.seen.set(reportKey(r), r.calibration);
+      });
+      await client.calibrate("start");
+    } catch (error) {
+      await client.calibrate("end").catch(() => undefined);
+      await client.setDebugMode(profile, false).catch(() => undefined);
+      endCalibrationSession();
+      throw error;
+    }
   } else if (step === 2) {
     if (!calibration.stop) throw new RangeError("No calibration is running.");
+    if (!sameKeyboard(client, calibration.client)) throw new RangeError("The calibration is running on another keyboard.");
     calibration.seen.clear();
-    await client.calibrate("restart");
+    await calibration.client.calibrate("restart");
   } else if (step === 1) {
     if (!calibration.stop) throw new RangeError("No calibration is running.");
-    await client.calibrate("end");
-    calibration.stop();
-    calibration.stop = null;
-    await client.setDebugMode(profile, false);
+    if (!sameKeyboard(client, calibration.client)) throw new RangeError("The calibration is running on another keyboard.");
+    const { client: running, profile: started } = calibration;
+    try {
+      await running.calibrate("end");
+      await running.setDebugMode(started, false);
+    } finally {
+      endCalibrationSession();
+    }
   } else {
     throw new RangeError("Pick what to do.");
   }

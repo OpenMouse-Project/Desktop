@@ -10,7 +10,7 @@ import { connectKeyboard, describeKeyboard, listKeyboards, keyboardOp, writeKeyb
 import { DepthStream, openTravel } from "./depth-stream";
 import { napeEditedLayer, readNapeLayer } from "./nape-controls";
 import { ALL_STAGE_SUPPORT, driverSetters, stageSupport } from "./dpi-stages";
-import { isMockKey, mockBrand, mockKeyboard, mockKeyboardOp, mockMchoseSections, mockCandidates, mockDepths, mockOnboard, mockOnboardAction, mockStatus } from "./mock";
+import { isMockKey, mockBrand, mockKeyboard, mockKeyboardOp, mockMchoseSections, mockMchoseWrite, mockCandidates, mockDepths, mockOnboard, mockOnboardAction, mockStatus } from "./mock";
 import { artBounds, deviceImageCandidates } from "./native-hid/device-images";
 import * as logitechWrite from "./native-hid/logitech-actions";
 import * as genericWrite from "./native-hid/write";
@@ -282,6 +282,7 @@ const mockWanted = (): string => String((globalThis as any).__mock ?? "");
     if (!candidate) throw new Error(`Unknown interface ${key}; list candidates first.`);
     await travel.stop(key);
     if ((candidate as any).kind === "keyboard") {
+      if (key === "mock:mchose") return JSON.stringify(mockMchoseWrite(action, value));
       return JSON.stringify(isMockKey(key) ? value : await writeKeyboard(candidate.info, action, value));
     }
     const w = brand === "Logitech" ? logitechWrite : genericWrite;

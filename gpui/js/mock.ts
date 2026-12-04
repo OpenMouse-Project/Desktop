@@ -74,13 +74,26 @@ const mockMchoseKeys = [
 
 /** Codes put on keys of the fake keyboard by layer, and the names of the codes it knows. */
 const mockMchoseCodes: Record<number, Record<number, number>> = {};
-const mockMchoseLabels: Record<number, string> = { 0x100004: "A", 0x100005: "B", 0x100068: "F13" };
+const mockMchoseLabels: Record<number, string> = { 0x100004: "A", 0x100005: "B", 0x100068: "F13", 0x700000: "Macro 1", 0xe10100: "Toggle Ctrl" };
+const mockMchoseLabel = (code: number, col: number) =>
+  mockMchoseLabels[code] ?? mockMchoseKeys.find((k) => k.col === col && k.standard === code)?.standardLabel ?? "?";
+const mockMchoseSettings = new Map<string, unknown>();
+
+export function mockMchoseWrite(action: string, value: unknown): unknown {
+  mockMchoseSettings.set(action.replace(/^control:/, ""), value);
+  return value;
+}
 const mockMchoseActuation: Record<number, Record<string, number>> = Object.fromEntries(
   mockMchoseKeys.map((k) => [k.col, { travel: 0.75, rtPress: 0.75, rtRelease: 0.75, deadPress: 0.15, deadRelease: 0.15, mode: 2 }]),
 );
 
 /** Settings sections of the fake MCHOSE keyboard, the way the real adapter lists them. */
-export const mockMchoseSections = () => [
+export const mockMchoseSections = () => mockMchoseSectionList().map((section) => ({
+  ...section,
+  controls: section.controls.map((control: any) => mockMchoseSettings.has(control.id) ? { ...control, current: mockMchoseSettings.get(control.id) } : control),
+}));
+
+const mockMchoseSectionList = (): { title: string; controls: any[] }[] => [
   { title: "Profile", controls: [{ id: "mchose.kb.profile", label: "Active profile", kind: "choice", current: 0,
     options: [{ value: 0, label: "Profile 1" }, { value: 1, label: "Profile 2" }, { value: 2, label: "Profile 3" }] },
     { id: "mchose.kb.name", label: "Profile name", kind: "text", current: "MAIN", description: "Up to 15 characters." },
@@ -120,12 +133,12 @@ export const mockKeyboardOp = (op: string, args: any, device = "mock:kb"): unkno
         categories: [{ name: "Keys", keys: [{ code: 0x100004, label: "A" }, { code: 0x100005, label: "B" }, { code: 0x100068, label: "F13" }] },
           { name: "Macros", keys: [{ code: 0x700000, label: "Macro 1" }] }, { name: "Toggle", keys: [{ code: 0xe10100, label: "Toggle Ctrl" }] }],
         modes: [{ value: 0, label: "Off" }, { value: 1, label: "Quick trigger" }, { value: 2, label: "Quick + rapid trigger" }],
-        keys: mockMchoseKeys.map((k) => ({ ...k, code: mockMchoseCodes[layer]?.[k.col] ?? k.standard, label: mockMchoseLabels[mockMchoseCodes[layer]?.[k.col] ?? k.standard] ?? k.label, actuation: mockMchoseActuation[k.col] })),
+        keys: mockMchoseKeys.map((k) => ({ ...k, code: mockMchoseCodes[layer]?.[k.col] ?? k.standard, label: mockMchoseLabel(mockMchoseCodes[layer]?.[k.col] ?? k.standard, k.col), actuation: mockMchoseActuation[k.col] })),
       };
     }
     if (op === "setKey") {
       (mockMchoseCodes[args.layer] ??= {})[args.col] = args.code;
-      return { row: args.row, col: args.col, code: args.code, label: mockMchoseLabels[args.code] ?? "?" };
+      return { row: args.row, col: args.col, code: args.code, label: mockMchoseLabel(args.code, args.col) };
     }
     if (op === "setActuation") {
       return args.keys.map(([row, col]: number[]) => {

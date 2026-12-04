@@ -180,11 +180,20 @@ pub(super) struct KeyboardPanel {
     /// and the picker that chooses it.
     paint: Option<[u8; 3]>,
     paint_picker: Option<(Entity<ColorPickerState>, Subscription)>,
+    pending_rgb: Option<[u8; 3]>,
 }
 
 impl KeyboardPanel {
     pub(super) fn reset(&mut self) {
         *self = KeyboardPanel { round: self.round + 1, ..Default::default() };
+    }
+
+    pub(super) fn forget_device_data(&mut self) {
+        self.board = None;
+        self.lights = None;
+        self.colours = None;
+        self.colour = None;
+        self.pending_rgb = None;
     }
 
     pub(super) fn clear_selection(&mut self) {
@@ -256,6 +265,11 @@ impl AppView {
                 };
                 if let Err(error) = result {
                     v.keyboard.error = Some(error);
+                }
+                if let Some(rgb) = v.keyboard.pending_rgb.take() {
+                    if v.keyboard.lights.as_ref().and_then(|l| l.rgb) != Some(rgb) {
+                        v.send_rgb(rgb, cx);
+                    }
                 }
                 cx.notify();
             });
@@ -377,6 +391,10 @@ impl AppView {
             }
             Ok(())
         });
+    }
+
+    fn send_rgb(&mut self, rgb: [u8; 3], cx: &mut Context<Self>) {
+        self.set_lights(|l| l.rgb = Some(rgb), cx);
     }
 
     fn set_lights(&mut self, change: impl FnOnce(&mut Lights), cx: &mut Context<Self>) {
@@ -793,7 +811,9 @@ impl AppView {
         let changed = cx.subscribe(&state, |this: &mut Self, _, event: &ColorPickerEvent, cx| {
             let ColorPickerEvent::Change(Some(colour)) = event else { return };
             let rgb = hsla_rgb(*colour);
-            if this.keyboard.lights.as_ref().and_then(|l| l.rgb) != Some(rgb) {
+            if this.keyboard.busy {
+                this.keyboard.pending_rgb = Some(rgb);
+            } else if this.keyboard.lights.as_ref().and_then(|l| l.rgb) != Some(rgb) {
                 this.set_lights(|l| l.rgb = Some(rgb), cx);
             }
         });

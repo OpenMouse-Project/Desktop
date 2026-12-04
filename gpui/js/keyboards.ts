@@ -128,7 +128,7 @@ async function withKeyboard<T>(info: KeyboardInterface, work: (client: any, bran
       ]);
     } finally {
       clearTimeout(timer);
-      await client.close().catch(() => undefined);
+      if (!client.keepOpen) await client.close().catch(() => undefined);
     }
   });
 }

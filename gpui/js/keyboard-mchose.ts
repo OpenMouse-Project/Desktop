@@ -34,7 +34,7 @@ const DIRECTIONS: Record<number, [string, string]> = {
 /** "Constant on", the effect a board returns to when it is switched on without a remembered one. */
 const DEFAULT_EFFECT = 3;
 /** The effect before the backlight was switched off, so switching it on again restores it. */
-let beforeOff = DEFAULT_EFFECT;
+const beforeOff = new Map<string, number>();
 
 const byte = (value: unknown): value is number => Number.isInteger(value) && (value as number) >= 0 && (value as number) <= 255;
 
@@ -43,16 +43,16 @@ async function load(client: any) {
   if (!model) throw new Error("This MCHOSE keyboard has no lighting description.");
   const { activeProfile } = await client.readBase();
   const lighting: MchoseLighting = await client.readLighting(activeProfile);
-  return { profile: activeProfile as number, lighting, model };
+  return { profile: activeProfile as number, lighting, model, memory: `${client.device.productId}:${activeProfile}` };
 }
 
-function describe(lighting: MchoseLighting, effects: readonly { value: number; name: string; speed: boolean; direction: boolean; color: boolean }[]) {
+function describe(lighting: MchoseLighting, effects: readonly { value: number; name: string; speed: boolean; direction: boolean; color: boolean }[], memory: string) {
   const { main } = lighting;
   const on = main.effect !== MCHOSE_LIGHT_OFF;
-  if (on) beforeOff = main.effect;
+  if (on) beforeOff.set(memory, main.effect);
   return {
     on,
-    effect: on ? main.effect : beforeOff,
+    effect: on ? main.effect : beforeOff.get(memory) ?? DEFAULT_EFFECT,
     brightness: main.brightness,
     speed: main.speed,
     speedMax: MCHOSE_SPEED_MAX,
@@ -71,12 +71,12 @@ function describe(lighting: MchoseLighting, effects: readonly { value: number; n
 }
 
 async function readLights(client: any) {
-  const { lighting, model } = await load(client);
-  return describe(lighting, model.effects.main);
+  const { lighting, model, memory } = await load(client);
+  return describe(lighting, model.effects.main, memory);
 }
 
 async function setLights(client: any, wanted: any) {
-  const { profile, lighting, model } = await load(client);
+  const { profile, lighting, model, memory } = await load(client);
   const known = model.effects.main.some((effect) => effect.value === wanted.effect);
   const rgb: unknown[] = Array.isArray(wanted.rgb) ? wanted.rgb : [];
   if (!known || typeof wanted.on !== "boolean" || typeof wanted.rainbow !== "boolean"
@@ -97,7 +97,7 @@ async function setLights(client: any, wanted: any) {
   };
   // The driver writes only what changed and compares the whole config on read-back.
   const confirmed: MchoseLighting = await client.setLighting(profile, { ...lighting, main });
-  return describe(confirmed, model.effects.main);
+  return describe(confirmed, model.effects.main, memory);
 }
 
 /** The effect that shows the per-key colours. */
@@ -133,7 +133,7 @@ async function setKeyColours(client: any, args: any) {
   if (rgb.length !== 3 || !rgb.every(byte) || slots.length === 0 || !slots.every((slot) => Number.isInteger(slot) && (slot as number) >= 0 && (slot as number) < 128)) {
     throw new RangeError("Those keys or that colour can't be set.");
   }
-  const { profile, lighting, model } = await load(client);
+  const { profile, lighting, model, memory } = await load(client);
   const [r, g, b] = rgb as number[];
   const written: { r: number; g: number; b: number }[] = await client.setKeyColors(
     profile,
@@ -145,7 +145,7 @@ async function setKeyColours(client: any, args: any) {
   }
   return {
     keys: (slots as number[]).map((col) => ({ col, colour: [written[col].r, written[col].g, written[col].b] })),
-    lights: describe(shown, model.effects.main),
+    lights: describe(shown, model.effects.main, memory),
   };
 }
 
@@ -260,7 +260,7 @@ async function setKey(client: any, args: any) {
     const { profile } = await load(client);
     // A mod-tap key keeps doing what it did when it is tapped; a key already using a slot falls back to its factory action.
     const now: MchoseAction[] = await client.readKeymap(profile, layer);
-    const plain = (a: MchoseAction) => a.type !== MCHOSE_ACTION_TYPE.toggle && a.type !== MCHOSE_ACTION_TYPE.modTap && a.type !== MCHOSE_ACTION_TYPE.dks;
+    const plain = (a: MchoseAction) => a.type !== MCHOSE_ACTION_TYPE.toggle && a.type !== MCHOSE_ACTION_TYPE.modTap && a.type !== MCHOSE_ACTION_TYPE.dks && ![0x92, 0x93, 0x94, 0x95].includes(a.type);
     const tap = plain(now[col]) ? now[col] : (await client.readDefaultKeymap(layer))[col];
     const written = await setSlotKey(client, profile, layer, col, action, tap);
     const tables = await client.readAdvancedKeys(profile);
@@ -309,7 +309,7 @@ async function setActuation(client: any, args: any) {
   if (patch.mode !== undefined && updates.some(({ index }) => now[index].keyMode !== patch.mode)) {
     throw new Error("This version of the keyboard library can't set that trigger mode.");
   }
-  return updates.map(({ index }) => ({ row: 0, col: index, actuation: travelMm(now[index]) }));
+  return updates.map(({ index }, i) => ({ row: (keys as [number, number][])[i][0], col: index, actuation: travelMm(now[index]) }));
 }
 
 // --- Settings --------------------------------------------------------------

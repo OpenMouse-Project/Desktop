@@ -455,6 +455,12 @@ impl AppView {
                         if id == "mchose.kb.calibrate" {
                             v.follow_calibration(key.clone(), cx);
                         }
+                        if matches!(id.as_str(), "mchose.kb.profile" | "mchose.kb.newprofile" | "mchose.kb.loadprofile")
+                            && v.devices.open.as_deref() == Some(key.as_str())
+                        {
+                            v.keyboard.forget_device_data();
+                            v.load_keyboard_tab(v.devices.tab, cx);
+                        }
                         // A Logitech button: reflect it in the stored profile we hold.
                         if let Some(n) = id.strip_prefix("logi.button.primary.").and_then(|n| n.parse::<usize>().ok()) {
                             if let Some(running) = v
@@ -495,11 +501,26 @@ impl AppView {
     fn follow_calibration(&mut self, key: String, cx: &mut Context<Self>) {
         let service = self.hid_service();
         cx.spawn(async move |view, cx| {
+            let mut failures = 0;
             loop {
                 cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
+                let present = view
+                    .update(cx, |v: &mut Self, _| {
+                        v.devices.tiles.iter().any(|t| t.key == key && matches!(t.status, TileStatus::Connected(_)))
+                    })
+                    .unwrap_or(false);
+                if !present {
+                    break;
+                }
                 let control = service.keyboard(&key, "calibrationStatus", serde_json::json!({})).await;
-                let Ok(Ok(control)) = control else { continue };
-                let Ok(control) = serde_json::from_value::<crate::hid::ControlSpec>(control) else { continue };
+                let Some(control) = control.ok().and_then(Result::ok).and_then(|c| serde_json::from_value::<crate::hid::ControlSpec>(c).ok()) else {
+                    failures += 1;
+                    if failures >= 20 {
+                        break;
+                    }
+                    continue;
+                };
+                failures = 0;
                 let running = control.options.first().is_some_and(|o| o.label.starts_with("Running"));
                 let alive = view
                     .update(cx, |v: &mut Self, cx| {
