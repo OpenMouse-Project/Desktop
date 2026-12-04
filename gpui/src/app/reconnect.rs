@@ -64,11 +64,14 @@ impl AppView {
         let key = candidate.info.key.as_str();
         let product = &candidate.info.product_string;
         let known = self.settings.known_devices.get(key);
+        let default_name = known.map_or_else(|| product.clone(), |k| k.name.clone());
+        let name = self.settings.device_overrides.get(key).and_then(|o| o.name.as_ref()).cloned().unwrap_or_else(|| default_name.clone());
         let brand = candidate.brands.first().cloned().unwrap_or_default();
         Tile {
             keyboard: candidate.kind == "keyboard",
             key: key.to_string(),
-            name: known.map_or_else(|| product.clone(), |k| k.name.clone()),
+            name,
+            default_name,
             display_brand: known.map_or_else(|| brand.clone(), |k| k.brand.clone()),
             brand,
             art: None,
@@ -81,7 +84,7 @@ impl AppView {
         let Some(tile) = self.devices.tiles.iter().find(|t| t.key == key).filter(|t| !t.name.is_empty()) else {
             return;
         };
-        let known = crate::settings::KnownDevice { name: tile.name.clone(), brand: tile.display_brand.clone() };
+        let known = crate::settings::KnownDevice { name: tile.default_name.clone(), brand: tile.display_brand.clone() };
         if self.settings.known_devices.get(key) != Some(&known) {
             self.settings.known_devices.insert(key.to_string(), known);
             self.settings.save();
