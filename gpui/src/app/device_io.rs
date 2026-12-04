@@ -114,7 +114,11 @@ impl AppView {
                 }
                 Self::load_art(&service, &c.info.key, &name, &view, cx).await;
             }
-            let _ = view.update(cx, |v: &mut Self, cx| v.reconnect(cx));
+            let _ = view.update(cx, |v: &mut Self, cx| {
+                v.reconnect(cx);
+                v.ensure_usb_topology(cx);
+                v.check_conflicting_apps(cx);
+            });
         })
         .detach();
     }
@@ -147,7 +151,15 @@ impl AppView {
                         break;
                     }
                 }
-                if view.update(cx, |v: &mut Self, cx| v.scan_devices(cx)).is_err() {
+                if view
+                    .update(cx, |v: &mut Self, cx| {
+                        v.scan_devices(cx);
+                        if v.page == Page::UsbMap {
+                            v.scan_usb_topology(cx);
+                        }
+                    })
+                    .is_err()
+                {
                     return;
                 }
             }

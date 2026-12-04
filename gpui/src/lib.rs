@@ -3,6 +3,7 @@ pub mod active_mouse;
 pub mod app;
 pub mod audio;
 pub mod changelog;
+pub mod conflict_apps;
 pub mod credits;
 pub mod autostart;
 mod game_watcher;
@@ -25,6 +26,7 @@ pub mod single_instance;
 pub mod supported_devices;
 pub mod theme;
 pub mod update_check;
+pub mod usb_topology;
 mod write_safety;
 pub mod rescue_hotkey;
 #[cfg(windows)]
