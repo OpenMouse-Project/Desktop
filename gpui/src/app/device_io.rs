@@ -10,31 +10,38 @@ impl AppView {
 
     /// The rescue shortcut (`crate::rescue_hotkey`): gives the selected mouse's
     /// left button its click back, in the running onboard profile or in an
-    /// MX-style remap. Other connected mice are left alone. Goes through the
-    /// ordinary write queue, so it lands after a write in flight and replaces a
-    /// waiting edit of the same button, and the mouse is read back after.
+    /// MX-style remap. With a keyboard or nothing selected, the first connected
+    /// mouse that has one is used. Goes through the ordinary write queue, so it
+    /// lands after a write in flight and replaces a waiting edit of the same
+    /// button, and the mouse is read back after.
     pub fn restore_left_click(&mut self, cx: &mut Context<Self>) {
-        let mut writes = Vec::new();
-        if let Some(TileStatus::Connected(r)) = self.devices.tiles.get(self.devices.selected).map(|t| &t.status) {
-            if r.onboard_profiles_writable && r.mode.as_deref() == Some("Onboard") {
-                writes.push(("logi.button.primary.0", serde_json::json!("Left click")));
+        let writes_for = |tile: &Tile| {
+            let mut writes = Vec::new();
+            if let TileStatus::Connected(r) = &tile.status {
+                if r.onboard_profiles_writable && r.mode.as_deref() == Some("Onboard") {
+                    writes.push(("logi.button.primary.0", serde_json::json!("Left click")));
+                }
+                if r.tabs.controls().any(|c| c.id == "logi.remap.80") {
+                    writes.push(("logi.remap.80", serde_json::json!(80)));
+                }
             }
-            // Not judged by the control's shown value: a remap still being
-            // written shows the old one.
-            if r.tabs.controls().any(|c| c.id == "logi.remap.80") {
-                writes.push(("logi.remap.80", serde_json::json!(80)));
-            }
-        }
-        if writes.is_empty() {
-            self.show_toast("The selected mouse has no left button to restore.", false, cx);
+            writes
+        };
+        let target = self
+            .devices
+            .tiles
+            .get(self.devices.selected)
+            .filter(|t| !writes_for(t).is_empty())
+            .or_else(|| self.devices.tiles.iter().find(|t| !writes_for(t).is_empty()));
+        let Some(tile) = target else {
+            self.show_toast("No connected mouse has a left button to restore.", false, cx);
             return;
+        };
+        let key = tile.key.clone();
+        for (id, value) in writes_for(tile) {
+            self.queue(Queued::Control { key: key.clone(), id: id.to_string(), value, rescue: true });
         }
-        for (id, value) in writes {
-            match self.selected_key().filter(|_| self.devices.writing.is_some()) {
-                Some(key) => self.queue(Queued::Control { key, id: id.to_string(), value, rescue: true }),
-                None => self.write_control(id.to_string(), value, cx),
-            }
-        }
+        self.next_write(cx);
     }
 
     /// Lists supported devices, loads their artwork, and connects the first.
