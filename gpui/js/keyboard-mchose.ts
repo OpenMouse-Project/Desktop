@@ -13,7 +13,7 @@ import {
   type MchoseAction, type MchoseKeyTravel, type MchoseMacro, type MchoseKeyTravelUpdate, type MchoseLighting, type MchoseSettings,
 } from "@openmouse/keyboard-protocol/mchose";
 import {
-  MACRO_MODES, VIRTUAL_MOD_TAP, VIRTUAL_TOGGLE, advancedCategories, describeSlot, formatMacro, calibrationControl, freeUnusedSlots, loadProfileFile, saveProfileFile, savedProfileControls, runCalibration, PAIRS, PAIR_OPTIONS, readPairs, setPair, parseMacro, setSlotKey,
+  MACRO_MODES, VIRTUAL_MOD_TAP, VIRTUAL_TOGGLE, advancedCategories, describeSlot, formatMacro, calibrationControl, calibrationStatus, freeUnusedSlots, loadProfileFile, saveProfileFile, savedProfileControls, runCalibration, PAIRS, PAIR_OPTIONS, readPairs, setPair, parseMacro, setSlotKey,
 } from "./keyboard-mchose-advanced";
 
 export const MCHOSE_FEATURES = { actuation: true, remap: true, lighting: true };
@@ -517,6 +517,8 @@ export async function mchoseOp(client: any, op: string, args: any): Promise<unkn
     // Every change is already on the keyboard.
     case "save":
       return true;
+    case "calibrationStatus":
+      return calibrationStatus();
     case "keyColours":
       return readKeyColours(client);
     case "setKeyColours":

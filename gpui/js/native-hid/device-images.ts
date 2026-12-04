@@ -225,7 +225,6 @@ const ART_BOUNDS: Readonly<Record<string, ArtBounds>> = {
   "finalmouse-slx.png": { x: 0.2786, y: 0.0529, w: 0.4429, h: 0.8929, aspect: 1 },
   "finalmouse-ulx.png": { x: 0.2714, y: 0.0543, w: 0.4571, h: 0.8914, aspect: 1 },
   "keychron-nape-pro.png": { x: 0, y: 0.0007, w: 0.9975, h: 0.9993, aspect: 0.2661 },
-  "mchose-ace68-v2.png": { x: 0, y: 0, w: 1, h: 1, aspect: 0.3876 },
   "lamzu-maya-x.png": { x: 0.2583, y: 0.0369, w: 0.4834, h: 0.9261, aspect: 1.0009 },
   "logitech-g-pro-2.png": { x: 0.2701, y: 0.0434, w: 0.4599, h: 0.9132, aspect: 1 },
   "logitech-g-pro.png": { x: 0.2712, y: 0.0339, w: 0.4585, h: 0.9322, aspect: 1 },

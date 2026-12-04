@@ -428,6 +428,9 @@ impl AppView {
                                 r.tabs = tabs;
                             }
                         }
+                        if id == "mchose.kb.calibrate" {
+                            v.follow_calibration(key.clone(), cx);
+                        }
                         // A Logitech button: reflect it in the stored profile we hold.
                         if let Some(n) = id.strip_prefix("logi.button.primary.").and_then(|n| n.parse::<usize>().ok()) {
                             if let Some(running) = v
@@ -460,6 +463,38 @@ impl AppView {
                 v.next_write(cx);
                 cx.notify();
             });
+        })
+        .detach();
+    }
+
+    /// While a keyboard calibration runs, refreshes its progress line twice a second.
+    fn follow_calibration(&mut self, key: String, cx: &mut Context<Self>) {
+        let service = self.hid_service();
+        cx.spawn(async move |view, cx| {
+            loop {
+                cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
+                let control = service.keyboard(&key, "calibrationStatus", serde_json::json!({})).await;
+                let Ok(Ok(control)) = control else { continue };
+                let Ok(control) = serde_json::from_value::<crate::hid::ControlSpec>(control) else { continue };
+                let running = control.options.first().is_some_and(|o| o.label.starts_with("Running"));
+                let alive = view
+                    .update(cx, |v: &mut Self, cx| {
+                        let Some(tile) = v.devices.tiles.iter_mut().find(|t| t.key == key) else { return false };
+                        let TileStatus::Connected(r) = &mut tile.status else { return false };
+                        let Some(slot) = r.tabs.controls_mut().find(|c| c.id == control.id) else { return false };
+                        // Only while the page still shows a running calibration (a later reload ends this).
+                        if !slot.options.first().is_some_and(|o| o.label.starts_with("Running")) && running {
+                            return false;
+                        }
+                        *slot = control.clone();
+                        cx.notify();
+                        true
+                    })
+                    .unwrap_or(false);
+                if !alive || !running {
+                    break;
+                }
+            }
         })
         .detach();
     }

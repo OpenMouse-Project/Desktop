@@ -268,26 +268,27 @@ export async function setPair(client: any, profile: number, pairId: string, opti
 // --- Calibration -----------------------------------------------------------
 
 /** Progress of a calibration this session started: reports are collected while it runs. */
-const calibration: { stop: (() => void) | null; seen: Map<string, string> } = { stop: null, seen: new Map() };
+const calibration: { stop: (() => void) | null; seen: Map<string, string>; total: number } = { stop: null, seen: new Map(), total: 0 };
 
 const reportKey = (r: { type: number; code1: number; code2: number }) => `${r.type}:${r.code1}:${r.code2}`;
 
-export async function calibrationControl(client: any, profile: number) {
+/** The calibration control as it stands now; needs no traffic to the keyboard, so it can be asked often. */
+export function calibrationStatus() {
   const running = calibration.stop !== null;
   const done = [...calibration.seen.values()].filter((state) => state === "done").length;
-  const factory: MchoseAction[] = await client.readDefaultKeymap(0);
-  const total = factory.filter((a) => a.type !== 0 && !(a.type === MCHOSE_ACTION_TYPE.key && a.code1 === 0 && a.code2 === 0)).length;
-  void profile;
+  const waiting = [...calibration.seen.values()].filter((state) => state === "pending").length;
   return {
     id: "mchose.kb.calibrate",
     label: "Calibrate keys",
     kind: "choice",
     current: -1,
-    options: [{ value: -1, label: running ? `Running: ${done} of ${total} keys done` : "Choose…" },
+    options: [{ value: -1, label: running ? `Running: ${done} of ${calibration.total} keys done${waiting ? `, ${waiting} pressed once` : ""}` : "Choose…" },
       ...(running ? [{ value: 1, label: "Finish" }, { value: 2, label: "Start over" }] : [{ value: 0, label: "Start" }])],
     description: "Start, then press every key all the way down twice (the key lights go blue, then green), then Finish. Don't touch settings while it runs.",
   };
 }
+
+export const calibrationControl = async (_client: unknown, _profile: number) => calibrationStatus();
 
 /** Starts, restarts or ends calibration of the active profile. */
 export async function runCalibration(client: any, profile: number, step: number): Promise<void> {
@@ -300,6 +301,8 @@ export async function runCalibration(client: any, profile: number, step: number)
   if (step === 0) {
     if (calibration.stop) throw new RangeError("A calibration is already running.");
     await client.setDebugMode(profile, true);
+    const factory: MchoseAction[] = await client.readDefaultKeymap(0);
+    calibration.total = factory.filter((a) => a.type !== 0 && !(a.type === MCHOSE_ACTION_TYPE.key && a.code1 === 0 && a.code2 === 0)).length;
     listen();
     await client.calibrate("start");
   } else if (step === 2) {
