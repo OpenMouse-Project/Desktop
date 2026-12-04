@@ -13,7 +13,7 @@ import {
   type MchoseAction, type MchoseKeyTravel, type MchoseMacro, type MchoseKeyTravelUpdate, type MchoseLighting, type MchoseSettings,
 } from "@openmouse/keyboard-protocol/mchose";
 import {
-  MACRO_MODES, VIRTUAL_MOD_TAP, VIRTUAL_TOGGLE, advancedCategories, describeSlot, formatMacro, calibrationControl, calibrationStatus, freeUnusedSlots, loadProfileFile, saveProfileFile, savedProfileControls, runCalibration, PAIRS, PAIR_OPTIONS, readPairs, setPair, parseMacro, setSlotKey,
+  MACRO_MODES, VIRTUAL_MOD_TAP, VIRTUAL_TOGGLE, advancedCategories, describeSlot, formatMacro, calibrationControl, calibrationStatus, freeUnusedSlots, loadProfileFile, saveProfileFile, savedProfileControls, runCalibration, PAIRS, PAIR_OPTIONS, readPairs, setPair, parseMacro, setSlotKey, detachPair,
 } from "./keyboard-mchose-advanced";
 
 export const MCHOSE_FEATURES = { actuation: true, remap: true, lighting: true };
@@ -262,6 +262,7 @@ async function setKey(client: any, args: any) {
     const now: MchoseAction[] = await client.readKeymap(profile, layer);
     const plain = (a: MchoseAction) => a.type !== MCHOSE_ACTION_TYPE.toggle && a.type !== MCHOSE_ACTION_TYPE.modTap && a.type !== MCHOSE_ACTION_TYPE.dks && ![0x92, 0x93, 0x94, 0x95].includes(a.type);
     const tap = plain(now[col]) ? now[col] : (await client.readDefaultKeymap(layer))[col];
+    await detachPair(client, profile, layer, col, now[col]);
     const written = await setSlotKey(client, profile, layer, col, action, tap);
     const tables = await client.readAdvancedKeys(profile);
     return { row: args.row ?? 0, col, code: mchoseActionValue(written), label: describeSlot(written, tables) ?? mchoseActionLabel(written) ?? "?" };
@@ -269,6 +270,7 @@ async function setKey(client: any, args: any) {
   const known = action.type === MCHOSE_ACTION_TYPE.key || mchoseActionLabel(action) !== null;
   if (!known) throw new RangeError("That action is not one this keyboard offers.");
   const { profile } = await load(client);
+  await detachPair(client, profile, layer, col, (await client.readKeymap(profile, layer))[col]);
   const written: MchoseAction[] = await client.setKeymap(profile, layer, [{ index: col, action }]);
   // A key that used a toggle or mod-tap slot has just left it.
   await freeUnusedSlots(client, profile);
@@ -291,6 +293,14 @@ async function setActuation(client: any, args: any) {
   if (patch.mode !== undefined && !MODES.some((mode) => mode.value === patch.mode)) throw new RangeError("That trigger mode does not exist.");
   const { profile } = await load(client);
   const before: MchoseKeyTravel[] = await client.readKeyTravel(profile);
+  for (const [field, precision] of [["rtPress", "pressPrecision"], ["rtRelease", "releasePrecision"]] as const) {
+    if (patch[field] === undefined) continue;
+    const most = Math.min(...(keys as [number, number][]).map(([, index]) => {
+      const step = mchoseRapidTriggerStep(before[index][precision]);
+      return step.max * step.stepMm;
+    }));
+    if (patch[field] > most + 1e-9) throw new RangeError(`Rapid trigger on these keys goes up to ${most} mm.`);
+  }
   const updates: MchoseKeyTravelUpdate[] = (keys as [number, number][]).map(([, index]) => {
     const record = before[index];
     const update: MchoseKeyTravelUpdate = { index };
@@ -425,7 +435,7 @@ export async function mchoseSections(client: any) {
 }
 
 /** Writes one setting; the driver reads it back before this returns. */
-export async function writeMchoseKeyboard(client: any, action: string, value: unknown): Promise<void> {
+export async function writeMchoseKeyboard(client: any, action: string, value: unknown): Promise<"rebooted" | void> {
   const id = action.slice(`control:${PREFIX}`.length);
   const { activeProfile } = await client.readBase();
   if (id === "profile") {
@@ -452,7 +462,7 @@ export async function writeMchoseKeyboard(client: any, action: string, value: un
     if (value === activeProfile) throw new RangeError("The active profile can't be removed or reset here.");
     if (id === "deleteprofile") await client.deleteProfile(value);
     else await client.factoryReset(value);
-    return;
+    return id === "resetprofile" ? "rebooted" : undefined;
   }
   if (id === "saveprofile") {
     await saveProfileFile(client, activeProfile, value);
@@ -483,7 +493,7 @@ export async function writeMchoseKeyboard(client: any, action: string, value: un
       if (!Number.isInteger(value) || (value as number) < 0 || (value as number) > 255) throw new RangeError("Pick how the macro plays.");
       macros[index] = { ...macros[index], mode: value as number };
     } else {
-      macros[index] = { mode: macros[index].steps.length ? macros[index].mode : MACRO_MODES[0].value, steps: parseMacro(typeof value === "string" ? value : "") };
+      macros[index] = { mode: macros[index].mode, steps: parseMacro(typeof value === "string" ? value : "") };
     }
     await client.setMacros(macros);
     return;

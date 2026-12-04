@@ -273,6 +273,16 @@ export async function setPair(client: any, profile: number, pairId: string, opti
   await freeUnusedSlots(client, profile);
 }
 
+export async function detachPair(client: any, profile: number, layer: number, col: number, action: MchoseAction): Promise<void> {
+  if (action.type !== 0x93 && action.type !== 0x94) return;
+  for (const pair of PAIRS) {
+    if (col === await colOf(client, layer, pair.a) || col === await colOf(client, layer, pair.b)) {
+      await setPair(client, profile, pair.id, PAIR_OFF);
+      return;
+    }
+  }
+}
+
 // --- Calibration -----------------------------------------------------------
 
 /** Progress of a calibration this session started: reports are collected while it runs. */
@@ -386,15 +396,16 @@ export function savedProfileControls(): object[] {
 export async function saveProfileFile(client: any, profile: number, name: unknown): Promise<void> {
   if (typeof name !== "string" || name.trim() === "") throw new RangeError("Type a name for the saved profile.");
   const snapshot = await client.exportProfile(profile);
-  fileCall("save", name.trim(), JSON.stringify(snapshot));
+  fileCall("save", name.trim(), JSON.stringify({ productId: client.device.productId, snapshot }));
 }
 
 export async function loadProfileFile(client: any, profile: number, name: unknown): Promise<void> {
   if (name === "") return;
   if (typeof name !== "string") throw new RangeError("Pick a saved profile.");
-  let snapshot: unknown;
-  try { snapshot = JSON.parse(fileCall("load", name)); } catch (error) {
+  let saved: any;
+  try { saved = JSON.parse(fileCall("load", name)); } catch (error) {
     throw error instanceof SyntaxError ? new RangeError("That profile file is damaged.") : error;
   }
-  await client.importProfile(profile, snapshot);
+  if (saved?.productId !== client.device.productId) throw new RangeError("That profile was saved from a different keyboard model.");
+  await client.importProfile(profile, saved.snapshot);
 }

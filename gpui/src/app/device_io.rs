@@ -459,7 +459,9 @@ impl AppView {
                             && v.devices.open.as_deref() == Some(key.as_str())
                         {
                             v.keyboard.forget_device_data();
-                            v.load_keyboard_tab(v.devices.tab, cx);
+                            if matches!(v.devices.tab, DeviceTab::Actuation | DeviceTab::Keys | DeviceTab::Lighting) {
+                                v.load_keyboard_tab(v.devices.tab, cx);
+                            }
                         }
                         // A Logitech button: reflect it in the stored profile we hold.
                         if let Some(n) = id.strip_prefix("logi.button.primary.").and_then(|n| n.parse::<usize>().ok()) {

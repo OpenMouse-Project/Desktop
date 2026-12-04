@@ -225,7 +225,7 @@ export async function writeKeyboard(info: KeyboardInterface, action: string, val
   if (isMchoseKeyboardControl(action)) {
     return withKeyboard(info, async (client, brand) => {
       if (brand !== "MCHOSE") throw new Error("This control requires an MCHOSE keyboard.");
-      await writeMchoseKeyboard(client, action, value);
+      if (await writeMchoseKeyboard(client, action, value) === "rebooted") return -1;
       const status = await client.readStatus();
       const readout = describeKeyboard(info.key, brand, status);
       return { tabs: { ...readout.tabs, advanced: [...await mchoseSections(client), ...readout.tabs.advanced] } };

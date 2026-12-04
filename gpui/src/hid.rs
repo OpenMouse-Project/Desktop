@@ -979,12 +979,20 @@ fn profile_files(action: &str, name: &str, text: &str) -> String {
             if text.len() > 1_000_000 {
                 return fail("That profile is too large.");
             }
-            if let Err(error) = std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(dir.join(format!("{name}.json")), text)) {
+            let temp = dir.join(format!("{name}.json.tmp"));
+            let saved = std::fs::create_dir_all(&dir)
+                .and_then(|_| std::fs::write(&temp, text))
+                .and_then(|_| std::fs::rename(&temp, dir.join(format!("{name}.json"))));
+            if let Err(error) = saved {
+                let _ = std::fs::remove_file(&temp);
                 return fail(&format!("Could not save the profile: {error}"));
             }
             serde_json::json!({ "ok": true }).to_string()
         }
-        "load" => match std::fs::read_to_string(dir.join(format!("{name}.json"))) {
+        "load" => match std::fs::File::open(dir.join(format!("{name}.json"))).and_then(|file| {
+            let mut text = String::new();
+            std::io::Read::read_to_string(&mut std::io::Read::take(file, 1_000_001), &mut text).map(|_| text)
+        }) {
             Ok(text) if text.len() <= 1_000_000 => serde_json::json!({ "ok": text }).to_string(),
             Ok(_) => fail("That profile file is too large."),
             Err(error) => fail(&format!("Could not read the profile: {error}")),
