@@ -150,6 +150,14 @@ impl AppView {
                     } else {
                         this.refresh_obs();
                     }
+                } else if switch_id == "goxlr-switch" {
+                    this.settings.goxlr_plugin = *enabled;
+                    if *enabled {
+                        openmouse_goxlr::start();
+                    } else {
+                        // Runs the devices' shutdown commands; can take a few seconds.
+                        cx.background_executor().spawn(async { openmouse_goxlr::shutdown() }).detach();
+                    }
                 } else if switch_id == "save-sound" {
                     this.settings.save_sound = *enabled;
                     if *enabled {

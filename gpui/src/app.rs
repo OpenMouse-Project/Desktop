@@ -32,6 +32,7 @@ mod device_overview;
 mod device_page;
 mod device_state;
 mod games_page;
+mod goxlr;
 mod keyboard_panel;
 mod logitech_stages;
 mod macro_panel;
@@ -199,6 +200,9 @@ pub struct AppView {
     pending_upload_theme: Option<crate::marketplace::InstalledTheme>,
     /// Open visual Theme Studio editor (when creating or editing a CSS theme).
     theme_studio: Option<theme_studio::ThemeStudio>,
+    goxlr_panel: Option<Entity<goxlr::GoxlrPanel>>,
+    goxlr_device: Option<String>,
+    goxlr_seen: u64,
     /// The OBS overlay's local server, and why it last failed to start.
     obs: crate::obs::ObsServer,
     obs_error: Option<String>,
@@ -341,6 +345,9 @@ impl AppView {
             marketplace_auth_modal: false,
             pending_upload_theme: None,
             theme_studio: None,
+            goxlr_panel: None,
+            goxlr_device: None,
+            goxlr_seen: 0,
             obs: Default::default(),
             obs_error: None,
             app_picker: None,
@@ -398,6 +405,34 @@ impl AppView {
         if view.settings.obs_overlay {
             view.set_obs(true);
         }
+        openmouse_goxlr::set_autostart_hooks(openmouse_goxlr::Autostart {
+            is_enabled: crate::autostart::is_enabled,
+            set: |on| if on { crate::autostart::enable() } else { crate::autostart::disable() },
+        });
+        if view.settings.goxlr_plugin {
+            openmouse_goxlr::start();
+        }
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
+            let Ok(()) = this.update(cx, |v: &mut Self, cx| {
+                let revision = openmouse_goxlr::revision();
+                if v.settings.goxlr_plugin && revision != v.goxlr_seen {
+                    v.goxlr_seen = revision;
+                    cx.notify();
+                }
+            }) else {
+                break;
+            };
+        })
+        .detach();
+        view._subscriptions.push(cx.on_app_quit(|this: &mut Self, _| {
+            let on = this.settings.goxlr_plugin;
+            async move {
+                if on {
+                    openmouse_goxlr::shutdown();
+                }
+            }
+        }));
         view.watch_active_mouse(cx);
         view
     }
@@ -548,6 +583,9 @@ impl Default for AppView {
             marketplace_auth_modal: false,
             pending_upload_theme: None,
             theme_studio: None,
+            goxlr_panel: None,
+            goxlr_device: None,
+            goxlr_seen: 0,
             obs: Default::default(),
             obs_error: None,
             app_picker: None,
@@ -964,6 +1002,19 @@ impl Render for AppView {
             if matches!(self.devices.tab, DeviceTab::Overview | DeviceTab::Profiles) {
                 self.devices.tab = DeviceTab::Performance;
             }
+        }
+        let on_device_page = self.page == Page::Overview && self.goxlr_device.is_some();
+        if !self.settings.goxlr_plugin || !on_device_page {
+            self.goxlr_panel = None;
+        } else if self.goxlr_panel.is_none() {
+            let serial = self.goxlr_device.clone();
+            self.goxlr_panel = Some(cx.new(|cx| {
+                let mut panel = goxlr::GoxlrPanel::new(cx);
+                if let Some(serial) = serial {
+                    panel.pick_serial(serial, cx);
+                }
+                panel
+            }));
         }
         self.ensure_control_sliders(window, cx);
         self.ensure_stage_sliders(window, cx);
