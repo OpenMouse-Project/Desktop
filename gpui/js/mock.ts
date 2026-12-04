@@ -83,7 +83,11 @@ const mockMchoseActuation: Record<number, Record<string, number>> = Object.fromE
 export const mockMchoseSections = () => [
   { title: "Profile", controls: [{ id: "mchose.kb.profile", label: "Active profile", kind: "choice", current: 0,
     options: [{ value: 0, label: "Profile 1" }, { value: 1, label: "Profile 2" }, { value: 2, label: "Profile 3" }] },
-    { id: "mchose.kb.name", label: "Profile name", kind: "text", current: "MAIN", description: "Up to 15 characters." }] },
+    { id: "mchose.kb.name", label: "Profile name", kind: "text", current: "MAIN", description: "Up to 15 characters." },
+    { id: "mchose.kb.deleteprofile", label: "Delete profile", kind: "choice", current: -1,
+      options: [{ value: -1, label: "Choose…" }, { value: 1, label: "Profile 2" }, { value: 2, label: "Profile 3" }] },
+    { id: "mchose.kb.resetprofile", label: "Reset profile", kind: "choice", current: -1,
+      options: [{ value: -1, label: "Choose…" }, { value: 1, label: "Profile 2" }, { value: 2, label: "Profile 3" }] }] },
   { title: "Performance", controls: [
     { id: "mchose.kb.polling", label: "Polling rate", kind: "choice", current: 8000, options: [1000, 2000, 4000, 8000].map((hz) => ({ value: hz, label: `${hz} Hz` })) },
     { id: "mchose.kb.debounce", label: "Debounce optimisation", kind: "toggle", current: true },

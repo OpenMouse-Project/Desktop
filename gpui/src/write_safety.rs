@@ -64,6 +64,20 @@ pub fn warning(id: &str, label: &str, current: &Value, value: &Value) -> Option<
             proceed: "Reset",
         });
     }
+    if id == "mchose.kb.resetprofile" {
+        return (value.as_i64() != Some(-1)).then_some(Warning {
+            title: "Reset this profile?",
+            detail: "Its lighting, actuation and settings go back to the factory ones. The keyboard restarts. This can't be undone.",
+            proceed: "Reset",
+        });
+    }
+    if id == "mchose.kb.deleteprofile" {
+        return (value.as_i64() != Some(-1)).then_some(Warning {
+            title: "Delete this profile?",
+            detail: "It is removed from the keyboard. This can't be undone.",
+            proceed: "Delete",
+        });
+    }
     if id.to_ascii_lowercase().contains("reset") {
         return Some(Warning {
             title: "Reset this device?",
@@ -150,6 +164,9 @@ mod tests {
     #[test]
     fn risky_changes_ask_first_and_ordinary_ones_do_not() {
         let ask = |id, label, current: Value, value: Value| warning(id, label, &current, &value).is_some();
+        assert!(ask("mchose.kb.deleteprofile", "Delete profile", json!(-1), json!(1)));
+        assert!(!ask("mchose.kb.deleteprofile", "Delete profile", json!(-1), json!(-1)));
+        assert!(ask("mchose.kb.resetprofile", "Reset profile", json!(-1), json!(2)));
         assert!(ask("omni.pair", "Pairing", Value::Null, json!(1)));
         assert!(!ask("omni.pair", "Pairing", Value::Null, json!(0)));
         assert!(ask("perf.primaryButton", "Primary button", json!("Left"), json!("Right")));

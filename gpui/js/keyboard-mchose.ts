@@ -7,7 +7,7 @@
 // untouched. Settings are edited in place and live on the keyboard at once.
 
 import {
-  MCHOSE_LIGHT_OFF, MCHOSE_SPEED_MAX,
+  MCHOSE_LIGHT_OFF, MCHOSE_MAX_PROFILES, MCHOSE_SPEED_MAX,
   MCHOSE_ACTION_TYPE, MCHOSE_MEDIA_NAMES, MCHOSE_MODIFIER, MCHOSE_MOUSE_NAMES, MCHOSE_SPECIAL_NAMES, MCHOSE_SYSTEM_NAMES, MCHOSE_USAGE_NAMES,
   mchoseActionFromValue, mchoseActionLabel, mchoseActionValue, mchoseDisplayProfileName, mchoseKeyAction, mchoseLayoutFromDefaults, mchoseMmToSteps, mchoseModel, mchoseProduct, mchoseRapidTriggerStep, mchoseStepsToMm,
   type MchoseAction, type MchoseKeyTravel, type MchoseKeyTravelUpdate, type MchoseLighting, type MchoseSettings,
@@ -343,12 +343,24 @@ export async function mchoseSections(client: any) {
   const rates = new Set<number>(product?.pollingRatesHz ?? []);
   if (performance.pollingHz) rates.add(performance.pollingHz);
   const sleeps = new Set<number>([...SLEEP_MINUTES.map((m) => m * 2), settings.sleepTime]);
+  const others = (order as number[]).slice(0, profileCount)
+    .filter((slot) => slot !== activeProfile)
+    .map((slot) => ({ value: slot, label: profileName(names[slot], slot) }));
   return [
     { title: "Profile", controls: [
       choice("profile", "Active profile", activeProfile,
         (order as number[]).slice(0, profileCount).map((slot) => ({ value: slot, label: profileName(names[slot], slot) })),
         "Each profile keeps its own lighting, actuation and settings."),
       text("name", "Profile name", profileName(names[activeProfile], activeProfile), `Up to ${NAME_LENGTH} characters.`),
+      ...(profileCount < MCHOSE_MAX_PROFILES ? [
+        text("newprofile", "New profile", "", `Type a name to add a copy of the active profile (up to ${MCHOSE_MAX_PROFILES} on the keyboard).`),
+      ] : []),
+      ...(others.length > 0 ? [
+        choice("deleteprofile", "Delete profile", -1, [{ value: -1, label: "Choose…" }, ...others],
+          "Removes another profile from the keyboard. The active profile stays."),
+        choice("resetprofile", "Reset profile", -1, [{ value: -1, label: "Choose…" }, ...others],
+          "Sets another profile back to the factory settings. The keyboard restarts."),
+      ] : []),
     ] },
     { title: "Performance", controls: [
       choice("polling", "Polling rate", performance.pollingHz ?? 0, [...rates].sort((a, b) => a - b).map((hz) => ({ value: hz, label: `${hz} Hz` }))),
@@ -390,6 +402,21 @@ export async function writeMchoseKeyboard(client: any, action: string, value: un
     const name = typeof value === "string" ? value.trim() : "";
     if (name === "" || [...name].length > NAME_LENGTH) throw new RangeError(`Use a name of 1 to ${NAME_LENGTH} characters.`);
     await client.setProfileName(activeProfile, name);
+    return;
+  }
+  if (id === "newprofile") {
+    const name = typeof value === "string" ? value.trim() : "";
+    if (name === "" || [...name].length > NAME_LENGTH) throw new RangeError(`Use a name of 1 to ${NAME_LENGTH} characters.`);
+    await client.createProfile(activeProfile, name, false);
+    return;
+  }
+  if (id === "deleteprofile" || id === "resetprofile") {
+    if (value === -1) return;
+    if (!Number.isInteger(value)) throw new RangeError("Pick a profile.");
+    // Only other profiles: the one in use is never touched from here.
+    if (value === activeProfile) throw new RangeError("The active profile can't be removed or reset here.");
+    if (id === "deleteprofile") await client.deleteProfile(value);
+    else await client.factoryReset(value);
     return;
   }
   if (id === "polling") {
