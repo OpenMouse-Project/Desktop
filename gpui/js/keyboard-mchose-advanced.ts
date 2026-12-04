@@ -316,3 +316,48 @@ export async function runCalibration(client: any, profile: number, step: number)
     throw new RangeError("Pick what to do.");
   }
 }
+
+// --- Saved profiles --------------------------------------------------------
+
+type Files = (action: string, name: string, text: string) => string;
+const files = (): Files | null => (globalThis as any).__host?.profileFiles ?? null;
+
+function fileCall(action: string, name = "", text = ""): any {
+  const call = files();
+  if (!call) throw new Error("Saved profiles are not available here.");
+  const answer = JSON.parse(call(action, name, text));
+  if (answer.error) throw new Error(answer.error);
+  return answer.ok;
+}
+
+/** The saved profile controls: a name to save the active profile under, and the saved ones to load. */
+export function savedProfileControls(): object[] {
+  if (!files()) return [];
+  let names: string[] = [];
+  try { names = fileCall("list"); } catch { /* an unreadable folder just lists nothing */ }
+  return [
+    { id: "mchose.kb.saveprofile", label: "Save profile as", kind: "text", current: "",
+      description: "Saves the active profile's settings, lighting, keys and actuation to a file; macros and the name are not included. Type a name." },
+    ...(names.length > 0 ? [{
+      id: "mchose.kb.loadprofile", label: "Load saved profile", kind: "choice", current: "",
+      options: [{ value: "", label: "Choose…" }, ...names.map((name) => ({ value: name, label: name }))],
+      description: "Replaces the active profile's contents with a saved one.",
+    }] : []),
+  ];
+}
+
+export async function saveProfileFile(client: any, profile: number, name: unknown): Promise<void> {
+  if (typeof name !== "string" || name.trim() === "") throw new RangeError("Type a name for the saved profile.");
+  const snapshot = await client.exportProfile(profile);
+  fileCall("save", name.trim(), JSON.stringify(snapshot));
+}
+
+export async function loadProfileFile(client: any, profile: number, name: unknown): Promise<void> {
+  if (name === "") return;
+  if (typeof name !== "string") throw new RangeError("Pick a saved profile.");
+  let snapshot: unknown;
+  try { snapshot = JSON.parse(fileCall("load", name)); } catch (error) {
+    throw error instanceof SyntaxError ? new RangeError("That profile file is damaged.") : error;
+  }
+  await client.importProfile(profile, snapshot);
+}

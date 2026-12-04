@@ -78,6 +78,13 @@ pub fn warning(id: &str, label: &str, current: &Value, value: &Value) -> Option<
             proceed: "Start",
         });
     }
+    if id == "mchose.kb.loadprofile" {
+        return (value.as_str().is_some_and(|name| !name.is_empty())).then_some(Warning {
+            title: "Load this saved profile?",
+            detail: "The active profile's settings, lighting, keys and actuation are replaced. This can't be undone.",
+            proceed: "Load",
+        });
+    }
     if id == "mchose.kb.deleteprofile" {
         return (value.as_i64() != Some(-1)).then_some(Warning {
             title: "Delete this profile?",
@@ -176,6 +183,8 @@ mod tests {
         assert!(ask("mchose.kb.resetprofile", "Reset profile", json!(-1), json!(2)));
         assert!(ask("mchose.kb.calibrate", "Calibrate keys", json!(-1), json!(0)));
         assert!(!ask("mchose.kb.calibrate", "Calibrate keys", json!(-1), json!(1)));
+        assert!(ask("mchose.kb.loadprofile", "Load saved profile", json!(""), json!("Racing")));
+        assert!(!ask("mchose.kb.loadprofile", "Load saved profile", json!(""), json!("")));
         assert!(ask("omni.pair", "Pairing", Value::Null, json!(1)));
         assert!(!ask("omni.pair", "Pairing", Value::Null, json!(0)));
         assert!(ask("perf.primaryButton", "Primary button", json!("Left"), json!("Right")));

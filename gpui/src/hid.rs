@@ -824,6 +824,11 @@ fn install_host<'js>(
             }
         })?,
     )?;
+    // Saved keyboard profiles: small text files in one folder of the app's own settings.
+    host.set(
+        "profileFiles",
+        Function::new(ctx.clone(), |action: String, name: String, text: String| -> String { profile_files(&action, &name, &text) })?,
+    )?;
     host.set(
         "sleep",
         Function::new(
@@ -865,6 +870,56 @@ fn install_host<'js>(
         )?,
     )?;
     ctx.globals().set("__host", host)
+}
+
+/// Folder holding saved keyboard profiles.
+fn profile_dir() -> Option<std::path::PathBuf> {
+    dirs::config_dir().map(|dir| dir.join("openmouse").join("keyboard-profiles"))
+}
+
+/// A saved profile's file name: letters, digits, spaces, dashes and underscores only.
+fn profile_file_name_ok(name: &str) -> bool {
+    !name.is_empty()
+        && name.chars().count() <= 40
+        && name.chars().all(|c| c.is_alphanumeric() || c == ' ' || c == '-' || c == '_')
+        && !name.starts_with(' ')
+}
+
+/// `list`, `save` and `load` for saved keyboard profiles. Answers JSON: `{"ok": ...}` or `{"error": "..."}`.
+fn profile_files(action: &str, name: &str, text: &str) -> String {
+    let fail = |message: &str| serde_json::json!({ "error": message }).to_string();
+    let Some(dir) = profile_dir() else { return fail("No settings folder on this computer.") };
+    match action {
+        "list" => {
+            let mut names: Vec<String> = std::fs::read_dir(&dir)
+                .map(|entries| {
+                    entries
+                        .flatten()
+                        .filter_map(|entry| entry.file_name().to_str()?.strip_suffix(".json").map(str::to_string))
+                        .filter(|name| profile_file_name_ok(name))
+                        .collect()
+                })
+                .unwrap_or_default();
+            names.sort();
+            serde_json::json!({ "ok": names }).to_string()
+        }
+        "save" | "load" if !profile_file_name_ok(name) => fail("Use letters, digits, spaces, - and _ in the name (up to 40)."),
+        "save" => {
+            if text.len() > 1_000_000 {
+                return fail("That profile is too large.");
+            }
+            if let Err(error) = std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(dir.join(format!("{name}.json")), text)) {
+                return fail(&format!("Could not save the profile: {error}"));
+            }
+            serde_json::json!({ "ok": true }).to_string()
+        }
+        "load" => match std::fs::read_to_string(dir.join(format!("{name}.json"))) {
+            Ok(text) if text.len() <= 1_000_000 => serde_json::json!({ "ok": text }).to_string(),
+            Ok(_) => fail("That profile file is too large."),
+            Err(error) => fail(&format!("Could not read the profile: {error}")),
+        },
+        _ => fail("Unknown profile file action."),
+    }
 }
 
 /// The Tauri `hid_*` command surface, by name, with Tauri's camelCase
