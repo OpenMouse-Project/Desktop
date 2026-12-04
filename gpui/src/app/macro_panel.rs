@@ -89,7 +89,7 @@ impl AppView {
                         Ok(steps) => v.macros.steps = steps,
                         Err(error) => v.macros.error = Some(error.to_string()),
                     },
-                    Ok(Ok(_)) => v.show_toast("Macro saved to your mouse.", false, cx),
+                    Ok(Ok(_)) => v.show_toast("Macro saved.", false, cx),
                     Ok(Err(error)) => v.macros.error = Some(crate::write_safety::problem(&error)),
                     Err(_) => v.macros.error = Some("device runtime stopped".to_string()),
                 }
@@ -102,6 +102,7 @@ impl AppView {
     pub(super) fn render_macros(&self, spec: &MacroPanel, cx: &mut Context<Self>) -> Div {
         let (fg, muted, accent) = (cx.theme().foreground, cx.theme().muted_foreground, cx.theme().primary);
         let slot = self.macros.slot;
+        let device = if self.devices.tiles.get(self.devices.selected).is_some_and(|t| t.keyboard) { "keyboard" } else { "mouse" };
         let button = self.macros.button.or_else(|| spec.buttons.first().map(|b| b.value)).unwrap_or(0);
         let note = |text: String| div().text_xs().text_color(muted).child(text);
         let label = |text: &'static str| div().text_xs().text_color(muted).child(text);
@@ -227,7 +228,7 @@ impl AppView {
                 cx.notify();
             })));
         if spec.readable {
-            actions = actions.child(small("macro-read", "Read from mouse", !busy).on_click(cx.listener(move |this, _, _, cx| {
+            actions = actions.child(small("macro-read", if device == "keyboard" { "Read from keyboard" } else { "Read from mouse" }, !busy).on_click(cx.listener(move |this, _, _, cx| {
                 this.macro_run("read", json!({ "slot": slot, "button": button }), cx)
             })));
         }
@@ -236,7 +237,7 @@ impl AppView {
         actions = actions.child(
             Button::new("macro-save")
                 .compact()
-                .label(if confirming { "Erase the others and save" } else { "Save to mouse" })
+                .label(if confirming { "Erase the others and save" } else if device == "keyboard" { "Save to keyboard" } else { "Save to mouse" })
                 .disabled(busy)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if warns && !this.macros.confirming {

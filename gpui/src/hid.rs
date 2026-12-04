@@ -3,7 +3,7 @@
 //! The mouse protocols live in `@openmouse/protocol` (TypeScript, shared with
 //! the web app), so they are not ported: `js/build.mjs` bundles that package
 //! plus the Tauri app's own `src/native-hid/{scan,brands,tauri-hid-device}.ts`
-//! — unmodified — and this module runs the bundle in an embedded QuickJS
+//! - unmodified - and this module runs the bundle in an embedded QuickJS
 //! runtime. The only things the bundle needs from the host are what the Tauri
 //! app gets from its webview: the `hid_*` commands (served here by the shared
 //! `openmouse-hid` crate, the same transport the Tauri app uses) and the
@@ -238,7 +238,7 @@ impl DeviceArt {
 }
 
 /// Validates a downloaded image by sniffing its file header rather than its
-/// extension — temp files end in `.part`, which `image::image_dimensions`
+/// extension - temp files end in `.part`, which `image::image_dimensions`
 /// rejects as an unsupported extension.
 fn is_valid_image(path: &std::path::Path) -> bool {
     image::ImageReader::open(path)
@@ -266,6 +266,8 @@ pub struct DpiBounds {
     pub min: f64,
     pub max: f64,
     pub step: f64,
+    #[serde(default)]
+    pub options: Vec<f64>,
 }
 
 /// What the device page may offer, resolved by the shared JS (per-product DPI
@@ -300,7 +302,7 @@ pub struct CommandSection {
 }
 
 /// One reading of the two primary buttons' travel, as a share of full travel
-/// (0–100), `age_ms` before it was collected.
+/// (0-100), `age_ms` before it was collected.
 #[derive(Debug, Clone, Copy, Deserialize)]
 pub struct DepthSample {
     #[serde(rename = "ageMs")]
@@ -420,12 +422,21 @@ pub struct Tabs {
     /// A configurable receiver's own settings.
     #[serde(default)]
     pub receiver: Vec<Section>,
+    #[serde(rename = "keyboardLighting", default)]
+    pub keyboard_lighting: Vec<Section>,
     /// The macro editor, where the mouse has one.
     #[serde(default)]
     pub macros: Option<MacroPanel>,
     /// Magnetic primary buttons, drawn as one panel.
     #[serde(default)]
     pub magnetic: Option<MagneticPanel>,
+    #[serde(rename = "hitsTravel", default)]
+    pub hits_travel: Option<HitsTravel>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct HitsTravel {
+    pub triggers: Vec<Option<f32>>,
 }
 
 /// A slot or button a macro can go to.
@@ -487,7 +498,7 @@ pub struct MagneticPanel {
 impl Tabs {
     /// Every control on every tab.
     pub fn controls(&self) -> impl Iterator<Item = &ControlSpec> {
-        [&self.performance, &self.buttons, &self.advanced, &self.receiver]
+        [&self.performance, &self.buttons, &self.advanced, &self.receiver, &self.keyboard_lighting]
             .into_iter()
             .flatten()
             .flat_map(|section| &section.controls)
@@ -500,6 +511,7 @@ impl Tabs {
             .chain(self.buttons.iter_mut())
             .chain(self.advanced.iter_mut())
             .chain(self.receiver.iter_mut())
+            .chain(self.keyboard_lighting.iter_mut())
             .flat_map(|section| &mut section.controls)
     }
 }
@@ -593,7 +605,7 @@ impl HidService {
         drop(self.call("stopButtonDepth", None, |_| Ok(())));
     }
 
-    /// The Logitech mouse's stored (onboard) profiles. Read on demand — a full
+    /// The Logitech mouse's stored (onboard) profiles. Read on demand - a full
     /// pass is dozens of round trips.
     pub fn onboard_profiles(&self, key: &str) -> oneshot::Receiver<Result<OnboardProfiles, String>> {
         let args = serde_json::json!({ "key": key });
@@ -1006,7 +1018,7 @@ fn driver_storage_path() -> Option<std::path::PathBuf> {
 }
 
 /// The Tauri `hid_*` command surface, by name, with Tauri's camelCase
-/// argument keys — what `src/native-hid/tauri-hid-device.ts` sends.
+/// argument keys - what `src/native-hid/tauri-hid-device.ts` sends.
 fn dispatch(
     api: &core::HidApiHandle,
     registry: &core::HidRegistry,
@@ -1086,7 +1098,50 @@ fn dispatch(
                 registry, v, p, num("reportId")? as u8, num("length")? as usize,
             )?)
         }
+        "via_definition" => {
+            let (v, p) = ids()?;
+            json(&via_definition(v, p)?)
+        }
         other => Err(format!("unknown command `{other}`")),
+    }
+}
+
+fn via_definition(vendor_id: u16, product_id: u16) -> Result<Option<String>, String> {
+    let id = vendor_id as u32 * 65536 + product_id as u32;
+    let cache = dirs::cache_dir().map(|d| d.join("openmouse").join("via-definitions").join(format!("{id}.json")));
+    let mut reached = false;
+    for version in ["v3", "v2"] {
+        let output = crate::proc::quiet(
+            std::process::Command::new("curl")
+                .args(["-sSL", "--fail", "-m", "8"])
+                .arg(format!("https://usevia.app/definitions/{version}/{id}.json"))
+                .stdin(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null()),
+        )
+        .output();
+        let Ok(output) = output else {
+            continue;
+        };
+        if output.status.code() == Some(22) {
+            reached = true;
+        }
+        if !output.status.success() {
+            continue;
+        }
+        reached = true;
+        let text = String::from_utf8_lossy(&output.stdout).into_owned();
+        if serde_json::from_str::<serde_json::Value>(&text).is_ok_and(|v| v.get("matrix").is_some_and(|m| m.is_object()) && v.get("layouts").is_some_and(|l| l.is_object())) {
+            if let Some(cache) = &cache {
+                let _ = cache.parent().map(std::fs::create_dir_all);
+                let _ = std::fs::write(cache, &text);
+            }
+            return Ok(Some(text));
+        }
+    }
+    match cache.and_then(|c| std::fs::read_to_string(c).ok()) {
+        Some(text) => Ok(Some(text)),
+        None if reached => Ok(None),
+        None => Err("Couldn't download this keyboard's layout from usevia.app.".to_string()),
     }
 }
 

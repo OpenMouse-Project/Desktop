@@ -31,11 +31,15 @@ pub(super) struct Confirm {
 /// replaces it.
 pub(super) enum Queued {
     Setting { key: String, action: &'static str, value: Value },
-    Control { key: String, id: String, value: Value },
+    Control { key: String, id: String, value: Value, rescue: bool },
     Apply { key: String },
 }
 
 impl Queued {
+    pub(super) fn is_rescue(&self) -> bool {
+        matches!(self, Queued::Control { rescue: true, .. })
+    }
+
     fn target(&self) -> (&str, &str) {
         match self {
             Queued::Setting { key, action, .. } => (key, action),
@@ -47,6 +51,7 @@ impl Queued {
 
 pub(super) enum Pending {
     Control { key: String, id: String, value: Value },
+    Onboard { key: String, action: &'static str, value: Value },
     ClearProfile { game: String, device: String },
     RemoveGame(String),
 }
@@ -63,6 +68,17 @@ impl AppView {
             return;
         }
         let edit = self.devices.queued.remove(0);
+        let rescue = edit.is_rescue();
+        let target = self.devices.tiles.iter().position(|t| t.key == edit.target().0 && matches!(t.status, TileStatus::Connected(_)));
+        if let (true, Some(index), Queued::Control { id, value, .. }) = (rescue, target, &edit) {
+            if index != self.devices.selected {
+                self.show_toast("Restoring the left click on the mouse the shortcut was pressed for.", false, cx);
+            }
+            let shown = std::mem::replace(&mut self.devices.selected, index);
+            self.write_control(id.clone(), value.clone(), cx);
+            self.devices.selected = shown;
+            return;
+        }
         // Writes go to the selected device; an edit for another is out of date.
         if self.devices.tiles.get(self.devices.selected).map(|t| t.key.as_str()) != Some(edit.target().0) {
             crate::logging::log("[device] dropped a waiting edit for a device no longer selected");
@@ -136,8 +152,9 @@ impl AppView {
     /// Shows a failed write on the device's page, or as a message if the user
     /// has moved elsewhere.
     pub(super) fn write_failed(&mut self, key: &str, error: &str, cx: &mut Context<Self>) {
+        self.devices.dpi_pending = None;
         // Later edits were made expecting this one; writing them could mislead.
-        self.devices.queued.clear();
+        self.devices.queued.retain(Queued::is_rescue);
         let problem = write_safety::problem(error);
         let on_its_page = self.page == Page::Overview && self.devices.open.as_deref() == Some(key);
         if on_its_page {
@@ -167,6 +184,9 @@ impl AppView {
         if key.starts_with("mock:") {
             return;
         }
+        if expected.iter().any(|e| e.action == "pollingRate") {
+            self.devices.polling_written.insert(key.to_string());
+        }
         let round = {
             let round = self.devices.write_rounds.entry(key.to_string()).or_default();
             *round += 1;
@@ -185,7 +205,14 @@ impl AppView {
                 v.hid_service().into()
             });
             let Ok(Some(service)) = service else { return };
-            let read = service.connect(&key).await;
+            let mut read = service.connect(&key).await;
+            for _ in 0..10 {
+                if !matches!(&read, Ok(Err(error)) if error.contains("busy")) {
+                    break;
+                }
+                cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
+                read = service.connect(&key).await;
+            }
             let _ = view.update(cx, |v: &mut Self, cx| {
                 if v.devices.writing.as_deref() == Some(CHECKING) {
                     v.devices.writing = None;
@@ -206,6 +233,9 @@ impl AppView {
                         }
                     }
                 }
+                if v.devices.sync_after_read.remove(&key) {
+                    v.sync_running_profiles(cx);
+                }
                 v.next_write(cx);
                 cx.notify();
             });
@@ -225,7 +255,8 @@ impl AppView {
         let mut new = DeviceReadout::from_status(&device.status, device.controls.clone(), device.tabs.unwrap_or_default());
         // A Logitech mouse answers with the old polling rate just after a live
         // change (see `patch_readout`): keep the confirmed one.
-        let stale_polling = tile.brand == "Logitech" && expected.iter().any(|e| e.action == "pollingRate");
+        let polling_written = self.devices.polling_written.remove(key);
+        let stale_polling = tile.brand == "Logitech" && polling_written && expected.iter().any(|e| e.action == "pollingRate");
         if stale_polling {
             new.polling_hz = old.polling_hz;
         }
@@ -274,6 +305,25 @@ impl AppView {
         true
     }
 
+    pub(super) fn ask_before_onboard(
+        &mut self,
+        action: &'static str,
+        value: Value,
+        title: &str,
+        detail: &str,
+        proceed: &'static str,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tile) = self.devices.tiles.get(self.devices.selected) else { return };
+        self.confirm = Some(Confirm {
+            title: title.into(),
+            detail: detail.into(),
+            proceed,
+            then: Pending::Onboard { key: tile.key.clone(), action, value },
+        });
+        cx.notify();
+    }
+
     pub(super) fn ask_before_clearing_profile(&mut self, game: &str, device: &str, cx: &mut Context<Self>) {
         self.confirm = Some(Confirm {
             title: "Clear this profile?".into(),
@@ -305,6 +355,13 @@ impl AppView {
                 // The device may have been unplugged while the question was up.
                 if self.devices.tiles.get(self.devices.selected).is_some_and(|t| t.key == key) {
                     self.write_control(id, value, cx);
+                } else {
+                    self.show_toast("That device is no longer selected. Nothing was changed.", true, cx);
+                }
+            }
+            Pending::Onboard { key, action, value } => {
+                if self.devices.tiles.get(self.devices.selected).is_some_and(|t| t.key == key) {
+                    self.onboard_action(action, value, cx);
                 } else {
                     self.show_toast("That device is no longer selected. Nothing was changed.", true, cx);
                 }

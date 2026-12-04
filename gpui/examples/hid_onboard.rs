@@ -1,4 +1,4 @@
-//! `cargo run --example hid_onboard` — read-only: the Logitech mouse's stored profiles.
+//! `cargo run --example hid_onboard` - read-only: the Logitech mouse's stored profiles.
 use openmouse_gpui::hid::HidService;
 
 fn main() {

@@ -202,18 +202,23 @@ impl AppView {
         }
         let should_toast = is_new
             && self.settings.last_notified_update_version.as_deref() != Some(info.version.as_str());
+        if matches!(self.update_state, UpdateState::Failed(_))
+            && self.update_available.as_ref().map(|u| u.version.as_str()) != Some(info.version.as_str())
+        {
+            self.update_state = UpdateState::Idle;
+        }
         self.update_available = is_new.then(|| info.clone());
         if should_toast {
             self.settings.last_notified_update_version = Some(info.version.clone());
             self.settings.save();
-            self.show_toast(format!("OpenMouse Desktop v{} is available — see Updates.", info.version), false, cx);
+            self.show_toast(format!("OpenMouse Desktop v{} is available - see Updates.", info.version), false, cx);
         }
         cx.notify();
     }
 
     /// "Check for updates" button: runs a check right now (not waiting for
-    /// the next background-poll tick) and always surfaces *something* —
-    /// "up to date" included — since the user explicitly asked.
+    /// the next background-poll tick) and always surfaces *something* -
+    /// "up to date" included - since the user explicitly asked.
     pub(super) fn check_for_updates_now(&mut self, cx: &mut Context<Self>) {
         if self.checking_for_updates {
             return;
@@ -227,14 +232,14 @@ impl AppView {
                 view.checking_for_updates = false;
                 match info {
                     // A manual click always wants an answer, even "nothing to
-                    // report" — `note_update_available` itself stays silent
+                    // report" - `note_update_available` itself stays silent
                     // once a version's already been nagged about.
                     Some(info) if !crate::update_check::is_newer(APP_VERSION, &info.version) => {
                         view.note_update_available(info, cx);
                         view.show_toast("You're up to date.", false, cx);
                     }
                     Some(info) => view.note_update_available(info, cx),
-                    None => view.show_toast("Couldn't check for updates — check your connection.", true, cx),
+                    None => view.show_toast("Couldn't check for updates - check your connection.", true, cx),
                 }
             });
         })
@@ -247,7 +252,7 @@ impl AppView {
     /// supplies the branded row inside it.
     /// Updates: this version, and the release notes as a timeline (version and
     /// date on the left, changes grouped under New / Improved / Fixed on the
-    /// right). One virtualized list, so only the rows on screen are built — the
+    /// right). One virtualized list, so only the rows on screen are built - the
     /// page used to rebuild every release on each scroll tick and pinned a core.
     pub(super) fn render_updates(&self, cx: &mut Context<Self>) -> AnyElement {
         let colors = PageColors {

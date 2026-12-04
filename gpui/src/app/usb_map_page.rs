@@ -25,6 +25,7 @@ pub(super) struct UsbMapState {
     pub topology: Option<UsbTopology>,
     pub advice: Option<TopologyAdvice>,
     pub scanning: bool,
+    pub rescan_pending: bool,
     pub show_empty_ports: bool,
     pub selected: Option<SelectedNode>,
     pub scan_seq: u64,
@@ -176,9 +177,11 @@ impl AppView {
     /// Scans USB & PCIe topology off the UI thread and updates `self.usb_map`.
     pub(super) fn scan_usb_topology(&mut self, cx: &mut Context<Self>) {
         if self.usb_map.scanning {
+            self.usb_map.rescan_pending = true;
             return;
         }
         self.usb_map.scanning = true;
+        self.usb_map.rescan_pending = false;
         cx.notify();
 
         let mut supported: SupportedDeviceMap = HashMap::new();
@@ -226,6 +229,9 @@ impl AppView {
                 v.usb_map.recently_changed = changed;
                 v.usb_map.scan_seq = v.usb_map.scan_seq.wrapping_add(1);
                 v.usb_map.scanning = false;
+                if v.usb_map.rescan_pending {
+                    v.scan_usb_topology(cx);
+                }
                 cx.notify();
             });
         })

@@ -1,4 +1,4 @@
-//! `cargo run --example hid_write -- <action> <value>` — one live write
+//! `cargo run --example hid_write -- <action> <value>` - one live write
 //! through the embedded runtime, printing exactly what comes back. Actions:
 //! dpi, pollingRate, liftOff, surface. Targets the first listed device.
 

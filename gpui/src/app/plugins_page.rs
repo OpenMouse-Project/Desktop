@@ -339,7 +339,7 @@ impl AppView {
                         this.settings.save();
                         this.marketplace_auth_modal = false;
                         if let Some(pending) = this.pending_upload_theme.take() {
-                            this.show_toast(format!("Signed in as {name} — publishing theme…"), false, cx);
+                            this.show_toast(format!("Signed in as {name} - publishing theme…"), false, cx);
                             this.upload_local_theme(pending, cx);
                         } else {
                             this.show_toast(format!("Signed in as {name}"), false, cx);
@@ -777,7 +777,7 @@ impl AppView {
                             .text_sm()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(fg)
-                            .child(format!("Previewing “{preview_name}” — not saved yet.")),
+                            .child(format!("Previewing “{preview_name}” - not saved yet.")),
                     )
                     .child(
                         h_flex()
@@ -809,7 +809,18 @@ impl AppView {
         let local_only: Vec<&crate::marketplace::InstalledTheme> = self
             .installed_themes
             .iter()
-            .filter(|t| !self.marketplace_catalog.themes.iter().any(|c| c.id == t.theme.id))
+            .filter(|t| {
+                let own = self
+                    .settings
+                    .marketplace_session
+                    .as_ref()
+                    .is_some_and(|s| s.username == t.theme.author);
+                own || !self
+                    .marketplace_catalog
+                    .themes
+                    .iter()
+                    .any(|c| c.id == t.theme.id && c.author == t.theme.author)
+            })
             .collect();
         if !local_only.is_empty() {
             let mut local_grid = h_flex().flex_wrap().gap_4().items_stretch();

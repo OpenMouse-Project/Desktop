@@ -88,10 +88,18 @@ g.TextEncoder ??= class TextEncoder {
   }
 };
 g.TextDecoder ??= class TextDecoder {
+  private utf16: boolean;
+  constructor(label = "utf-8") {
+    this.utf16 = /^utf-?16(le)?$/i.test(label);
+  }
   decode(input?: ArrayBufferView | ArrayBuffer): string {
     if (!input) return "";
     const b = input instanceof ArrayBuffer ? new Uint8Array(input) : new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
     let out = "";
+    if (this.utf16) {
+      for (let i = 0; i + 1 < b.length; i += 2) out += String.fromCharCode(b[i] | (b[i + 1] << 8));
+      return out;
+    }
     for (let i = 0; i < b.length; ) {
       const c = b[i++];
       let cp: number;
@@ -99,7 +107,7 @@ g.TextDecoder ??= class TextDecoder {
       else if (c < 0xe0) cp = ((c & 31) << 6) | (b[i++] & 63);
       else if (c < 0xf0) { cp = ((c & 15) << 12) | ((b[i++] & 63) << 6) | (b[i++] & 63); }
       else { cp = ((c & 7) << 18) | ((b[i++] & 63) << 12) | ((b[i++] & 63) << 6) | (b[i++] & 63); }
-      out += String.fromCodePoint(cp);
+      out += c >= 0xf8 || cp > 0x10ffff || i > b.length ? String.fromCharCode(0xfffd) : String.fromCodePoint(cp);
     }
     return out;
   }

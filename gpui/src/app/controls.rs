@@ -83,6 +83,7 @@ impl AppView {
     /// Creates the sliders the selected device's number controls need. The write
     /// waits until the drag pauses, so a sweep sends one command, not hundreds.
     pub(super) fn ensure_control_sliders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_selected();
         if self.devices.open.is_none() && self.profile_editor.is_none() {
             return;
         }
@@ -172,16 +173,23 @@ impl AppView {
 
     /// Shows a slider's new position at once and writes it when it stops moving.
     pub(super) fn schedule_control(&mut self, id: String, live_key: String, position: f64, sent: serde_json::Value, cx: &mut Context<Self>) {
-        self.slider_live.insert(live_key, position);
+        self.slider_live.insert(live_key.clone(), position);
         self.slider_seq += 1;
         let seq = self.slider_seq;
+        let target = (self.editing_profile(), self.selected_key());
         cx.notify();
         cx.spawn(async move |view, cx| {
             cx.background_executor().timer(std::time::Duration::from_millis(350)).await;
             let _ = view.update(cx, |this: &mut Self, cx| {
-                if this.slider_seq == seq {
-                    this.set_control(id, sent, cx);
+                if this.slider_seq != seq {
+                    return;
                 }
+                if (this.editing_profile(), this.selected_key()) != target {
+                    this.slider_live.remove(&live_key);
+                    cx.notify();
+                    return;
+                }
+                this.set_control(id, sent, cx);
             });
         })
         .detach();
@@ -248,6 +256,20 @@ impl AppView {
                 }
             }
             "text" => self.render_text_control(c, cx),
+            "color" => self.render_color_control(c),
+            "button" | "saveFile" | "openFile" => {
+                let label = c.options.first().map(|o| o.label.clone()).unwrap_or_else(|| c.label.clone());
+                let (kind, value) = (c.kind.clone(), c.options.first().map(|o| o.value.clone()).unwrap_or(c.current.clone()));
+                Button::new(SharedString::from(format!("btn-{id}")))
+                    .compact()
+                    .label(label)
+                    .on_click(cx.listener(move |this, _, _, cx| match kind.as_str() {
+                        "saveFile" => this.save_control_file(id.clone(), value.as_str().unwrap_or("layout.json").to_string(), cx),
+                        "openFile" => this.open_control_file(id.clone(), cx),
+                        _ => this.set_control(id.clone(), value.clone(), cx),
+                    }))
+                    .into_any_element()
+            }
             "shortcut" => self.render_shortcut_control(c, cx),
             "stepped" => {
                 let slider_key = self.devices.tiles.get(self.devices.selected).map(|t| format!("{}/{}", t.key, c.id));
@@ -364,7 +386,7 @@ impl AppView {
                 )
                 .into_any_element();
         }
-        let Some(read) = &self.devices.onboard else {
+        let Some(read) = self.onboard() else {
             return col
                 .child(note(if self.devices.onboard_loading {
                     "Reading the mouse's buttons…"
@@ -393,7 +415,7 @@ impl AppView {
                     .text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(fg)
-                    .child(format!("Profile {} — buttons", running.sector)),
+                    .child(format!("Profile {} - buttons", running.sector)),
             );
         for (n, current) in currents.iter().enumerate() {
             let label = name_of(n);
@@ -510,7 +532,7 @@ impl AppView {
     pub(super) fn render_button_modal(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let id = self.devices.expanded.clone()?;
         let n: usize = id.strip_prefix(BUTTON_ID)?.parse().ok()?;
-        let read = self.devices.onboard.as_ref()?;
+        let read = self.onboard()?;
         let current = self.shown_button_commands(read.profiles.iter().find(|p| p.is_current)?).get(n)?.clone();
         let (fg, muted, border) = (cx.theme().foreground, cx.theme().muted_foreground, cx.theme().border);
         let close = |this: &mut Self, cx: &mut Context<Self>| {
@@ -666,7 +688,7 @@ impl AppView {
     }
 
     /// The mouse's own stored profiles (Logitech): which one runs, and whether
-    /// the mouse runs them at all. Read-only apart from switching — editing a
+    /// the mouse runs them at all. Read-only apart from switching - editing a
     /// profile writes flash, and the library flags that sequence as unproven.
     pub(super) fn render_onboard_profiles(&self, r: &DeviceReadout, cx: &mut Context<Self>) -> AnyElement {
         let fg = cx.theme().foreground;
@@ -697,9 +719,9 @@ impl AppView {
                             .min_w_0()
                             .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child("Onboard memory mode"))
                             .child(div().text_xs().text_color(muted).child(if onboard_mode {
-                                "The mouse is running its own stored profile."
+                                "The mouse is running its own stored profile. DPI, polling rate and lift-off changes are saved into that profile."
                             } else {
-                                "Software is controlling the mouse, so its stored profiles are bypassed. Changing DPI or polling rate in this app puts the mouse in this mode."
+                                "Software is controlling the mouse, so its stored profiles are bypassed. Changing DPI or polling rate in this app while the mouse can't save them into its profile puts it in this mode."
                             })),
                     )
                     .child(
@@ -712,7 +734,7 @@ impl AppView {
             ),
         );
 
-        match &self.devices.onboard {
+        match self.onboard() {
             None => {
                 col = col.child(div().text_sm().text_color(muted).child(if self.devices.onboard_loading {
                     "Reading the mouse's profiles…"
@@ -766,12 +788,62 @@ impl AppView {
                                         h_flex()
                                             .gap_2()
                                             .items_center()
-                                            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(title))
+                                            .child(match self.profile_name.as_ref().filter(|(s, _)| *s == sector) {
+                                                Some((_, input)) => div()
+                                                    .w(px(220.))
+                                                    .on_mouse_down_out(cx.listener(|this, _, _, cx| this.save_profile_name(cx)))
+                                                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                                                        if event.keystroke.key == "escape" {
+                                                            this.profile_name = None;
+                                                            cx.notify();
+                                                        }
+                                                    }))
+                                                    .child(gpui_kit::component::input::Input::new(input).small())
+                                                    .into_any_element(),
+                                                None => h_flex()
+                                                    .gap_1()
+                                                    .items_center()
+                                                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(title.clone()))
+                                                    .when(r.onboard_profiles_writable && p.crc_valid && !busy, |row| {
+                                                        let current = p.name.clone().unwrap_or_default();
+                                                        row.child(
+                                                            Button::new(SharedString::from(format!("rename-profile-{sector}")))
+                                                                .ghost()
+                                                                .xsmall()
+                                                                .icon(IconName::Pencil)
+                                                                .tooltip("Rename")
+                                                                .on_click(cx.listener(move |this, _, window, cx| {
+                                                                    this.start_profile_rename(sector, current.clone(), window, cx)
+                                                                })),
+                                                        )
+                                                    })
+                                                    .into_any_element(),
+                                            })
                                             .when(running, |row| row.child(accent_badge("Running", accent, ink)))
                                             .when(!p.enabled, |row| row.child(Tag::secondary().small().child("Disabled"))),
                                     )
                                     .child(div().text_xs().text_color(muted).child(facts.join("  ·  "))),
                             )
+                            .when(r.onboard_profiles_writable && !running && p.crc_valid, |row| {
+                                let enabled = p.enabled;
+                                row.child(
+                                    Button::new(SharedString::from(format!("enable-profile-{sector}")))
+                                        .compact()
+                                        .ghost()
+                                        .label(if enabled { "Turn off" } else { "Turn on" })
+                                        .disabled(busy)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.ask_before_onboard(
+                                                "enable",
+                                                serde_json::json!({ "sector": sector, "enabled": !enabled }),
+                                                if enabled { "Turn this profile off?" } else { "Turn this profile on?" },
+                                                "This rewrites the mouse's profile list in its flash memory.",
+                                                if enabled { "Turn off" } else { "Turn on" },
+                                                cx,
+                                            )
+                                        })),
+                                )
+                            })
                             .when(p.enabled && !running && p.crc_valid, |row| {
                                 row.child(
                                     Button::new(SharedString::from(format!("use-profile-{sector}")))
@@ -795,11 +867,9 @@ impl AppView {
                     ));
                 }
                 if r.onboard_profiles_writable {
-                    let running = list.profiles.iter().find(|p| p.is_current && p.crc_valid && onboard_mode);
-                    col = col.children(running.and_then(|p| self.render_logitech_stages(p, cx)));
                     col = col.child(
                         div().text_xs().text_color(muted).child(
-                            "Saving stages rewrites the mouse's flash memory. Renaming profiles and turning slots on or off aren't offered here yet.",
+                            "DPI stages for the running profile are on the Performance tab. Turning a profile on or off rewrites the mouse's flash memory.",
                         ),
                     );
                 } else {
@@ -812,6 +882,44 @@ impl AppView {
                     )));
                 }
             }
+        }
+        if r.onboard_factory {
+            col = col.child(
+                card().child(
+                    h_flex()
+                        .gap_4()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_0p5()
+                                .flex_1()
+                                .min_w_0()
+                                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child("Factory profiles"))
+                                .child(div().text_xs().text_color(muted).child(
+                                    "Writes Logitech's default profiles into the mouse, replacing every stored profile. Also sets up a mouse that has none yet.",
+                                )),
+                        )
+                        .child(
+                            Button::new("factory-profiles")
+                                .compact()
+                                .label("Restore")
+                                .disabled(busy)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.ask_before_onboard(
+                                        "factory",
+                                        serde_json::Value::Null,
+                                        "Restore the factory profiles?",
+                                        "Every stored profile is erased: DPI stages, polling rates, buttons, lighting and names. Logitech's defaults are written back with profile 1 running. This can't be undone.",
+                                        "Restore",
+                                        cx,
+                                    )
+                                })),
+                        ),
+                ),
+            );
         }
         if let Some(error) = &self.devices.write_error {
             col = col.child(div().text_sm().text_color(cx.theme().danger).child(error.clone()));
@@ -839,12 +947,22 @@ impl AppView {
         let sections: Option<&Vec<crate::hid::Section>> = match self.devices.tab {
             DeviceTab::Buttons => Some(&r.tabs.buttons),
             DeviceTab::Advanced => Some(&r.tabs.advanced),
+            DeviceTab::Lighting if !r.tabs.keyboard_lighting.is_empty() => Some(&r.tabs.keyboard_lighting),
             _ => None,
         };
         // The magnetic buttons lead the Buttons tab.
         let magnetic = r.tabs.magnetic.as_ref().filter(|_| self.devices.tab == DeviceTab::Buttons);
         if let Some(magnetic) = magnetic {
             col = col.child(self.render_magnetic(magnetic, cx));
+        }
+        let hits = r.tabs.hits_travel.as_ref().filter(|_| self.devices.tab == DeviceTab::Advanced && self.editing_profile().is_none());
+        if let Some(hits) = hits {
+            let travel = super::travel_panel::Travel::from_hits(hits);
+            col = col.child(
+                super::widgets::panel(cx)
+                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child("Live press depth"))
+                    .child(self.render_travel(&travel, cx)),
+            );
         }
         // The stored profile's remapper, where the driver offers no other.
         let stored_buttons = self.devices.tab == DeviceTab::Buttons

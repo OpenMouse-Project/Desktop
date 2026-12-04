@@ -1,4 +1,4 @@
-//! `cargo run --example hid_button` — button-remap path check. Assigns button 0
+//! `cargo run --example hid_button` - button-remap path check. Assigns button 0
 //! the action it ALREADY has, which the protocol library detects as "no change"
 //! and skips the flash write for, so it proves the call chain without altering
 //! anything.

@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 /// Fade + slight rise, same feel as the main app's title-badge reveal
-/// (`gpui/src/app.rs`'s `BADGE_FADE`) — just slower, since this is a whole
+/// (`gpui/src/app.rs`'s `BADGE_FADE`) - just slower, since this is a whole
 /// screen swapping rather than a small hover detail.
 const STEP_TRANSITION: Duration = Duration::from_millis(260);
 /// Breathing pulse on the in-progress step dot.
@@ -26,7 +26,7 @@ const LOGO_PNG: &[u8] = include_bytes!("../../assets/logo.png");
 
 /// Same binary, two roles: run normally it's the installer; copied into the
 /// install directory and invoked with `--uninstall` (how the Add/Remove
-/// Programs entry's `UninstallString` calls it — see `registry.rs`) it's the
+/// Programs entry's `UninstallString` calls it - see `registry.rs`) it's the
 /// uninstaller. Falling back to a filename sniff covers someone just
 /// double-clicking the copy left behind in the install folder.
 fn uninstall_mode() -> bool {
@@ -41,9 +41,9 @@ fn uninstall_mode() -> bool {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Screen {
-    /// Welcome (install) or confirm-removal (uninstall) — step 1.
+    /// Welcome (install) or confirm-removal (uninstall) - step 1.
     Start,
-    /// Copying files / removing them — step 2.
+    /// Copying files / removing them - step 2.
     Working,
     /// Step 3. Carries whether it ended in an error.
     Done,
@@ -242,7 +242,7 @@ impl InstallerView {
     }
 
     /// Three dots tracking progress through Start → Working → Done, filled
-    /// green up to the current step — the "step by step" wizard framing. The
+    /// green up to the current step - the "step by step" wizard framing. The
     /// in-progress dot breathes while `Working` is running; the rest are static.
     fn step_dots(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let current = self.step_index();
@@ -499,7 +499,7 @@ fn main() {
         })
         .detach();
         // No explicit `window_bounds` otherwise defaults to filling the
-        // display — this is a small dialog, not a resizable app window.
+        // display - this is a small dialog, not a resizable app window.
         let window_size = size(px(480.), px(440.));
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, window_size, cx))),

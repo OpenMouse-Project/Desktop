@@ -29,7 +29,7 @@ fn note(buffer: &mut [f32], start_s: f32, freq: f32, decay_s: f32) {
         let t = (i - first) as f32 / SAMPLE_RATE as f32;
         let attack = (t / 0.004).min(1.0);
         let envelope = attack * (-t / decay_s).exp();
-        // Stop once the note has died away — but not during the attack, where the
+        // Stop once the note has died away - but not during the attack, where the
         // envelope starts at zero.
         if t > 0.004 && envelope < 0.0005 {
             break;
@@ -106,7 +106,7 @@ fn cached(chime: Chime) -> &'static [u8] {
 }
 
 /// Plays the chime without waiting for it to finish. Returns whether the system
-/// took it; a failure is never worth surfacing — it's feedback, not function.
+/// took it; a failure is never worth surfacing - it's feedback, not function.
 #[track_caller]
 pub fn play(chime: Chime) -> bool {
     // So "what was that sound?" can be answered from the log.
@@ -188,19 +188,37 @@ mod other {
             }
         }
         // PulseAudio/PipeWire first, then ALSA; whichever exists plays it.
-        for player in [("paplay", vec![]), ("aplay", vec!["-q"])] {
-            let mut command = std::process::Command::new(player.0);
-            command
-                .args(&player.1)
-                .arg(&path)
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null());
-            if crate::proc::quiet(&mut command).spawn().is_ok() {
-                return true;
+        let aplay = |path: &std::path::Path| spawn("aplay", &["-q"], path);
+        match spawn("paplay", &[], &path) {
+            Ok(mut child) => {
+                std::thread::spawn(move || {
+                    if !child.wait().is_ok_and(|status| status.success()) {
+                        if let Ok(mut child) = aplay(&path) {
+                            let _ = child.wait();
+                        }
+                    }
+                });
+                true
             }
+            Err(_) => match aplay(&path) {
+                Ok(mut child) => {
+                    std::thread::spawn(move || child.wait());
+                    true
+                }
+                Err(_) => false,
+            },
         }
-        false
+    }
+
+    fn spawn(player: &str, args: &[&str], path: &std::path::Path) -> std::io::Result<std::process::Child> {
+        let mut command = std::process::Command::new(player);
+        command
+            .args(args)
+            .arg(path)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        crate::proc::quiet(&mut command).spawn()
     }
 }
 

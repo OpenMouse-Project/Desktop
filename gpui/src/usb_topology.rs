@@ -1,4 +1,4 @@
-//! USB & PCIe topology scanner — builds a logical routing map of USB host
+//! USB & PCIe topology scanner - builds a logical routing map of USB host
 //! controllers, hubs, ports, and connected devices, and classifies each host
 //! controller's routing (CPU-direct vs. Chipset vs. discrete add-in).
 
@@ -2215,7 +2215,7 @@ mod win {
         let mut mi00_is_kbd = false;
         let mut better_child_name: Option<String> = None;
 
-        // Do not recurse into a USB hub's children — those are downstream
+        // Do not recurse into a USB hub's children - those are downstream
         // devices plugged into the hub, not interfaces of the hub itself.
         if !is_hub {
             walk_children(devinst, 0, &mut |child| {
@@ -2382,24 +2382,20 @@ mod linux {
             );
 
             // Merge ports across the controller's USB 2.0 + 3.x root hubs.
+            let mut hubs = hubs;
+            hubs.sort();
+            let mut offsets: HashMap<String, u32> = HashMap::new();
+            let mut next_offset = 0u32;
+            for hub_dir in &hubs {
+                let name = hub_dir.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+                offsets.insert(name.to_string(), next_offset);
+                next_offset += max_child(hub_dir);
+            }
             let mut ports = Vec::new();
-            let mut next_port = 1u32;
-            for hub_dir in hubs {
-                let children = collect_usb_children(&hub_dir, supported);
-                for dev in children {
-                    let speed = read_usb_speed(&dev.0);
-                    ports.push(UsbPort {
-                        port_number: next_port,
-                        is_connected: true,
-                        speed: Some(speed),
-                        user_connectable: None,
-                        physical_location: None,
-                        companion_port: None,
-                        supported_usb3: None,
-                        device: Some(dev.1),
-                    });
-                    next_port += 1;
-                }
+            for hub_dir in &hubs {
+                let name = hub_dir.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+                let offset = offsets.get(name).copied().unwrap_or(0);
+                ports.extend(hub_ports(hub_dir, offset, &offsets, supported));
             }
 
             let name = format!(
@@ -2491,6 +2487,114 @@ mod linux {
         }
     }
 
+    fn max_child(hub_dir: &Path) -> u32 {
+        read_trimmed(&hub_dir.join("maxchild")).and_then(|s| s.parse().ok()).unwrap_or(0)
+    }
+
+    fn file_name(path: &Path) -> &str {
+        path.file_name().and_then(|n| n.to_str()).unwrap_or_default()
+    }
+
+    fn sub_dirs(dir: &Path) -> Vec<PathBuf> {
+        fs::read_dir(dir)
+            .map(|entries| entries.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect())
+            .unwrap_or_default()
+    }
+
+    fn port_number_of(dev_dir: &Path) -> Option<u32> {
+        file_name(dev_dir).rsplit(['-', '.']).next()?.parse().ok()
+    }
+
+    fn port_dir(hub_dir: &Path, port: u32) -> Option<PathBuf> {
+        let suffix = format!("-port{port}");
+        sub_dirs(hub_dir)
+            .into_iter()
+            .filter(|i| file_name(i).contains(':'))
+            .find_map(|i| sub_dirs(&i).into_iter().find(|p| file_name(p).ends_with(&suffix)))
+    }
+
+    fn hub_ports(
+        hub_dir: &Path,
+        offset: u32,
+        root_offsets: &HashMap<String, u32>,
+        supported: &SupportedDeviceMap,
+    ) -> Vec<UsbPort> {
+        let usb3 = matches!(read_usb_speed(hub_dir), UsbSpeed::Super | UsbSpeed::SuperPlus);
+        let mut connected: HashMap<u32, (PathBuf, UsbDevice)> = collect_usb_children(hub_dir, supported)
+            .into_iter()
+            .filter_map(|child| Some((port_number_of(&child.0)?, child)))
+            .collect();
+        let count = max_child(hub_dir).max(connected.keys().copied().max().unwrap_or(0));
+        (1..=count)
+            .map(|n| {
+                let dir = port_dir(hub_dir, n);
+                let user_connectable = dir
+                    .as_ref()
+                    .and_then(|d| read_trimmed(&d.join("connect_type")))
+                    .and_then(|t| match t.as_str() {
+                        "hotplug" => Some(true),
+                        "hardwired" | "not used" => Some(false),
+                        _ => None,
+                    });
+                let companion_port = dir
+                    .as_ref()
+                    .and_then(|d| fs::read_link(d.join("peer")).ok())
+                    .and_then(|peer| {
+                        let (hub, port) = file_name(&peer).split_once("-port")?;
+                        Some(root_offsets.get(hub)? + port.parse::<u32>().ok()?)
+                    });
+                let device = connected.remove(&n);
+                UsbPort {
+                    port_number: offset + n,
+                    is_connected: device.is_some(),
+                    speed: device.as_ref().map(|(p, _)| read_usb_speed(p)),
+                    user_connectable,
+                    physical_location: None,
+                    companion_port,
+                    supported_usb3: Some(usb3),
+                    device: device.map(|(_, d)| d),
+                }
+            })
+            .collect()
+    }
+
+    fn inspect_interfaces(dev_dir: &Path, speed: UsbSpeed) -> (bool, bool, bool, bool, Option<u32>) {
+        let (mut is_mouse, mut is_keyboard, mut mi00_is_mouse, mut mi00_is_kbd) = (false, false, false, false);
+        let mut best_interval_us: Option<u32> = None;
+        let mut has_isochronous = false;
+        for iface in sub_dirs(dev_dir).into_iter().filter(|i| file_name(i).contains(':')) {
+            let class = read_hex_u16(&iface.join("bInterfaceClass"));
+            let protocol = read_hex_u16(&iface.join("bInterfaceProtocol"));
+            let on_mi00 = read_hex_u16(&iface.join("bInterfaceNumber")) == Some(0);
+            if class == Some(0x03) && protocol == Some(0x02) {
+                is_mouse = true;
+                mi00_is_mouse |= on_mi00;
+            }
+            if class == Some(0x03) && protocol == Some(0x01) {
+                is_keyboard = true;
+                mi00_is_kbd |= on_mi00;
+            }
+            for ep in sub_dirs(&iface).into_iter().filter(|e| file_name(e).starts_with("ep_")) {
+                let attributes = read_hex_u16(&ep.join("bmAttributes")).unwrap_or(0) & 0x03;
+                let is_in = read_hex_u16(&ep.join("bEndpointAddress")).unwrap_or(0) & 0x80 != 0;
+                let interval = read_hex_u16(&ep.join("bInterval")).unwrap_or(0) as u32;
+                if attributes == 1 {
+                    has_isochronous = true;
+                } else if attributes == 3 && is_in && interval > 0 {
+                    let us = match speed {
+                        UsbSpeed::High | UsbSpeed::Super | UsbSpeed::SuperPlus => {
+                            125u32.saturating_mul(1u32 << (interval - 1).min(15))
+                        }
+                        _ => interval.saturating_mul(1000),
+                    };
+                    best_interval_us = Some(best_interval_us.map_or(us, |cur| cur.min(us)));
+                }
+            }
+        }
+        let is_primary_mouse = (is_mouse && !is_keyboard) || (is_mouse && mi00_is_mouse && !mi00_is_kbd);
+        (is_mouse, is_primary_mouse, is_keyboard, has_isochronous, best_interval_us)
+    }
+
     fn collect_usb_children(
         parent_dir: &Path,
         supported: &SupportedDeviceMap,
@@ -2511,22 +2615,16 @@ mod linux {
             let manufacturer = read_trimmed(&p.join("manufacturer"));
             let is_hub = read_trimmed(&p.join("bDeviceClass")).as_deref() == Some("09");
             let openmouse_brand = supported.get(&(vid, pid)).cloned();
+            let (is_mouse, iface_primary_mouse, is_keyboard, has_isochronous, polling_interval_us) =
+                inspect_interfaces(&p, read_usb_speed(&p));
+            let lower_name = name.to_ascii_lowercase();
+            let is_primary_mouse = !is_hub
+                && (iface_primary_mouse
+                    || lower_name.contains("mouse")
+                    || lower_name.contains("receiver")
+                    || lower_name.contains("dongle"));
             let nested = if is_hub {
-                let kids = collect_usb_children(&p, supported);
-                let ports = kids
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, (kp, kd))| UsbPort {
-                        port_number: (i + 1) as u32,
-                        is_connected: true,
-                        speed: Some(read_usb_speed(&kp)),
-                        user_connectable: None,
-                        physical_location: None,
-                        companion_port: None,
-                        supported_usb3: None,
-                        device: Some(kd),
-                    })
-                    .collect::<Vec<_>>();
+                let ports = hub_ports(&p, 0, &HashMap::new(), supported);
                 Some(Box::new(UsbHub {
                     name: name.clone(),
                     is_root: false,
@@ -2545,17 +2643,17 @@ mod linux {
                     manufacturer,
                     instance_id: p.file_name().and_then(|n| n.to_str()).map(String::from),
                     is_hub,
-                    is_mouse: false,
-                    is_primary_mouse: false,
-                    is_keyboard: false,
+                    is_mouse,
+                    is_primary_mouse,
+                    is_keyboard,
                     is_openmouse_supported: openmouse_brand.is_some(),
                     openmouse_brand,
                     usb_version: read_trimmed(&p.join("version")),
                     max_power_ma: read_trimmed(&p.join("bMaxPower"))
                         .and_then(|s| s.trim_end_matches("mA").parse().ok()),
-                    polling_rate_hz: None,
-                    polling_interval_us: None,
-                    has_isochronous: false,
+                    polling_rate_hz: polling_interval_us.map(|us| 1_000_000 / us),
+                    polling_interval_us,
+                    has_isochronous,
                     open_pipes: 0,
                     hub: nested,
                 },

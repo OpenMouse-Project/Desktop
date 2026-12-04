@@ -9,7 +9,7 @@
 //!   like Android's Material You (`wallpaper.rs` + `accentCssFromHex`).
 //!
 //! Colors are painted onto the live [`Theme`] via [`Theme::update`](gpui_kit::component::Theme::update),
-//! which reconciles tokens and refreshes every window — so the vibrancy
+//! which reconciles tokens and refreshes every window - so the vibrancy
 //! slider can call [`apply_choice`] per-tick with no JSON regen (mirrors
 //! `applyDynamicVibrancy`'s no-transition live preview).
 
@@ -70,7 +70,7 @@ fn hsla(h: f32, s: f32, l: f32) -> Hsla {
 ///
 /// macOS reads the path via System Events, Windows via the registry; other
 /// platforms return an error and Dynamic falls back to green (same contract
-/// as the Tauri command). Blocking call — run on a background executor, not
+/// as the Tauri command). Blocking call - run on a background executor, not
 /// in render.
 /// Opens an image by extension, else by sniffing its bytes: Windows keeps a
 /// slideshow's current frame as `TranscodedWallpaper`, JPEG data with no extension.
@@ -134,7 +134,7 @@ pub fn sample_wallpaper_accent() -> anyhow::Result<(u8, u8, u8)> {
 
 /// Run `osascript` with a timeout. A backgrounded process (nohup'd dev
 /// builds, launchd without the right session) can stall AppleEvents to
-/// System Events FOREVER — hanging the main thread at startup with no window
+/// System Events FOREVER - hanging the main thread at startup with no window
 /// and no log. Never let a wallpaper read block longer than this.
 #[cfg(target_os = "macos")]
 const OSASCRIPT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
@@ -251,7 +251,7 @@ pub fn wallpaper_signature() -> anyhow::Result<String> {
 }
 
 /// Cached Dynamic sample: last-seen wallpaper signature + its accent hex.
-/// Mirrors `DYNAMIC_SIGNATURE_KEY`/`DYNAMIC_HEX_KEY` in `themes.ts` — the web
+/// Mirrors `DYNAMIC_SIGNATURE_KEY`/`DYNAMIC_HEX_KEY` in `themes.ts` - the web
 /// app skips the expensive resample when the cheap signature is unchanged,
 /// and so do we: switching back to Dynamic with the same wallpaper repaints
 /// instantly from cache instead of respawning osascript + decoding.
@@ -308,7 +308,7 @@ fn mark_dynamic_signature(signature: Option<String>) {
 /// theme and the window is active, slower otherwise, resampling + repainting
 /// only when the signature moves. The blocking osascript spawn + image decode
 /// run on the background executor (mirrors `spawn_blocking`); the UI thread
-/// only pays for the repaint. Detached task — it ends when its view is dropped.
+/// only pays for the repaint. Detached task - it ends when its view is dropped.
 pub fn spawn_wallpaper_watcher(
     cx: &mut App,
     view: &gpui_kit::Entity<crate::app::AppView>,
@@ -479,11 +479,33 @@ fn dark_ramp(hue: f32, vibrancy: f32) -> (Hsla, Hsla, Hsla, Hsla, Hsla) {
     )
 }
 
+type SystemParams = (Option<(u8, u8, u8)>, f32, f32, Option<(u8, u8, u8)>);
+
+thread_local! {
+    static SYSTEM_LIVE: std::cell::Cell<Option<SystemParams>> = const { std::cell::Cell::new(None) };
+    static APPEARANCE_WATCHED: std::cell::RefCell<std::collections::HashSet<gpui_kit::WindowId>> =
+        std::cell::RefCell::new(std::collections::HashSet::new());
+}
+
+fn watch_appearance(window: &mut Window) {
+    let id = window.window_handle().window_id();
+    if !APPEARANCE_WATCHED.with_borrow_mut(|watched| watched.insert(id)) {
+        return;
+    }
+    window
+        .observe_window_appearance(|window, cx| {
+            if let Some((wallpaper, vibrancy, opacity, picked)) = SYSTEM_LIVE.get() {
+                apply_choice(ThemeChoice::System, wallpaper, vibrancy, opacity, picked, Some(window), cx);
+            }
+        })
+        .detach();
+}
+
 /// Apply a theme choice through the live [`Theme`]: set the mode, then paint
 /// the Matt/Dynamic palette onto the public color fields.
 ///
 /// `wallpaper_hex` is the sampled dominant color for Dynamic; `None` uses
-/// the fallback green. `vibrancy` is 0–200, 100 = as designed. `picked` is
+/// the fallback green. `vibrancy` is 0-200, 100 = as designed. `picked` is
 /// the user's accent override: it wins over every theme's own accent.
 pub fn apply_choice(
     choice: ThemeChoice,
@@ -494,10 +516,15 @@ pub fn apply_choice(
     window: Option<&mut Window>,
     cx: &mut App,
 ) {
+    let mut window = window;
+    if let Some(w) = window.as_deref_mut() {
+        watch_appearance(w);
+    }
+    SYSTEM_LIVE.set((choice == ThemeChoice::System).then_some((wallpaper_hex, vibrancy, opacity, picked)));
     if choice == ThemeChoice::System {
         // Resolve the OS appearance, then paint the Matt palette for it.
         // `sync_system_appearance` alone only flips the mode (Kit default
-        // colors) and leaves whatever the previous choice painted — a stale
+        // colors) and leaves whatever the previous choice painted - a stale
         // Dynamic tint surviving into System.
         Theme::sync_system_appearance(window, cx);
         if cx.theme().mode.is_dark() {
@@ -537,6 +564,11 @@ pub fn apply_custom_theme(
     window: Option<&mut Window>,
     cx: &mut App,
 ) {
+    let mut window = window;
+    if let Some(w) = window.as_deref_mut() {
+        watch_appearance(w);
+    }
+    SYSTEM_LIVE.set(None);
     let mode = if css.is_light { ThemeMode::Light } else { ThemeMode::Dark };
     Theme::change(mode, window, cx);
     paint_shared(
@@ -573,13 +605,14 @@ pub(crate) fn best_contrast_ink(accent: Hsla) -> Hsla {
 /// Tint the scene background without fading foreground text or controls.
 /// Kit's Root owns the background paint; app shell layers remain clear.
 pub fn set_surface_opacity(opacity: f32, cx: &mut App) {
+    SYSTEM_LIVE.set(SYSTEM_LIVE.get().map(|(w, v, _, p)| (w, v, opacity, p)));
     Theme::update(cx, |theme| {
         theme.colors.background.a = opacity.clamp(0.0, 1.0);
     });
 }
 
 /// The accent and the ink that sits on it, at this vibrancy. Ink is dark on
-/// light accents and near-white on dark ones — same luminance rule as
+/// light accents and near-white on dark ones - same luminance rule as
 /// `accentCssFromHex`.
 fn accent_and_ink(accent_hsl: (f32, f32, f32), vibrancy: f32) -> (Hsla, Hsla) {
     let (hue, sat, light) = accent_hsl;
@@ -627,7 +660,7 @@ fn readable_ink(accent: Hsla) -> Hsla {
 }
 
 /// The accent a palette paints: the user's picked color when there is one
-/// (verbatim — a picked color must not be re-saturated by the vibrancy
+/// (verbatim - a picked color must not be re-saturated by the vibrancy
 /// slider), otherwise the theme's own accent at the current vibrancy.
 fn resolved_accent(
     default_hsl: (f32, f32, f32),
@@ -643,7 +676,7 @@ fn resolved_accent(
     }
 }
 
-/// Matt palette: exact `App.css` tokens — near-neutral surfaces, ONLY the
+/// Matt palette: exact `App.css` tokens - near-neutral surfaces, ONLY the
 /// accent carrying hue. `is_light` selects the flipped light shell.
 fn paint_matt(
     is_light: bool,
@@ -689,7 +722,7 @@ fn oled_shell() -> (Hsla, Hsla, Hsla, Hsla, Hsla, Hsla) {
     (
         rgb_to_hsla((0, 0, 0)),       // background: true black
         rgb_to_hsla((0, 0, 0)),       // sidebar
-        rgb_to_hsla((32, 32, 34)),    // border — the only separation on black
+        rgb_to_hsla((32, 32, 34)),    // border - the only separation on black
         rgb_to_hsla((24, 24, 26)),    // muted fill (badges, hover chips)
         rgb_to_hsla((150, 150, 156)), // muted foreground
         rgb_to_hsla((242, 242, 242)), // text
@@ -805,7 +838,7 @@ fn paint_dynamic(
         p.accent_ink = readable_ink(p.accent);
     }
     // Every surface carries the wallpaper hue (mirrors the Tauri Dynamic
-    // ramp, where ink/sidebar/card all hold the accent hue) — pinning `bg`
+    // ramp, where ink/sidebar/card all hold the accent hue) - pinning `bg`
     // to neutral is what left the content area flat black next to a tinted
     // sidebar.
     paint_shared(
@@ -854,7 +887,7 @@ fn paint_shared(
     });
 }
 
-/// Crossfade length for a theme switch — the same 380ms the web app puts on
+/// Crossfade length for a theme switch - the same 380ms the web app puts on
 /// its theme tokens (`App.css`), so a native switch reads like the web one.
 pub const THEME_FADE_MS: u64 = 380;
 
@@ -1036,7 +1069,7 @@ fn lerp_colors(from: ThemeColor, to: ThemeColor, t: f32) -> ThemeColor {
 /// which keeps mode switches, font resolution, and token reconciliation on the
 /// existing path.
 ///
-/// Skipped when the palettes already match or the OS asks for reduced motion —
+/// Skipped when the palettes already match or the OS asks for reduced motion -
 /// in both cases the caller's instant switch is the whole story.
 pub fn crossfade_colors(from: ThemeColor, to: ThemeColor, cx: &mut App) {
     let seq = THEME_FADE_SEQ.fetch_add(1, Ordering::Relaxed) + 1;
@@ -1047,19 +1080,34 @@ pub fn crossfade_colors(from: ThemeColor, to: ThemeColor, cx: &mut App) {
     // applied the target, and letting one frame paint with it first shows up
     // as a flash of the new theme before the fade begins.
     Theme::update(cx, |theme| theme.colors = from);
+    let first = cx.theme().colors;
     let duration = Duration::from_millis(THEME_FADE_MS).as_secs_f32();
     cx.spawn(async move |cx| {
         let start = Instant::now();
+        let (mut from, mut to, mut last) = (from, to, first);
         loop {
             if THEME_FADE_SEQ.load(Ordering::Relaxed) != seq {
                 return;
+            }
+            let current = cx.update(|cx| cx.theme().colors);
+            if current != last {
+                let mut alpha_only = current;
+                alpha_only.background.a = last.background.a;
+                if alpha_only != last {
+                    return;
+                }
+                from.background.a = current.background.a;
+                to.background.a = current.background.a;
             }
             let t = (start.elapsed().as_secs_f32() / duration).clamp(0.0, 1.0);
             // Ease-out cubic: most of the color movement lands early, like the
             // web transition, instead of crawling through the middle.
             let eased = 1.0 - (1.0 - t).powi(3);
             let colors = lerp_colors(from, to, eased);
-            cx.update(move |cx| Theme::update(cx, |theme| theme.colors = colors));
+            last = cx.update(move |cx| {
+                Theme::update(cx, |theme| theme.colors = colors);
+                cx.theme().colors
+            });
             if t >= 1.0 {
                 return;
             }
@@ -1222,7 +1270,7 @@ mod tests {
     }
 
     /// A palette fade must land exactly on both ends and cross the hue wheel
-    /// the short way — a long-way lerp reads as a flash of unrelated color
+    /// the short way - a long-way lerp reads as a flash of unrelated color
     /// halfway through the switch.
     #[test]
     fn theme_crossfade_hits_both_ends_and_takes_the_short_hue_way() {

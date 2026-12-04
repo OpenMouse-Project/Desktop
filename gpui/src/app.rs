@@ -232,6 +232,12 @@ pub struct AppView {
     /// What a slider shows while it is being dragged, before the write lands.
     slider_live: std::collections::HashMap<String, f64>,
     slider_seq: u64,
+    stage_sliders: std::collections::HashMap<(usize, bool), Entity<SliderState>>,
+    stage_unlinked: std::collections::HashSet<usize>,
+    stage_inputs: std::collections::HashMap<(usize, bool), Entity<InputState>>,
+    profile_name: Option<(u32, Entity<InputState>)>,
+    stage_seq: u64,
+    stage_sent: u64,
     _subscriptions: Vec<Subscription>,
     _game_watcher: Option<crate::game_watcher::GameWatcher>,
     _mouse_monitor: Option<crate::active_mouse::Monitor>,
@@ -362,6 +368,12 @@ impl AppView {
             vibrancy_slider: Some(vibrancy_slider),
             control_sliders: Default::default(),
             slider_live: Default::default(),
+            stage_sliders: Default::default(),
+            stage_unlinked: Default::default(),
+            stage_inputs: Default::default(),
+            profile_name: None,
+            stage_seq: 0,
+            stage_sent: 0,
             slider_seq: 0,
             _subscriptions: Vec::new(),
             _game_watcher: Some(game_watcher),
@@ -372,7 +384,11 @@ impl AppView {
         };
         // The OS entry is the truth for launch-on-startup, not the saved flag.
         view.profiles = crate::profiles::Profiles::load();
+        crate::autostart::refresh();
         view.settings.launch_on_startup = crate::autostart::is_enabled();
+        if view.settings.tray_pinned {
+            crate::tray::pin(true);
+        }
         if view.settings.discord_presence {
             view.set_discord(true, cx);
         }
@@ -397,7 +413,11 @@ impl AppView {
         self.devices.button_listen = None;
         self.devices.expanded = None;
         self.devices.button_heard = None;
+        self.stage_sliders.clear();
+        self.stage_inputs.clear();
+        self.profile_name = None;
         self.receiver.colour = None;
+        self.text_controls.colours.clear();
         self.macros.recorder = None;
         self.text_controls.listening.clear();
         // Theme Studio's inputs belong to the old window, and the new window
@@ -481,6 +501,12 @@ impl Default for AppView {
             page: Page::Overview,
             control_sliders: Default::default(),
             slider_live: Default::default(),
+            stage_sliders: Default::default(),
+            stage_unlinked: Default::default(),
+            stage_inputs: Default::default(),
+            profile_name: None,
+            stage_seq: 0,
+            stage_sent: 0,
             slider_seq: 0,
             sidebar_collapsed: false,
             settings: Settings::default(),
@@ -940,6 +966,7 @@ impl Render for AppView {
             }
         }
         self.ensure_control_sliders(window, cx);
+        self.ensure_stage_sliders(window, cx);
         self.ensure_text_controls(window, cx);
         self.ensure_macro_recorder(cx);
         self.ensure_name_editor(window, cx);

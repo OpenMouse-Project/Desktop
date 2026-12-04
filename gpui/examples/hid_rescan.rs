@@ -1,4 +1,4 @@
-//! `cargo run --example hid_rescan` — list/connect repeatedly in one process,
+//! `cargo run --example hid_rescan` - list/connect repeatedly in one process,
 //! the path the Overview's Rescan button takes. Regression check for HidApi
 //! being touched from more than one thread (aborts inside IOHID on macOS).
 

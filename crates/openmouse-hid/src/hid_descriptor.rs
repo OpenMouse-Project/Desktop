@@ -3,7 +3,7 @@
 //!
 //! Why this exists: `@openmouse/protocol`'s driver registry matches devices
 //! with `Client.isSupported(device)`, and every one of those predicates reads
-//! `device.collections` — the WebHID view of a device's collections and the
+//! `device.collections` - the WebHID view of a device's collections and the
 //! report ids each declares. A browser populates it; hidapi does not. Without
 //! it the app cannot use the protocol library's own registry, which is why
 //! `src/native-hid/brands.ts` grew a hand-maintained copy of the registry
@@ -60,7 +60,7 @@ pub struct ReportLayout {
 
 impl ReportLayout {
     /// Buffer size for reading `report_id` on this interface, including the
-    /// report-id byte, or `None` when the interface does not declare it — the
+    /// report-id byte, or `None` when the interface does not declare it - the
     /// distinction a caller needs to skip an interface that cannot answer.
     pub fn feature_buffer_len(&self, report_id: u8) -> Option<usize> {
         self.feature_bits.get(&report_id).map(|bits| {
@@ -71,7 +71,7 @@ impl ReportLayout {
     }
 
     /// True when this interface declares `report_id` as an output or feature
-    /// report — i.e. a command for it could be sent here.
+    /// report - i.e. a command for it could be sent here.
     pub fn declares(&self, report_id: u8, feature: bool) -> bool {
         if feature {
             self.feature_bits.contains_key(&report_id)
@@ -86,7 +86,7 @@ impl ReportLayout {
         self.input_bits.contains_key(&0)
     }
 
-    /// True when this interface declares `report_id` as an input report — i.e.
+    /// True when this interface declares `report_id` as an input report - i.e.
     /// an answer to it could arrive here. The direction a *response* uses is
     /// not always the direction the request used, so reads consult this
     /// separately from `declares`.
@@ -205,7 +205,7 @@ pub fn parse_report_descriptor(bytes: &[u8]) -> Result<(Vec<CollectionInfo>, Rep
             (0, 10) => {
                 // Collection start.
                 // If the descriptor set Usage Minimum/Maximum instead of Usage
-                // before Collection, `usages` is empty — keep the active global
+                // before Collection, `usages` is empty - keep the active global
                 // usage page rather than zeroing it out.
                 let (usage_page, usage) = match usages.first().copied() {
                     Some(full) => ((full >> 16) as u16, full as u16),

@@ -1,4 +1,4 @@
-//! `cargo run --example hid_profile` — applies a game profile through the shared
+//! `cargo run --example hid_profile` - applies a game profile through the shared
 //! `applyGameProfile` (one device session) and prints what the mouse applied.
 use openmouse_gpui::{hid::HidService, profiles::GameProfile};
 

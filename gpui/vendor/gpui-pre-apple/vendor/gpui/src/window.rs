@@ -386,8 +386,8 @@ pub(crate) fn with_element_arena<R>(callback: impl FnOnce(&mut Arena) -> R) -> R
 /// Call [`ElementArenaScope::exit`] with the same arena that was entered to
 /// obtain the [`ArenaClearNeeded`] token the draw now owes; requiring `exit`
 /// makes it impossible to request a clear before the scope has ended. The
-/// scope's teardown — restoring the thread-local and balancing `begin_scope`
-/// with `end_scope` — happens in `Drop`, so the arena's scope depth stays
+/// scope's teardown - restoring the thread-local and balancing `begin_scope`
+/// with `end_scope` - happens in `Drop`, so the arena's scope depth stays
 /// balanced on every path, including when a panic unwinds a draw before `exit`
 /// is reached. (If teardown lived only in `exit`, such a panic would leave the
 /// scope depth permanently elevated and defer every future clear, leaking
@@ -431,8 +431,8 @@ impl ElementArenaScope {
         );
         self.exited = true;
         // Teardown (restoring the thread-local and ending the arena's
-        // clear-deferral scope) runs in `Drop`, which fires both here — `self`
-        // is dropped as `exit` returns, before the token reaches the caller —
+        // clear-deferral scope) runs in `Drop`, which fires both here - `self`
+        // is dropped as `exit` returns, before the token reaches the caller -
         // and when a panic unwinds the draw before `exit` is reached.
         ArenaClearNeeded::new(arena)
     }
@@ -975,7 +975,7 @@ pub(crate) struct TooltipRequest {
 /// The ids of the elements being drawn, root first, with the hash of every
 /// prefix alongside: a [`GlobalElementId`] for the current element is then
 /// the ids cloned out and the hash on top of the stack, without walking the
-/// path — the ids of every ancestor, string names byte by byte — for each
+/// path - the ids of every ancestor, string names byte by byte - for each
 /// element on every frame.
 #[derive(Clone, Default)]
 pub(crate) struct ElementIdStack {
@@ -1789,7 +1789,7 @@ impl Window {
                 // bypasses the view cache.
                 //
                 // Returning here skips `complete_frame`, which on Wayland would
-                // stall the window's frame callbacks (no `surface.commit()`) —
+                // stall the window's frame callbacks (no `surface.commit()`) -
                 // but calling it would hit the App borrow panic above, and this
                 // branch is unreachable there in practice: only Windows pumps
                 // platform events (and thus requests frames) mid-draw.

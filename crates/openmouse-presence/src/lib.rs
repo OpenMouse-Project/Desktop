@@ -106,35 +106,41 @@ struct Connection {
 #[derive(Default)]
 pub struct Presence {
     connection: Mutex<Option<Connection>>,
+    wanted: std::sync::atomic::AtomicBool,
+}
+
+fn connect(guard: &mut Option<Connection>) -> Result<(), String> {
+    if let Some(connection) = guard.as_mut() {
+        applog!("[discord] client exists, reconnecting to refresh");
+        if let Err(error) = connection.client.reconnect() {
+            applog!("[discord] reconnect failed: {error}");
+            *guard = None;
+            return Err(error.to_string());
+        }
+        applog!("[discord] reconnected");
+    } else {
+        applog!("[discord] opening IPC connection for client {CLIENT_ID}");
+        let mut client = DiscordIpcClient::new(CLIENT_ID);
+        if let Err(error) = client.connect() {
+            applog!("[discord] connection failed: {error}");
+            return Err(error.to_string());
+        }
+        applog!("[discord] IPC connection established");
+        *guard = Some(Connection { client, started: now_millis() });
+    }
+    Ok(())
 }
 
 impl Presence {
     /// Connects to the running Discord client and shows the initial activity.
     /// Blocking; fails if Discord is not running. If a client already exists its
     /// socket may be dead (Discord was quit), so it is reconnected rather than
-    /// trusted — otherwise the switch would look on while nothing is connected.
+    /// trusted - otherwise the switch would look on while nothing is connected.
     pub fn enable(&self) -> Result<(), String> {
         applog!("[discord] enable requested");
         let mut guard = self.connection.lock();
-
-        if let Some(connection) = guard.as_mut() {
-            applog!("[discord] client exists, reconnecting to refresh");
-            if let Err(error) = connection.client.reconnect() {
-                applog!("[discord] reconnect failed: {error}");
-                return Err(error.to_string());
-            }
-            applog!("[discord] reconnected");
-        } else {
-            applog!("[discord] opening IPC connection for client {CLIENT_ID}");
-            let mut client = DiscordIpcClient::new(CLIENT_ID);
-            if let Err(error) = client.connect() {
-                applog!("[discord] connection failed: {error}");
-                return Err(error.to_string());
-            }
-            applog!("[discord] IPC connection established");
-            *guard = Some(Connection { client, started: now_millis() });
-        }
-
+        self.wanted.store(true, std::sync::atomic::Ordering::Relaxed);
+        connect(&mut guard)?;
         let connection = guard.as_mut().expect("connection just established");
         let started = connection.started;
         set_activity_and_confirm(&mut connection.client, initial_activity(started))
@@ -143,10 +149,20 @@ impl Presence {
     pub fn update_activity(&self, details: String, state_text: String) -> Result<(), String> {
         applog!("[discord] activity update requested: details={details:?}, state={state_text:?}");
         let mut guard = self.connection.lock();
-        let Some(connection) = guard.as_mut() else {
-            applog!("[discord] activity update skipped: RPC is not enabled");
-            return Err("Discord RPC is not enabled".to_string());
-        };
+        if guard.is_none() {
+            if !self.wanted.load(std::sync::atomic::Ordering::Relaxed) {
+                applog!("[discord] activity update skipped: RPC is not enabled");
+                return Err("Discord RPC is not enabled".to_string());
+            }
+            connect(&mut guard)?;
+        }
+        let connection = guard.as_mut().expect("connection present");
+        let started = connection.started;
+        if set_activity_and_confirm(&mut connection.client, build_activity(details.clone(), state_text.clone(), started)).is_ok() {
+            return Ok(());
+        }
+        connect(&mut guard)?;
+        let connection = guard.as_mut().expect("connection present");
         let started = connection.started;
         set_activity_and_confirm(&mut connection.client, build_activity(details, state_text, started))
     }
@@ -159,6 +175,7 @@ impl Presence {
     pub fn disable(&self) -> Result<(), String> {
         applog!("[discord] disable requested");
         let mut guard = self.connection.lock();
+        self.wanted.store(false, std::sync::atomic::Ordering::Relaxed);
         if let Some(mut connection) = guard.take() {
             if let Err(error) = connection.client.close() {
                 applog!("[discord] disconnect failed: {error}");

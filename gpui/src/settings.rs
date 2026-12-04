@@ -4,12 +4,12 @@
 //!
 //! Native home: `<config_dir>/openmouse/settings.json` (e.g.
 //! `~/Library/Application Support/openmouse/settings.json` on macOS).
-//! Load is best-effort — corrupt/missing files yield defaults, never an error
+//! Load is best-effort - corrupt/missing files yield defaults, never an error
 //! surface. Saves are synchronous small-file writes on explicit user action
 //! (release/apply), matching the Tauri `save*` call sites.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -138,6 +138,8 @@ struct StoredSettings {
     /// Visual style of the tray battery icon.
     #[serde(default = "default_tray_battery_theme")]
     tray_battery_theme: String,
+    #[serde(default)]
+    tray_pinned: bool,
     /// Show an on-screen warning when a wireless mouse drops below the threshold.
     #[serde(default = "default_true")]
     low_battery_alert: bool,
@@ -209,6 +211,7 @@ impl Default for StoredSettings {
             obs_theme: default_obs_theme(),
             tray_battery_enabled: true,
             tray_battery_theme: default_tray_battery_theme(),
+            tray_pinned: false,
             low_battery_alert: true,
             low_battery_threshold: default_low_battery_threshold(),
             auto_check_updates: true,
@@ -258,6 +261,7 @@ pub struct Settings {
     pub obs_theme: String,
     pub tray_battery_enabled: bool,
     pub tray_battery_theme: TrayBatteryTheme,
+    pub tray_pinned: bool,
     pub low_battery_alert: bool,
     pub low_battery_threshold: u8,
     pub auto_check_updates: bool,
@@ -289,6 +293,24 @@ fn theme_to_str(choice: ThemeChoice) -> &'static str {
     }
 }
 
+pub(crate) fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
+    let part = path.with_extension("json.part");
+    std::fs::write(&part, text)?;
+    std::fs::rename(part, path)
+}
+
+pub(crate) fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
+    let text = std::fs::read_to_string(path).ok()?;
+    match serde_json::from_str(&text) {
+        Ok(value) => Some(value),
+        Err(error) => {
+            crate::logging::log(&format!("[settings] {} unreadable, moved to .bad: {error}", path.display()));
+            let _ = std::fs::rename(path, path.with_extension("json.bad"));
+            None
+        }
+    }
+}
+
 fn settings_path() -> Option<PathBuf> {
     dirs::config_dir().map(|dir| dir.join("openmouse").join(SETTINGS_FILE))
 }
@@ -296,8 +318,7 @@ fn settings_path() -> Option<PathBuf> {
 impl Settings {
     pub fn load() -> Self {
         let stored: StoredSettings = settings_path()
-            .and_then(|path| std::fs::read_to_string(path).ok())
-            .and_then(|text| serde_json::from_str(&text).ok())
+            .and_then(|path| read_json(&path))
             .unwrap_or_default();
         Self {
             dynamic_hex: stored.dynamic_hex.map(|[r, g, b]| (r, g, b)),
@@ -332,6 +353,7 @@ impl Settings {
             obs_theme: stored.obs_theme,
             tray_battery_enabled: stored.tray_battery_enabled,
             tray_battery_theme: TrayBatteryTheme::parse(&stored.tray_battery_theme),
+            tray_pinned: stored.tray_pinned,
             low_battery_alert: stored.low_battery_alert,
             low_battery_threshold: stored.low_battery_threshold.clamp(5, 50),
             auto_check_updates: stored.auto_check_updates,
@@ -378,12 +400,13 @@ impl Settings {
             obs_theme: self.obs_theme.clone(),
             tray_battery_enabled: self.tray_battery_enabled,
             tray_battery_theme: self.tray_battery_theme.as_str().to_string(),
+            tray_pinned: self.tray_pinned,
             low_battery_alert: self.low_battery_alert,
             low_battery_threshold: self.low_battery_threshold,
             auto_check_updates: self.auto_check_updates,
         };
         if let Ok(text) = serde_json::to_string_pretty(&stored) {
-            let _ = std::fs::write(path, text);
+            let _ = write_atomic(&path, &text);
         }
     }
 }

@@ -23,7 +23,7 @@ export function napeSections(s: any): Section[] {
   if (count < 1) return [];
   const layers = Array.from({ length: count }, (_, i) => ({ value: i + 1, label: `Layer ${i + 1}` }));
   const out: Section[] = [{
-    title: "Nape — layers",
+    title: "Nape - layers",
     controls: [{ id: "x.nape.layer", label: "Layer in use", kind: "choice", options: layers, current: s.napeLayer ?? null }],
   }];
   const map = s.napeKeymap;
@@ -33,7 +33,7 @@ export function napeSections(s: any): Section[] {
   const key = (id: string, label: string, current: string): Control =>
     ({ id, label, kind: "choice", options: actions(current), current });
   out.push({
-    title: "Nape — buttons and dial",
+    title: "Nape - buttons and dial",
     controls: [
       { id: "x.nape.edit", label: "Editing", description: "Choose a layer to see and change.", kind: "choice", options: layers, current: map.layer },
       {

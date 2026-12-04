@@ -63,7 +63,7 @@ mod win {
 
     thread_local! {
         static NAMES: RefCell<HashMap<usize, Option<String>>> = RefCell::new(HashMap::new());
-        // Fast-path handle cache so high-polling-rate mice (1k–8k Hz) avoid
+        // Fast-path handle cache so high-polling-rate mice (1k-8k Hz) avoid
         // HashMap lookups, String clones, and Mutex locks on every WM_INPUT.
         static LAST_HANDLE: Cell<usize> = const { Cell::new(0) };
     }

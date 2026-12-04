@@ -1,11 +1,11 @@
 // Which drivers can drive a device, and which collection they talk on, come
-// from `@openmouse/protocol` itself — its `DEVICE_DRIVERS` registry
+// from `@openmouse/protocol` itself - its `DEVICE_DRIVERS` registry
 // (brand, supports, create, score) and its `SUPPORTED_HID_FILTERS`.
 //
 // This file used to carry a hand-maintained copy of all of that: 35 driver
 // imports, brand names, candidate order, product-id exclusions, and a guessed
 // Razer control collection. It had to, because the registry matches devices
-// with `isSupported(device)`, which reads `device.collections` — and the Tauri
+// with `isSupported(device)`, which reads `device.collections` - and the Tauri
 // transport could not supply collections (see tauri-hid-device.ts's own docs
 // saying so). That gap is closed: src-tauri/src/hid_descriptor.rs parses each
 // interface's report descriptor and the collections reach the device object, so
@@ -27,7 +27,7 @@ export interface SupportedClient {
 export interface BrandedCandidate {
   /** The brand the registry attributes this driver to. */
   brand: string;
-  /** Builds the driver for a device — the registry's own `create`. */
+  /** Builds the driver for a device - the registry's own `create`. */
   create: (device: HIDDevice) => SupportedClient | null;
   /** The registry's confidence that this driver fits, highest wins. */
   score: (device: HIDDevice) => number;
@@ -56,19 +56,19 @@ export function allKnownVendorIds(): number[] {
 /**
  * The collection a device's driver talks on, when the library declares one.
  *
- * A request *filter* that names a usage is exactly that declaration — the
+ * A request *filter* that names a usage is exactly that declaration - the
  * library narrows those devices because it knows which collection the driver
  * uses (Logitech's HID++ interfaces on usage page 0xFF00, the Razer Viper V3's
  * Generic Desktop Mouse collection, and so on). A filter with no usage says the
  * opposite: "which interface carries the control channel has not been
- * established, offer each one and let the driver reject what cannot answer" —
+ * established, offer each one and let the driver reject what cannot answer" -
  * and the transport does exactly that, fanned over every interface.
  *
  * Do not broaden this to the vendor's *other* entries. It looks tempting (seven
  * Razer filters name 0x01/0x02, and a DeathAdder V3 HyperSpeed's own filter is
  * bare), but MEASURED on that hardware: the interface which answers Razer's
  * commands is the composite one, not the single-collection Generic Desktop
- * Mouse interface those filters name — a request written to the latter came
+ * Mouse interface those filters name - a request written to the latter came
  * back as a stale queued report and never as an answer. Ranking it first would
  * cost the connection that works.
  */
@@ -93,13 +93,13 @@ function preferredCollectionFor(
 /**
  * Every driver the library offers, in registry order, with the collection
  * preference its filters declare for this device. Callers keep the drivers that
- * `supports(device)` claims and order them by `score(device)` — the same
+ * `supports(device)` claims and order them by `score(device)` - the same
  * decision the library makes in a browser, which is why no brand list lives
  * here any more.
  *
  * `create` is cast through `unknown`: a few driver classes (LogitechHidppClient,
  * for one) mark `open()` private in their own `.d.ts` since nothing inside
- * mouse-protocol calls it externally, but every class does implement it —
+ * mouse-protocol calls it externally, but every class does implement it -
  * OpenMouse-Bridge's `native-hid/src/hid-device-adapter.mjs` already calls it
  * this way at runtime, from plain JS where compile-time privacy does not exist.
  * The cast tells TS to trust that, once, here.
@@ -118,12 +118,12 @@ export function candidatesForVendorId(vendorId: number, productId: number): Bran
 /**
  * The drivers to try for one interface, best first.
  *
- * The library decides: `supports(device)` — which reads `device.collections` —
+ * The library decides: `supports(device)` - which reads `device.collections` -
  * then `score(device)`. Where nothing claims the device, eligibility falls back
  * to the *vendor*, because on this host the collections are not always
  * available (hidapi cannot read a report descriptor on macOS, see
  * hid_descriptor.rs) and every one of those predicates needs them. The vendor
- * gate is derived from the library on both sides — `VENDOR_ID`'s keys matched
+ * gate is derived from the library on both sides - `VENDOR_ID`'s keys matched
  * against the registry's brand names, normalised, since the library spells them
  * "Endgame Gear" there and `endgameGear` here.
  *
@@ -139,7 +139,7 @@ export function candidatesForDevice(info: HidInterfaceInfo): BrandedCandidate[] 
   // openmouse-hid merges every interface of a (vendorId, productId) into one
   // HidInterface. Drivers that expect a single-collection interface (such as
   // RazerViperV4ProHidClient's `device.collections.length === 1`) fail against
-  // the merged view, so also test each collection individually — matching what
+  // the merged view, so also test each collection individually - matching what
   // a browser hands `isSupported()`.
   const singleProbes =
     info.collections && info.collections.length > 1

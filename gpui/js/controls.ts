@@ -1,7 +1,7 @@
 // What the device page's Buttons, Lighting and Advanced tabs offer for a
 // connected device, and how each control writes. A transliteration of
 // src/components/Device{Buttons,Lighting,Advanced}Tab.tsx: the same brand
-// gating on the same MouseStatus fields, the same write functions — but as
+// gating on the same MouseStatus fields, the same write functions - but as
 // plain data, so the Rust side can draw any brand without knowing it.
 
 import { gatherButtons } from "./buttons-tab";
@@ -44,7 +44,7 @@ function razerAndEgg(brand: string, s: any): Section[] {
 
   if (isRazer) {
     out.push({
-      title: "Razer — Buttons",
+      title: "Razer - Buttons",
       controls: RAZER_BUTTON_CONTROLS.filter((c: string) => c !== RAZER_LOCKED_BUTTON_CONTROL).map((c: string) => ({
         id: `razer.button.${c}`,
         label: (RAZER_BUTTON_CONTROL_LABEL as any)[c],
@@ -57,7 +57,7 @@ function razerAndEgg(brand: string, s: any): Section[] {
   }
   if (isEgg) {
     out.push({
-      title: "Endgame Gear — Buttons",
+      title: "Endgame Gear - Buttons",
       controls: (EGG_BUTTON_NAMES as readonly string[]).map((name, i) => ({
         id: `egg.button.${i}`,
         label: name,
@@ -68,7 +68,7 @@ function razerAndEgg(brand: string, s: any): Section[] {
     });
     if (Array.isArray(s.eggMulticlickFilters) && s.eggMulticlickFilters.length > 0) {
       out.push({
-        title: "Endgame Gear — Debounce",
+        title: "Endgame Gear - Debounce",
         controls: (EGG_BUTTON_NAMES as readonly string[]).slice(0, s.eggMulticlickFilters.length).map((name, i) => ({
           id: `egg.debounce.${i}`,
           label: name,
@@ -94,7 +94,7 @@ function genericButtons(s: any): Section[] {
   const fixed: string[] = Array.isArray(s.fixedButtons) ? s.fixedButtons : [];
   const controls: Control[] = Object.entries(s.buttonMappings as Record<string, string>).map(([button, action]) =>
     fixed.includes(button)
-      ? { id: `gen.fixed/${button}`, label: button, description: "Set up with a macro or custom binding — not editable here.", kind: "info" as const, current: String(action) }
+      ? { id: `gen.fixed/${button}`, label: button, description: "Set up with a macro or custom binding - not editable here.", kind: "info" as const, current: String(action) }
       : { id: `gen.button/${button}`, label: button, kind: "choice" as const, options: opts(s.buttonOptions), current: action },
   );
   return controls.length ? [{ title: "Buttons", controls }] : [];
@@ -127,8 +127,8 @@ function advanced(s: any, brand: string): Section[] {
     if (typeof s.motionJitterFilter === "boolean") c.push({ id: "egg.jitter", label: "Motion-jitter filter", kind: "toggle", current: s.motionJitterFilter });
     const gx = ["Off", "GX Safe", "GX Speed"];
     if (s.leftSpdtMode != null || s.rightSpdtMode != null) {
-      c.push({ id: "egg.spdt.left", label: "GX switch — left button", kind: "choice", options: opts(gx), current: s.leftSpdtMode ?? "Off" });
-      if (s.rightSpdtMode != null) c.push({ id: "egg.spdt.right", label: "GX switch — right button", kind: "choice", options: opts(gx), current: s.rightSpdtMode });
+      c.push({ id: "egg.spdt.left", label: "GX switch - left button", kind: "choice", options: opts(gx), current: s.leftSpdtMode ?? "Off" });
+      if (s.rightSpdtMode != null) c.push({ id: "egg.spdt.right", label: "GX switch - right button", kind: "choice", options: opts(gx), current: s.rightSpdtMode });
     }
     if (Array.isArray(s.eggCpiStages) && s.eggCpiStages.length > 0) {
       c.push({ id: "egg.cpiLevels", label: "CPI levels", kind: "choice", options: opts([1, 2, 3, 4]), current: s.eggCpiLevels ?? 1 });
@@ -138,7 +138,7 @@ function advanced(s: any, brand: string): Section[] {
       c.push({
         id: "egg.pollingDivider",
         label: "8K polling divider",
-        description: `Result: ${Number.isInteger(d) && d > 0 ? `${(8000 / d).toLocaleString(undefined, { maximumFractionDigits: 2 })} Hz` : "—"}`,
+        description: `Result: ${Number.isInteger(d) && d > 0 ? `${(8000 / d).toLocaleString(undefined, { maximumFractionDigits: 2 })} Hz` : "-"}`,
         kind: "number",
         min: 1,
         max: 255,
@@ -252,7 +252,7 @@ function extras(s: any): Section[] {
     const rel = [{ value: 0, label: "Normal" }, { value: 1, label: "Early" }, { value: 2, label: "Late" }];
     // Edit both switches as one, or each on its own. Starts linked when they already match.
     const keys = ["ClickMode", "ClickRelease", "TmrThr", "TmrHyst"];
-    if (s.slxLinked === undefined) s.slxLinked = linkLeftRight ?? keys.every((k) => s[`finalmouse${k}L`] === s[`finalmouse${k}R`]);
+    if (s.slxLinked === undefined) s.slxLinked = linkLeftRight !== false && keys.every((k) => s[`finalmouse${k}L`] === s[`finalmouse${k}R`]);
     const linked: boolean = s.slxLinked;
     out.push({ title: "Starlight X", controls: [{ id: "slx.link", label: "Link left & right", description: "Change both buttons together.", kind: "toggle", current: linked }] });
     for (const side of linked ? (["L"] as const) : (["L", "R"] as const)) {
@@ -342,7 +342,7 @@ function hits(s: any, brand: string): Section[] {
   const t = s.analogButtonTuning;
   if (brand !== "Logitech" || !t || !Array.isArray(t.buttons) || t.buttons.length === 0) return [];
   const same = (k: string) => t.buttons.every((b: any) => b[k] === t.buttons[0][k]);
-  if (s.hitsLinked === undefined) s.hitsLinked = t.buttons.length > 1 && (linkLeftRight ?? ["actuation", "rapidTrigger", "haptics", "rapidTriggerEnabled"].every(same));
+  if (s.hitsLinked === undefined) s.hitsLinked = t.buttons.length > 1 && linkLeftRight !== false && ["actuation", "rapidTrigger", "haptics", "rapidTriggerEnabled"].every(same);
   const linked: boolean = s.hitsLinked && t.buttons.length > 1;
   const out: Section[] = [];
   if (t.buttons.length > 1) {
@@ -455,7 +455,7 @@ function deviceInfo(status: any): Section[] {
     const slot = typeof status.currentHost === "number" ? `slot ${status.currentHost + 1} of ${status.hostCount}` : `${status.hostCount} slots`;
     info("hosts", "Easy-Switch", paired === null ? slot : `${slot} · ${paired} paired`);
   }
-  info("nape", "Layer", typeof status.napeLayer === "number" && status.napeLayerCount ? `${status.napeLayer + 1} of ${status.napeLayerCount}` : null);
+  info("nape", "Layer", typeof status.napeLayer === "number" && status.napeLayerCount ? `${status.napeLayer} of ${status.napeLayerCount}` : null);
   return c.length ? [{ title: "Device info", controls: c }] : [];
 }
 
@@ -477,8 +477,8 @@ function withCurrent(steps: readonly number[], current: number | null | undefine
  * The Performance tab's controls beyond DPI / polling / lift-off / surface (those
  * have dedicated UI): sleep, the sensor-processing switches, on-device DPI stages,
  * debounce, low-power threshold, USB speed and primary button. Every control is
- * gated exactly as src/components/DevicePerformanceTab.tsx gates it — a status
- * field the driver reports, minus whatever the driver's own `ui` hints hide — and
+ * gated exactly as src/components/DevicePerformanceTab.tsx gates it - a status
+ * field the driver reports, minus whatever the driver's own `ui` hints hide - and
  * all of them apply immediately, as they do there.
  */
 /** Brands whose drivers implement `setAngleTuning` (the others only report the angle). */
@@ -542,7 +542,7 @@ function performanceExtras(brand: string, status: any, caps: DeviceCapabilities)
       c.push({
         id: "perf.debounce",
         label: "Debounce",
-        description: `Filters out physical switch bounce (0–${values[values.length - 1]} ms). Higher is steadier, slightly more click lag.`,
+        description: `Filters out physical switch bounce (0-${values[values.length - 1]} ms). Higher is steadier, slightly more click lag.`,
         kind: "stepped",
         options: values.map((ms) => ({ value: ms, label: `${ms} ms` })),
         current: status.debounceMs,
@@ -617,16 +617,20 @@ export function describeControls(brand: string, status: any, caps: DeviceCapabil
   const keychron = keychronControls(status);
   // A remapper replaces the read-only list of the same buttons.
   const remappable = new Set(more.buttons.flatMap((s) => s.controls).map((c) => c.id.replace("x.atkButton.", "atk.info.")));
-  const listed = advanced(status, brand)
+  const unlisted = (sections: Section[]) => sections
     .map((section) => ({ ...section, controls: section.controls.filter((c) => !remappable.has(c.id)) }))
     .filter((section) => section.controls.length > 0);
   const tabs = gatherButtons({
     buttons: [...razerAndEgg(brand, status), ...genericButtons(status), ...logitechRemap(status), ...more.buttons],
-    advanced: [...listed, ...hits(status, brand), ...extras(status), ...genericFeatures(status),
+    advanced: [...unlisted(advanced(status, brand)), ...hits(status, brand), ...unlisted(extras(status)), ...genericFeatures(status),
       ...keychron.advanced, ...more.advanced, ...deviceInfo(status)],
     performance: [...stageSections(status), ...performanceExtras(brand, status, caps), ...keychron.performance, ...more.performance],
   });
-  return { ...tabs, lighting: status.lighting ?? null, receiver: keychron.receiver, magnetic: magneticPanel(status), macros: macroPanel(status) };
+  const t = status.analogButtonTuning;
+  const hitsTravel = brand === "Logitech" && t?.buttons?.length && t.maxActuation > 0
+    ? { triggers: [0, 1].map((i) => (t.buttons[i] ? (t.buttons[i].actuation / t.maxActuation) * 100 : null)) }
+    : null;
+  return { ...tabs, lighting: status.lighting ?? null, receiver: keychron.receiver, magnetic: magneticPanel(status), macros: macroPanel(status), hitsTravel };
 }
 
 /** Writes HITS tuning live for the affected buttons, then saves both into the running profile. */
@@ -668,6 +672,9 @@ async function applyHits(info: HidInterfaceInfo, t: any, buttons: Iterable<numbe
 /** Writes one control by id (the dispatch for everything `describeControls` emits). */
 export async function writeControl(info: HidInterfaceInfo, status: any, id: string, value: any): Promise<unknown> {
   if (isStageControl(id)) return writeStage(info, status, id, value);
+  if (id.startsWith("hits.")) return writeHits(info, status, id, value);
+  if (id.startsWith("mag.") && !id.startsWith("mag.info.")) return writeMagnetic(info, status, id, value);
+  if (info.key.startsWith("mock:")) return value;
   if (isExtraControl(id)) return writeExtra(info, status, id, value);
   if (id.startsWith("keychron.")) return writeKeychron(info, status, id, value);
   // Some drivers name a shared setting differently.
@@ -684,8 +691,6 @@ export async function writeControl(info: HidInterfaceInfo, status: any, id: stri
   }
   // The shared remapper: the button's display label is the part after the slash.
   if (id.startsWith("gen.button/")) return w.setButtonMapping(info, id.slice("gen.button/".length), value);
-  if (id.startsWith("hits.")) return writeHits(info, status, id, value);
-  if (id.startsWith("mag.") && !id.startsWith("mag.info.")) return writeMagnetic(info, status, id, value);
   // Table-driven generic setting: `gen.set/<field>/<method>`.
   if (id.startsWith("gen.set/")) return callClientMethod(info, id.split("/")[2], value);
   const [family, kind, rest] = id.split(".");
@@ -719,7 +724,7 @@ export async function writeControl(info: HidInterfaceInfo, status: any, id: stri
         const l = (k: string) => status[`finalmouse${k}L`];
         await callClientMethod(info, "setClickMode", l("ClickMode"), l("ClickMode"), l("ClickRelease"), l("ClickRelease"));
         if (l("TmrThr") != null) await callClientMethod(info, "setTmrActuation", l("TmrThr") / 100, l("TmrThr") / 100, l("TmrHyst"), l("TmrHyst"));
-        for (const k of ["ClickMode", "ClickRelease", "TmrThr", "TmrHyst", "TmrMsp"]) status[`finalmouse${k}R`] = status[`finalmouse${k}L`];
+        for (const k of ["ClickMode", "ClickRelease", "TmrThr", "TmrHyst"]) status[`finalmouse${k}R`] = status[`finalmouse${k}L`];
       }
       return;
     }

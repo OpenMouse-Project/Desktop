@@ -207,7 +207,11 @@ fn scan_steam(roots: &[PathBuf], ids: &mut HashSet<u32>) {
             if let Some(flags) = state.text("stateflags") {
                 // Steam EAppStateFullyInstalled (4); incomplete downloads must
                 // not become installed simply because they created a folder.
-                if !flags.parse::<u32>().is_ok_and(|flags| flags & 4 != 0) {
+                let updating = state.map("installeddepots").is_some_and(|depots| !depots.0.is_empty());
+                if !flags
+                    .parse::<u32>()
+                    .is_ok_and(|flags| flags & 4 != 0 || (updating && flags & 1 == 0 && flags & 0x702 != 0))
+                {
                     continue;
                 }
             }
