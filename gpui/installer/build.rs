@@ -37,7 +37,7 @@ fn main() {
 
     let exe_bytes = compress_file(&app_exe, &out_dir.join("openmouse-gpui.exe.deflate")).unwrap_or_else(|error| {
         panic!(
-            "could not read/compress the built app at {} ({error}) — run `cargo build --release` \
+            "could not read/compress the built app at {} ({error}) - run `cargo build --release` \
              in gpui/ first, or set OPENMOUSE_GPUI_EXE to its path",
             app_exe.display()
         )
@@ -52,7 +52,7 @@ fn main() {
 
     let pdb_bytes = compress_file(&app_pdb, &out_dir.join("openmouse_gpui.pdb.deflate")).unwrap_or_else(|error| {
         panic!(
-            "could not read/compress the built app symbols at {} ({error}) — run \
+            "could not read/compress the built app symbols at {} ({error}) - run \
              `cargo build --release` in gpui/ first, or set OPENMOUSE_GPUI_PDB to its path",
             app_pdb.display()
         )

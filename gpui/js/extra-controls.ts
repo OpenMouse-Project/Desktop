@@ -302,7 +302,7 @@ function razerToggles(s: any, has: (m: string) => boolean): Section[] {
       options: choices([...new Set([info.enabledLabel, "Disabled"])]),
       current: s.razerButtonMappings[control],
     }));
-  return controls.length ? [{ title: "Razer — Scroll & toggles", controls }] : [];
+  return controls.length ? [{ title: "Razer - Scroll & toggles", controls }] : [];
 }
 
 /** ATK R1 button remapping. */
@@ -313,7 +313,7 @@ function atkButtons(s: any, has: (m: string) => boolean): Section[] {
     id: `x.atkButton.${b.id}`, label: `${b.name} button`, kind: "choice", options,
     current: options.find((o) => o.label === b.action)?.value ?? null,
   }));
-  return [{ title: "ATK — Buttons", controls }];
+  return [{ title: "ATK - Buttons", controls }];
 }
 
 /** Every extra control this device has. `status.methods` lists its driver's setters. */

@@ -2,9 +2,9 @@
  * Product photos for the device list and device card, keyed by the same
  * `vendorId:productId` string `HidInterfaceInfo.key` / `ConnectedDevice.key`
  * already use (see `tauri-hid-device.ts`'s `key()` and hid.rs's
- * `interface_key()` — both hex-pad to `"0000:0000"`).
+ * `interface_key()` - both hex-pad to `"0000:0000"`).
  *
- * Ported from the openmouse webapp's own `src/ui/device-images.ts` — same
+ * Ported from the openmouse webapp's own `src/ui/device-images.ts` - same
  * lookup table, same name-pattern fallback for shared receiver ids, just
  * re-keyed onto this app's own identifiers since there's no WebHID
  * `HIDDevice` here to read vendor/product off of directly.
@@ -13,7 +13,7 @@
  * Cloudflare R2 bucket the webapp serves from (see `DEVICE_IMAGE_BASE_URL`
  * below), not files bundled with this app. Previously every asset was
  * checked into `public/devices/` and had to be hand-copied from the webapp
- * repo whenever new art landed there — the two copies drifted (this file's
+ * repo whenever new art landed there - the two copies drifted (this file's
  * DeathAdder V3 HyperSpeed entry kept resolving to the *corded* V3's photo
  * long after the webapp got a correct HyperSpeed-specific render, because
  * nothing forced the two lookup tables to agree). Pointing both apps at the
@@ -146,7 +146,7 @@ const DEVICE_IMAGES: ReadonlyMap<string, string> = new Map([
 ]);
 
 /**
- * Base URL of the public R2 bucket that hosts device art — the same bucket
+ * Base URL of the public R2 bucket that hosts device art - the same bucket
  * and custom domain the openmouse webapp's `src/ui/device-images.ts` uses.
  */
 const DEVICE_IMAGE_BASE_URL = "https://img.openmouse.app/";
@@ -190,27 +190,27 @@ const ART_MAX_EXTENT = 50;
 
 /**
  * Where the product actually sits inside each artwork, as a fraction of the
- * canvas — precomputed offline (alpha > 24 counts as ink; a product shot's
+ * canvas - precomputed offline (alpha > 24 counts as ink; a product shot's
  * last few fading pixels and any soft floor shadow don't) against the actual
  * files this app resolves to, both on `img.openmouse.app` and the local
  * overrides above. Keyed by filename, not URL, so it doesn't care whether a
  * given asset currently resolves to the CDN or a local override.
  *
  * This used to be measured at runtime by drawing each image to a canvas and
- * reading its alpha channel (`getImageData`) — accurate, but it read pixels
+ * reading its alpha channel (`getImageData`) - accurate, but it read pixels
  * out of an `<img>` loaded from `img.openmouse.app`, a different origin than
  * this app. That CDN sends no `Access-Control-Allow-Origin` header, which
  * taints the canvas and makes `getImageData` throw a SecurityError; every
  * tile silently fell back to plain `contain` sizing (CONFIRMED: this is why
  * a Logitech Superlight tile rendered visibly larger than a DeathAdder V3
- * tile next to it — the DeathAdder's fallback-sized render happened to look
+ * tile next to it - the DeathAdder's fallback-sized render happened to look
  * closer to "right" by coincidence, not because measuring worked). A static
  * table sidesteps CORS entirely and is exactly as accurate, since these
  * renders don't change after being uploaded.
  *
  * Regenerate by downloading each filename above and thresholding its alpha
  * channel's bounding box (`PIL.Image.split()[-1].point(...).getbbox()`, or
- * equivalent) — same INK_ALPHA cutoff `measureInk` used to use (24).
+ * equivalent) - same INK_ALPHA cutoff `measureInk` used to use (24).
  */
 const ART_BOUNDS: Readonly<Record<string, ArtBounds>> = {
   "atk-f1-v2-ultra-max.png": { x: 0.2534, y: 0.0339, w: 0.4932, h: 0.9322, aspect: 1 },
@@ -272,7 +272,7 @@ const ART_BOUNDS: Readonly<Record<string, ArtBounds>> = {
 /**
  * Where the product actually is inside one artwork, as a fraction of the
  * canvas. Synchronous now that it's a lookup rather than a canvas
- * measurement — no image to wait for, so a caller no longer needs to render
+ * measurement - no image to wait for, so a caller no longer needs to render
  * once with a fallback style before the "real" size arrives.
  */
 export function artBounds(filename: string): ArtBounds | null {
@@ -280,7 +280,7 @@ export function artBounds(filename: string): ArtBounds | null {
 }
 
 /**
- * Inline style that renders one artwork so its *subject* — not its canvas —
+ * Inline style that renders one artwork so its *subject* - not its canvas -
  * comes out the same size as every other tile's.
  *
  * The image is sized as a percentage of the square art box and scaled about
@@ -323,9 +323,9 @@ export function deviceArtStyle(bounds: ArtBounds | null, target = ART_TARGET): s
  * `onError` handler for a device-artwork `<img>`: retries the real source once
  * before settling for `unknown-device.png`.
  *
- * The retry is the point. A single transient failure — a network hiccup
+ * The retry is the point. A single transient failure - a network hiccup
  * against `img.openmouse.app`, a request that raced the CDN's own cache
- * warming — used to latch the placeholder onto that `<img>` for the rest of
+ * warming - used to latch the placeholder onto that `<img>` for the rest of
  * the page load, so a mouse whose artwork genuinely exists showed the
  * generic tile and looked unsupported. The retry carries a query string so
  * the browser cannot reuse its cached failure for that URL.
@@ -344,7 +344,7 @@ export function deviceImageFallback(event: Event): void {
 /**
  * Best-known product photo for a device. `key` is `HidInterfaceInfo.key` /
  * `ConnectedDevice.key`; `displayName` is the product/friendly name (from
- * `HidInterfaceInfo.productString` or `MouseStatus.name`) — used as a
+ * `HidInterfaceInfo.productString` or `MouseStatus.name`) - used as a
  * fallback for shared receiver product ids, same as the webapp.
  */
 function resolveDeviceImageFilename(key: string | null | undefined, displayName: string): string {
@@ -394,11 +394,11 @@ function resolveDeviceImageFilename(key: string | null | undefined, displayName:
   if (/\bmx\s*anywhere\s*3\b/i.test(displayName)) return "logitech-mx-anywhere-3.png";
   if (/\bmx\s*ergo\b/i.test(displayName)) return "logitech-mx-ergo-s.png";
   if (/\bdeathadder\s*v4\b/i.test(displayName)) return "razer-deathadder-v4-pro.png";
-  // DeathAdder V3 Pro and HyperSpeed are the wireless SKUs of the V3 shell —
+  // DeathAdder V3 Pro and HyperSpeed are the wireless SKUs of the V3 shell -
   // this must be checked before the plain "v3" match below, or "V3
   // HyperSpeed" would match that first and show the *corded* V3's photo on a
   // wireless mouse (CONFIRMED: exactly this happened before this line
-  // existed here — see the webapp's `src/ui/device-images.ts`, which already
+  // existed here - see the webapp's `src/ui/device-images.ts`, which already
   // had this split).
   if (/\bdeathadder\s*v3\s*(?:pro|hyperspeed)\b/i.test(displayName)) return "razer-deathadder-v3-hyperspeed.png";
   if (/\bdeathadder\s*v3\b/i.test(displayName)) return "razer-deathadder-v3.png";
@@ -492,7 +492,7 @@ export function deviceImageCandidates(
 /**
  * Best-known product photo for a device. `key` is `HidInterfaceInfo.key` /
  * `ConnectedDevice.key`; `displayName` is the product/friendly name (from
- * `HidInterfaceInfo.productString` or `MouseStatus.name`) — used as a
+ * `HidInterfaceInfo.productString` or `MouseStatus.name`) - used as a
  * fallback for shared receiver product ids, same as the webapp.
  */
 export function deviceImage(key: string | null | undefined, displayName = ""): string {
@@ -501,7 +501,7 @@ export function deviceImage(key: string | null | undefined, displayName = ""): s
 
 /**
  * The bare filename a device's artwork resolves to (no bucket URL). Lets a
- * caller — currently just DeviceTile, for its ART_BOUNDS lookup — resolve
+ * caller - currently just DeviceTile, for its ART_BOUNDS lookup - resolve
  * the same filename `deviceImage` did without re-deriving it or reaching
  * into this module's URL-building.
  */

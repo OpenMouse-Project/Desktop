@@ -235,12 +235,18 @@ impl AppView {
         self.devices.expanded = None;
         self.devices.stage_picked = None;
         self.devices.stage_draft = None;
+        self.stage_seq += 1;
+        self.stage_sent = self.stage_seq;
+        self.stage_unlinked.clear();
+        self.stage_sliders.clear();
+        self.stage_inputs.clear();
+        self.profile_name = None;
         self.devices.magnetic_both = None;
         self.keyboard.reset();
         self.macros.reset();
         self.devices.onboard = None;
         self.devices.write_error = None;
-        self.devices.queued.clear();
+        self.devices.queued.retain(Queued::is_rescue);
         if matches!(
             self.devices.tiles[index].status,
             TileStatus::Idle | TileStatus::Failed(_)
@@ -264,13 +270,15 @@ impl AppView {
     /// rate from the change notification it saw), so re-reading would show the
     /// old rate straight after a successful write. The Tauri app patches its
     /// status the same way.
-    pub(super) fn patch_readout(&mut self, key: &str, action: &str, applied: &serde_json::Value) {
+    pub(super) fn patch_readout(&mut self, key: &str, action: &str, applied: &serde_json::Value, cx: &mut Context<Self>) {
         let mut left_onboard = false;
         let Some(tile) = self.devices.tiles.iter_mut().find(|t| t.key == key) else { return };
         let TileStatus::Connected(r) = &mut tile.status else { return };
-        // A Logitech mouse behind its receiver is put under software control by
-        // these writes, which stops it running its stored profiles.
-        if matches!(action, "dpi" | "pollingRate" | "liftOff" | "surface")
+        let into_profile = matches!(action, "dpi" | "pollingRate" | "liftOff")
+            && r.onboard_profiles_writable
+            && r.mode.as_deref() == Some("Onboard");
+        if !into_profile
+            && matches!(action, "dpi" | "pollingRate" | "liftOff")
             && r.onboard_profiles
             && r.connection.as_deref() == Some("Wireless")
             && r.mode.as_deref() == Some("Onboard")
@@ -303,6 +311,9 @@ impl AppView {
             // Which profile is running is no longer what we last read.
             self.devices.onboard = None;
         }
+        if into_profile && matches!(action, "dpi" | "pollingRate" | "liftOff") {
+            self.load_onboard_profiles(cx);
+        }
     }
 
     /// Reads the open Logitech mouse's stored profiles. On demand: a full pass
@@ -314,15 +325,28 @@ impl AppView {
         let Some(tile) = self.devices.tiles.get(self.devices.selected) else { return };
         let key = tile.key.clone();
         self.devices.onboard_loading = true;
-        self.devices.write_error = None;
         cx.notify();
         let service = self.hid_service();
         cx.spawn(async move |view, cx| {
             let result = service.onboard_profiles(&key).await;
             let _ = view.update(cx, |v: &mut Self, cx| {
                 v.devices.onboard_loading = false;
+                let selected = v.devices.tiles.get(v.devices.selected);
+                if selected.map(|t| t.key.as_str()) != Some(key.as_str()) {
+                    let wants = selected.is_some_and(|t| matches!(&t.status, TileStatus::Connected(r) if r.onboard_profiles));
+                    if wants && v.devices.onboard.is_none() {
+                        v.load_onboard_profiles(cx);
+                    }
+                    cx.notify();
+                    return;
+                }
                 match result {
-                    Ok(Ok(list)) => v.devices.onboard = Some(list),
+                    Ok(Ok(list)) => {
+                        v.devices.onboard = Some(list);
+                        if v.stage_seq == v.stage_sent {
+                            v.devices.stage_draft = None;
+                        }
+                    }
                     Ok(Err(error)) => v.write_failed(&key, &error, cx),
                     Err(_) => v.write_failed(&key, "device runtime stopped", cx),
                 }
@@ -349,9 +373,10 @@ impl AppView {
             let result = service.onboard_action(&key, action, value.clone()).await;
             let _ = view.update(cx, |v: &mut Self, cx| {
                 v.devices.writing = None;
+                let failed = !matches!(result, Ok(Ok(_)));
                 match result {
                     Ok(Ok(applied)) => {
-                        if let Some(tile) = v.devices.tiles.iter_mut().find(|t| t.key == key) {
+                        if let Some(tile) = v.devices.tiles.iter_mut().find(|t| t.key == key).filter(|_| !matches!(action, "enable" | "rename")) {
                             if let TileStatus::Connected(r) = &mut tile.status {
                                 r.mode = Some(if action == "mode" {
                                     applied.as_str().unwrap_or("Host").to_string()
@@ -363,6 +388,17 @@ impl AppView {
                         if action == "stages" {
                             v.saved("DPI stages", cx);
                         }
+                        if action == "rename" {
+                            v.profile_name = None;
+                            v.saved("Profile name", cx);
+                        }
+                        if action == "enable" {
+                            v.saved("Profile list", cx);
+                        }
+                        if action == "factory" {
+                            v.devices.stage_draft = None;
+                            v.show_toast("Factory profiles restored.", false, cx);
+                        }
                         if action == "useProfile" {
                             v.show_toast(format!("Now running profile {}.", value), false, cx);
                         }
@@ -371,6 +407,10 @@ impl AppView {
                     }
                     Ok(Err(error)) => v.write_failed(&key, &error, cx),
                     Err(_) => v.write_failed(&key, "device runtime stopped", cx),
+                }
+                if action == "factory" && failed {
+                    v.devices.onboard = None;
+                    v.load_onboard_profiles(cx);
                 }
                 v.read_back(&key, Vec::new(), cx);
                 v.next_write(cx);
@@ -383,6 +423,10 @@ impl AppView {
     /// Writes one Buttons/Advanced control (always immediate, as in the Tauri
     /// app) and shows the value that was sent once the mouse accepts it.
     pub(super) fn set_control(&mut self, id: String, value: serde_json::Value, cx: &mut Context<Self>) {
+        if id.starts_with("x.lg.") && self.editing_profile().is_some() {
+            self.show_toast("This acts on the mouse right away, so a game profile can't keep it.", true, cx);
+            return;
+        }
         if let Some((gid, dev)) = self.editing_profile() {
             self.edit_profile(
                 &gid,
@@ -438,12 +482,18 @@ impl AppView {
                     Ok(Ok(applied)) => {
                         // Keyboard profile edits return verified tabs with canonical values.
                         // The typed expression may differ from the value stored by the device.
-                        let confirmed_tabs = id.starts_with("logi.keyboard.");
+                        let confirmed_tabs = id.starts_with("logi.keyboard.") || id.starts_with("via.");
                         if !confirmed_tabs {
                             expected.push(Expected { action: format!("control:{id}"), value: value.clone() });
                         }
                         let name = v.control_name(&key, &id);
                         v.saved(&name, cx);
+                        if id.starts_with("via.") && id != "via.file.save" {
+                            v.keyboard.drop_board();
+                            if matches!(v.devices.tab, DeviceTab::Keys | DeviceTab::Actuation) {
+                                v.load_keyboard_tab(v.devices.tab, cx);
+                            }
+                        }
                         // A control that reshapes the page (a switch gaining analog settings) returns the new layout.
                         let new_tabs = applied.get("tabs").and_then(|t| serde_json::from_value::<crate::hid::Tabs>(t.clone()).ok());
                         if let Some(tile) = v.devices.tiles.iter_mut().find(|t| t.key == key) {
@@ -553,7 +603,7 @@ impl AppView {
                 let mut expected = Vec::new();
                 match result {
                     Ok(Ok(applied)) => {
-                        v.patch_readout(&key, action, &applied);
+                        v.patch_readout(&key, action, &applied, cx);
                         if let Some(y) = requested_y {
                             v.patch_dpi_y(&key, y);
                         }
@@ -665,7 +715,7 @@ impl AppView {
                     None => v.saved("Changes", cx),
                 }
                 for (action, applied) in &applied_values {
-                    v.patch_readout(&key, action, applied);
+                    v.patch_readout(&key, action, applied, cx);
                     if *action == "dpi" {
                         if let Some(y) = staged.dpi_y {
                             v.patch_dpi_y(&key, y);
@@ -700,7 +750,7 @@ impl AppView {
     pub(super) fn blocked_by_profile(&mut self, cx: &mut Context<Self>) -> bool {
         match self.locked_game() {
             Some(game) => {
-                self.show_toast(format!("Locked while {game} is running — your game profile is in control."), true, cx);
+                self.show_toast(format!("Locked while {game} is running - your game profile is in control."), true, cx);
                 true
             }
             None => false,

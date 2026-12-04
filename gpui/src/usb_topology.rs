@@ -1,4 +1,4 @@
-//! USB & PCIe topology scanner — builds a logical routing map of USB host
+//! USB & PCIe topology scanner - builds a logical routing map of USB host
 //! controllers, hubs, ports, and connected devices, and classifies each host
 //! controller's routing (CPU-direct vs. Chipset vs. discrete add-in).
 
@@ -2215,7 +2215,7 @@ mod win {
         let mut mi00_is_kbd = false;
         let mut better_child_name: Option<String> = None;
 
-        // Do not recurse into a USB hub's children — those are downstream
+        // Do not recurse into a USB hub's children - those are downstream
         // devices plugged into the hub, not interfaces of the hub itself.
         if !is_hub {
             walk_children(devinst, 0, &mut |child| {

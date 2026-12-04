@@ -43,7 +43,7 @@ impl AppView {
         self.settings.save();
         if theme == ThemeChoice::Dynamic {
             let vibrancy = self.settings.dynamic_vibrancy;
-            // Instant path: paint the cached hex synchronously (no I/O —
+            // Instant path: paint the cached hex synchronously (no I/O -
             // mirrors the web app reading `DYNAMIC_HEX_KEY`), then verify
             // the signature off-thread and correct only if the wallpaper
             // actually changed. Same wallpaper → instant, zero subprocess.
@@ -196,7 +196,7 @@ impl AppView {
                 return;
             }
         }
-        // Dynamic repaints from the cached sample — passing None would reset
+        // Dynamic repaints from the cached sample - passing None would reset
         // the shell to the fallback green on every vibrancy tick.
         let wallpaper = if self.settings.theme == ThemeChoice::Dynamic {
             crate::theme::cached_dynamic_accent()

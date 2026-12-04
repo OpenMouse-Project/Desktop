@@ -161,6 +161,9 @@ impl AppView {
                 } else if switch_id == "tray-battery-switch" {
                     this.settings.tray_battery_enabled = *enabled;
                     this.refresh_tray_battery();
+                } else if switch_id == "tray-pin-switch" {
+                    this.settings.tray_pinned = *enabled;
+                    crate::tray::pin(*enabled);
                 } else if switch_id == "low-battery-switch" {
                     this.settings.low_battery_alert = *enabled;
                     this.battery.reset_alerts();
@@ -387,6 +390,16 @@ impl AppView {
             self.settings.tray_battery_enabled,
             cx,
         ));
+        if cfg!(windows) {
+            card = card.child(settings_divider(cx)).child(self.render_switch_row(
+                "tray-pin-switch",
+                IconName::Pin,
+                "Keep the icon on the taskbar",
+                "Show the tray icon next to the clock instead of behind the ^ arrow.",
+                self.settings.tray_pinned,
+                cx,
+            ));
+        }
         if self.settings.tray_battery_enabled {
             let selected = crate::tray::TrayBatteryTheme::ALL
                 .iter()

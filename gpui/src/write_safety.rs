@@ -71,6 +71,13 @@ pub fn warning(id: &str, label: &str, current: &Value, value: &Value) -> Option<
             proceed: "Reset",
         });
     }
+    if id == "x.lg.host" && value != current {
+        return Some(Warning {
+            title: "Switch to another computer?",
+            detail: "The mouse leaves this computer straight away. Press the button underneath it to bring it back.",
+            proceed: "Switch",
+        });
+    }
     if id == "omni.pair" {
         return (value.as_i64() == Some(1)).then_some(Warning {
             title: "Start pairing?",

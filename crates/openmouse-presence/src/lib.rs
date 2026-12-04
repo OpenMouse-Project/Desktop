@@ -112,7 +112,7 @@ impl Presence {
     /// Connects to the running Discord client and shows the initial activity.
     /// Blocking; fails if Discord is not running. If a client already exists its
     /// socket may be dead (Discord was quit), so it is reconnected rather than
-    /// trusted — otherwise the switch would look on while nothing is connected.
+    /// trusted - otherwise the switch would look on while nothing is connected.
     pub fn enable(&self) -> Result<(), String> {
         applog!("[discord] enable requested");
         let mut guard = self.connection.lock();

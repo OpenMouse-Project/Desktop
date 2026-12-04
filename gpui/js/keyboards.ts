@@ -9,6 +9,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { VIA_USAGE, VIA_USAGE_PAGE } from "@openmouse/keyboard-protocol/via";
 import { WUQUE_FEATURES, wuqueOp } from "./keyboard-wuque";
+import { VIA_FEATURES, viaMacroOp, viaMacroPanel, viaOp, viaSections, viaWrite } from "./keyboard-via";
 import { DEVICE_DRIVERS, type DeviceDriver } from "@openmouse/keyboard-protocol/drivers/registry";
 import { SUPPORTED_HID_FILTERS } from "@openmouse/keyboard-protocol/drivers/vendors";
 import { listHidInterfaces, TauriHidDevice, type HidInterfaceInfo } from "./native-hid/tauri-hid-device";
@@ -171,7 +172,7 @@ export function describeKeyboard(key: string, brand: string, status: any) {
     status: {
       ...status,
       firmware: version ? [version] : status.firmware ?? [],
-      keyboardFeatures: brand === "Wuque Studio" ? WUQUE_FEATURES : null,
+      keyboardFeatures: brand === "Wuque Studio" ? WUQUE_FEATURES : brand === "VIA" ? VIA_FEATURES : null,
     },
     controls: null,
     tabs: {
@@ -179,6 +180,7 @@ export function describeKeyboard(key: string, brand: string, status: any) {
       buttons: [],
       advanced: controls.length ? [{ title: "Keyboard", controls }] : [],
       lighting: null,
+      macros: brand === "VIA" && (status.via?.macroCount ?? 0) > 0 ? viaMacroPanel(status.via.macroCount) : null,
     },
   };
 }
@@ -193,16 +195,31 @@ export async function connectKeyboard(info: KeyboardInterface) {
     const readout = describeKeyboard(info.key, brand, {
       ...status, pollingRateHz: rates.pollingRateHz, supportedPollingRates: rates.supportedPollingRates,
       // These controls are offered only after the hardware returns a profile.
-      ui: sections.length ? { ...status.ui, settingsReady: true, statusNote: undefined } : status.ui,
+      ui: sections.length ? { ...status.ui, settingsReady: true, statusNote: undefined } : brand === "VIA" ? { ...status.ui, settingsReady: true } : status.ui,
     });
     readout.tabs.advanced.unshift(...sections);
+    if (brand === "VIA") {
+      const via = await viaSections(client, info).catch(() => null);
+      if (via) {
+        readout.tabs.advanced.unshift(...via.advanced as any[]);
+        (readout.tabs as any).keyboardLighting = via.lighting;
+      }
+    }
     return readout;
+  });
+}
+
+export async function keyboardMacroOp(info: HidInterfaceInfo, op: string, args: any): Promise<unknown> {
+  return withKeyboard(info, async (client, brand) => {
+    if (brand !== "VIA") throw new Error("This keyboard has no macros the app can edit.");
+    return viaMacroOp(client, op, args);
   });
 }
 
 /** Keys, actuation and lighting, where this app can change them. */
 export async function keyboardOp(info: HidInterfaceInfo, op: string, args: any): Promise<unknown> {
   return withKeyboard(info, async (client, brand) => {
+    if (brand === "VIA") return viaOp(client, info, op, args);
     if (brand !== "Wuque Studio") throw new Error("This app can't change that on this keyboard yet.");
     return wuqueOp(client, op, args);
   });
@@ -218,6 +235,16 @@ export async function writeKeyboard(info: KeyboardInterface, action: string, val
       const readout = describeKeyboard(info.key, brand, status);
       const sections = await logitechKeyboardSections(client, info.key, status.logitech);
       return { tabs: { ...readout.tabs, advanced: [...sections, ...readout.tabs.advanced] } };
+    });
+  }
+  if (action.startsWith("control:via.")) {
+    return withKeyboard(info, async (client, brand) => {
+      if (brand !== "VIA") throw new Error("This control requires a VIA keyboard.");
+      const file = await viaWrite(client, info, action.slice("control:".length), value);
+      if (file !== null) return file;
+      const readout = describeKeyboard(info.key, brand, await client.readStatus());
+      const via = await viaSections(client, info);
+      return { tabs: { ...readout.tabs, advanced: [...via.advanced as any[], ...readout.tabs.advanced], keyboardLighting: via.lighting } };
     });
   }
   if (action !== "pollingRate") throw new Error("This app can't change that on a keyboard yet.");

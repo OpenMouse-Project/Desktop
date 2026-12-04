@@ -552,7 +552,7 @@ run_preview() {
         "${TAG:-latest stable}" \
         "~/.local/share/openmouse-desktop" \
         "mouse-only hidraw udev rule (uses sudo)"
-    info "Preview mode — no files or system settings will be modified."
+    info "Preview mode - no files or system settings will be modified."
 
     step 1 5 "Checking system dependencies"
     info "Required: udev, xkbcommon, xcb, wayland, vulkan, polkit, curl, tar"
@@ -585,7 +585,7 @@ run_preview() {
     step 4 5 "Configuring hidraw mouse permissions (udev)"
     note "Password may be requested via sudo to allow non-root mouse access"
     ok "Installed /etc/udev/rules.d/69-openmouse-desktop.rules"
-    ok "Reloaded udev rules — replug your mouse if already connected"
+    ok "Reloaded udev rules - replug your mouse if already connected"
 
     step 5 5 "Setting up desktop integration"
     ok "App menu launcher installed (~/.local/share/applications)"
@@ -761,7 +761,7 @@ main() {
             $sudo udevadm settle --timeout=5 2>/dev/null || true
             udev_status="udev rule active (no root required)"
             ok "Installed $UDEV_RULE"
-            ok "Reloaded udev rules — replug your mouse if already connected"
+            ok "Reloaded udev rules - replug your mouse if already connected"
         fi
     else
         info "Skipped (--no-udev)"

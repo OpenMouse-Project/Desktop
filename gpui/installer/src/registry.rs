@@ -1,4 +1,4 @@
-//! Add/Remove Programs entry (`HKCU\...\Uninstall\OpenMouseDesktop`) — same
+//! Add/Remove Programs entry (`HKCU\...\Uninstall\OpenMouseDesktop`) - same
 //! `winreg` crate and per-user `HKEY_CURRENT_USER` pattern already used by
 //! `gpui/src/autostart.rs` for the Run-key entry.
 

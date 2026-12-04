@@ -140,8 +140,10 @@ impl AppView {
 
         let content: AnyElement = match &tile.status {
             TileStatus::Connected(r) if self.devices.tab == DeviceTab::Overview => self.render_device_overview(&tile.key, r, cx),
-            TileStatus::Connected(_)
-                if tile.keyboard && matches!(self.devices.tab, DeviceTab::Actuation | DeviceTab::Keys | DeviceTab::Lighting) =>
+            TileStatus::Connected(r)
+                if tile.keyboard
+                    && (matches!(self.devices.tab, DeviceTab::Actuation | DeviceTab::Keys)
+                        || (self.devices.tab == DeviceTab::Lighting && r.keyboard.lighting)) =>
             {
                 self.render_keyboard(cx)
             }
@@ -156,7 +158,7 @@ impl AppView {
                 // Locked while a game profile is in control of this device.
                 if let Some(game) = self.locked_game() {
                     col = col.child(div().text_sm().text_color(muted).child(format!(
-                        "Locked while {game} is running — these are your game profile's settings, and they're editable again once the game closes."
+                        "Locked while {game} is running - these are your game profile's settings, and they're editable again once the game closes."
                     )));
                 }
 
@@ -168,7 +170,20 @@ impl AppView {
                     .iter()
                     .flat_map(|s| &s.controls)
                     .any(|c| c.id.starts_with("perf.stage.x."));
-                if let (Some(current), Some(c), false) = (r.dpi.filter(|d| *d > 0.0), &r.controls, staged_dpi) {
+                let profile_stages = r.onboard_profiles_writable && r.mode.as_deref() == Some("Onboard") && self.editing_profile().is_none();
+                if profile_stages {
+                    let running = self.devices.onboard.as_ref().and_then(|list| list.profiles.iter().find(|p| p.is_current && p.crc_valid));
+                    let note = if self.devices.onboard.is_none() || self.devices.onboard_loading {
+                        "Reading the profile's DPI stages…"
+                    } else {
+                        "The running profile has no DPI stages this app can edit. Pick or set up a profile on the Profiles tab."
+                    };
+                    match running.and_then(|p| self.render_logitech_stages(p, cx)) {
+                        Some(stages) => col = col.child(stages),
+                        None => col = col.child(div().text_sm().text_color(muted).child(note)),
+                    }
+                }
+                if let (Some(current), Some(c), false) = (r.dpi.filter(|d| *d > 0.0), &r.controls, staged_dpi || profile_stages) {
                     let unlinked = r.separate_axes && self.devices.unlinked_axes;
                     let cur_y = r.dpi_y.unwrap_or(current);
                     let x_now = staged.dpi.unwrap_or(current);
@@ -308,7 +323,7 @@ impl AppView {
                     }
                     col = col.child(section("Lift-off distance", cx).child(h_flex().child(row.when(disabled, |r| r.opacity(0.45)))).child(div().text_xs().text_color(muted).child(
                         if disabled {
-                            "Available with a gaming surface mode selected — lift-off distance is ignored while surface tracking is off."
+                            "Available with a gaming surface mode selected - lift-off distance is ignored while surface tracking is off."
                         } else {
                             "How far you can lift the mouse before tracking stops. Higher values keep tracking a little longer."
                         },
@@ -383,7 +398,7 @@ impl AppView {
         let (has_buttons, has_lighting, has_advanced, has_profiles) = match &tile.status {
             TileStatus::Connected(r) => (
                 !r.tabs.buttons.is_empty() || r.onboard_profiles || r.tabs.macros.is_some(),
-                r.tabs.lighting.is_some(),
+                r.tabs.lighting.is_some() || !r.tabs.keyboard_lighting.is_empty(),
                 !r.tabs.advanced.is_empty(),
                 r.onboard_profiles,
             ),
@@ -394,7 +409,7 @@ impl AppView {
             _ => Default::default(),
         };
         // The key pages take the whole width; the picture makes way for them.
-        let wide = tile.keyboard && matches!(self.devices.tab, DeviceTab::Actuation | DeviceTab::Keys | DeviceTab::Lighting);
+        let wide = tile.keyboard && (matches!(self.devices.tab, DeviceTab::Actuation | DeviceTab::Keys) || (self.devices.tab == DeviceTab::Lighting && features.lighting));
         let tabs: Vec<DeviceTab> = [
             (DeviceTab::Overview, !profile_mode),
             // A keyboard's polling rate is on its Overview.
@@ -414,19 +429,19 @@ impl AppView {
         for tab in tabs {
             tab_bar = tab_bar.child(self.chip(
                 format!("tab-{}", tab.label()),
-                tab.label().to_string(),
+                if tile.keyboard && tab == DeviceTab::Buttons { "Macros".to_string() } else { tab.label().to_string() },
                 self.devices.tab == tab,
                 cx,
                 move |this, cx| {
                     this.devices.tab = tab;
-                    if features.actuation && matches!(tab, DeviceTab::Actuation | DeviceTab::Keys | DeviceTab::Lighting) {
+                    if matches!(tab, DeviceTab::Actuation | DeviceTab::Keys) && (features.actuation || features.remap) || tab == DeviceTab::Lighting && features.lighting {
                         // Selections mean different things on each of these.
                         this.keyboard.clear_selection();
                         this.load_keyboard_tab(tab, cx);
                     }
                     // Logitech's stored profiles back both tabs; read them once.
                     if has_profiles
-                        && matches!(tab, DeviceTab::Profiles | DeviceTab::Buttons)
+                        && matches!(tab, DeviceTab::Profiles | DeviceTab::Buttons | DeviceTab::Performance)
                         && this.devices.onboard.is_none()
                     {
                         this.load_onboard_profiles(cx);
@@ -442,20 +457,18 @@ impl AppView {
             .min_h_0()
             .gap_6()
             .items_start()
-            .when(!wide, |row| {
-                row.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .gap_2()
-                        .flex_none()
-                        .child(self.render_device_art_editable(tile, art_side, 1.4, cx))
-                        .when_some(firmware, |this, fw| {
-                            this.child(div().text_xs().text_color(muted).child(fw))
-                        }),
-                )
-            })
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap_2()
+                    .flex_none()
+                    .child(self.render_device_art_editable(tile, art_side, 1.4, cx))
+                    .when_some(firmware, |this, fw| {
+                        this.child(div().text_xs().text_color(muted).child(fw))
+                    }),
+            )
             // Tabs stay pinned above the scrollable controls column.
             .child(
                 div()

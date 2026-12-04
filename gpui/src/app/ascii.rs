@@ -170,7 +170,7 @@ impl AppView {
     /// Subtle ASCII field behind the whole shell. Rows and bands are cached by
     /// grid size; the accent color is applied at paint time, so switching themes
     /// recolors the field without regenerating it. A theme change also
-    /// replays the entrance — the art itself carries the transition, sliding
+    /// replays the entrance - the art itself carries the transition, sliding
     /// back in from the right with the top row arriving first.
     pub(super) fn render_ascii_background(&mut self, window: &Window, cx: &Context<Self>) -> AnyElement {
         // Kit's mono family resolves per platform (Menlo / Consolas /

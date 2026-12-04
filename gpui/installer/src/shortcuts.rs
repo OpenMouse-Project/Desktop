@@ -1,4 +1,4 @@
-//! Start Menu + optional Desktop `.lnk` creation via `mslnk` — a pure-Rust
+//! Start Menu + optional Desktop `.lnk` creation via `mslnk` - a pure-Rust
 //! `.lnk` writer, deliberately chosen over `windows-rs`'s `IShellLink` COM
 //! API to match the repo's existing "no windows crate" stance (see
 //! `gpui/src/native_window/win.rs`).

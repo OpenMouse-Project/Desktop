@@ -3,7 +3,7 @@
 // `connectToInterface()` (scan.ts) reads status generically: every driver
 // class declares the same open/close/readStatus shape, so one loop probes
 // candidates by vendor id and the first that answers wins. Commands that
-// actually change the device are a different story — each brand's driver
+// actually change the device are a different story - each brand's driver
 // class exposes its own set of setter methods, and Logitech's receiver-paired
 // HID++ indexing (logitech-actions.ts) needs its own module for that alone.
 //
@@ -11,7 +11,7 @@
 // `connectToInterface()` does (brands.ts's candidatesForVendorId), models
 // the common setter surface they share as one type where every method is
 // optional, and drives each action the same open -> act -> close way the
-// status read already does — fresh short-lived connection under the shared
+// status read already does - fresh short-lived connection under the shared
 // hid-open-lock, never a persistent one (see scan.ts's docs on why).
 //
 // Unlike logitech-actions.ts this needs no device-index resolution: Logitech
@@ -30,13 +30,13 @@ import { isQueuedNotProcessedError, withHidOpenLockRetrying } from "./hid-open-l
  * What this device accepts for the controls whose valid values are set by the
  * device's own protocol, asked of the driver class that actually answered it.
  *
- * These lists live on the driver classes (not in `MouseStatus`) and are pure —
- * they read product ids / catalog entries, never the wire — so this needs no
+ * These lists live on the driver classes (not in `MouseStatus`) and are pure -
+ * they read product ids / catalog entries, never the wire - so this needs no
  * connection and no lock. Before this, the Performance tab hardcoded stand-in
  * lists (10 min-8 h sleep values, 0-20 ms debounce) that any driver with a
  * different set rejected outright: Razer takes 1-15 min of sleep, ATK 30 s-30
  * min in its own steps, Ninjutso 1-15 min, WLMouse 30 s-30 min, and their
- * debounce ceilings differ per protocol — every one of those writes simply
+ * debounce ceilings differ per protocol - every one of those writes simply
  * failed.
  *
  * `driver` is `ConnectedDevice.driver`; without it the first candidate for the
@@ -47,7 +47,7 @@ export interface DeviceCapabilities {
   /**
    * Sleep-timeout values this device accepts, in the unit its own
    * `setSleepTimeout` takes (seconds for every driver that exposes a list).
-   * Null when its driver exposes none — then no value the app could offer is
+   * Null when its driver exposes none - then no value the app could offer is
    * known to be valid, so the control must not be shown.
    */
   sleepTimeouts: readonly number[] | null;
@@ -58,7 +58,7 @@ export interface DeviceCapabilities {
   /** Exact debounce values this device accepts, when its driver lists them rather than just a ceiling. */
   debounceOptions: readonly number[] | null;
   /**
-   * Highest DPI this device accepts, when its driver reports one — per
+   * Highest DPI this device accepts, when its driver reports one - per
    * *product*, not per brand (a Razer DeathAdder V3 HyperSpeed takes 30000,
    * a Viper V3 Pro 35000). Null when the driver has no such ceiling to
    * report, in which case the UI falls back to its own bounds.
@@ -75,11 +75,11 @@ export function deviceCapabilities(info: HidInterfaceInfo): DeviceCapabilities {
     dpiMax: null,
   };
   // Whatever the walk would have chosen for this device, by the library's own
-  // rule — see brands.ts's candidatesForDevice.
+  // rule - see brands.ts's candidatesForDevice.
   const candidate = candidatesForDevice(info)[0];
   if (!candidate) return empty;
 
-  // Constructing a client is side-effect free (no open, no listener — the
+  // Constructing a client is side-effect free (no open, no listener - the
   // classes only store the device and these getters read product ids and
   // catalogs), but this runs during render against every registered driver
   // class, so a getter that throws must read as "capability not offered"
@@ -113,7 +113,7 @@ export function deviceCapabilities(info: HidInterfaceInfo): DeviceCapabilities {
 
 /**
  * DPI bounds to offer for a device, in precedence order: the device's own
- * protocol hint (`ui.dpiStageEditor` — the exact values its setter validates
+ * protocol hint (`ui.dpiStageEditor` - the exact values its setter validates
  * against), then its driver's per-product ceiling (`maxDpi()`), then the
  * caller's fallback. Shared by the Performance tab and the game-profile
  * editor so both offer the same limits, and so neither keeps a per-brand
@@ -133,7 +133,7 @@ export function dpiBounds(
 }
 
 const OPEN_TIMEOUT_MS = 10000;
-// A single write is one request/response round trip — the same generous but
+// A single write is one request/response round trip - the same generous but
 // far-short-of-a-readStatus-walk budget logitech-actions.ts uses.
 const ACTION_TIMEOUT_MS = 15000;
 // How long the write path waits for the mouse's queued command to be processed
@@ -167,7 +167,7 @@ export type GamingSurfaceMode = NonNullable<MouseStatus["gamingSurfaceMode"]>;
 
 /**
  * The cross-brand setter surface a driver class may implement. Every method
- * is optional — each driver exposes a subset (a Ninjutso has setLighting, a
+ * is optional - each driver exposes a subset (a Ninjutso has setLighting, a
  * moddo does not; a Pulsar XS1 lacks setSleepTimeout, etc.). Cast each class
  * through `unknown` for the exact reason logitech-actions.ts documents: some
  * classes mark `open()` private in their `.d.ts` even though every runtime
@@ -244,7 +244,7 @@ export type PrimaryButton = NonNullable<MouseStatus["primaryButton"]>;
 /**
  * Opens each candidate driver for `info` in turn and runs `action` against
  * the first whose `open()` and the action both succeed within their own
- * budgets — the same "does it actually answer" bar connectToInterface() uses.
+ * budgets - the same "does it actually answer" bar connectToInterface() uses.
  * A candidate whose class lacks the setter the action calls (optional on
  * `WritableClient`) simply throws a TypeError caught here, so it's skipped
  * rather than failed; the first candidate that answers wins.
@@ -261,7 +261,7 @@ async function withClient<T>(
   // every brand the Logitech-specific path doesn't cover (it is where the
   // "No driver answered setDpi" modal comes from), and a click that lands
   // while the 5 s status walk holds the device lock must wait for it and then
-  // land — logitech-actions.ts's own client has retried on that contention
+  // land - logitech-actions.ts's own client has retried on that contention
   // since it was written, so a first click on a Razer failed where the same
   // click on a Logitech mouse succeeded.
   return withHidOpenLockRetrying(info.key, () => withClientLocked(info, label, action));
@@ -284,7 +284,7 @@ async function withClientLocked<T>(
     const name = client.constructor.name || candidate.brand;
     let message = "";
     // One delayed re-run per candidate when the mouse echoes the request back
-    // unprocessed — see DEVICE_BUSY_RETRY_DELAY_MS. Two, not one: the reply
+    // unprocessed - see DEVICE_BUSY_RETRY_DELAY_MS. Two, not one: the reply
     // that says "queued, not processed" can arrive while the status walk's
     // last request is still being processed on the mouse.
     for (let attempt = 0; attempt < DEVICE_BUSY_RETRIES; attempt += 1) {
@@ -301,7 +301,7 @@ async function withClientLocked<T>(
         await client.close().catch(() => undefined);
         if (attempt > 0) {
           void invoke("log_line", {
-            line: `[write] ${label} on ${info.key}: ${name} answered on try ${attempt + 1} — the mouse had the command queued, not processed`,
+            line: `[write] ${label} on ${info.key}: ${name} answered on try ${attempt + 1} - the mouse had the command queued, not processed`,
           }).catch(() => {});
         }
         return result;
@@ -325,7 +325,7 @@ async function withClientLocked<T>(
   throw new Error(`No driver answered ${label}. Tried:\n  ${attempts.join("\n  ")}`);
 }
 
-/** Returns the DPI the device actually applied — it can clamp/round. */
+/** Returns the DPI the device actually applied - it can clamp/round. */
 export const setDpi = (info: HidInterfaceInfo, dpi: number, dpiY?: number): Promise<number> =>
   withClient(info, "setDpi", async (client) => {
     if (!client.setDpi) throw new Error("setDpi not supported");
@@ -510,7 +510,7 @@ export const setButtonMapping = (info: HidInterfaceInfo, button: string | number
   });
 
 /**
- * Scroll-up / scroll-down / sensitivity-button toggles — Razer gives them
+ * Scroll-up / scroll-down / sensitivity-button toggles - Razer gives them
  * their own command and deliberately keeps them out of
  * `RAZER_BUTTON_MAPPINGS`, so sending one through `setButtonMapping` always
  * threw ("… is not a button mapping this driver can send.") before any

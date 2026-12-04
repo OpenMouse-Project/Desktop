@@ -1,10 +1,10 @@
 //! The app's brand green (the `logo.png` pill, `[data-theme="emerald"]` in
-//! `src/App.css`) rather than the default Matt dark theme's orange — this is
+//! `src/App.css`) rather than the default Matt dark theme's orange - this is
 //! a standalone installer, not a copy of the main app's current theme choice,
 //! so it paints the one color scheme that's unambiguously "OpenMouse" no
 //! matter what theme the user picked inside the app.
 //!
-//! Duplicated here rather than depending on the `openmouse-gpui` crate —
+//! Duplicated here rather than depending on the `openmouse-gpui` crate -
 //! its `build.rs` needs node/esbuild for the JS driver bundle, which this
 //! installer has no use for.
 
@@ -39,7 +39,7 @@ pub fn accent_ink() -> Hsla {
 
 /// Paints the live [`Theme`] with the palette above, so every `gpui-kit`
 /// component (`Button::primary()`, `Checkbox`, `Spinner`) picks it up
-/// automatically instead of needing per-element color overrides — same
+/// automatically instead of needing per-element color overrides - same
 /// mechanism `gpui/src/theme.rs`'s `paint_shared` uses for the main app.
 /// Call once, after the window exists (`Theme::change` mid-construction
 /// poisons first render).

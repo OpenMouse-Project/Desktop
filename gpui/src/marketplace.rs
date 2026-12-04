@@ -27,7 +27,7 @@
 //! }
 //! ```
 //!
-//! Pure data tokens only — no arbitrary selectors or executable code.
+//! Pure data tokens only - no arbitrary selectors or executable code.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -747,7 +747,7 @@ pub fn submit_theme(installed: &InstalledTheme, session_token: &str) -> Result<S
     let missing = missing_theme_fields(&css);
     if !missing.is_empty() {
         return Err(format!(
-            "Theme is incomplete — missing or invalid: {}",
+            "Theme is incomplete - missing or invalid: {}",
             missing.join(", ")
         ));
     }

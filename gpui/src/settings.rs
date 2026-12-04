@@ -4,7 +4,7 @@
 //!
 //! Native home: `<config_dir>/openmouse/settings.json` (e.g.
 //! `~/Library/Application Support/openmouse/settings.json` on macOS).
-//! Load is best-effort — corrupt/missing files yield defaults, never an error
+//! Load is best-effort - corrupt/missing files yield defaults, never an error
 //! surface. Saves are synchronous small-file writes on explicit user action
 //! (release/apply), matching the Tauri `save*` call sites.
 
@@ -138,6 +138,8 @@ struct StoredSettings {
     /// Visual style of the tray battery icon.
     #[serde(default = "default_tray_battery_theme")]
     tray_battery_theme: String,
+    #[serde(default)]
+    tray_pinned: bool,
     /// Show an on-screen warning when a wireless mouse drops below the threshold.
     #[serde(default = "default_true")]
     low_battery_alert: bool,
@@ -209,6 +211,7 @@ impl Default for StoredSettings {
             obs_theme: default_obs_theme(),
             tray_battery_enabled: true,
             tray_battery_theme: default_tray_battery_theme(),
+            tray_pinned: false,
             low_battery_alert: true,
             low_battery_threshold: default_low_battery_threshold(),
             auto_check_updates: true,
@@ -258,6 +261,7 @@ pub struct Settings {
     pub obs_theme: String,
     pub tray_battery_enabled: bool,
     pub tray_battery_theme: TrayBatteryTheme,
+    pub tray_pinned: bool,
     pub low_battery_alert: bool,
     pub low_battery_threshold: u8,
     pub auto_check_updates: bool,
@@ -332,6 +336,7 @@ impl Settings {
             obs_theme: stored.obs_theme,
             tray_battery_enabled: stored.tray_battery_enabled,
             tray_battery_theme: TrayBatteryTheme::parse(&stored.tray_battery_theme),
+            tray_pinned: stored.tray_pinned,
             low_battery_alert: stored.low_battery_alert,
             low_battery_threshold: stored.low_battery_threshold.clamp(5, 50),
             auto_check_updates: stored.auto_check_updates,
@@ -378,6 +383,7 @@ impl Settings {
             obs_theme: self.obs_theme.clone(),
             tray_battery_enabled: self.tray_battery_enabled,
             tray_battery_theme: self.tray_battery_theme.as_str().to_string(),
+            tray_pinned: self.tray_pinned,
             low_battery_alert: self.low_battery_alert,
             low_battery_threshold: self.low_battery_threshold,
             auto_check_updates: self.auto_check_updates,

@@ -1,4 +1,4 @@
-//! `cargo run --example usb_topology` — scans the machine's USB host
+//! `cargo run --example usb_topology` - scans the machine's USB host
 //! controllers, hubs, ports, and PCIe parent bridges, and prints a logical
 //! CPU vs. Chipset routing map with mouse placement grading, recommended open
 //! ports, and per-device USB endpoint/power stats.

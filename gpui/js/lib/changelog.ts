@@ -16,7 +16,7 @@ export type ChangelogItem =
 
 export interface ChangelogEntry {
   version: string;
-  /** ISO date (YYYY-MM-DD), not a Date — this is display-only, never compared. */
+  /** ISO date (YYYY-MM-DD), not a Date - this is display-only, never compared. */
   date: string;
   changes: ChangelogItem[];
 }

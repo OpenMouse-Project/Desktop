@@ -93,9 +93,20 @@ export function openTravel(info: HidInterfaceInfo): (sample: (left: number, righ
   return async (sample) => {
     for (const candidate of candidatesForDevice(info)) {
       const client = candidate.create(new TauriHidDevice(info, candidate.preferredCollection)) as any;
-      if (typeof client?.onButtonDepth !== "function") continue;
+      const analog = typeof client?.onAnalogPress === "function" && typeof client?.startAnalogPressStream === "function";
+      if (typeof client?.onButtonDepth !== "function" && !analog) continue;
       try {
         await client.open();
+        if (analog) {
+          if (typeof client.resolveDeviceIndex === "function") await client.resolveDeviceIndex();
+          const unsubscribe = client.onAnalogPress((left: number, right: number) => sample(left * 10, right * 10));
+          await client.startAnalogPressStream();
+          return async () => {
+            unsubscribe();
+            await client.stopAnalogPressStream().catch(() => undefined);
+            await client.close().catch(() => undefined);
+          };
+        }
         const unsubscribe = client.onButtonDepth(sample);
         return async () => {
           unsubscribe();

@@ -62,7 +62,7 @@ impl AppView {
         }
         if let Some(game) = self.locked_game() {
             col = col.child(div().text_sm().text_color(muted).child(format!(
-                "Locked while {game} is running — these are your game profile's settings, and they're editable again once the game closes."
+                "Locked while {game} is running - these are your game profile's settings, and they're editable again once the game closes."
             )));
         }
         if let Some(quick) = self.render_quick_settings(r, cx) {

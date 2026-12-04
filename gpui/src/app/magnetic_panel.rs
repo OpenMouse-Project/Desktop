@@ -123,7 +123,7 @@ impl AppView {
 
         if let (Some(range), Some(point)) = (panel.trigger, shown.trigger_point) {
             let values = self.magnetic_values(id("trigger"), range, Some(point), !optical, None, panel.brand == "Keychron", cx);
-            let hint = format!("{}–{}", range.min, range.max);
+            let hint = format!("{}-{}", range.min, range.max);
             card = card.child(magnetic_row("Actuation point", Some(hint), values, cx));
         }
 
@@ -157,7 +157,7 @@ impl AppView {
                 "Lower the actuation point to use it".to_string()
             } else {
                 let unit = panel.rapid_unit.as_deref().map(|u| format!(" {u}")).unwrap_or_default();
-                format!("{}–{most}{unit}", range.min)
+                format!("{}-{most}{unit}", range.min)
             };
             card = card.child(magnetic_row("Rapid trigger", Some(hint), control, cx));
         } else if shown.rapid_trigger.is_some() {

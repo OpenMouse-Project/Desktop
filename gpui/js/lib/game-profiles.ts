@@ -1,14 +1,14 @@
-// Per-game device profiles — a saved DPI/polling-rate configuration a user
+// Per-game device profiles - a saved DPI/polling-rate configuration a user
 // can define once per game (pages/GamesPage.tsx, components/GameProfilePanel.tsx)
 // and have pushed to the connected mouse either on demand ("Apply now") or
 // automatically the instant that game's process is detected running
 // (hooks/use-game-watcher.ts's rising-edge check against
 // running_process_names). Persisted the same way as native-hid/device-store.ts
-// — plain localStorage, keyed by games.json's own `id`, not a source of
+// - plain localStorage, keyed by games.json's own `id`, not a source of
 // truth for anything the device itself reports.
 //
-// Covers every writable setting DevicePerformanceTab exposes — DPI,
-// polling rate, lift-off distance, and gaming surface mode — not just
+// Covers every writable setting DevicePerformanceTab exposes - DPI,
+// polling rate, lift-off distance, and gaming surface mode - not just
 // DPI/rate. Lift-off and surface mode are guarded behind the same
 // `status.supportedLiftOffDistances`/`status.gamingSurfaceMode` presence
 // checks DevicePerformanceTab itself uses (GameProfilePanel.tsx), so a
@@ -16,7 +16,7 @@
 // reports supporting.
 //
 // A field being `undefined` means "this profile doesn't touch that setting,"
-// not "set it to nothing" — a profile can be DPI-only, or rate-only.
+// not "set it to nothing" - a profile can be DPI-only, or rate-only.
 // applyGameProfile() below skips whatever isn't set.
 
 import type { MouseStatus } from "@openmouse/protocol/drivers/mouse-types";
@@ -53,7 +53,7 @@ function load(): ProfileMap {
     const parsed: unknown = JSON.parse(raw);
     return parsed && typeof parsed === "object" ? (parsed as ProfileMap) : {};
   } catch {
-    // Private-browsing-style storage blocks, corrupted JSON, whatever — this
+    // Private-browsing-style storage blocks, corrupted JSON, whatever - this
     // is a convenience, not a source of truth, so just start empty.
     return {};
   }
@@ -66,7 +66,7 @@ function persist() {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(profiles));
   } catch {
-    // Best-effort — losing saved profiles just means re-entering them.
+    // Best-effort - losing saved profiles just means re-entering them.
   }
 }
 
@@ -137,10 +137,10 @@ export function describeProfile(profile: GameProfile): string {
  *
  * Every other brand has no index to resolve (see write.ts's docs), so each
  * field is applied with its own short-lived generic open -> act -> close
- * write — the same cost DevicePerformanceTab's individual controls pay.
+ * write - the same cost DevicePerformanceTab's individual controls pay.
  *
  * Applies every field independently rather than stopping at the first
- * failure — a mouse that rejects one setting (e.g. an unsupported polling
+ * failure - a mouse that rejects one setting (e.g. an unsupported polling
  * rate) shouldn't also block the DPI change that would have worked fine.
  * Failures are collected and thrown together so the caller can show one
  * toast instead of a flurry of them.

@@ -34,11 +34,11 @@ export interface MacroPanel {
   note: string;
 }
 
-const MODIFIERS: Record<string, number> = { Ctrl: 0xe0, Shift: 0xe1, Alt: 0xe2, Win: 0xe3 };
+export const MODIFIERS: Record<string, number> = { Ctrl: 0xe0, Shift: 0xe1, Alt: 0xe2, Win: 0xe3 };
 const MOUSE = ["Left", "Right", "Middle", "Back", "Forward"];
-const numbered = (count: number, word: string): Choice[] =>
+export const numbered = (count: number, word: string): Choice[] =>
   Array.from({ length: count }, (_, i) => ({ value: i, label: `${word} ${i + 1}` }));
-const nameOf = (usage: number): string => {
+export const nameOf = (usage: number): string => {
   const modifier = Object.keys(MODIFIERS).find((k) => MODIFIERS[k] === usage || MODIFIERS[k]! + 4 === usage);
   if (modifier) return modifier;
   const candidates = [..."ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890", ...Array.from({ length: 24 }, (_, i) => `F${i + 1}`),

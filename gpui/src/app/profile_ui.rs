@@ -224,7 +224,7 @@ impl AppView {
     /// Applies every auto-apply profile that should be in force: for each game
     /// that is running and each connected device, unless that pair is already
     /// applied or being applied. Safe to call whenever a game starts or a
-    /// device connects — a device that shows up after the game launched is
+    /// device connects - a device that shows up after the game launched is
     /// picked up here too.
     pub(super) fn sync_running_profiles(&mut self, cx: &mut Context<Self>) {
         let running: Vec<String> = self.games.iter().filter(|g| g.running).map(|g| g.id.clone()).collect();
@@ -254,7 +254,7 @@ impl AppView {
                 continue;
             }
             let (name, described) = (active.game_name.clone(), active.restore.describe());
-            let text = format!("{name} closed — restored your default {described}.");
+            let text = format!("{name} closed - restored your default {described}.");
             self.apply_profile_inner(id, &name, &active.device, active.restore, None, Some(text), true, cx);
         }
     }
@@ -327,7 +327,7 @@ impl AppView {
         if auto {
             self.profile_inflight.push((game_id.to_string(), device.to_string()));
         }
-        self.apply_profile_inner(game_id, &name, device, profile, override_, Some(format!("Applied \"{name}\" profile — {described}.")), auto, cx);
+        self.apply_profile_inner(game_id, &name, device, profile, override_, Some(format!("Applied \"{name}\" profile - {described}.")), auto, cx);
     }
 
     pub(super) fn apply_profile_inner(
@@ -356,7 +356,7 @@ impl AppView {
                             ("gamingSurfaceMode", "surface"),
                         ] {
                             if let Some(value) = applied.get(field) {
-                                v.patch_readout(&key, action, value);
+                                v.patch_readout(&key, action, value, cx);
                             }
                         }
                         // Only take over once the write is confirmed to have landed.

@@ -109,7 +109,7 @@ impl OverlayCorner {
 }
 
 /// Where a corner placement lands along one axis: an `extent`-long box inside
-/// `[start, end)`, `margin` from the nearer edge — at the start edge, or the end
+/// `[start, end)`, `margin` from the nearer edge - at the start edge, or the end
 /// edge. Pure integer maths in physical pixels, shared by the platform code and
 /// testable anywhere (the work area can start at a negative coordinate on a
 /// monitor left of or above the primary one).
@@ -124,7 +124,7 @@ pub(crate) fn place_in_area(start: i32, end: i32, extent: i32, margin: i32, at_s
 
 /// Turns the just-opened overlay window into a real overlay: placed in the
 /// chosen corner of the *usable* area (visible frame, so never under the menu
-/// bar or Dock) of the screen that has focus — where a game is — floating above
+/// bar or Dock) of the screen that has focus - where a game is - floating above
 /// other apps' windows, click-through, and out of the Dock/Exposé/app switcher.
 ///
 /// The window is found by its size. Call on the AppKit main thread right after

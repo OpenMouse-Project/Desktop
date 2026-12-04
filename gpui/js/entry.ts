@@ -6,7 +6,7 @@ import "./globals";
 import "./wlmouse-apply";
 import { macroOp } from "./macros";
 import { callClientMethod as genericCall } from "./generic-write";
-import { connectKeyboard, describeKeyboard, listKeyboards, keyboardOp, writeKeyboard } from "./keyboards";
+import { connectKeyboard, describeKeyboard, listKeyboards, keyboardMacroOp, keyboardOp, writeKeyboard } from "./keyboards";
 import { DepthStream, openTravel } from "./depth-stream";
 import { napeEditedLayer, readNapeLayer } from "./nape-controls";
 import { ALL_STAGE_SUPPORT, driverSetters, stageSupport } from "./dpi-stages";
@@ -17,7 +17,7 @@ import * as genericWrite from "./native-hid/write";
 import { deviceCapabilities, dpiBounds } from "./native-hid/write";
 import { DPI_MAX, DPI_MIN, DPI_PRESETS, DPI_STEP, GAMING_SURFACE_MODES } from "./lib/logitech-controls";
 import { withLogitechClient } from "./native-hid/logitech-actions";
-import { LOGITECH_BUTTON_ACTIONS } from "@openmouse/protocol/drivers/logitech/onboard-profiles";
+import { LOGITECH_BUTTON_ACTIONS, factoryDirectoryForFormat } from "@openmouse/protocol/drivers/logitech/onboard-profiles";
 import { LOGITECH_COMMANDS, commandFor } from "./lib/logitech-commands";
 import { applyGameProfile } from "./lib/game-profiles";
 import { describeControls, setPrefs, writeControl, writeLighting } from "./controls";
@@ -92,7 +92,8 @@ const mockWanted = (): string => String((globalThis as any).__mock ?? "");
   /** Magnetic button travel since the last call; keeps the stream alive. */
   async buttonDepth(key: string): Promise<string> {
     if (isMockKey(key)) return JSON.stringify(mockDepths());
-    if (!lastStatus.get(key)?.magneticButtons?.liveDepth) return "[]";
+    const s = lastStatus.get(key);
+    if (!s?.magneticButtons?.liveDepth && !s?.analogButtonTuning?.buttons?.length) return "[]";
     return JSON.stringify(await travel.drain(key));
   },
   async stopButtonDepth(): Promise<string> {
@@ -105,6 +106,7 @@ const mockWanted = (): string => String((globalThis as any).__mock ?? "");
     const candidate = lastList.get(key);
     if (!candidate) throw new Error(`Unknown interface ${key}; list candidates first.`);
     await travel.stop(key);
+    if (candidate.kind === "keyboard") return JSON.stringify(await keyboardMacroOp(candidate.info, action, args));
     return JSON.stringify(await macroOp(candidate.info, lastStatus.get(key) ?? {}, action, args));
   },
   /** Keys, actuation and lighting of a keyboard. */
@@ -135,6 +137,17 @@ const mockWanted = (): string => String((globalThis as any).__mock ?? "");
       max: attackShark ? 22000 : razer ? 8500 : DPI_MAX,
       step: attackShark ? 50 : razer ? 100 : DPI_STEP,
     });
+    if (!mock && device.brand === "Logitech") {
+      const status = device.status as any;
+      const options: number[] | null = await withLogitechClient(candidate.info, "getDpiOptions", (client: any) => client.getDpiOptions()).catch(() => null);
+      if (options && options.length > 1) {
+        const sorted = [...options].sort((a, b) => a - b);
+        status.dpiOptions = sorted;
+        const gaps = sorted.slice(1).map((v, i) => v - sorted[i]).filter((gap) => gap > 0);
+        Object.assign(bounds, { min: sorted[0], max: sorted[sorted.length - 1], step: Math.min(...gaps) });
+      }
+      if (status.onboardProfileFormat) status.onboardProfileFormat.factory = factoryDirectoryForFormat(status.onboardProfileFormat.id, 255) !== null;
+    }
     const presets = attackShark ? [400, 800, 1600, 3200, 6400, 12800, 22000] : razer ? [400, 800, 1600, 3200, 6400, 8000] : DPI_PRESETS;
     // What the stage editor needs to know about this device (see dpi-stages.ts).
     Object.assign(device.status, {
@@ -189,25 +202,52 @@ const mockWanted = (): string => String((globalThis as any).__mock ?? "");
   },
   /** Switch the running onboard profile (volatile, no flash write) or Onboard/Host mode. */
   async onboardAction(argsJson: string): Promise<string> {
-    const { key, action, value } = JSON.parse(argsJson) as { key: string; action: "useProfile" | "mode" | "stages"; value: any };
+    const { key, action, value } = JSON.parse(argsJson) as { key: string; action: "useProfile" | "mode" | "stages" | "rename" | "factory" | "enable"; value: any };
     await travel.stop(key);
     if (isMockKey(key)) return JSON.stringify(mockOnboardAction(action, value));
     const candidate = lastList.get(key);
     if (!candidate) throw new Error(`Unknown interface ${key}; list candidates first.`);
     return JSON.stringify(
       await withLogitechClient(candidate.info, `onboard ${action}`, async (client: any) => {
+        client.profileFormatId ??= lastStatus.get(key)?.onboardProfileFormat?.id ?? null;
         try {
           if (action === "useProfile") {
             // A stored profile only runs while the mouse is in Onboard mode.
             await client.setOnboardMode("Onboard");
             await client.setCurrentProfile(Number(value));
+            if (lastStatus.get(key)) lastStatus.get(key).deviceMode = "Onboard";
             return value;
+          }
+          if (action === "enable") {
+            await client.setProfileEnabled(Number(value.sector), Boolean(value.enabled));
+            return value.enabled;
+          }
+          if (action === "rename") {
+            const name = String(value.name ?? "").trim();
+            if (!name) throw new Error("A profile name can't be empty.");
+            await client.writeActiveProfile({ sector: Number(value.sector), name });
+            return name;
+          }
+          if (action === "factory") {
+            const profiles = await client.readOnboardProfiles();
+            if (profiles.length === 0) await client.initializeBlankOnboardProfiles();
+            else await client.resetAllOnboardProfiles();
+            if (lastStatus.get(key)) lastStatus.get(key).deviceMode = "Onboard";
+            return "Onboard";
           }
           if (action === "stages") {
-            await client.setProfileDpiStages(value);
+            const { sector, ...plan } = value;
+            const options: number[] | null = lastStatus.get(key)?.dpiOptions ?? await client.getDpiOptions().catch(() => null);
+            if (options?.length) {
+              const snap = (v: number) => options.reduce((best, o) => (Math.abs(o - v) < Math.abs(best - v) ? o : best));
+              plan.stages = plan.stages.map((stage: any) => ({ ...stage, x: snap(stage.x), y: snap(stage.y) }));
+            }
+            await client.writeActiveProfile({ sector, dpiStages: plan });
             return value;
           }
-          return await client.setOnboardMode(value === "Onboard" ? "Onboard" : "Host");
+          const mode = await client.setOnboardMode(value === "Onboard" ? "Onboard" : "Host");
+          if (lastStatus.get(key)) lastStatus.get(key).deviceMode = mode;
+          return mode;
         } catch (error) {
           // Log sector/mode + HID++ feature versions so field rejections (e.g. #53)
           // are diagnosable from a single user log without a custom build.
@@ -265,11 +305,11 @@ const mockWanted = (): string => String((globalThis as any).__mock ?? "");
   },
   /**
    * One live setting. Logitech goes through its receiver-aware module, every
-   * other brand through the generic one — the same split DevicePerformanceTab
+   * other brand through the generic one - the same split DevicePerformanceTab
    * makes. Resolves to the value the device actually applied.
    */
   async write(argsJson: string): Promise<string> {
-    const { key, brand, action, value } = JSON.parse(argsJson) as {
+    let { key, brand, action, value } = JSON.parse(argsJson) as {
       key: string;
       brand: string;
       action: string;
@@ -292,11 +332,47 @@ const mockWanted = (): string => String((globalThis as any).__mock ?? "");
       // A few controls decide which others are shown (a Starlight X switch in
       // TMR mode gains its analog settings, a magnetic button's rapid trigger its
       // sensitivity); their write returns the new layout.
-      if (id.startsWith("slx.mode") || id === "slx.link" || id === "hits.link" || id === "perf.stageCount" || id.startsWith("logi.remap.") || id.startsWith("mag.") || id.startsWith("x.nape.") || id.startsWith("x.xm.") || id.startsWith("x.fmp.name.") || id === "x.lg.name" || id.endsWith(".curve") || id.endsWith("/mode")) return JSON.stringify({ tabs: describeControls(brand, status, lastCaps.get(key)) });
+      if (id.startsWith("slx.mode") || id === "slx.link" || id === "hits.link" || id === "perf.stageCount" || id.startsWith("logi.remap.") || id.startsWith("mag.") || id.startsWith("x.nape.") || id.startsWith("x.xm.") || id.startsWith("x.fmp.name.") || id === "x.lg.name" || id === "x.lg.restoreButtons" || id.endsWith(".curve") || id.endsWith("/mode")) return JSON.stringify({ tabs: describeControls(brand, status, lastCaps.get(key)) });
       return JSON.stringify(value);
     }
     if (action === "lighting") {
       return JSON.stringify(await writeLighting(info, lastStatus.get(key) ?? {}, value));
+    }
+    const onboard = lastStatus.get(key);
+    const options: number[] | undefined = onboard?.dpiOptions;
+    if (brand === "Logitech" && action === "dpi" && options?.length) {
+      const snap = (v: number) => options.reduce((best, o) => (Math.abs(o - v) < Math.abs(best - v) ? o : best));
+      value = typeof value === "number" ? snap(value) : { ...value, x: snap(value.x), y: snap(value.y) };
+    }
+    if (brand === "Logitech" && (action === "dpi" || action === "pollingRate" || action === "liftOff") && onboard?.deviceMode === "Onboard" && onboard?.onboardProfileFormat?.writable) {
+      return JSON.stringify(await withLogitechClient(info, `profile ${action}`, async (client: any) => {
+        client.profileFormatId ??= onboard.onboardProfileFormat.id ?? null;
+        const profile = (await client.readOnboardProfiles()).find((p: any) => p.isCurrent);
+        if (!profile) throw new Error("Couldn't find the profile the mouse is running.");
+        if (action === "liftOff") {
+          const lod = ({ Low: 1, Medium: 2, High: 3 } as Record<string, number>)[value];
+          if (!lod || !profile.dpiStages.some((stage: any) => stage.lod > 0)) throw new Error("This profile doesn't store a lift-off distance. Switch the mouse to host mode to change it.");
+          const stages = profile.dpiStages.map((stage: any) => ({ ...stage, lod }));
+          await client.writeActiveProfile({ sector: profile.sector, dpiStages: { stages, defaultIndex: Math.min(profile.defaultDpiIndex ?? 0, stages.length - 1) } });
+          return value;
+        }
+        if (action === "pollingRate") {
+          const wired = onboard.connectionType === "Wired";
+          if (client.usbTransportId == null) {
+            const firmware = await client.getFeature(0x0003);
+            if (firmware.index) client.usbTransportId = (await client.readIdentity(firmware.index)).transportIds.USB ?? null;
+          }
+          await client.writeActiveProfile({ sector: profile.sector, [wired ? "reportRateWiredHz" : "reportRateWirelessHz"]: value });
+        } else {
+          const [x, y] = typeof value === "number" ? [value, value] : [value.x, value.y];
+          const index = Math.min(profile.defaultDpiIndex ?? 0, profile.dpiStages.length - 1);
+          if (index < 0) throw new Error("This profile has no DPI stages.");
+          const stages = profile.dpiStages.map((stage: any, i: number) => (i === index ? { ...stage, x: Math.round(x), y: Math.round(y) } : stage));
+          await client.writeActiveProfile({ sector: profile.sector, dpiStages: { stages, defaultIndex: index } });
+        }
+        await client.setCurrentProfile(profile.sector);
+        return typeof value === "number" ? value : Math.round(value.x ?? value);
+      }));
     }
     switch (action) {
       case "dpi": {

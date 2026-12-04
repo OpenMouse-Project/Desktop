@@ -339,7 +339,7 @@ impl AppView {
                         this.settings.save();
                         this.marketplace_auth_modal = false;
                         if let Some(pending) = this.pending_upload_theme.take() {
-                            this.show_toast(format!("Signed in as {name} — publishing theme…"), false, cx);
+                            this.show_toast(format!("Signed in as {name} - publishing theme…"), false, cx);
                             this.upload_local_theme(pending, cx);
                         } else {
                             this.show_toast(format!("Signed in as {name}"), false, cx);
@@ -777,7 +777,7 @@ impl AppView {
                             .text_sm()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(fg)
-                            .child(format!("Previewing “{preview_name}” — not saved yet.")),
+                            .child(format!("Previewing “{preview_name}” - not saved yet.")),
                     )
                     .child(
                         h_flex()

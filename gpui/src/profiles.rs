@@ -181,7 +181,7 @@ impl Profiles {
         self.get(game_id, ANY_DEVICE)
     }
 
-    /// This device's profile, or — for the device that inherits it — the legacy
+    /// This device's profile, or - for the device that inherits it - the legacy
     /// one. `inherits_legacy` is the caller's call (first mouse-like device).
     pub fn effective(&self, game_id: &str, device: &str, inherits_legacy: bool) -> Option<&GameProfile> {
         self.get(game_id, device).or_else(|| if inherits_legacy { self.legacy(game_id) } else { None })

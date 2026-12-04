@@ -1,4 +1,4 @@
-//! Per-user install location and shortcut paths — no admin rights needed
+//! Per-user install location and shortcut paths - no admin rights needed
 //! anywhere in this crate.
 
 use std::path::{Path, PathBuf};

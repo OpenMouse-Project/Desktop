@@ -72,8 +72,8 @@ pub struct BatteryStatus {
 
 pub(crate) fn format_tooltip(status: Option<&BatteryStatus>) -> String {
     match status {
-        Some(b) if b.charging => format!("{} — {}% (Charging)", b.name, b.percent),
-        Some(b) => format!("{} — {}%", b.name, b.percent),
+        Some(b) if b.charging => format!("{} - {}% (Charging)", b.name, b.percent),
+        Some(b) => format!("{} - {}%", b.name, b.percent),
         None => "OpenMouse Desktop".to_string(),
     }
 }
@@ -99,6 +99,61 @@ pub(crate) fn render_battery_rgba(
         TrayBatteryTheme::Minimal => render_outline_battery_rgba(percent, charging, true),
         TrayBatteryTheme::Classic => render_outline_battery_rgba(percent, charging, false),
     }
+}
+
+#[cfg(windows)]
+static PIN_REQUEST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[cfg(windows)]
+pub fn pin(on: bool) {
+    use std::sync::atomic::Ordering;
+    let request = PIN_REQUEST.fetch_add(1, Ordering::SeqCst) + 1;
+    std::thread::spawn(move || {
+        for _ in 0..15 {
+            if PIN_REQUEST.load(Ordering::SeqCst) != request || set_promoted(on) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_secs(2));
+        }
+    });
+}
+
+#[cfg(not(windows))]
+pub fn pin(_: bool) {}
+
+#[cfg(windows)]
+fn set_promoted(on: bool) -> bool {
+    use winreg::enums::{HKEY_CURRENT_USER, KEY_READ, KEY_WRITE};
+    use winreg::RegKey;
+    let Ok(exe) = std::env::current_exe() else { return false };
+    let exe = exe.to_string_lossy().into_owned();
+    let Ok(root) = RegKey::predef(HKEY_CURRENT_USER).open_subkey(r"Control Panel\NotifyIconSettings") else {
+        return false;
+    };
+    let mut found = false;
+    for name in root.enum_keys().flatten() {
+        let Ok(key) = root.open_subkey_with_flags(&name, KEY_READ | KEY_WRITE) else { continue };
+        let path: String = key.get_value("ExecutablePath").unwrap_or_default();
+        if same_exe(&path, &exe) && key.set_value("IsPromoted", &u32::from(on)).is_ok() {
+            found = true;
+        }
+    }
+    found
+}
+
+fn same_exe(entry: &str, exe: &str) -> bool {
+    let (entry, exe) = (entry.to_lowercase(), exe.to_lowercase());
+    let resolved = entry.strip_prefix('{').and_then(|rest| rest.split_once('}')).and_then(|(guid, tail)| {
+        let var = match guid {
+            "6d809377-6af0-444b-8957-a3773f02200e" => "ProgramW6432",
+            "7c5a40ef-a0fb-4bfc-874a-c0f2e0b9fa8e" => "ProgramFiles(x86)",
+            "905e63b6-c1bf-494e-b29c-65b732d3d21a" => "ProgramFiles",
+            "f1b32785-6fba-4fcf-9d55-7b8e7f157091" => "LOCALAPPDATA",
+            _ => return None,
+        };
+        std::env::var(var).ok().map(|root| format!("{}{tail}", root.to_lowercase()))
+    });
+    entry == exe || resolved.is_some_and(|path| path == exe)
 }
 
 fn level_color(percent: u8, charging: bool) -> [u8; 4] {
@@ -871,12 +926,23 @@ mod tests {
             theme: TrayBatteryTheme::Classic,
             alert_threshold: 15,
         };
-        assert_eq!(format_tooltip(Some(&status)), "Superlight 2 — 84%");
+        assert_eq!(format_tooltip(Some(&status)), "Superlight 2 - 84%");
         assert_eq!(format_menu_status(Some(&status)), "Superlight 2 · 84%");
 
         let charging = BatteryStatus { charging: true, ..status };
-        assert_eq!(format_tooltip(Some(&charging)), "Superlight 2 — 84% (Charging)");
+        assert_eq!(format_tooltip(Some(&charging)), "Superlight 2 - 84% (Charging)");
         assert_eq!(format_menu_status(Some(&charging)), "Superlight 2 · 84% (Charging)");
+    }
+
+    #[test]
+    fn a_tray_entry_matches_its_exe_directly_or_through_a_known_folder() {
+        let Ok(root) = std::env::var("ProgramW6432") else { return };
+        let exe = &format!(r"{root}\OpenMouse Desktop\OpenMouse Desktop.exe");
+        assert!(same_exe(&format!(r"{}\openmouse desktop\OpenMouse Desktop.exe", root.to_lowercase()), exe));
+        assert!(same_exe(r"{6D809377-6AF0-444B-8957-A3773F02200E}\OpenMouse Desktop\OpenMouse Desktop.exe", exe));
+        assert!(!same_exe(r"C:\Other\OpenMouse Desktop.exe", exe));
+        assert!(!same_exe(r"{6D809377-6AF0-444B-8957-A3773F02200E}", exe));
+        assert!(!same_exe(r"{6D809377-6AF0-444B-8957-A3773F02200E}\OpenMouse Desktop\OpenMouse Desktop.exe", r"D:\Portable\OpenMouse Desktop\OpenMouse Desktop.exe"));
     }
 
     #[test]

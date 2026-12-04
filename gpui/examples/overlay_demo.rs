@@ -1,4 +1,4 @@
-//! `cargo run --example overlay_demo -- [corner] [error]` — shows only the game
+//! `cargo run --example overlay_demo -- [corner] [error]` - shows only the game
 //! overlay toast for a few seconds, so its placement can be checked on its own.
 use gpui_kit::*;
 use openmouse_gpui::{native_window::OverlayCorner, overlay, theme::{self, ThemeChoice}};
@@ -18,7 +18,7 @@ fn main() {
             if error {
                 "Couldn't apply \"Counter-Strike 2\" profile: the mouse is asleep".to_string()
             } else {
-                "Applied \"Counter-Strike 2\" profile — 800 DPI, 1000 Hz.".to_string()
+                "Applied \"Counter-Strike 2\" profile - 800 DPI, 1000 Hz.".to_string()
             },
             error,
             corner,

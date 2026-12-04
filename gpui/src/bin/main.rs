@@ -200,7 +200,7 @@ fn open_main_window(
     #[cfg(not(target_os = "linux"))]
     let _ = activation_token;
 
-    // Tauri parity: `decorations: false` — hide the native macOS bar so
+    // Tauri parity: `decorations: false` - hide the native macOS bar so
     // Kit's custom `TitleBar` owns the top strip (drag, double-click
     // zoom, traffic lights), instead of rendering underneath it.
     // Three quarters of the screen in each direction, centered on it.

@@ -29,7 +29,7 @@ fn note(buffer: &mut [f32], start_s: f32, freq: f32, decay_s: f32) {
         let t = (i - first) as f32 / SAMPLE_RATE as f32;
         let attack = (t / 0.004).min(1.0);
         let envelope = attack * (-t / decay_s).exp();
-        // Stop once the note has died away — but not during the attack, where the
+        // Stop once the note has died away - but not during the attack, where the
         // envelope starts at zero.
         if t > 0.004 && envelope < 0.0005 {
             break;
@@ -106,7 +106,7 @@ fn cached(chime: Chime) -> &'static [u8] {
 }
 
 /// Plays the chime without waiting for it to finish. Returns whether the system
-/// took it; a failure is never worth surfacing — it's feedback, not function.
+/// took it; a failure is never worth surfacing - it's feedback, not function.
 #[track_caller]
 pub fn play(chime: Chime) -> bool {
     // So "what was that sound?" can be answered from the log.

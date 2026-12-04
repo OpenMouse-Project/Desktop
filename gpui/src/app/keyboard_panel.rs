@@ -29,6 +29,7 @@ pub(super) struct Key {
     x: f32,
     y: f32,
     w: f32,
+    h: Option<f32>,
     code: u32,
     label: String,
     /// What the key does as the board ships.
@@ -89,6 +90,11 @@ pub(super) struct KeyboardPanel {
 impl KeyboardPanel {
     pub(super) fn reset(&mut self) {
         *self = KeyboardPanel { round: self.round + 1, ..Default::default() };
+    }
+
+    pub(super) fn drop_board(&mut self) {
+        self.board = None;
+        self.round += 1;
     }
 
     pub(super) fn clear_selection(&mut self) {
@@ -231,6 +237,13 @@ impl AppView {
     }
 
     fn save_button(&self, scope: &'static str, cx: &mut Context<Self>) -> Div {
+        let no_save = match self.devices.tiles.get(self.devices.selected).map(|t| &t.status) {
+            Some(TileStatus::Connected(r)) => r.keyboard.no_save,
+            _ => false,
+        };
+        if no_save {
+            return div().text_xs().text_color(cx.theme().muted_foreground).child("Changes are saved on the keyboard at once.");
+        }
         h_flex()
             .gap_3()
             .items_center()
@@ -266,8 +279,8 @@ impl AppView {
         let fg = cx.theme().foreground;
         let muted = cx.theme().muted_foreground;
         let accent = cx.theme().primary;
-        let rows = board.keys.iter().map(|k| k.y as u32 + 1).max().unwrap_or(0);
-        let mut grid = div().relative().w_full().h(px(rows as f32 * KEY_H));
+        let bottom = board.keys.iter().map(|k| k.y + k.h.unwrap_or(1.0)).fold(0.0, f32::max);
+        let mut grid = div().relative().w_full().h(px(bottom.ceil() * KEY_H));
         for key in &board.keys {
             let (row, col) = (key.row, key.col);
             let selected = self.keyboard.selected.contains(&(row, col));
@@ -300,7 +313,7 @@ impl AppView {
                     .left(relative(key.x / board.width))
                     .w(relative(key.w / board.width))
                     .top(px(key.y * KEY_H))
-                    .h(px(KEY_H))
+                    .h(px(key.h.unwrap_or(1.0) * KEY_H))
                     .p_0p5()
                     .child(face),
             );
@@ -532,18 +545,19 @@ impl AppView {
                 h_flex()
                     .justify_between()
                     .items_center()
-                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(format!(
-                        "{} key · types {}",
-                        key.standard_label, key.label
-                    )))
-                    .child(
+                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(if key.standard_label.is_empty() {
+                        format!("Types {}", key.label)
+                    } else {
+                        format!("{} key · types {}", key.standard_label, key.label)
+                    }))
+                    .when(!key.standard_label.is_empty(), |header| header.child(
                         Button::new("kb-default")
                             .compact()
                             .ghost()
                             .label("Use default")
                             .disabled(now == standard || self.keyboard.busy)
                             .on_click(cx.listener(move |this, _, _, cx| this.assign_key(row, col, standard, cx))),
-                    ),
+                    )),
             )
             .child(h_flex().child(groups))
             .child(choices);

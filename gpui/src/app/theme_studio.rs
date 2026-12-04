@@ -401,7 +401,7 @@ impl AppView {
         let missing = crate::marketplace::missing_theme_fields(&css);
         if !missing.is_empty() {
             self.show_toast(
-                format!("Complete all fields first — missing or invalid: {}", missing.join(", ")),
+                format!("Complete all fields first - missing or invalid: {}", missing.join(", ")),
                 true,
                 cx,
             );

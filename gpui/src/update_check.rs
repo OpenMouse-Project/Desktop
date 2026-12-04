@@ -19,7 +19,7 @@ use crate::app::AppView;
 
 const LATEST_JSON_URL: &str =
     "https://github.com/OpenMouse-Project/Desktop/releases/latest/download/latest.json";
-/// Background cadence. There's no rush — a flaky network shouldn't nag, and
+/// Background cadence. There's no rush - a flaky network shouldn't nag, and
 /// the startup check plus the manual "Check for updates" button cover the
 /// cases where someone actually wants a fresh answer right now.
 const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
@@ -84,7 +84,7 @@ fn latest_json_url() -> String {
         .unwrap_or_else(|| LATEST_JSON_URL.to_string())
 }
 
-/// Fetches `latest.json` via the system `curl` — the same dependency-free
+/// Fetches `latest.json` via the system `curl` - the same dependency-free
 /// convention `games::prefetch_art` uses for network access, rather than
 /// pulling in an HTTP client crate for one small GET. Blocking; callers must
 /// run this off the UI thread.
@@ -464,7 +464,7 @@ pub fn verify_file_sha256(path: &Path, expected_hex: &str) -> Result<(), String>
     }
     let actual = sha256_file(path).map_err(|e| format!("Could not read downloaded file: {e}"))?;
     if actual != expected {
-        return Err("Checksum mismatch — the downloaded installer may be corrupted.".to_string());
+        return Err("Checksum mismatch - the downloaded installer may be corrupted.".to_string());
     }
     Ok(())
 }
@@ -585,7 +585,7 @@ impl Sha256 {
 /// True when `latest` is a newer version than `current`. Both are bare
 /// `x.y.z` strings (no prerelease tag, see `APP_VERSION`'s usage in
 /// `app.rs`); a missing/non-numeric component compares as `0`, so a
-/// malformed string never panics — it just sorts low.
+/// malformed string never panics - it just sorts low.
 pub fn is_newer(current: &str, latest: &str) -> bool {
     fn parts(v: &str) -> Vec<u32> {
         v.split('.').map(|p| p.parse().unwrap_or(0)).collect()
@@ -596,7 +596,7 @@ pub fn is_newer(current: &str, latest: &str) -> bool {
 /// Startup check plus a 6-hour background poll, mirroring
 /// `theme::spawn_wallpaper_watcher`'s shape: the fetch runs on the
 /// background executor, the result lands on `AppView` via the foreground
-/// executor. Respects the `auto_check_updates` setting. Detached — ends on its
+/// executor. Respects the `auto_check_updates` setting. Detached - ends on its
 /// own once the view is dropped.
 pub fn spawn_update_watcher(cx: &mut App, view: &Entity<AppView>) {
     let view = view.downgrade();

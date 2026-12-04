@@ -115,7 +115,7 @@ pub(super) struct Tile {
     pub(super) default_name: String,
     /// The registry's label for the driver; what gating and write routing use.
     pub(super) brand: String,
-    /// The brand to show (the product's own — see `ConnectedDevice::display_brand`).
+    /// The brand to show (the product's own - see `ConnectedDevice::display_brand`).
     pub(super) display_brand: String,
     pub(super) art: Option<LoadedArt>,
     pub(super) status: TileStatus,
@@ -142,6 +142,8 @@ pub(super) struct KeyboardFeatures {
     pub(super) actuation: bool,
     pub(super) remap: bool,
     pub(super) lighting: bool,
+    #[serde(rename = "noSave")]
+    pub(super) no_save: bool,
 }
 
 #[derive(Clone)]
@@ -162,6 +164,7 @@ pub(super) struct DeviceReadout {
     pub(super) onboard_profiles_writable: bool,
     /// Protocol-reported onboard profile format id (e.g. 5, 7, 8).
     pub(super) onboard_profile_format_id: Option<u64>,
+    pub(super) onboard_factory: bool,
     /// `Onboard`, `Host` or `Unknown` (Logitech).
     pub(super) mode: Option<String>,
     pub(super) tabs: crate::hid::Tabs,
@@ -225,6 +228,11 @@ impl DeviceReadout {
             onboard_profiles_writable: s
                 .get("onboardProfileFormat")
                 .and_then(|f| f.get("writable"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
+            onboard_factory: s
+                .get("onboardProfileFormat")
+                .and_then(|f| f.get("factory"))
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false),
             onboard_profile_format_id: s

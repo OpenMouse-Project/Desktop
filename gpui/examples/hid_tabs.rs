@@ -1,4 +1,4 @@
-//! `cargo run --example hid_tabs -- <vvvv:pppp>` — what the Buttons / Lighting /
+//! `cargo run --example hid_tabs -- <vvvv:pppp>` - what the Buttons / Lighting /
 //! Advanced tabs would show for one device.
 use openmouse_gpui::hid::HidService;
 

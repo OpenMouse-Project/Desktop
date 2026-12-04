@@ -1,4 +1,4 @@
-//! `cargo run --example chime_demo` — plays the success chime, then the error chime.
+//! `cargo run --example chime_demo` - plays the success chime, then the error chime.
 use openmouse_gpui::audio::{play, Chime};
 
 fn main() {
