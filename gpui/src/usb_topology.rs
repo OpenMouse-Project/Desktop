@@ -341,7 +341,7 @@ pub fn scan(supported: &SupportedDeviceMap) -> UsbTopology {
     #[cfg(not(any(windows, target_os = "linux")))]
     let mut controllers = {
         let _ = supported;
-        Vec::new()
+        Vec::<HostController>::new()
     };
 
     for ctrl in &mut controllers {
