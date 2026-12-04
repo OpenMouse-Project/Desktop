@@ -1920,27 +1920,20 @@ fn try_each(
     } else {
         (0..splits.len()).collect()
     };
-    // Splits already known to answer with an empty packet go last — but never
-    // dropped entirely: a device that has since been replugged deserves
-    // another chance, so when every split is marked silent the slate is wiped
-    // instead of leaving nothing to try.
-    let mut candidates: Vec<usize> = allowed
-        .iter()
-        .copied()
-        .filter(|index| !known_silent.contains(index))
-        .collect();
-    candidates.sort_by_key(|index| !declares[*index]);
-    let order: Vec<usize> = if candidates.is_empty() {
-        silent.lock().clear();
-        allowed
-    } else {
-        match hinted {
-            Some(hint) if candidates.contains(&hint) => std::iter::once(hint)
-                .chain(candidates.iter().copied().filter(|index| *index != hint))
-                .collect(),
-            _ => candidates,
-        }
-    };
+    // Order: hinted route (when not silent) -> declaring non-silent ->
+    // declaring silent -> non-declaring non-silent -> non-declaring silent.
+    // Crucially, a silent split is ranked *after* non-silent ones rather than
+    // dropped: if a device's only declaring feature-report interface answers
+    // with zeros/echo on the first poll while a wireless receiver is still
+    // processing (e.g. Keychron 1k's ~200ms delay), subsequent retries must
+    // still poll that interface instead of skipping it for non-declaring splits.
+    let mut order: Vec<usize> = allowed;
+    order.sort_by_key(|&index| {
+        let is_hint = hinted == Some(index) && !known_silent.contains(&index);
+        let is_declaring = declares[index];
+        let is_silent = known_silent.contains(&index);
+        (!is_hint, !is_declaring, is_silent)
+    });
 
     let mut last_error = None;
     let mut declaring_error = None;
@@ -1957,6 +1950,7 @@ fn try_each(
         applog!("[hid] try_each: split {index} operation returned: {outcome:?}");
         match outcome {
             Ok(SplitAnswer::Answered) => {
+                silent.lock().remove(&index);
                 routes.lock().insert(report_id, index);
                 return Ok(());
             }

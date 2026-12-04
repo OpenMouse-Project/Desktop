@@ -913,7 +913,32 @@ fn install_host<'js>(
             }),
         )?,
     )?;
+    host.set(
+        "storageLoad",
+        Function::new(ctx.clone(), || -> String {
+            let Some(path) = driver_storage_path() else {
+                return "{}".to_string();
+            };
+            std::fs::read_to_string(&path).unwrap_or_else(|_| "{}".to_string())
+        })?,
+    )?;
+    host.set(
+        "storageSave",
+        Function::new(ctx.clone(), |json: String| {
+            let Some(path) = driver_storage_path() else {
+                return;
+            };
+            if let Some(parent) = path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let _ = std::fs::write(&path, json);
+        })?,
+    )?;
     ctx.globals().set("__host", host)
+}
+
+fn driver_storage_path() -> Option<std::path::PathBuf> {
+    dirs::config_dir().map(|dir| dir.join("openmouse").join("driver-storage.json"))
 }
 
 /// The Tauri `hid_*` command surface, by name, with Tauri's camelCase
