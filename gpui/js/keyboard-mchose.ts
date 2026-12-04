@@ -10,8 +10,11 @@ import {
   MCHOSE_LIGHT_OFF, MCHOSE_MAX_PROFILES, MCHOSE_SPEED_MAX,
   MCHOSE_ACTION_TYPE, MCHOSE_MEDIA_NAMES, MCHOSE_MODIFIER, MCHOSE_MOUSE_NAMES, MCHOSE_SPECIAL_NAMES, MCHOSE_SYSTEM_NAMES, MCHOSE_USAGE_NAMES,
   mchoseActionFromValue, mchoseActionLabel, mchoseActionValue, mchoseDisplayProfileName, mchoseKeyAction, mchoseLayoutFromDefaults, mchoseMmToSteps, mchoseModel, mchoseProduct, mchoseRapidTriggerStep, mchoseStepsToMm,
-  type MchoseAction, type MchoseKeyTravel, type MchoseKeyTravelUpdate, type MchoseLighting, type MchoseSettings,
+  type MchoseAction, type MchoseKeyTravel, type MchoseMacro, type MchoseKeyTravelUpdate, type MchoseLighting, type MchoseSettings,
 } from "@openmouse/keyboard-protocol/mchose";
+import {
+  MACRO_MODES, VIRTUAL_MOD_TAP, VIRTUAL_TOGGLE, advancedCategories, describeSlot, formatMacro, freeUnusedSlots, parseMacro, setSlotKey,
+} from "./keyboard-mchose-advanced";
 
 export const MCHOSE_FEATURES = { actuation: true, remap: true, lighting: true };
 
@@ -207,6 +210,7 @@ function categories() {
     { name: "Keyboard", keys: Object.entries(MCHOSE_SPECIAL_NAMES)
       .filter(([code]) => !SPECIAL_HIDDEN.has(Number(code)))
       .map(([code, label]) => entry({ type: MCHOSE_ACTION_TYPE.special, code1: Number(code) >> 8, code2: Number(code) & 0xff }, label)) },
+    ...advancedCategories(),
   ];
 }
 
@@ -218,7 +222,8 @@ async function readKeys(client: any, layerArg?: unknown) {
   const travel: MchoseKeyTravel[] = await client.readKeyTravel(profile);
   const now: MchoseAction[] = await client.readKeymap(profile, layer);
   const factory: MchoseAction[] = await client.readDefaultKeymap(layer);
-  const name = (action: MchoseAction) => mchoseActionLabel(action) ?? "?";
+  const tables = await client.readAdvancedKeys(profile);
+  const name = (action: MchoseAction) => describeSlot(action, tables) ?? mchoseActionLabel(action) ?? "?";
   return {
     layer,
     layers: LAYERS.length,
@@ -251,10 +256,22 @@ async function setKey(client: any, args: any) {
     throw new RangeError("That key can't be assigned.");
   }
   const action = mchoseActionFromValue(code);
+  if (action.type === VIRTUAL_TOGGLE || action.type === VIRTUAL_MOD_TAP) {
+    const { profile } = await load(client);
+    // A mod-tap key keeps doing what it did when it is tapped; a key already using a slot falls back to its factory action.
+    const now: MchoseAction[] = await client.readKeymap(profile, layer);
+    const plain = (a: MchoseAction) => a.type !== MCHOSE_ACTION_TYPE.toggle && a.type !== MCHOSE_ACTION_TYPE.modTap && a.type !== MCHOSE_ACTION_TYPE.dks;
+    const tap = plain(now[col]) ? now[col] : (await client.readDefaultKeymap(layer))[col];
+    const written = await setSlotKey(client, profile, layer, col, action, tap);
+    const tables = await client.readAdvancedKeys(profile);
+    return { row: args.row ?? 0, col, code: mchoseActionValue(written), label: describeSlot(written, tables) ?? mchoseActionLabel(written) ?? "?" };
+  }
   const known = action.type === MCHOSE_ACTION_TYPE.key || mchoseActionLabel(action) !== null;
   if (!known) throw new RangeError("That action is not one this keyboard offers.");
   const { profile } = await load(client);
   const written: MchoseAction[] = await client.setKeymap(profile, layer, [{ index: col, action }]);
+  // A key that used a toggle or mod-tap slot has just left it.
+  await freeUnusedSlots(client, profile);
   return { row: args.row ?? 0, col, code: mchoseActionValue(written[col]), label: mchoseActionLabel(written[col]) ?? "?" };
 }
 
@@ -340,6 +357,16 @@ export async function mchoseSections(client: any) {
     client.readPerformance(activeProfile),
     client.readProfileNames().catch(() => []),
   ]);
+  const macros: MchoseMacro[] = await client.readMacros().catch(() => []);
+  // Every macro in use, then one empty slot to start the next.
+  const used = macros.map((m, i) => (m.steps.length > 0 ? i : -1)).filter((i) => i >= 0);
+  const shown = [...used, ...(used.length < macros.length ? [macros.findIndex((m) => m.steps.length === 0)] : [])].filter((i) => i >= 0);
+  const macroControls = shown.flatMap((i) => [
+    text(`macro.${i}`, `Macro ${i + 1}`, formatMacro(macros[i].steps), i === shown[shown.length - 1] && macros[i].steps.length === 0
+      ? "Keys by name: +Ctrl presses, -Ctrl releases, A taps, a number waits that many ms. Example: +Ctrl C -Ctrl 50 Enter. Empty removes the macro."
+      : "Empty removes the macro."),
+    choice(`macromode.${i}`, `Macro ${i + 1} plays`, macros[i].mode, MACRO_MODES.some((m) => m.value === macros[i].mode) ? MACRO_MODES : [...MACRO_MODES, { value: macros[i].mode, label: "Custom" }]),
+  ]);
   const rates = new Set<number>(product?.pollingRatesHz ?? []);
   if (performance.pollingHz) rates.add(performance.pollingHz);
   const sleeps = new Set<number>([...SLEEP_MINUTES.map((m) => m * 2), settings.sleepTime]);
@@ -362,6 +389,7 @@ export async function mchoseSections(client: any) {
           "Sets another profile back to the factory settings. The keyboard restarts."),
       ] : []),
     ] },
+    { title: "Macros", controls: macroControls },
     { title: "Performance", controls: [
       choice("polling", "Polling rate", performance.pollingHz ?? 0, [...rates].sort((a, b) => a - b).map((hz) => ({ value: hz, label: `${hz} Hz` }))),
       choice("scan", "Key scan rate", settings.scanRateRaw, [0, 1, 2, 3].map((n) => ({ value: n, label: `${[1, 2, 4, 8][n]} kHz` })),
@@ -417,6 +445,20 @@ export async function writeMchoseKeyboard(client: any, action: string, value: un
     if (value === activeProfile) throw new RangeError("The active profile can't be removed or reset here.");
     if (id === "deleteprofile") await client.deleteProfile(value);
     else await client.factoryReset(value);
+    return;
+  }
+  const macroId = /^macro(mode)?\.(\d+)$/.exec(id);
+  if (macroId) {
+    const index = Number(macroId[2]);
+    if (index < 0 || index >= 16) throw new RangeError("That macro does not exist.");
+    const macros: MchoseMacro[] = await client.readMacros();
+    if (macroId[1]) {
+      if (!Number.isInteger(value) || (value as number) < 0 || (value as number) > 255) throw new RangeError("Pick how the macro plays.");
+      macros[index] = { ...macros[index], mode: value as number };
+    } else {
+      macros[index] = { mode: macros[index].steps.length ? macros[index].mode : MACRO_MODES[0].value, steps: parseMacro(typeof value === "string" ? value : "") };
+    }
+    await client.setMacros(macros);
     return;
   }
   if (id === "polling") {

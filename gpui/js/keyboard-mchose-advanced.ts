@@ -1,0 +1,169 @@
+// Toggle keys, mod-tap keys and macros for the MCHOSE keyboards. The key picker offers them as ordinary
+// entries; the keyboard keeps their details in slot tables, so setting one picks a slot, writes it, and
+// frees slots no key uses any more.
+
+import {
+  MCHOSE_ACTION_TYPE, MCHOSE_ADVANCED_SLOTS, MCHOSE_MACRO_COUNT, MCHOSE_MACRO_MAX_DELAY_MS, MCHOSE_MACRO_MIN_DELAY_MS, MCHOSE_MACRO_MODE,
+  MCHOSE_MODIFIER, MCHOSE_USAGE_NAMES, MCHOSE_LAYER_COUNT, mchoseActionLabel, mchoseActionValue, mchoseKeyAction,
+  type MchoseAction, type MchoseMacroStep,
+} from "@openmouse/keyboard-protocol/mchose";
+
+/** Entries that stand for a toggle or mod-tap key before a slot is chosen; never stored on the keyboard. */
+export const VIRTUAL_TOGGLE = 0xe1;
+export const VIRTUAL_MOD_TAP = 0xe2;
+
+/** Hold time of a mod-tap key, in the keyboard's 10 ms steps. */
+const MOD_TAP_HOLD_STEPS = 20;
+
+const HOLDS: [number, string][] = [
+  [MCHOSE_MODIFIER.leftCtrl, "Ctrl"], [MCHOSE_MODIFIER.leftShift, "Shift"], [MCHOSE_MODIFIER.leftAlt, "Alt"], [MCHOSE_MODIFIER.leftWin, "Win"],
+];
+
+const TOGGLE_KEYS = [...Array.from({ length: 26 }, (_, i) => 0x04 + i), 0x2c, 0x28, 0x2b, 0x29];
+
+const entry = (type: number, code1: number, code2: number, label: string) => ({ code: mchoseActionValue({ type, code1, code2 }), label });
+
+/** The extra picker categories. */
+export function advancedCategories() {
+  return [
+    { name: "Macros", keys: Array.from({ length: MCHOSE_MACRO_COUNT }, (_, n) => entry(MCHOSE_ACTION_TYPE.macro, n, 0, `Macro ${n + 1}`)) },
+    { name: "Toggle", keys: [
+      ...HOLDS.map(([mask, label]) => entry(VIRTUAL_TOGGLE, mask, 0, `Toggle ${label}`)),
+      ...TOGGLE_KEYS.map((usage) => entry(VIRTUAL_TOGGLE, 0, usage, `Toggle ${MCHOSE_USAGE_NAMES[usage]}`)),
+    ] },
+    { name: "Hold for modifier", keys: HOLDS.map(([mask, label]) => entry(VIRTUAL_MOD_TAP, mask, 0, `Tap: key, hold: ${label}`)) },
+  ];
+}
+
+/** The text to show for a key that uses a slot. */
+export function describeSlot(action: MchoseAction, tables: { modTap: { tap: MchoseAction; hold: MchoseAction }[]; toggle: MchoseAction[] }): string | null {
+  const name = (a: MchoseAction) => mchoseActionLabel(a) ?? "?";
+  if (action.type === MCHOSE_ACTION_TYPE.toggle) return `Toggle ${name(tables.toggle[action.code1] ?? { type: 0, code1: 0, code2: 0 })}`;
+  if (action.type === MCHOSE_ACTION_TYPE.modTap) {
+    const slot = tables.modTap[action.code1];
+    return slot ? `${name(slot.tap)} · hold ${name(slot.hold)}` : "Mod-tap";
+  }
+  return null;
+}
+
+const same = (a: MchoseAction, b: MchoseAction) => a.type === b.type && a.code1 === b.code1 && a.code2 === b.code2;
+const empty = (a: MchoseAction) => a.type === 0 && a.code1 === 0 && a.code2 === 0;
+
+/**
+ * Sets a toggle or mod-tap key: writes its slot, then the key. Returns the action stored on the key.
+ * `tap` is what a mod-tap key does when tapped (what the key did before).
+ */
+export async function setSlotKey(client: any, profile: number, layer: number, col: number, virtual: MchoseAction, tap: MchoseAction): Promise<MchoseAction> {
+  const tables = await client.readAdvancedKeys(profile);
+  if (virtual.type === VIRTUAL_TOGGLE) {
+    const target = mchoseKeyAction(virtual.code2, virtual.code1);
+    let slot = tables.toggle.findIndex((a: MchoseAction) => same(a, target));
+    if (slot < 0) {
+      slot = tables.toggle.findIndex(empty);
+      if (slot < 0) throw new RangeError(`All ${MCHOSE_ADVANCED_SLOTS} toggle slots are in use.`);
+      await client.setToggle(profile, slot, target);
+    }
+    const layerNow: MchoseAction[] = await client.setKeymap(profile, layer, [{ index: col, action: { type: MCHOSE_ACTION_TYPE.toggle, code1: slot, code2: 0 } }]);
+    await freeUnusedSlots(client, profile);
+    return layerNow[col];
+  }
+  // Mod-tap: the tap action keeps working; the hold is the modifier.
+  const hold = mchoseKeyAction(0, virtual.code1);
+  const entryWanted = { tap, hold };
+  let slot = tables.modTap.findIndex((m: any) => same(m.tap, tap) && same(m.hold, hold));
+  if (slot < 0) {
+    slot = tables.modTap.findIndex((m: any) => empty(m.tap) && empty(m.hold));
+    if (slot < 0) throw new RangeError(`All ${MCHOSE_ADVANCED_SLOTS} mod-tap slots are in use.`);
+    await client.setModTap(profile, slot, entryWanted);
+  }
+  const layerNow: MchoseAction[] = await client.setKeymap(profile, layer, [{ index: col, action: { type: MCHOSE_ACTION_TYPE.modTap, code1: slot, code2: MOD_TAP_HOLD_STEPS } }]);
+  await freeUnusedSlots(client, profile);
+  return layerNow[col];
+}
+
+/** Clears toggle and mod-tap slots that no key on any layer of the profile points at. */
+export async function freeUnusedSlots(client: any, profile: number): Promise<void> {
+  const used = { toggle: new Set<number>(), modTap: new Set<number>() };
+  for (let layer = 0; layer < MCHOSE_LAYER_COUNT; layer += 1) {
+    const keys: MchoseAction[] = await client.readKeymap(profile, layer);
+    for (const a of keys) {
+      if (a.type === MCHOSE_ACTION_TYPE.toggle) used.toggle.add(a.code1);
+      // Snap, SOCD and layer-tap keys share the mod-tap table.
+      if ([0x92, 0x93, 0x94, 0x95].includes(a.type)) used.modTap.add(a.code1);
+    }
+  }
+  const tables = await client.readAdvancedKeys(profile);
+  for (let slot = 0; slot < MCHOSE_ADVANCED_SLOTS; slot += 1) {
+    if (!used.toggle.has(slot) && !empty(tables.toggle[slot])) await client.clearSlot(profile, "toggle", slot);
+    if (!used.modTap.has(slot) && !(empty(tables.modTap[slot].tap) && empty(tables.modTap[slot].hold))) await client.clearSlot(profile, "modTap", slot);
+  }
+}
+
+// --- Macros ----------------------------------------------------------------
+
+const NAME_TO_USAGE = new Map<string, number>(Object.entries(MCHOSE_USAGE_NAMES).map(([usage, name]) => [name.toLowerCase(), Number(usage)]));
+const MODIFIER_USAGES: Record<string, number> = { ctrl: 0xe0, shift: 0xe1, alt: 0xe2, win: 0xe3 };
+const MOUSE: Record<string, number> = { lmb: 1, rmb: 2, mmb: 4 };
+
+function codeOf(token: string): { kind: "key" | "mouse"; code: number } {
+  const name = token.toLowerCase();
+  if (name in MOUSE) return { kind: "mouse", code: MOUSE[name] };
+  const code = MODIFIER_USAGES[name] ?? NAME_TO_USAGE.get(name);
+  if (code === undefined) throw new RangeError(`Unknown key "${token}" in the macro.`);
+  return { kind: "key", code };
+}
+
+/**
+ * Macro text: `+A` presses a key, `-A` releases it, `A` taps it, a bare number waits that many milliseconds.
+ * Keys are named as on the key picker (A, Enter, Space, Ctrl, Shift…); `LMB`, `RMB`, `MMB` are mouse buttons.
+ */
+export function parseMacro(text: string): MchoseMacroStep[] {
+  const steps: MchoseMacroStep[] = [];
+  for (const token of text.split(/[\s,]+/).filter(Boolean)) {
+    if (/^\d+$/.test(token)) {
+      const ms = Number(token);
+      if (ms < MCHOSE_MACRO_MIN_DELAY_MS || ms > MCHOSE_MACRO_MAX_DELAY_MS) throw new RangeError(`A wait must be ${MCHOSE_MACRO_MIN_DELAY_MS} to ${MCHOSE_MACRO_MAX_DELAY_MS} ms.`);
+      if (steps.length === 0) throw new RangeError("Start the macro with a key, not a wait.");
+      const last = steps[steps.length - 1];
+      last.delayMs = Math.min(MCHOSE_MACRO_MAX_DELAY_MS, last.delayMs + ms);
+      continue;
+    }
+    const sign = token[0] === "+" || token[0] === "-" ? token[0] : "";
+    const target = codeOf(sign ? token.slice(1) : token);
+    if (sign === "") {
+      steps.push({ ...target, down: true, delayMs: 0 }, { ...target, down: false, delayMs: 0 });
+    } else {
+      steps.push({ ...target, down: sign === "+", delayMs: 0 });
+    }
+  }
+  if (steps.length > 200) throw new RangeError("A macro can have at most 200 steps.");
+  return steps;
+}
+
+const nameOf = (step: MchoseMacroStep): string => {
+  if (step.kind === "mouse") return Object.entries(MOUSE).find(([, bit]) => bit === step.code)?.[0].toUpperCase() ?? `Button${step.code}`;
+  const modifier = Object.entries(MODIFIER_USAGES).find(([, code]) => code === step.code)?.[0];
+  if (modifier) return modifier[0].toUpperCase() + modifier.slice(1);
+  return MCHOSE_USAGE_NAMES[step.code] ?? `Key${step.code}`;
+};
+
+/** The macro as text, folding press-and-release pairs into one tap. */
+export function formatMacro(steps: readonly MchoseMacroStep[]): string {
+  const out: string[] = [];
+  for (let i = 0; i < steps.length; i += 1) {
+    const step = steps[i];
+    const next = steps[i + 1];
+    const tapped = step.down && step.delayMs === 0 && next && !next.down && next.kind === step.kind && next.code === step.code;
+    out.push(tapped ? nameOf(step) : `${step.down ? "+" : "-"}${nameOf(step)}`);
+    const wait = tapped ? next.delayMs : step.delayMs;
+    if (tapped) i += 1;
+    if (wait > 0) out.push(String(wait));
+  }
+  return out.join(" ");
+}
+
+export const MACRO_MODES = [
+  { value: MCHOSE_MACRO_MODE.once, label: "Play once" },
+  { value: MCHOSE_MACRO_MODE.whileHeld, label: "Repeat while held" },
+  { value: MCHOSE_MACRO_MODE.toggle, label: "Repeat until pressed again" },
+];

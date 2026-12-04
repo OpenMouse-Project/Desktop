@@ -88,6 +88,9 @@ export const mockMchoseSections = () => [
       options: [{ value: -1, label: "Choose…" }, { value: 1, label: "Profile 2" }, { value: 2, label: "Profile 3" }] },
     { id: "mchose.kb.resetprofile", label: "Reset profile", kind: "choice", current: -1,
       options: [{ value: -1, label: "Choose…" }, { value: 1, label: "Profile 2" }, { value: 2, label: "Profile 3" }] }] },
+  { title: "Macros", controls: [
+    { id: "mchose.kb.macro.0", label: "Macro 1", kind: "text", current: "", description: "Keys by name: +Ctrl presses, -Ctrl releases, A taps, a number waits that many ms." },
+    { id: "mchose.kb.macromode.0", label: "Macro 1 plays", kind: "choice", current: 1, options: [{ value: 1, label: "Play once" }, { value: 0, label: "Repeat while held" }] }] },
   { title: "Performance", controls: [
     { id: "mchose.kb.polling", label: "Polling rate", kind: "choice", current: 8000, options: [1000, 2000, 4000, 8000].map((hz) => ({ value: hz, label: `${hz} Hz` })) },
     { id: "mchose.kb.debounce", label: "Debounce optimisation", kind: "toggle", current: true },
@@ -110,7 +113,8 @@ export const mockKeyboardOp = (op: string, args: any, device = "mock:kb"): unkno
       const layer = Number.isInteger(args.layer) ? args.layer : 0;
       return {
         layer, layers: 4, layerNames: ["Windows", "Windows Fn", "Mac", "Mac Fn"], width: 5, stored: true, fields,
-        categories: [{ name: "Keys", keys: [{ code: 0x100004, label: "A" }, { code: 0x100005, label: "B" }, { code: 0x100068, label: "F13" }] }],
+        categories: [{ name: "Keys", keys: [{ code: 0x100004, label: "A" }, { code: 0x100005, label: "B" }, { code: 0x100068, label: "F13" }] },
+          { name: "Macros", keys: [{ code: 0x700000, label: "Macro 1" }] }, { name: "Toggle", keys: [{ code: 0xe10100, label: "Toggle Ctrl" }] }],
         modes: [{ value: 0, label: "Off" }, { value: 1, label: "Quick trigger" }, { value: 2, label: "Quick + rapid trigger" }],
         keys: mockMchoseKeys.map((k) => ({ ...k, code: mockMchoseCodes[layer]?.[k.col] ?? k.standard, label: mockMchoseLabels[mockMchoseCodes[layer]?.[k.col] ?? k.standard] ?? k.label, actuation: mockMchoseActuation[k.col] })),
       };
