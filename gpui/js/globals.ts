@@ -2,7 +2,13 @@
 // for, which QuickJS does not provide. Imported first by entry.ts. Each is
 // defined only when missing.
 
-declare const __host: { sleep(ms: number): Promise<void>; platform: string; log(line: string): void };
+declare const __host: {
+  sleep(ms: number): Promise<void>;
+  platform: string;
+  log(line: string): void;
+  storageLoad?: () => string;
+  storageSave?: (json: string) => void;
+};
 const g = globalThis as any;
 
 g.window ??= g;
@@ -98,3 +104,58 @@ g.TextDecoder ??= class TextDecoder {
     return out;
   }
 };
+
+// Persistent Web Storage shim for write-only protocol drivers (e.g. Glorious
+// classic / core2 / Pixart drivers that cache DPI, polling rate, and LOD in
+// `localStorage`). Hydrated once from `<config_dir>/openmouse/driver-storage.json`
+// and flushed back on every mutation.
+if (g.localStorage === undefined) {
+  const store = new Map<string, string>();
+  try {
+    const raw = __host.storageLoad?.();
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        for (const [k, v] of Object.entries(parsed)) {
+          if (typeof v === "string") store.set(k, v);
+        }
+      }
+    }
+  } catch {
+    // Ignore corrupt or missing cache; start empty.
+  }
+  const flush = () => {
+    try {
+      const obj: Record<string, string> = {};
+      for (const [k, v] of store.entries()) obj[k] = v;
+      __host.storageSave?.(JSON.stringify(obj));
+    } catch {
+      // Best-effort persistence; in-memory Map still keeps the session cache.
+    }
+  };
+  g.localStorage = {
+    get length() {
+      return store.size;
+    },
+    key(index: number) {
+      return Array.from(store.keys())[index] ?? null;
+    },
+    getItem(key: string) {
+      const k = String(key);
+      return store.has(k) ? store.get(k)! : null;
+    },
+    setItem(key: string, value: string) {
+      store.set(String(key), String(value));
+      flush();
+    },
+    removeItem(key: string) {
+      if (store.delete(String(key))) flush();
+    },
+    clear() {
+      if (store.size > 0) {
+        store.clear();
+        flush();
+      }
+    },
+  };
+}

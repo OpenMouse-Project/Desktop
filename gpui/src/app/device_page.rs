@@ -47,15 +47,10 @@ impl AppView {
                 div()
                     .flex()
                     .flex_col()
-                    .child(
-                        div()
-                            .text_xl()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(fg)
-                            .child(if tile.name.is_empty() { "Unknown device".to_string() } else { tile.name.clone() }),
-                    )
+                    .child(self.render_device_name(tile, cx))
                     .child(facts),
             );
+
 
         let body = self.render_device_body(tile, view_width, view_height, false, cx);
 
@@ -457,7 +452,7 @@ impl AppView {
                         .items_center()
                         .gap_2()
                         .flex_none()
-                        .child(self.device_art(tile, art_side, 1.4))
+                        .child(self.render_device_art_editable(tile, art_side, 1.4, cx))
                         .when_some(firmware, |this, fw| {
                             this.child(div().text_xs().text_color(muted).child(fw))
                         }),

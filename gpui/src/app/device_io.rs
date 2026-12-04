@@ -78,6 +78,7 @@ impl AppView {
                 let mut old: Vec<Tile> = std::mem::take(&mut v.devices.tiles);
                 v.devices.tiles = candidates
                     .iter()
+                    .filter(|c| !v.devices.ignored_keys.contains(&c.info.key))
                     .map(|c| {
                         match old.iter().position(|t| t.key == c.info.key) {
                             Some(i) => old.swap_remove(i),
@@ -104,7 +105,7 @@ impl AppView {
                             .tiles
                             .iter()
                             .find(|t| t.key == c.info.key)
-                            .map(|t| (t.name.clone(), t.art.is_some()))
+                            .map(|t| (t.default_name.clone(), t.art.is_some()))
                     })
                     .ok()
                     .flatten();
@@ -114,7 +115,11 @@ impl AppView {
                 }
                 Self::load_art(&service, &c.info.key, &name, &view, cx).await;
             }
-            let _ = view.update(cx, |v: &mut Self, cx| v.reconnect(cx));
+            let _ = view.update(cx, |v: &mut Self, cx| {
+                v.reconnect(cx);
+                v.ensure_usb_topology(cx);
+                v.check_conflicting_apps(cx);
+            });
         })
         .detach();
     }
@@ -147,7 +152,15 @@ impl AppView {
                         break;
                     }
                 }
-                if view.update(cx, |v: &mut Self, cx| v.scan_devices(cx)).is_err() {
+                if view
+                    .update(cx, |v: &mut Self, cx| {
+                        v.scan_devices(cx);
+                        if v.page == Page::UsbMap {
+                            v.scan_usb_topology(cx);
+                        }
+                    })
+                    .is_err()
+                {
                     return;
                 }
             }
@@ -172,11 +185,23 @@ impl AppView {
         view: &WeakEntity<Self>,
         cx: &mut AsyncApp,
     ) {
-        let is_keyboard = view
+        let (is_keyboard, custom_path) = view
             .update(cx, |v: &mut Self, _| {
-                v.devices.tiles.iter().find(|t| t.key == key).is_some_and(|t| t.keyboard)
+                let keyboard = v.devices.tiles.iter().find(|t| t.key == key).is_some_and(|t| t.keyboard);
+                let path = v.settings.device_overrides.get(key).and_then(|o| o.image_path.clone()).map(std::path::PathBuf::from);
+                (keyboard, path)
             })
-            .unwrap_or(false);
+            .unwrap_or((false, None));
+        if let Some(path) = custom_path.filter(|p| p.is_file()) {
+            let key = key.to_string();
+            let _ = view.update(cx, |v: &mut Self, cx| {
+                if let Some(tile) = v.devices.tiles.iter_mut().find(|t| t.key == key) {
+                    tile.art = Some(LoadedArt { path, placement: None });
+                    cx.notify();
+                }
+            });
+            return;
+        }
         let Ok(Ok(mut art)) = service.device_image(key, name).await else { return };
         if is_keyboard {
             // Keyboards keep their bundled `unknown-keyboard.png` placeholder
@@ -186,8 +211,7 @@ impl AppView {
             }
             art.fallbacks.retain(|c| c.filename != "unknown-device.png");
         }
-        let placement = art.art.clone();
-        let Some(path) = cx.background_executor().spawn(async move { art.fetch() }).await else {
+        let Some((path, placement)) = cx.background_executor().spawn(async move { art.fetch_placed() }).await else {
             return;
         };
         let key = key.to_string();
@@ -812,6 +836,7 @@ impl AppView {
             let mut new_name = None;
             let _ = view.update(cx, |v: &mut Self, cx| {
                 let mut connected_now = false;
+                let custom_name = v.settings.device_overrides.get(&key).and_then(|o| o.name.clone());
                 let Some(tile) = v.devices.tiles.iter_mut().find(|t| t.key == key) else { return };
                 match connected {
                     Ok(Ok(device)) => {
@@ -819,10 +844,11 @@ impl AppView {
                             .status
                             .get("name")
                             .and_then(|n| n.as_str())
-                            .filter(|n| !n.is_empty() && *n != tile.name)
+                            .filter(|n| !n.is_empty() && *n != tile.default_name)
                         {
-                            tile.name = name.to_string();
-                            new_name = Some(name.to_string());
+                            tile.default_name = name.to_string();
+                            tile.name = custom_name.unwrap_or_else(|| name.to_string());
+                            new_name = Some(tile.default_name.clone());
                         }
                         tile.brand = device.brand.clone();
                         tile.display_brand = device.display_brand.clone().filter(|b| !b.is_empty()).unwrap_or_else(|| device.brand.clone());
@@ -841,6 +867,21 @@ impl AppView {
                         tile.status = TileStatus::Connected(readout);
                     }
                     Ok(Err(error)) => {
+                        if error.to_ascii_lowercase().contains("is not a mouse") {
+                            crate::logging::log(&format!(
+                                "[device] hiding non-mouse interface {key}: {error}"
+                            ));
+                            v.devices.ignored_keys.insert(key.clone());
+                            v.devices.tiles.retain(|t| t.key != key);
+                            v.devices.selected =
+                                v.devices.selected.min(v.devices.tiles.len().saturating_sub(1));
+                            if v.devices.open.as_deref() == Some(key.as_str()) {
+                                v.devices.open = None;
+                            }
+                            v.refresh_presence(cx);
+                            cx.notify();
+                            return;
+                        }
                         if !(quiet && matches!(tile.status, TileStatus::Connected(_))) {
                             tile.status = TileStatus::Failed(error);
                         }

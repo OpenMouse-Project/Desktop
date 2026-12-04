@@ -772,6 +772,40 @@ pub fn hid_vendors_with_usage(api_handle: &HidApiHandle, usage_page: u16, usage:
 // (those have run on a spawned thread since the very start of this file's
 // history without incident). Left blocking here; the high-frequency calls
 // during a `readStatus()` walk — the ones that actually caused the original
+const LOGITECH_VENDOR_ID: u16 = 0x046d;
+
+/// On Linux, `hid-logitech-dj` exposes every mouse paired to a Lightspeed/Unifying
+/// receiver (`046d:c5xx`) as a *second* virtual hidraw node with a wireless PID
+/// in `0x4000..=0x40FF` (e.g. `046d:40a9` alongside `046d:c547`). Skip those
+/// duplicates when a Logitech receiver is already present.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn is_linux_logitech_dj_duplicate(
+    vendor_id: u16,
+    product_id: u16,
+    has_logitech_receiver: bool,
+) -> bool {
+    vendor_id == LOGITECH_VENDOR_ID
+        && (0x4000..=0x40FF).contains(&product_id)
+        && has_logitech_receiver
+}
+
+/// Logitech wireless headsets, speakers, microphones, and webcams expose the
+/// same HID++ vendor usage page as Logitech mice (e.g. `046d:0aba` PRO X
+/// Wireless Gaming Headset). Skip them up front so they don't show up as
+/// broken mouse cards.
+fn is_non_mouse_logitech_audio(vendor_id: u16, product_id: u16, product_string: &str) -> bool {
+    if vendor_id != LOGITECH_VENDOR_ID {
+        return false;
+    }
+    if (0x0A00..=0x0AFF).contains(&product_id) {
+        return true;
+    }
+    let lower = product_string.to_ascii_lowercase();
+    ["headset", "headphone", "speaker", "microphone", "webcam", "camera"]
+        .iter()
+        .any(|kw| lower.contains(kw))
+}
+
 // UI freeze — are the ones below that stayed async.
 pub fn hid_list_interfaces(
     api_handle: &HidApiHandle,
@@ -845,14 +879,37 @@ pub fn hid_list_interfaces(
             extra_paths
         };
 
+        #[cfg(target_os = "linux")]
+        let has_logitech_receiver = groups
+            .keys()
+            .any(|&(vid, pid)| vid == LOGITECH_VENDOR_ID && (0xC500..=0xC5FF).contains(&pid));
+
         let mut result: Vec<HidInterface> = groups
             .into_iter()
-            .map(|((vendor_id, product_id), infos)| {
+            .filter_map(|((vendor_id, product_id), infos)| {
+                #[cfg(target_os = "linux")]
+                if is_linux_logitech_dj_duplicate(vendor_id, product_id, has_logitech_receiver) {
+                    applog!(
+                        "[hid] skipping Linux hid-logitech-dj virtual sub-device {:04x}:{:04x} (already exposed via USB receiver)",
+                        vendor_id,
+                        product_id
+                    );
+                    return None;
+                }
                 let product_string = infos
                     .iter()
                     .find_map(|info| info.product_string())
                     .unwrap_or("")
                     .to_string();
+                if is_non_mouse_logitech_audio(vendor_id, product_id, &product_string) {
+                    applog!(
+                        "[hid] skipping non-mouse Logitech audio/video device {:04x}:{:04x} ({})",
+                        vendor_id,
+                        product_id,
+                        product_string
+                    );
+                    return None;
+                }
                 let manufacturer_string = infos
                     .iter()
                     .find_map(|info| info.manufacturer_string())
@@ -865,14 +922,14 @@ pub fn hid_list_interfaces(
                     .unwrap_or(&[]);
                 #[cfg(not(target_os = "windows"))]
                 let extra: &[String] = &[];
-                HidInterface {
+                Some(HidInterface {
                     key: interface_key(vendor_id, product_id),
                     vendor_id,
                     product_id,
                     product_string,
                     manufacturer_string,
                     collections: interface_collections(api, vendor_id, product_id, &infos, extra),
-                }
+                })
             })
             .collect();
         result.sort_by(|a, b| a.key.cmp(&b.key));
@@ -1685,6 +1742,7 @@ fn send_each(
     let mut sent = false;
     let mut last_error = None;
     let mut declaring_error = None;
+    let mut split_errors: Vec<(usize, String)> = Vec::new();
     let report_id = frame.first().copied().unwrap_or(0);
     let declares: Vec<bool> = splits
         .iter()
@@ -1698,17 +1756,12 @@ fn send_each(
     for index in order {
         let split = &splits[index];
         let declares = declares[index];
-        applog!(
-            "[hid] send_each: split {index}/{} waiting for lock… (declares 0x{report_id:02x}: {declares})",
-            splits.len()
-        );
         let device = split.device.lock();
         let outcome = if feature {
             device.send_feature_report(frame)
         } else {
             device.write(frame).map(|_| ())
         };
-        applog!("[hid] send_each: split {index} returned: {outcome:?}");
         match outcome {
             Ok(_) => {
                 sent = true;
@@ -1717,16 +1770,21 @@ fn send_each(
                 }
             }
             Err(error) => {
+                let msg = error.to_string();
                 if declares && declaring_error.is_none() {
-                    declaring_error = Some(error.to_string());
+                    declaring_error = Some(msg.clone());
                 }
-                last_error = Some(error.to_string());
+                split_errors.push((index, msg.clone()));
+                last_error = Some(msg);
             }
         }
     }
     if sent {
         Ok(())
     } else {
+        for (index, msg) in split_errors {
+            applog!("[hid] send_each: split {index} failed: {msg}");
+        }
         Err(declaring_error
             .or(last_error)
             .unwrap_or_else(|| "No HID interface accepted the request.".to_string()))
@@ -1863,27 +1921,20 @@ fn try_each(
     } else {
         (0..splits.len()).collect()
     };
-    // Splits already known to answer with an empty packet go last — but never
-    // dropped entirely: a device that has since been replugged deserves
-    // another chance, so when every split is marked silent the slate is wiped
-    // instead of leaving nothing to try.
-    let mut candidates: Vec<usize> = allowed
-        .iter()
-        .copied()
-        .filter(|index| !known_silent.contains(index))
-        .collect();
-    candidates.sort_by_key(|index| !declares[*index]);
-    let order: Vec<usize> = if candidates.is_empty() {
-        silent.lock().clear();
-        allowed
-    } else {
-        match hinted {
-            Some(hint) if candidates.contains(&hint) => std::iter::once(hint)
-                .chain(candidates.iter().copied().filter(|index| *index != hint))
-                .collect(),
-            _ => candidates,
-        }
-    };
+    // Order: hinted route (when not silent) -> declaring non-silent ->
+    // declaring silent -> non-declaring non-silent -> non-declaring silent.
+    // Crucially, a silent split is ranked *after* non-silent ones rather than
+    // dropped: if a device's only declaring feature-report interface answers
+    // with zeros/echo on the first poll while a wireless receiver is still
+    // processing (e.g. Keychron 1k's ~200ms delay), subsequent retries must
+    // still poll that interface instead of skipping it for non-declaring splits.
+    let mut order: Vec<usize> = allowed;
+    order.sort_by_key(|&index| {
+        let is_hint = hinted == Some(index) && !known_silent.contains(&index);
+        let is_declaring = declares[index];
+        let is_silent = known_silent.contains(&index);
+        (!is_hint, !is_declaring, is_silent)
+    });
 
     let mut last_error = None;
     let mut declaring_error = None;
@@ -1900,6 +1951,7 @@ fn try_each(
         applog!("[hid] try_each: split {index} operation returned: {outcome:?}");
         match outcome {
             Ok(SplitAnswer::Answered) => {
+                silent.lock().remove(&index);
                 routes.lock().insert(report_id, index);
                 return Ok(());
             }
@@ -2171,5 +2223,26 @@ mod tests {
         for path in ["", "/dev/sda", "/dev/hidraw0/../../etc", "IOService:/x", r"\\?\hid#vid_0bda", "/dev/hidraw999999"] {
             assert_eq!(linux_sysfs_descriptor(path), None, "{path}");
         }
+    }
+
+    #[test]
+    fn skips_linux_logitech_dj_virtual_subdevice_when_receiver_present() {
+        // 046d:40a9 (PRO X Superlight dj child) is skipped when 046d:c547 receiver is present
+        assert!(is_linux_logitech_dj_duplicate(0x046d, 0x40a9, true));
+        // Not skipped if no Logitech receiver is present
+        assert!(!is_linux_logitech_dj_duplicate(0x046d, 0x40a9, false));
+        // Real Logitech receiver (046d:c547) and wired mouse (046d:c09d) are never skipped
+        assert!(!is_linux_logitech_dj_duplicate(0x046d, 0xc547, true));
+        assert!(!is_linux_logitech_dj_duplicate(0x046d, 0xc09d, true));
+    }
+
+    #[test]
+    fn skips_logitech_headsets_and_keeps_mice() {
+        assert!(is_non_mouse_logitech_audio(0x046d, 0x0aba, "PRO X Wireless Gaming Headset"));
+        assert!(is_non_mouse_logitech_audio(0x046d, 0x0ab5, "G733 Gaming Headset"));
+        assert!(is_non_mouse_logitech_audio(0x046d, 0x1234, "Logitech USB Webcam"));
+        assert!(!is_non_mouse_logitech_audio(0x046d, 0xc547, "USB Receiver"));
+        assert!(!is_non_mouse_logitech_audio(0x046d, 0xc09d, "G102 LIGHTSYNC Gaming Mouse"));
+        assert!(!is_non_mouse_logitech_audio(0x1532, 0x0aba, "Some Other Vendor"));
     }
 }

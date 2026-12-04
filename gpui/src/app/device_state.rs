@@ -9,6 +9,9 @@ pub(super) struct Devices {
     pub(super) rescan: bool,
     pub(super) error: Option<String>,
     pub(super) tiles: Vec<Tile>,
+    /// Device keys that proved not to be configurable mice/keyboards (e.g. a
+    /// Logitech HID++ headset) and should stay hidden for this session.
+    pub(super) ignored_keys: std::collections::HashSet<String>,
     pub(super) selected: usize,
     /// Key of the device whose settings page is open, if any.
     pub(super) open: Option<String>,
@@ -108,6 +111,8 @@ pub(super) struct Tile {
     pub(super) keyboard: bool,
     pub(super) key: String,
     pub(super) name: String,
+    /// Name reported by the device, before the optional user override.
+    pub(super) default_name: String,
     /// The registry's label for the driver; what gating and write routing use.
     pub(super) brand: String,
     /// The brand to show (the product's own — see `ConnectedDevice::display_brand`).

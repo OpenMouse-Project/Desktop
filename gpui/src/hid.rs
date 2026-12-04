@@ -65,6 +65,47 @@ pub struct ArtPlacement {
     pub offset_y: f32,
 }
 
+impl ArtPlacement {
+    pub fn measure(img: &image::RgbaImage) -> Option<Self> {
+        let (cw, ch) = img.dimensions();
+        let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0, 0);
+        for (x, y, px) in img.enumerate_pixels() {
+            if px[3] > 16 {
+                (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+            }
+        }
+        if x0 > x1 || ch == 0 {
+            return None;
+        }
+        let (fw, fh) = (cw as f32, ch as f32);
+        let (x, y, w, h, aspect) = (x0 as f32 / fw, y0 as f32 / fh, (x1 - x0 + 1) as f32 / fw, (y1 - y0 + 1) as f32 / fh, fw / fh);
+        let linear = (w * h * aspect).sqrt();
+        Some(Self {
+            height: (50.0 / linear).min(50.0 / (aspect * w).max(0.01)).min(50.0 / h.max(0.01)),
+            aspect,
+            offset_x: (0.5 - (x + w / 2.0)) * 100.0,
+            offset_y: (0.5 - (y + h / 2.0)) * 100.0,
+        })
+    }
+}
+
+#[cfg(test)]
+mod art_tests {
+    use super::ArtPlacement;
+
+    #[test]
+    fn full_bleed_art_is_shrunk_and_centred() {
+        let p = ArtPlacement::measure(&image::RgbaImage::from_pixel(60, 100, image::Rgba([0, 0, 0, 255]))).unwrap();
+        assert!(p.height <= 50.0 && p.height * p.aspect <= 50.0, "{p:?}");
+        assert!(p.offset_x.abs() < 1e-3 && p.offset_y.abs() < 1e-3);
+        let mut img = image::RgbaImage::new(100, 100);
+        for x in 0..50 { for y in 0..50 { img.put_pixel(x, y, image::Rgba([0, 0, 0, 255])); } }
+        let p = ArtPlacement::measure(&img).unwrap();
+        assert!(p.offset_x > 0.0 && p.offset_y > 0.0);
+        assert!(ArtPlacement::measure(&image::RgbaImage::new(10, 10)).is_none());
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct ArtCandidate {
     pub filename: String,
@@ -86,6 +127,14 @@ impl DeviceArt {
     pub fn fetch(&self) -> Option<std::path::PathBuf> {
         let (path, filename) = self.fetch_original()?;
         Some(Self::shrunk(path, filename))
+    }
+
+    pub fn fetch_placed(&self) -> Option<(std::path::PathBuf, Option<ArtPlacement>)> {
+        let (path, filename) = self.fetch_original()?;
+        let known = self.art.clone().filter(|_| filename == self.filename);
+        let path = Self::shrunk(path, filename);
+        let placement = known.or_else(|| image::open(&path).ok().and_then(|img| ArtPlacement::measure(&img.to_rgba8())));
+        Some((path, placement))
     }
 
     /// Artwork can be several times larger than it is ever drawn (2500 px for a
@@ -870,6 +919,27 @@ fn install_host<'js>(
             }),
         )?,
     )?;
+    host.set(
+        "storageLoad",
+        Function::new(ctx.clone(), || -> String {
+            let Some(path) = driver_storage_path() else {
+                return "{}".to_string();
+            };
+            std::fs::read_to_string(&path).unwrap_or_else(|_| "{}".to_string())
+        })?,
+    )?;
+    host.set(
+        "storageSave",
+        Function::new(ctx.clone(), |json: String| {
+            let Some(path) = driver_storage_path() else {
+                return;
+            };
+            if let Some(parent) = path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let _ = std::fs::write(&path, json);
+        })?,
+    )?;
     ctx.globals().set("__host", host)
 }
 
@@ -921,6 +991,10 @@ fn profile_files(action: &str, name: &str, text: &str) -> String {
         },
         _ => fail("Unknown profile file action."),
     }
+}
+
+fn driver_storage_path() -> Option<std::path::PathBuf> {
+    dirs::config_dir().map(|dir| dir.join("openmouse").join("driver-storage.json"))
 }
 
 /// The Tauri `hid_*` command surface, by name, with Tauri's camelCase
