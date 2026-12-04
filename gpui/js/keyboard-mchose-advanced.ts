@@ -167,3 +167,100 @@ export const MACRO_MODES = [
   { value: MCHOSE_MACRO_MODE.whileHeld, label: "Repeat while held" },
   { value: MCHOSE_MACRO_MODE.toggle, label: "Repeat until pressed again" },
 ];
+
+// --- Opposing-key pairs ----------------------------------------------------
+
+/** Key pairs offered, by HID usage: each pair can use SOCD or rapid snap. */
+export const PAIRS = [
+  { id: "wasd-ad", label: "A / D", a: 0x04, b: 0x07 },
+  { id: "wasd-ws", label: "W / S", a: 0x1a, b: 0x16 },
+  { id: "arrows-lr", label: "Left / Right arrow", a: 0x50, b: 0x4f },
+  { id: "arrows-ud", label: "Up / Down arrow", a: 0x52, b: 0x51 },
+];
+
+/** Option values: -1 off, 0-3 SOCD rule, 10 rapid snap. */
+export const PAIR_OFF = -1;
+export const PAIR_SNAP = 10;
+export const PAIR_OPTIONS = [
+  { value: PAIR_OFF, label: "Off" },
+  { value: 0, label: "SOCD: last pressed wins" },
+  { value: 1, label: "SOCD: first key wins" },
+  { value: 2, label: "SOCD: second key wins" },
+  { value: 3, label: "SOCD: neither" },
+  { value: PAIR_SNAP, label: "Rapid snap" },
+];
+
+/** Layers a pair is applied to: the Windows and the Mac base layer. */
+const PAIR_LAYERS = [0, 2];
+
+const MIRROR = (rule: number) => (rule === 1 ? 2 : rule === 2 ? 1 : rule);
+
+/** Matrix index of the key whose factory action on `layer` is this usage. */
+async function colOf(client: any, layer: number, usage: number): Promise<number> {
+  const factory: MchoseAction[] = await client.readDefaultKeymap(layer);
+  const col = factory.findIndex((a) => a.type === MCHOSE_ACTION_TYPE.key && a.code1 === 0 && a.code2 === usage);
+  if (col < 0) throw new RangeError("This keyboard layout has no such key.");
+  return col;
+}
+
+/** The pair settings, as option values, read from the Windows layer. */
+export async function readPairs(client: any, profile: number): Promise<Record<string, number>> {
+  const keymap: MchoseAction[] = await client.readKeymap(profile, PAIR_LAYERS[0]);
+  const travel = await client.readKeyTravel(profile);
+  const out: Record<string, number> = {};
+  for (const pair of PAIRS) {
+    const col = await colOf(client, PAIR_LAYERS[0], pair.a);
+    const action = keymap[col];
+    out[pair.id] = action.type === 0x93 ? PAIR_SNAP : action.type === 0x94 ? travel[col].priority : PAIR_OFF;
+  }
+  return out;
+}
+
+/** Sets a pair on both base layers; the keys' slots are written first and freed afterwards if unused. */
+export async function setPair(client: any, profile: number, pairId: string, option: number): Promise<void> {
+  const pair = PAIRS.find((p) => p.id === pairId);
+  if (!pair) throw new RangeError("That key pair does not exist.");
+  if (option !== PAIR_OFF && option !== PAIR_SNAP && !(Number.isInteger(option) && option >= 0 && option <= 3)) throw new RangeError("Pick how the pair behaves.");
+  for (const layer of PAIR_LAYERS) {
+    const colA = await colOf(client, layer, pair.a);
+    const colB = await colOf(client, layer, pair.b);
+    const factory: MchoseAction[] = await client.readDefaultKeymap(layer);
+    const plainA = factory[colA];
+    const plainB = factory[colB];
+    if (option === PAIR_OFF) {
+      await client.setKeymap(profile, layer, [{ index: colA, action: plainA }, { index: colB, action: plainB }]);
+      continue;
+    }
+    const tables = await client.readAdvancedKeys(profile);
+    const free = (): number => tables.modTap.findIndex((m: any) => empty(m.tap) && empty(m.hold));
+    const claimed = new Set<number>();
+    // A key already in this pair keeps its slot; otherwise take the next free one.
+    const keymap: MchoseAction[] = await client.readKeymap(profile, layer);
+    const slotFor = (col: number): number => {
+      const now = keymap[col];
+      if ((now.type === 0x93 || now.type === 0x94) && !claimed.has(now.code1)) return now.code1;
+      for (let s = 0; s < MCHOSE_ADVANCED_SLOTS; s += 1) {
+        if (!claimed.has(s) && empty(tables.modTap[s].tap) && empty(tables.modTap[s].hold)) return s;
+      }
+      throw new RangeError("All mod-tap slots are in use.");
+    };
+    void free;
+    const slotA = slotFor(colA);
+    claimed.add(slotA);
+    const slotB = slotFor(colB);
+    claimed.add(slotB);
+    await client.setModTap(profile, slotA, { tap: plainA, hold: plainB });
+    await client.setModTap(profile, slotB, { tap: plainB, hold: plainA });
+    const type = option === PAIR_SNAP ? 0x93 : 0x94;
+    await client.setKeymap(profile, layer, [
+      { index: colA, action: { type, code1: slotA, code2: colB } },
+      { index: colB, action: { type, code1: slotB, code2: colA } },
+    ]);
+  }
+  // The rule lives on the keys' travel records, the same for both layers.
+  const colA = await colOf(client, PAIR_LAYERS[0], pair.a);
+  const colB = await colOf(client, PAIR_LAYERS[0], pair.b);
+  const rule = option >= 0 && option <= 3 ? option : 0;
+  await client.setKeyTravel(profile, [{ index: colA, priority: rule }, { index: colB, priority: MIRROR(rule) }]);
+  await freeUnusedSlots(client, profile);
+}

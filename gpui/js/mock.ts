@@ -88,6 +88,8 @@ export const mockMchoseSections = () => [
       options: [{ value: -1, label: "Choose…" }, { value: 1, label: "Profile 2" }, { value: 2, label: "Profile 3" }] },
     { id: "mchose.kb.resetprofile", label: "Reset profile", kind: "choice", current: -1,
       options: [{ value: -1, label: "Choose…" }, { value: 1, label: "Profile 2" }, { value: 2, label: "Profile 3" }] }] },
+  { title: "Opposing keys", controls: [
+    { id: "mchose.kb.pair.wasd-ad", label: "A / D", kind: "choice", current: -1, options: [{ value: -1, label: "Off" }, { value: 1, label: "SOCD: first key wins" }, { value: 10, label: "Rapid snap" }] }] },
   { title: "Macros", controls: [
     { id: "mchose.kb.macro.0", label: "Macro 1", kind: "text", current: "", description: "Keys by name: +Ctrl presses, -Ctrl releases, A taps, a number waits that many ms." },
     { id: "mchose.kb.macromode.0", label: "Macro 1 plays", kind: "choice", current: 1, options: [{ value: 1, label: "Play once" }, { value: 0, label: "Repeat while held" }] }] },

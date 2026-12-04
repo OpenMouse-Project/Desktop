@@ -13,7 +13,7 @@ import {
   type MchoseAction, type MchoseKeyTravel, type MchoseMacro, type MchoseKeyTravelUpdate, type MchoseLighting, type MchoseSettings,
 } from "@openmouse/keyboard-protocol/mchose";
 import {
-  MACRO_MODES, VIRTUAL_MOD_TAP, VIRTUAL_TOGGLE, advancedCategories, describeSlot, formatMacro, freeUnusedSlots, parseMacro, setSlotKey,
+  MACRO_MODES, VIRTUAL_MOD_TAP, VIRTUAL_TOGGLE, advancedCategories, describeSlot, formatMacro, freeUnusedSlots, PAIRS, PAIR_OPTIONS, readPairs, setPair, parseMacro, setSlotKey,
 } from "./keyboard-mchose-advanced";
 
 export const MCHOSE_FEATURES = { actuation: true, remap: true, lighting: true };
@@ -367,6 +367,7 @@ export async function mchoseSections(client: any) {
       : "Empty removes the macro."),
     choice(`macromode.${i}`, `Macro ${i + 1} plays`, macros[i].mode, MACRO_MODES.some((m) => m.value === macros[i].mode) ? MACRO_MODES : [...MACRO_MODES, { value: macros[i].mode, label: "Custom" }]),
   ]);
+  const pairs = await readPairs(client, activeProfile);
   const rates = new Set<number>(product?.pollingRatesHz ?? []);
   if (performance.pollingHz) rates.add(performance.pollingHz);
   const sleeps = new Set<number>([...SLEEP_MINUTES.map((m) => m * 2), settings.sleepTime]);
@@ -389,6 +390,9 @@ export async function mchoseSections(client: any) {
           "Sets another profile back to the factory settings. The keyboard restarts."),
       ] : []),
     ] },
+    { title: "Opposing keys", controls: PAIRS.map((pair) =>
+      choice(`pair.${pair.id}`, pair.label, pairs[pair.id], PAIR_OPTIONS,
+        "SOCD decides what happens when both keys are held; rapid snap releases the first the moment the second goes down.")) },
     { title: "Macros", controls: macroControls },
     { title: "Performance", controls: [
       choice("polling", "Polling rate", performance.pollingHz ?? 0, [...rates].sort((a, b) => a - b).map((hz) => ({ value: hz, label: `${hz} Hz` }))),
@@ -445,6 +449,12 @@ export async function writeMchoseKeyboard(client: any, action: string, value: un
     if (value === activeProfile) throw new RangeError("The active profile can't be removed or reset here.");
     if (id === "deleteprofile") await client.deleteProfile(value);
     else await client.factoryReset(value);
+    return;
+  }
+  const pairId = /^pair\.(.+)$/.exec(id);
+  if (pairId) {
+    if (!Number.isInteger(value)) throw new RangeError("Pick how the pair behaves.");
+    await setPair(client, activeProfile, pairId[1], value as number);
     return;
   }
   const macroId = /^macro(mode)?\.(\d+)$/.exec(id);

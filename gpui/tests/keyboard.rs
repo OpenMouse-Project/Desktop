@@ -91,7 +91,7 @@ fn an_mchose_keyboard_offers_lighting_actuation_settings_and_keys() {
 
     // Settings come as controls on the Advanced tab.
     let advanced: Vec<_> = device.tabs.expect("tabs").advanced.iter().flat_map(|s| &s.controls).map(|c| c.id.clone()).collect();
-    assert!(advanced.contains(&"mchose.kb.macro.0".to_string()));
+    assert!(advanced.contains(&"mchose.kb.macro.0".to_string()) && advanced.contains(&"mchose.kb.pair.wasd-ad".to_string()));
     assert!(advanced.contains(&"mchose.kb.deleteprofile".to_string()) && advanced.contains(&"mchose.kb.resetprofile".to_string()));
     assert!(advanced.contains(&"mchose.kb.polling".to_string()) && advanced.contains(&"mchose.kb.lockwin".to_string()));
 
