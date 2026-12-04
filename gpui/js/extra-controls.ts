@@ -64,6 +64,23 @@ function toggle(id: string, method: string, tab: keyof Extras, section: string, 
 
 const SPECS: Spec[] = [
   {
+    id: "x.onboard.save", method: "saveOnboardSettings", tab: "advanced", section: "Onboard profile",
+    control: () => ({
+      label: "Save to mouse", description: "Save the current DPI stages, polling rate, lift-off distance and brightness.",
+      kind: "choice", options: [{ value: "save", label: "Save" }], current: null,
+    }),
+    write: (info) => callClientMethod(info, "saveOnboardSettings"),
+  },
+  {
+    id: "x.lighting.brightness", method: "setLightingBrightness", tab: "advanced", section: "Lighting",
+    control: (s) => s.lighting?.brightness == null ? null : ({
+      label: "Brightness", kind: "number", min: 0, max: 100, step: 1, unit: "%", current: s.lighting.brightness,
+    }),
+    write: async (info, s, value) => {
+      s.lighting.brightness = await callClientMethod(info, "setLightingBrightness", Number(value));
+    },
+  },
+  {
     // Continuous lift-off height (Finalmouse, Hitscan, ATK, Keychron, Lamzu).
     id: "perf.x.liftScale", method: "setLiftOffScale", tab: "performance", section: "Lift-off height",
     control: (s) => {
