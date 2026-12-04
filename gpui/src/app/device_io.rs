@@ -78,6 +78,7 @@ impl AppView {
                 let mut old: Vec<Tile> = std::mem::take(&mut v.devices.tiles);
                 v.devices.tiles = candidates
                     .iter()
+                    .filter(|c| !v.devices.ignored_keys.contains(&c.info.key))
                     .map(|c| {
                         match old.iter().position(|t| t.key == c.info.key) {
                             Some(i) => old.swap_remove(i),
@@ -816,6 +817,21 @@ impl AppView {
                         tile.status = TileStatus::Connected(readout);
                     }
                     Ok(Err(error)) => {
+                        if error.to_ascii_lowercase().contains("is not a mouse") {
+                            crate::logging::log(&format!(
+                                "[device] hiding non-mouse interface {key}: {error}"
+                            ));
+                            v.devices.ignored_keys.insert(key.clone());
+                            v.devices.tiles.retain(|t| t.key != key);
+                            v.devices.selected =
+                                v.devices.selected.min(v.devices.tiles.len().saturating_sub(1));
+                            if v.devices.open.as_deref() == Some(key.as_str()) {
+                                v.devices.open = None;
+                            }
+                            v.refresh_presence(cx);
+                            cx.notify();
+                            return;
+                        }
                         if !(quiet && matches!(tile.status, TileStatus::Connected(_))) {
                             tile.status = TileStatus::Failed(error);
                         }

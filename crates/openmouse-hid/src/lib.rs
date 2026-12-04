@@ -772,6 +772,40 @@ pub fn hid_vendors_with_usage(api_handle: &HidApiHandle, usage_page: u16, usage:
 // (those have run on a spawned thread since the very start of this file's
 // history without incident). Left blocking here; the high-frequency calls
 // during a `readStatus()` walk — the ones that actually caused the original
+const LOGITECH_VENDOR_ID: u16 = 0x046d;
+
+/// On Linux, `hid-logitech-dj` exposes every mouse paired to a Lightspeed/Unifying
+/// receiver (`046d:c5xx`) as a *second* virtual hidraw node with a wireless PID
+/// in `0x4000..=0x40FF` (e.g. `046d:40a9` alongside `046d:c547`). Skip those
+/// duplicates when a Logitech receiver is already present.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn is_linux_logitech_dj_duplicate(
+    vendor_id: u16,
+    product_id: u16,
+    has_logitech_receiver: bool,
+) -> bool {
+    vendor_id == LOGITECH_VENDOR_ID
+        && (0x4000..=0x40FF).contains(&product_id)
+        && has_logitech_receiver
+}
+
+/// Logitech wireless headsets, speakers, microphones, and webcams expose the
+/// same HID++ vendor usage page as Logitech mice (e.g. `046d:0aba` PRO X
+/// Wireless Gaming Headset). Skip them up front so they don't show up as
+/// broken mouse cards.
+fn is_non_mouse_logitech_audio(vendor_id: u16, product_id: u16, product_string: &str) -> bool {
+    if vendor_id != LOGITECH_VENDOR_ID {
+        return false;
+    }
+    if (0x0A00..=0x0AFF).contains(&product_id) {
+        return true;
+    }
+    let lower = product_string.to_ascii_lowercase();
+    ["headset", "headphone", "speaker", "microphone", "webcam", "camera"]
+        .iter()
+        .any(|kw| lower.contains(kw))
+}
+
 // UI freeze — are the ones below that stayed async.
 pub fn hid_list_interfaces(
     api_handle: &HidApiHandle,
@@ -845,14 +879,37 @@ pub fn hid_list_interfaces(
             extra_paths
         };
 
+        #[cfg(target_os = "linux")]
+        let has_logitech_receiver = groups
+            .keys()
+            .any(|&(vid, pid)| vid == LOGITECH_VENDOR_ID && (0xC500..=0xC5FF).contains(&pid));
+
         let mut result: Vec<HidInterface> = groups
             .into_iter()
-            .map(|((vendor_id, product_id), infos)| {
+            .filter_map(|((vendor_id, product_id), infos)| {
+                #[cfg(target_os = "linux")]
+                if is_linux_logitech_dj_duplicate(vendor_id, product_id, has_logitech_receiver) {
+                    applog!(
+                        "[hid] skipping Linux hid-logitech-dj virtual sub-device {:04x}:{:04x} (already exposed via USB receiver)",
+                        vendor_id,
+                        product_id
+                    );
+                    return None;
+                }
                 let product_string = infos
                     .iter()
                     .find_map(|info| info.product_string())
                     .unwrap_or("")
                     .to_string();
+                if is_non_mouse_logitech_audio(vendor_id, product_id, &product_string) {
+                    applog!(
+                        "[hid] skipping non-mouse Logitech audio/video device {:04x}:{:04x} ({})",
+                        vendor_id,
+                        product_id,
+                        product_string
+                    );
+                    return None;
+                }
                 let manufacturer_string = infos
                     .iter()
                     .find_map(|info| info.manufacturer_string())
@@ -865,14 +922,14 @@ pub fn hid_list_interfaces(
                     .unwrap_or(&[]);
                 #[cfg(not(target_os = "windows"))]
                 let extra: &[String] = &[];
-                HidInterface {
+                Some(HidInterface {
                     key: interface_key(vendor_id, product_id),
                     vendor_id,
                     product_id,
                     product_string,
                     manufacturer_string,
                     collections: interface_collections(api, vendor_id, product_id, &infos, extra),
-                }
+                })
             })
             .collect();
         result.sort_by(|a, b| a.key.cmp(&b.key));
@@ -2171,5 +2228,26 @@ mod tests {
         for path in ["", "/dev/sda", "/dev/hidraw0/../../etc", "IOService:/x", r"\\?\hid#vid_0bda", "/dev/hidraw999999"] {
             assert_eq!(linux_sysfs_descriptor(path), None, "{path}");
         }
+    }
+
+    #[test]
+    fn skips_linux_logitech_dj_virtual_subdevice_when_receiver_present() {
+        // 046d:40a9 (PRO X Superlight dj child) is skipped when 046d:c547 receiver is present
+        assert!(is_linux_logitech_dj_duplicate(0x046d, 0x40a9, true));
+        // Not skipped if no Logitech receiver is present
+        assert!(!is_linux_logitech_dj_duplicate(0x046d, 0x40a9, false));
+        // Real Logitech receiver (046d:c547) and wired mouse (046d:c09d) are never skipped
+        assert!(!is_linux_logitech_dj_duplicate(0x046d, 0xc547, true));
+        assert!(!is_linux_logitech_dj_duplicate(0x046d, 0xc09d, true));
+    }
+
+    #[test]
+    fn skips_logitech_headsets_and_keeps_mice() {
+        assert!(is_non_mouse_logitech_audio(0x046d, 0x0aba, "PRO X Wireless Gaming Headset"));
+        assert!(is_non_mouse_logitech_audio(0x046d, 0x0ab5, "G733 Gaming Headset"));
+        assert!(is_non_mouse_logitech_audio(0x046d, 0x1234, "Logitech USB Webcam"));
+        assert!(!is_non_mouse_logitech_audio(0x046d, 0xc547, "USB Receiver"));
+        assert!(!is_non_mouse_logitech_audio(0x046d, 0xc09d, "G102 LIGHTSYNC Gaming Mouse"));
+        assert!(!is_non_mouse_logitech_audio(0x1532, 0x0aba, "Some Other Vendor"));
     }
 }
