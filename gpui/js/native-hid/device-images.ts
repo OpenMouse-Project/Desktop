@@ -87,6 +87,8 @@ const DEVICE_IMAGES: ReadonlyMap<string, string> = new Map([
   ["3434:0440", "keychron-nape-pro.png"],
   ["3434:d026", "keychron-nape-pro.png"],
   ["3434:d029", "keychron-nape-pro.png"],
+  // MCHOSE Ace 68 V2 III.
+  ["3837:3024", "mchose-ace68-v2.png"],
   // Teevolution Terra Pro wired / receiver Compx transports.
   ["3554:f520", "teevolution-terra-pro.png"],
   ["3554:f522", "teevolution-terra-pro.png"],
@@ -162,6 +164,7 @@ const LOCAL_OVERRIDES: Readonly<Record<string, string>> = {
   "attackshark-x11.png": "/devices/attackshark-x11.png",
   "keychron-nape-pro.png": "/devices/keychron-nape-pro.png",
   "logitech-mx-master-4.png": "/devices/logitech-mx-master-4.png",
+  "mchose-ace68-v2.png": "/devices/mchose-ace68-v2.png",
   "pulsar-pro-dongle.png": "/devices/pulsar-pro-dongle.png",
 };
 

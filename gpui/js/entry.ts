@@ -10,7 +10,7 @@ import { connectKeyboard, describeKeyboard, listKeyboards, keyboardMacroOp, keyb
 import { DepthStream, openTravel } from "./depth-stream";
 import { napeEditedLayer, readNapeLayer } from "./nape-controls";
 import { ALL_STAGE_SUPPORT, driverSetters, stageSupport } from "./dpi-stages";
-import { isMockKey, mockBrand, mockKeyboard, mockKeyboardOp, mockCandidates, mockDepths, mockOnboard, mockOnboardAction, mockStatus } from "./mock";
+import { isMockKey, mockBrand, mockKeyboard, mockKeyboardOp, mockMchoseSections, mockMchoseWrite, mockCandidates, mockDepths, mockOnboard, mockOnboardAction, mockStatus } from "./mock";
 import { artBounds, deviceImageCandidates } from "./native-hid/device-images";
 import * as logitechWrite from "./native-hid/logitech-actions";
 import * as genericWrite from "./native-hid/write";
@@ -115,7 +115,7 @@ const mockWanted = (): string => String((globalThis as any).__mock ?? "");
     const { key, action, args } = JSON.parse(argsJson) as { key: string; action: string; args: any };
     const candidate = lastList.get(key);
     if (!candidate) throw new Error(`Unknown interface ${key}; list candidates first.`);
-    if (isMockKey(key)) return JSON.stringify(mockKeyboardOp(action, args));
+    if (isMockKey(key)) return JSON.stringify(mockKeyboardOp(action, args, key));
     return JSON.stringify(await keyboardOp(candidate.info, action, args));
   },
   async connect(key: string): Promise<string> {
@@ -124,7 +124,10 @@ const mockWanted = (): string => String((globalThis as any).__mock ?? "");
     if (!candidate) throw new Error(`Unknown interface ${key}; list candidates first.`);
     const mock = isMockKey(key);
     if ((candidate as any).kind === "keyboard") {
-      return JSON.stringify(mock ? describeKeyboard(key, "Wuque Studio", mockKeyboard()) : await connectKeyboard(candidate.info));
+      if (!mock) return JSON.stringify(await connectKeyboard(candidate.info));
+      const mocked = describeKeyboard(key, mockKeyboard(key).brand, mockKeyboard(key));
+      if (key === "mock:mchose") mocked.tabs.advanced.unshift(...(mockMchoseSections() as any[]));
+      return JSON.stringify(mocked);
     }
     const device = mock ? { key, brand: mockBrand(key), driver: "Mock", status: mockStatus(key) as any } : await connectToInterface(candidate.info);
     const caps = mock ? ({ sleepTimeouts: null, lowPowerThresholds: null, debounceMaxMs: null, debounceOptions: null, dpiMax: 26000 } as any) : deviceCapabilities(candidate.info);
@@ -210,7 +213,6 @@ const mockWanted = (): string => String((globalThis as any).__mock ?? "");
     if (!candidate) throw new Error(`Unknown interface ${key}; list candidates first.`);
     return JSON.stringify(
       await withLogitechClient(candidate.info, `onboard ${action}`, async (client: any) => {
-        client.profileFormatId ??= lastStatus.get(key)?.onboardProfileFormat?.id ?? null;
         try {
           if (action === "useProfile") {
             // A stored profile only runs while the mouse is in Onboard mode.
@@ -321,6 +323,7 @@ const mockWanted = (): string => String((globalThis as any).__mock ?? "");
     if (!candidate) throw new Error(`Unknown interface ${key}; list candidates first.`);
     await travel.stop(key);
     if ((candidate as any).kind === "keyboard") {
+      if (key === "mock:mchose") return JSON.stringify(mockMchoseWrite(action, value));
       return JSON.stringify(isMockKey(key) ? value : await writeKeyboard(candidate.info, action, value));
     }
     const w = brand === "Logitech" ? logitechWrite : genericWrite;
@@ -354,7 +357,6 @@ const mockWanted = (): string => String((globalThis as any).__mock ?? "");
     }
     if (brand === "Logitech" && (action === "dpi" || action === "pollingRate" || action === "liftOff") && onboard?.deviceMode === "Onboard" && onboard?.onboardProfileFormat?.writable) {
       return JSON.stringify(await withLogitechClient(info, `profile ${action}`, async (client: any) => {
-        client.profileFormatId ??= onboard.onboardProfileFormat.id ?? null;
         const profile = (await client.readOnboardProfiles()).find((p: any) => p.isCurrent);
         if (!profile) throw new Error("Couldn't find the profile the mouse is running.");
         if (action === "liftOff") {
@@ -366,10 +368,6 @@ const mockWanted = (): string => String((globalThis as any).__mock ?? "");
         }
         if (action === "pollingRate") {
           const wired = onboard.connectionType === "Wired";
-          if (client.usbTransportId == null) {
-            const firmware = await client.getFeature(0x0003);
-            if (firmware.index) client.usbTransportId = (await client.readIdentity(firmware.index)).transportIds.USB ?? null;
-          }
           await client.writeActiveProfile({ sector: profile.sector, [wired ? "reportRateWiredHz" : "reportRateWirelessHz"]: value });
         } else {
           const [x, y] = typeof value === "number" ? [value, value] : [value.x, value.y];

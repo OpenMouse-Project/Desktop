@@ -671,8 +671,10 @@ async function applyHits(info: HidInterfaceInfo, t: any, buttons: Iterable<numbe
 
 /** Writes one control by id (the dispatch for everything `describeControls` emits). */
 export async function writeControl(info: HidInterfaceInfo, status: any, id: string, value: any): Promise<unknown> {
-  if (info.key.startsWith("mock:")) return value;
   if (isStageControl(id)) return writeStage(info, status, id, value);
+  if (id.startsWith("hits.")) return writeHits(info, status, id, value);
+  if (id.startsWith("mag.") && !id.startsWith("mag.info.")) return writeMagnetic(info, status, id, value);
+  if (info.key.startsWith("mock:")) return value;
   if (isExtraControl(id)) return writeExtra(info, status, id, value);
   if (id.startsWith("keychron.")) return writeKeychron(info, status, id, value);
   // Some drivers name a shared setting differently.
@@ -689,8 +691,6 @@ export async function writeControl(info: HidInterfaceInfo, status: any, id: stri
   }
   // The shared remapper: the button's display label is the part after the slash.
   if (id.startsWith("gen.button/")) return w.setButtonMapping(info, id.slice("gen.button/".length), value);
-  if (id.startsWith("hits.")) return writeHits(info, status, id, value);
-  if (id.startsWith("mag.") && !id.startsWith("mag.info.")) return writeMagnetic(info, status, id, value);
   // Table-driven generic setting: `gen.set/<field>/<method>`.
   if (id.startsWith("gen.set/")) return callClientMethod(info, id.split("/")[2], value);
   const [family, kind, rest] = id.split(".");

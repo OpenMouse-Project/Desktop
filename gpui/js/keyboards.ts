@@ -10,6 +10,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { VIA_USAGE, VIA_USAGE_PAGE } from "@openmouse/keyboard-protocol/via";
 import { WUQUE_FEATURES, wuqueOp } from "./keyboard-wuque";
 import { VIA_FEATURES, viaMacroOp, viaMacroPanel, viaOp, viaSections, viaWrite } from "./keyboard-via";
+import { isMchoseKeyboardControl, MCHOSE_FEATURES, mchoseOp, mchoseSections, writeMchoseKeyboard } from "./keyboard-mchose";
 import { DEVICE_DRIVERS, type DeviceDriver } from "@openmouse/keyboard-protocol/drivers/registry";
 import { SUPPORTED_HID_FILTERS } from "@openmouse/keyboard-protocol/drivers/vendors";
 import { listHidInterfaces, TauriHidDevice, type HidInterfaceInfo } from "./native-hid/tauri-hid-device";
@@ -122,7 +123,7 @@ async function withKeyboard<T>(info: KeyboardInterface, work: (client: any, bran
         resolve(await work(client, driver.brand));
       } finally {
         clearTimeout(timer);
-        await client.close().catch(() => undefined);
+        if (!client.keepOpen) await client.close().catch(() => undefined);
       }
     }).catch(reject);
   });
@@ -167,7 +168,7 @@ export function describeKeyboard(key: string, brand: string, status: any) {
     status: {
       ...status,
       firmware: version ? [version] : status.firmware ?? [],
-      keyboardFeatures: brand === "Wuque Studio" ? WUQUE_FEATURES : brand === "VIA" ? VIA_FEATURES : null,
+      keyboardFeatures: brand === "Wuque Studio" ? WUQUE_FEATURES : brand === "VIA" ? VIA_FEATURES : brand === "MCHOSE" ? MCHOSE_FEATURES : null,
     },
     controls: null,
     tabs: {
@@ -186,7 +187,7 @@ export async function connectKeyboard(info: KeyboardInterface) {
     const rates = status.logitech ?? await polling(client);
     const sections = status.logitech?.onboardMemory
       ? await logitechKeyboardSections(client, info.key, status.logitech)
-      : [];
+      : brand === "MCHOSE" ? await mchoseSections(client) : [];
     const readout = describeKeyboard(info.key, brand, {
       ...status, pollingRateHz: rates.pollingRateHz, supportedPollingRates: rates.supportedPollingRates,
       // These controls are offered only after the hardware returns a profile.
@@ -215,8 +216,9 @@ export async function keyboardMacroOp(info: HidInterfaceInfo, op: string, args: 
 export async function keyboardOp(info: HidInterfaceInfo, op: string, args: any): Promise<unknown> {
   return withKeyboard(info, async (client, brand) => {
     if (brand === "VIA") return viaOp(client, info, op, args);
-    if (brand !== "Wuque Studio") throw new Error("This app can't change that on this keyboard yet.");
-    return wuqueOp(client, op, args);
+    if (brand === "Wuque Studio") return wuqueOp(client, op, args);
+    if (brand === "MCHOSE") return mchoseOp(client, op, args);
+    throw new Error("This app can't change that on this keyboard yet.");
   });
 }
 
@@ -240,6 +242,15 @@ export async function writeKeyboard(info: KeyboardInterface, action: string, val
       const readout = describeKeyboard(info.key, brand, await client.readStatus());
       const via = await viaSections(client, info);
       return { tabs: { ...readout.tabs, advanced: [...via.advanced as any[], ...readout.tabs.advanced], keyboardLighting: via.lighting } };
+    });
+  }
+  if (isMchoseKeyboardControl(action)) {
+    return withKeyboard(info, async (client, brand) => {
+      if (brand !== "MCHOSE") throw new Error("This control requires an MCHOSE keyboard.");
+      if (await writeMchoseKeyboard(client, action, value) === "rebooted") return -1;
+      const status = await client.readStatus();
+      const readout = describeKeyboard(info.key, brand, status);
+      return { tabs: { ...readout.tabs, advanced: [...await mchoseSections(client), ...readout.tabs.advanced] } };
     });
   }
   if (action !== "pollingRate") throw new Error("This app can't change that on a keyboard yet.");
