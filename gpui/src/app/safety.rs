@@ -70,16 +70,14 @@ impl AppView {
         let edit = self.devices.queued.remove(0);
         let rescue = edit.is_rescue();
         let target = self.devices.tiles.iter().position(|t| t.key == edit.target().0 && matches!(t.status, TileStatus::Connected(_)));
-        if let (true, Some(index)) = (rescue, target) {
+        if let (true, Some(index), Queued::Control { id, value, .. }) = (rescue, target, &edit) {
             if index != self.devices.selected {
-                let key = edit.target().0.to_string();
-                if self.devices.open.is_some() {
-                    self.open_device(&key, cx);
-                } else {
-                    self.devices.selected = index;
-                }
                 self.show_toast("Restoring the left click on the mouse the shortcut was pressed for.", false, cx);
             }
+            let shown = std::mem::replace(&mut self.devices.selected, index);
+            self.write_control(id.clone(), value.clone(), cx);
+            self.devices.selected = shown;
+            return;
         }
         // Writes go to the selected device; an edit for another is out of date.
         if self.devices.tiles.get(self.devices.selected).map(|t| t.key.as_str()) != Some(edit.target().0) {
@@ -235,6 +233,9 @@ impl AppView {
                         }
                     }
                 }
+                if v.devices.sync_after_read.remove(&key) {
+                    v.sync_running_profiles(cx);
+                }
                 v.next_write(cx);
                 cx.notify();
             });
@@ -255,7 +256,7 @@ impl AppView {
         // A Logitech mouse answers with the old polling rate just after a live
         // change (see `patch_readout`): keep the confirmed one.
         let polling_written = self.devices.polling_written.remove(key);
-        let stale_polling = tile.brand == "Logitech" && polling_written;
+        let stale_polling = tile.brand == "Logitech" && polling_written && expected.iter().any(|e| e.action == "pollingRate");
         if stale_polling {
             new.polling_hz = old.polling_hz;
         }

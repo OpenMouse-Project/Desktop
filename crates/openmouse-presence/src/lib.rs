@@ -138,8 +138,8 @@ impl Presence {
     /// trusted - otherwise the switch would look on while nothing is connected.
     pub fn enable(&self) -> Result<(), String> {
         applog!("[discord] enable requested");
-        self.wanted.store(true, std::sync::atomic::Ordering::Relaxed);
         let mut guard = self.connection.lock();
+        self.wanted.store(true, std::sync::atomic::Ordering::Relaxed);
         connect(&mut guard)?;
         let connection = guard.as_mut().expect("connection just established");
         let started = connection.started;
@@ -174,8 +174,8 @@ impl Presence {
 
     pub fn disable(&self) -> Result<(), String> {
         applog!("[discord] disable requested");
-        self.wanted.store(false, std::sync::atomic::Ordering::Relaxed);
         let mut guard = self.connection.lock();
+        self.wanted.store(false, std::sync::atomic::Ordering::Relaxed);
         if let Some(mut connection) = guard.take() {
             if let Err(error) = connection.client.close() {
                 applog!("[discord] disconnect failed: {error}");

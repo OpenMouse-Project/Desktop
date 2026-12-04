@@ -120,12 +120,12 @@ async function withKeyboard<T>(info: KeyboardInterface, work: (client: any, bran
       const timer = setTimeout(() => reject(new Error("The keyboard took too long to answer.")), READ_TIMEOUT_MS);
       try {
         await client.open();
-        resolve(await work(client, driver.brand));
+        return await work(client, driver.brand);
       } finally {
         clearTimeout(timer);
         if (!client.keepOpen) await client.close().catch(() => undefined);
       }
-    }).catch(reject);
+    }).then(resolve, reject);
   });
 }
 

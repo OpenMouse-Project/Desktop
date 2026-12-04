@@ -46,6 +46,7 @@ pub(super) struct Devices {
     /// Writes made to each device, so only the latest one reads it back.
     pub(super) write_rounds: std::collections::HashMap<String, u64>,
     pub(super) polling_written: std::collections::HashSet<String>,
+    pub(super) sync_after_read: std::collections::HashSet<String>,
     pub(super) write_error: Option<String>,
 }
 

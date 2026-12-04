@@ -311,6 +311,17 @@ const mockWanted = (): string => String((globalThis as any).__mock ?? "");
    * makes. Resolves to the value the device actually applied.
    */
   async write(argsJson: string): Promise<string> {
+    const { key, action } = JSON.parse(argsJson) as { key: string; action: string };
+    const status = lastStatus.get(key);
+    const before = status && { dpi: status.dpi, dpiY: status.dpiY };
+    try {
+      return await (globalThis as any).__api.writeOnce(argsJson);
+    } catch (error) {
+      if (action === "dpi" && before) Object.assign(status, before);
+      throw error;
+    }
+  },
+  async writeOnce(argsJson: string): Promise<string> {
     let { key, brand, action, value } = JSON.parse(argsJson) as {
       key: string;
       brand: string;
@@ -358,6 +369,7 @@ const mockWanted = (): string => String((globalThis as any).__mock ?? "");
           if (!lod || !profile.dpiStages.some((stage: any) => stage.lod > 0)) throw new Error("This profile doesn't store a lift-off distance. Switch the mouse to host mode to change it.");
           const stages = profile.dpiStages.map((stage: any) => ({ ...stage, lod }));
           await client.writeActiveProfile({ sector: profile.sector, dpiStages: { stages, defaultIndex: Math.min(profile.defaultDpiIndex ?? 0, stages.length - 1) } });
+          await client.setCurrentProfile(profile.sector);
           return value;
         }
         if (action === "pollingRate") {
@@ -371,7 +383,7 @@ const mockWanted = (): string => String((globalThis as any).__mock ?? "");
           await client.writeActiveProfile({ sector: profile.sector, dpiStages: { stages, defaultIndex: index } });
         }
         await client.setCurrentProfile(profile.sector);
-        return typeof value === "number" ? value : Math.round(value.x ?? value);
+        return typeof value === "number" ? value : { x: Math.round(value.x), y: Math.round(value.y) };
       }));
     }
     switch (action) {

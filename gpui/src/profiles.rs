@@ -167,8 +167,11 @@ fn save_json(path: Option<PathBuf>, value: &impl Serialize) {
     }
 }
 
+static RESTORES: std::sync::Mutex<Option<BTreeMap<String, GameProfile>>> = std::sync::Mutex::new(None);
+
 pub fn restores() -> BTreeMap<String, GameProfile> {
-    restores_path().and_then(|p| crate::settings::read_json(&p)).unwrap_or_default()
+    let mut held = RESTORES.lock().unwrap_or_else(|e| e.into_inner());
+    held.get_or_insert_with(|| restores_path().and_then(|p| crate::settings::read_json(&p)).unwrap_or_default()).clone()
 }
 
 pub fn set_restore(device: &str, restore: Option<GameProfile>) {
@@ -178,6 +181,7 @@ pub fn set_restore(device: &str, restore: Option<GameProfile>) {
         None => all.remove(device),
     };
     save_json(restores_path(), &all);
+    *RESTORES.lock().unwrap_or_else(|e| e.into_inner()) = Some(all);
 }
 
 impl GameProfile {

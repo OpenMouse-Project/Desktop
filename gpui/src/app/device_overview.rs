@@ -145,7 +145,7 @@ impl AppView {
                         options.iter().rev().copied().find(|o| *o < from).unwrap_or(from + by)
                     }
                     .clamp(min, max);
-                    if this.settings.instant_apply {
+                    if this.settings.instant_apply && this.editing_profile().is_none() && this.locked_game().is_none() {
                         this.devices.dpi_pending = Some(next);
                     }
                     set(this, next, cx);

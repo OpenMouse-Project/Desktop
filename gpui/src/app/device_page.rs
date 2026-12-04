@@ -16,7 +16,6 @@ impl AppView {
         let muted = cx.theme().muted_foreground;
         let busy = self.devices.writing.is_some();
         let staged = &self.devices.staged;
-        let instant = self.settings.instant_apply;
 
         // One quiet line under the name: brand, link and battery.
         let mut facts = h_flex().gap_3().items_center().text_sm().text_color(muted).child(tile.display_brand.clone());
@@ -54,7 +53,7 @@ impl AppView {
 
         let body = self.render_device_body(tile, view_width, view_height, false, cx);
 
-        let show_bar = !instant && !staged.is_empty();
+        let show_bar = !staged.is_empty();
         let apply_bar = div()
             .absolute()
             .left(px(PAGE_PAD))
@@ -461,7 +460,7 @@ impl AppView {
             ));
         }
 
-        let pad_bottom = !profile_mode && !instant && !staged.is_empty();
+        let pad_bottom = !profile_mode && !staged.is_empty();
         h_flex()
             .flex_1()
             .min_h_0()

@@ -258,7 +258,10 @@ impl AppView {
                         return;
                     }
                     Ok(Err(error)) if error.to_ascii_lowercase().contains("is not a mouse") => continue,
-                    _ => return,
+                    _ => {
+                        let _ = view.update(cx, |v: &mut Self, _| v.devices.ignored_keys.remove(&key));
+                        return;
+                    }
                 }
             }
         })
@@ -331,6 +334,9 @@ impl AppView {
         if let Some(Tile { status: TileStatus::Connected(r), .. }) = self.devices.tiles.iter_mut().find(|t| t.key == key) {
             r.dpi_y = Some(y);
         }
+        if let Some(draft) = self.devices.stage_draft.as_mut().filter(|d| d.key == key) {
+            draft.set_default_y(y.round() as i64);
+        }
     }
 
     /// Reflects a confirmed write in the page. The value is what the driver
@@ -358,9 +364,8 @@ impl AppView {
         }
         match action {
             "dpi" => {
-                r.dpi = applied.as_f64().or(r.dpi);
-                // Linked writes put Y on X as well; an unlinked pair sets Y after this.
-                r.dpi_y = r.dpi;
+                r.dpi = applied.as_f64().or_else(|| applied.get("x").and_then(|x| x.as_f64())).or(r.dpi);
+                r.dpi_y = applied.get("y").and_then(|y| y.as_f64()).or(r.dpi);
             }
             "pollingRate" => r.polling_hz = applied.as_f64().or(r.polling_hz),
             "liftOff" => r.lod = applied.as_str().map(str::to_string).or_else(|| r.lod.take()),
@@ -383,8 +388,12 @@ impl AppView {
         }
         let selected = self.devices.tiles.get(self.devices.selected).is_some_and(|t| t.key == key);
         if into_profile && selected && action == "dpi" {
-            if let (Some(dpi), Some(draft)) = (applied.as_f64(), self.devices.stage_draft.as_mut()) {
+            let x = applied.as_f64().or_else(|| applied.get("x").and_then(|x| x.as_f64()));
+            if let (Some(dpi), Some(draft)) = (x, self.devices.stage_draft.as_mut()) {
                 draft.set_default_dpi(dpi.round() as i64);
+                if let Some(y) = applied.get("y").and_then(|y| y.as_f64()) {
+                    draft.set_default_y(y.round() as i64);
+                }
             }
         }
         if into_profile && selected && action == "liftOff" {
@@ -431,7 +440,7 @@ impl AppView {
                     Ok(Ok(list)) => {
                         v.devices.onboard = Some(list);
                         v.devices.onboard_key = Some(key.clone());
-                        if v.stage_seq == v.stage_sent {
+                        if v.stage_seq == v.stage_sent && v.devices.writing.as_deref() != Some("stages") {
                             v.devices.stage_draft = None;
                         }
                     }
@@ -487,7 +496,9 @@ impl AppView {
                             v.saved("Profile list", cx);
                         }
                         if action == "factory" {
-                            v.devices.stage_draft = None;
+                            if v.devices.stage_draft.as_ref().is_some_and(|d| d.key == key) {
+                                v.devices.stage_draft = None;
+                            }
                             v.show_toast("Factory profiles restored.", false, cx);
                         }
                         if action == "useProfile" {
@@ -568,10 +579,11 @@ impl AppView {
             let result = service.write(&key, &brand, &format!("control:{id}"), value.clone()).await;
             let _ = view.update(cx, |v: &mut Self, cx| {
                 v.devices.writing = None;
-                if !matches!(result, Ok(Ok(_))) {
-                    if let Some(entry) = v.text_controls.colours.get_mut(&format!("{key}/{id}")) {
-                        entry.0.clear();
-                    }
+                if let Some(entry) = v.text_controls.colours.get_mut(&format!("{key}/{id}")) {
+                    entry.0 = match (&result, value.as_str()) {
+                        (Ok(Ok(_)), Some(hex)) => hex.to_string(),
+                        _ => String::new(),
+                    };
                 }
                 let mut expected = Vec::new();
                 match result {
@@ -586,7 +598,7 @@ impl AppView {
                         }
                         let name = v.control_name(&key, &id);
                         v.saved(&name, cx);
-                        if id.starts_with("via.") && id != "via.file.save" {
+                        if id.starts_with("via.") && id != "via.file.save" && v.devices.open.as_deref() == Some(key.as_str()) {
                             v.keyboard.drop_board();
                             if matches!(v.devices.tab, DeviceTab::Keys | DeviceTab::Actuation) {
                                 v.load_keyboard_tab(v.devices.tab, cx);
@@ -764,9 +776,10 @@ impl AppView {
                             v.devices.dpi_pending = None;
                         }
                         v.patch_readout(&key, action, &applied, cx);
-                        if let Some(y) = requested_y {
+                        if let Some(y) = requested_y.filter(|_| applied.get("y").is_none()) {
                             v.patch_dpi_y(&key, y);
                         }
+                        let applied = applied.get("x").cloned().unwrap_or(applied);
                         v.refresh_presence(cx);
                         expected.push(Expected { action: action.to_string(), value: applied });
                         v.saved(setting_name(action), cx);
@@ -879,7 +892,7 @@ impl AppView {
                 for (action, applied) in &applied_values {
                     v.patch_readout(&key, action, applied, cx);
                     if *action == "dpi" {
-                        if let Some(y) = staged.dpi_y {
+                        if let Some(y) = staged.dpi_y.filter(|_| applied.get("y").is_none()) {
                             v.patch_dpi_y(&key, y);
                         }
                     }
@@ -887,7 +900,7 @@ impl AppView {
                 v.refresh_presence(cx);
                 let expected = applied_values
                     .into_iter()
-                    .map(|(action, value)| Expected { action: action.to_string(), value })
+                    .map(|(action, value)| Expected { action: action.to_string(), value: value.get("x").cloned().unwrap_or(value) })
                     .collect();
                 v.read_back(&key, expected, cx);
                 v.next_write(cx);

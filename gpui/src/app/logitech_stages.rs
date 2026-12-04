@@ -14,7 +14,7 @@ const MOST: usize = 5;
 
 #[derive(Clone, PartialEq)]
 pub(super) struct StageDraft {
-    key: String,
+    pub(super) key: String,
     sector: u32,
     stages: Vec<Value>,
     default: usize,
@@ -46,6 +46,12 @@ impl StageDraft {
 
     pub(super) fn set_default_dpi(&mut self, value: i64) {
         self.set_dpi(self.default, value);
+    }
+
+    pub(super) fn set_default_y(&mut self, value: i64) {
+        if let Some(stage) = self.stages.get_mut(self.default) {
+            stage["y"] = json!(value.max(1));
+        }
     }
 
     fn x(&self, index: usize) -> Option<i64> {
@@ -121,6 +127,7 @@ impl AppView {
         }
         let Some(draft) = self.devices.stage_draft.clone() else { return };
         if self.stages_locked(&draft) {
+            self.show_toast("A game profile took over the mouse, so the DPI stage change wasn't saved.", true, cx);
             return;
         }
         if self.devices.writing.is_some() {
@@ -147,6 +154,9 @@ impl AppView {
                 }
                 let Some(draft) = this.devices.stage_draft.clone() else { return };
                 if this.stages_locked(&draft) {
+                    this.devices.stage_draft = None;
+                    this.stage_sent = seq;
+                    this.show_toast("A game profile took over the mouse, so the DPI stage change wasn't saved.", true, cx);
                     return;
                 }
                 if this.devices.writing.is_some() {

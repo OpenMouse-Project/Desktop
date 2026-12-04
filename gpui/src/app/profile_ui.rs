@@ -294,6 +294,7 @@ impl AppView {
             let _ = view.update(cx, |v: &mut Self, cx| {
                 v.profile_inflight.retain(|p| p != &pair);
                 if !v.games.iter().any(|g| g.id == game_id && g.running) {
+                    v.sync_running_profiles(cx);
                     return;
                 }
                 v.apply_profile_with(&game_id, &device, profile, auto, buttons, cx);
@@ -440,10 +441,14 @@ impl AppView {
                         v.announce(format!("Couldn't apply \"{name}\" profile. {problem}"), true, overlay, cx);
                     }
                 }
-                v.read_back(&key, Vec::new(), cx);
                 if orphaned || restored {
-                    v.sync_running_profiles(cx);
+                    if key.starts_with("mock:") {
+                        v.sync_running_profiles(cx);
+                    } else {
+                        v.devices.sync_after_read.insert(key.clone());
+                    }
                 }
+                v.read_back(&key, Vec::new(), cx);
             });
         })
         .detach();

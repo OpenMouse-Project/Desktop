@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import {
   decodeViaMacro, describeViaKeycode, encodeViaMacro, evaluateViaCondition, joinViaMacros, parseViaDefinition, parseViaMacroExpression,
   parseViaMenus, viaActiveKeys, viaKeycodeFromLayoutName, viaKeycodePicker, viaKeycodeToLayoutName, viaLayoutChoices, viaMacroToExpression,
-  viaNumberToBytes, viaPackLayoutChoices, viaValueToNumber, VIA_MACRO_DELAY_PROTOCOL, type ViaDefinition, type ViaKeycodeGroupId,
+  viaNumberToBytes, viaPackLayoutChoices, viaValueToNumber, VIA_MACRO_DELAY_PROTOCOL, VIA_MACRO_MAX_DELAY_MS, type ViaDefinition, type ViaKeycodeGroupId,
   type ViaMacroAction, type ViaMenuItem,
 } from "@openmouse/keyboard-protocol/via";
 import { hidUsage } from "./keys";
@@ -324,7 +324,7 @@ export const viaMacroPanel = (count: number, protocol: number) => ({
   warning: null,
   note: protocol >= VIA_MACRO_DELAY_PROTOCOL
     ? "Put a macro on a key from the Macros group on the Keys tab. Saving keeps it on the keyboard."
-    : "Put a macro on a key from the Macros group on the Keys tab. This keyboard's firmware can't store pauses, so the delays are left out when you save.",
+    : "Put a macro on a key from the Macros group on the Keys tab. This keyboard's firmware can't store pauses, so every delay must be 0.",
 });
 
 const usageOf = (key: string) => MODIFIERS[key] ?? hidUsage(key);
@@ -374,10 +374,12 @@ export async function viaMacroOp(client: any, op: string, args: any): Promise<un
   if (op === "read") return toSteps(decodeViaMacro(macros.macros[slot] ?? [], via.protocolVersion));
   if (op !== "save") throw new Error(`Unknown macro operation ${op}`);
   const delays = via.protocolVersion >= VIA_MACRO_DELAY_PROTOCOL;
+  const steps = args.steps as MacroStep[];
+  if (!delays && steps.some((step) => step.delay > 0)) throw new RangeError("This keyboard's firmware can't store pauses. Set every delay to 0.");
   const actions: ViaMacroAction[] = [];
-  for (const step of args.steps as MacroStep[]) {
+  for (const step of steps) {
     actions.push({ type: step.down ? "down" : "up", keycode: usageOf(step.key) });
-    if (delays && step.delay > 0) actions.push({ type: "delay", ms: step.delay });
+    for (let left = step.delay; left > 0; left -= VIA_MACRO_MAX_DELAY_MS) actions.push({ type: "delay", ms: Math.min(VIA_MACRO_MAX_DELAY_MS, left) });
   }
   const next = macros.macros.map((bytes: number[]) => [...bytes]);
   next[slot] = encodeViaMacro(actions, via.protocolVersion);

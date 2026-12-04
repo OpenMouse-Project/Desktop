@@ -1130,7 +1130,7 @@ fn via_definition(vendor_id: u16, product_id: u16) -> Result<Option<String>, Str
         }
         reached = true;
         let text = String::from_utf8_lossy(&output.stdout).into_owned();
-        if serde_json::from_str::<serde_json::Value>(&text).is_ok_and(|v| v.is_object()) {
+        if serde_json::from_str::<serde_json::Value>(&text).is_ok_and(|v| v.get("matrix").is_some_and(|m| m.is_object()) && v.get("layouts").is_some_and(|l| l.is_object())) {
             if let Some(cache) = &cache {
                 let _ = cache.parent().map(std::fs::create_dir_all);
                 let _ = std::fs::write(cache, &text);
