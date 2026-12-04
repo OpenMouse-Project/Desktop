@@ -121,6 +121,16 @@ impl AppView {
             }
             let _ = view.update(cx, |v: &mut Self, cx| {
                 v.reconnect(cx);
+                if let Some(key) = v.devices.wake_connect.take() {
+                    let waiting = v.devices.tiles.iter().any(|t| t.key == key && !matches!(t.status, TileStatus::Connected(_) | TileStatus::Connecting));
+                    if waiting {
+                        let keep = v.selected_key();
+                        let _ = v.connect_task(&key, false, cx).map(|task| task.detach());
+                        if v.devices.open.is_some() {
+                            v.reselect(keep);
+                        }
+                    }
+                }
                 v.ensure_usb_topology(cx);
                 v.check_conflicting_apps(cx);
             });
@@ -225,6 +235,34 @@ impl AppView {
                 cx.notify();
             }
         });
+    }
+
+    fn retry_receiver(&mut self, key: String, cx: &mut Context<Self>) {
+        let service = self.hid_service();
+        cx.spawn(async move |view, cx| {
+            let executor = cx.background_executor().clone();
+            loop {
+                crate::activity::ACTIVITY.sleep(&executor, Duration::from_secs(5), Duration::from_secs(15)).await;
+                let still = view.update(cx, |v: &mut Self, _| v.devices.ignored_keys.contains(&key));
+                if !matches!(still, Ok(true)) {
+                    return;
+                }
+                match service.connect(&key).await {
+                    Ok(Ok(_)) => {
+                        let _ = view.update(cx, |v: &mut Self, cx| {
+                            crate::logging::log(&format!("[device] a mouse woke up behind receiver {key}"));
+                            v.devices.ignored_keys.remove(&key);
+                            v.devices.wake_connect = Some(key.clone());
+                            v.scan_devices(cx);
+                        });
+                        return;
+                    }
+                    Ok(Err(error)) if error.to_ascii_lowercase().contains("is not a mouse") => continue,
+                    _ => return,
+                }
+            }
+        })
+        .detach();
     }
 
     pub(super) fn selected_key(&self) -> Option<String> {
@@ -950,6 +988,9 @@ impl AppView {
                                 "[device] hiding non-mouse interface {key}: {error}"
                             ));
                             v.devices.ignored_keys.insert(key.clone());
+                            if error.contains("Receiver") {
+                                v.retry_receiver(key.clone(), cx);
+                            }
                             let keep = v.selected_key();
                             v.devices.tiles.retain(|t| t.key != key);
                             v.reselect(keep);
