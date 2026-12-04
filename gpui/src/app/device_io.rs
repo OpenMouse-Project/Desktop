@@ -438,7 +438,8 @@ impl AppView {
                     Ok(Ok(applied)) => {
                         // Keyboard profile edits return verified tabs with canonical values.
                         // The typed expression may differ from the value stored by the device.
-                        let confirmed_tabs = id.starts_with("logi.keyboard.");
+                        let confirmed_tabs = id.starts_with("logi.keyboard.")
+                            || (id.starts_with("mchose.kb.") && applied.get("tabs").is_some());
                         if !confirmed_tabs {
                             expected.push(Expected { action: format!("control:{id}"), value: value.clone() });
                         }
@@ -449,6 +450,17 @@ impl AppView {
                         if let Some(tile) = v.devices.tiles.iter_mut().find(|t| t.key == key) {
                             if let (Some(tabs), TileStatus::Connected(r)) = (new_tabs, &mut tile.status) {
                                 r.tabs = tabs;
+                            }
+                        }
+                        if id == "mchose.kb.calibrate" {
+                            v.follow_calibration(key.clone(), cx);
+                        }
+                        if matches!(id.as_str(), "mchose.kb.profile" | "mchose.kb.newprofile" | "mchose.kb.loadprofile")
+                            && v.devices.open.as_deref() == Some(key.as_str())
+                        {
+                            v.keyboard.forget_device_data();
+                            if matches!(v.devices.tab, DeviceTab::Actuation | DeviceTab::Keys | DeviceTab::Lighting) {
+                                v.load_keyboard_tab(v.devices.tab, cx);
                             }
                         }
                         // A Logitech button: reflect it in the stored profile we hold.
@@ -483,6 +495,53 @@ impl AppView {
                 v.next_write(cx);
                 cx.notify();
             });
+        })
+        .detach();
+    }
+
+    /// While a keyboard calibration runs, refreshes its progress line twice a second.
+    fn follow_calibration(&mut self, key: String, cx: &mut Context<Self>) {
+        let service = self.hid_service();
+        cx.spawn(async move |view, cx| {
+            let mut failures = 0;
+            loop {
+                cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
+                let present = view
+                    .update(cx, |v: &mut Self, _| {
+                        v.devices.tiles.iter().any(|t| t.key == key && matches!(t.status, TileStatus::Connected(_)))
+                    })
+                    .unwrap_or(false);
+                if !present {
+                    break;
+                }
+                let control = service.keyboard(&key, "calibrationStatus", serde_json::json!({})).await;
+                let Some(control) = control.ok().and_then(Result::ok).and_then(|c| serde_json::from_value::<crate::hid::ControlSpec>(c).ok()) else {
+                    failures += 1;
+                    if failures >= 20 {
+                        break;
+                    }
+                    continue;
+                };
+                failures = 0;
+                let running = control.options.first().is_some_and(|o| o.label.starts_with("Running"));
+                let alive = view
+                    .update(cx, |v: &mut Self, cx| {
+                        let Some(tile) = v.devices.tiles.iter_mut().find(|t| t.key == key) else { return false };
+                        let TileStatus::Connected(r) = &mut tile.status else { return false };
+                        let Some(slot) = r.tabs.controls_mut().find(|c| c.id == control.id) else { return false };
+                        // Only while the page still shows a running calibration (a later reload ends this).
+                        if !slot.options.first().is_some_and(|o| o.label.starts_with("Running")) && running {
+                            return false;
+                        }
+                        *slot = control.clone();
+                        cx.notify();
+                        true
+                    })
+                    .unwrap_or(false);
+                if !alive || !running {
+                    break;
+                }
+            }
         })
         .detach();
     }

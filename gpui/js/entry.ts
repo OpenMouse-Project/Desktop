@@ -10,7 +10,7 @@ import { connectKeyboard, describeKeyboard, listKeyboards, keyboardOp, writeKeyb
 import { DepthStream, openTravel } from "./depth-stream";
 import { napeEditedLayer, readNapeLayer } from "./nape-controls";
 import { ALL_STAGE_SUPPORT, driverSetters, stageSupport } from "./dpi-stages";
-import { isMockKey, mockBrand, mockKeyboard, mockKeyboardOp, mockCandidates, mockDepths, mockOnboard, mockOnboardAction, mockStatus } from "./mock";
+import { isMockKey, mockBrand, mockKeyboard, mockKeyboardOp, mockMchoseSections, mockMchoseWrite, mockCandidates, mockDepths, mockOnboard, mockOnboardAction, mockStatus } from "./mock";
 import { artBounds, deviceImageCandidates } from "./native-hid/device-images";
 import * as logitechWrite from "./native-hid/logitech-actions";
 import * as genericWrite from "./native-hid/write";
@@ -112,7 +112,7 @@ const mockWanted = (): string => String((globalThis as any).__mock ?? "");
     const { key, action, args } = JSON.parse(argsJson) as { key: string; action: string; args: any };
     const candidate = lastList.get(key);
     if (!candidate) throw new Error(`Unknown interface ${key}; list candidates first.`);
-    if (isMockKey(key)) return JSON.stringify(mockKeyboardOp(action, args));
+    if (isMockKey(key)) return JSON.stringify(mockKeyboardOp(action, args, key));
     return JSON.stringify(await keyboardOp(candidate.info, action, args));
   },
   async connect(key: string): Promise<string> {
@@ -121,7 +121,10 @@ const mockWanted = (): string => String((globalThis as any).__mock ?? "");
     if (!candidate) throw new Error(`Unknown interface ${key}; list candidates first.`);
     const mock = isMockKey(key);
     if ((candidate as any).kind === "keyboard") {
-      return JSON.stringify(mock ? describeKeyboard(key, "Wuque Studio", mockKeyboard()) : await connectKeyboard(candidate.info));
+      if (!mock) return JSON.stringify(await connectKeyboard(candidate.info));
+      const mocked = describeKeyboard(key, mockKeyboard(key).brand, mockKeyboard(key));
+      if (key === "mock:mchose") mocked.tabs.advanced.unshift(...(mockMchoseSections() as any[]));
+      return JSON.stringify(mocked);
     }
     const device = mock ? { key, brand: mockBrand(key), driver: "Mock", status: mockStatus(key) as any } : await connectToInterface(candidate.info);
     const caps = mock ? ({ sleepTimeouts: null, lowPowerThresholds: null, debounceMaxMs: null, debounceOptions: null, dpiMax: 26000 } as any) : deviceCapabilities(candidate.info);
@@ -279,6 +282,7 @@ const mockWanted = (): string => String((globalThis as any).__mock ?? "");
     if (!candidate) throw new Error(`Unknown interface ${key}; list candidates first.`);
     await travel.stop(key);
     if ((candidate as any).kind === "keyboard") {
+      if (key === "mock:mchose") return JSON.stringify(mockMchoseWrite(action, value));
       return JSON.stringify(isMockKey(key) ? value : await writeKeyboard(candidate.info, action, value));
     }
     const w = brand === "Logitech" ? logitechWrite : genericWrite;

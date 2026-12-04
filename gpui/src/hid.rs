@@ -255,6 +255,7 @@ fn bundled_device_art(filename: &str) -> Option<&'static [u8]> {
         "attackshark-x11.png" => Some(include_bytes!("../../public/devices/attackshark-x11.png")),
         "keychron-nape-pro.png" => Some(include_bytes!("../../public/devices/keychron-nape-pro.png")),
         "logitech-mx-master-4.png" => Some(include_bytes!("../../public/devices/logitech-mx-master-4.png")),
+        "mchose-ace68-v2.png" => Some(include_bytes!("../../public/devices/mchose-ace68-v2.png")),
         "pulsar-pro-dongle.png" => Some(include_bytes!("../../public/devices/pulsar-pro-dongle.png")),
         _ => None,
     }
@@ -873,6 +874,11 @@ fn install_host<'js>(
             }
         })?,
     )?;
+    // Saved keyboard profiles: small text files in one folder of the app's own settings.
+    host.set(
+        "profileFiles",
+        Function::new(ctx.clone(), |action: String, name: String, text: String| -> String { profile_files(&action, &name, &text) })?,
+    )?;
     host.set(
         "sleep",
         Function::new(
@@ -935,6 +941,64 @@ fn install_host<'js>(
         })?,
     )?;
     ctx.globals().set("__host", host)
+}
+
+/// Folder holding saved keyboard profiles.
+fn profile_dir() -> Option<std::path::PathBuf> {
+    dirs::config_dir().map(|dir| dir.join("openmouse").join("keyboard-profiles"))
+}
+
+/// A saved profile's file name: letters, digits, spaces, dashes and underscores only.
+fn profile_file_name_ok(name: &str) -> bool {
+    !name.is_empty()
+        && name.chars().count() <= 40
+        && name.chars().all(|c| c.is_alphanumeric() || c == ' ' || c == '-' || c == '_')
+        && !name.starts_with(' ')
+}
+
+/// `list`, `save` and `load` for saved keyboard profiles. Answers JSON: `{"ok": ...}` or `{"error": "..."}`.
+fn profile_files(action: &str, name: &str, text: &str) -> String {
+    let fail = |message: &str| serde_json::json!({ "error": message }).to_string();
+    let Some(dir) = profile_dir() else { return fail("No settings folder on this computer.") };
+    match action {
+        "list" => {
+            let mut names: Vec<String> = std::fs::read_dir(&dir)
+                .map(|entries| {
+                    entries
+                        .flatten()
+                        .filter_map(|entry| entry.file_name().to_str()?.strip_suffix(".json").map(str::to_string))
+                        .filter(|name| profile_file_name_ok(name))
+                        .collect()
+                })
+                .unwrap_or_default();
+            names.sort();
+            serde_json::json!({ "ok": names }).to_string()
+        }
+        "save" | "load" if !profile_file_name_ok(name) => fail("Use letters, digits, spaces, - and _ in the name (up to 40)."),
+        "save" => {
+            if text.len() > 1_000_000 {
+                return fail("That profile is too large.");
+            }
+            let temp = dir.join(format!("{name}.json.tmp"));
+            let saved = std::fs::create_dir_all(&dir)
+                .and_then(|_| std::fs::write(&temp, text))
+                .and_then(|_| std::fs::rename(&temp, dir.join(format!("{name}.json"))));
+            if let Err(error) = saved {
+                let _ = std::fs::remove_file(&temp);
+                return fail(&format!("Could not save the profile: {error}"));
+            }
+            serde_json::json!({ "ok": true }).to_string()
+        }
+        "load" => match std::fs::File::open(dir.join(format!("{name}.json"))).and_then(|file| {
+            let mut text = String::new();
+            std::io::Read::read_to_string(&mut std::io::Read::take(file, 1_000_001), &mut text).map(|_| text)
+        }) {
+            Ok(text) if text.len() <= 1_000_000 => serde_json::json!({ "ok": text }).to_string(),
+            Ok(_) => fail("That profile file is too large."),
+            Err(error) => fail(&format!("Could not read the profile: {error}")),
+        },
+        _ => fail("Unknown profile file action."),
+    }
 }
 
 fn driver_storage_path() -> Option<std::path::PathBuf> {
