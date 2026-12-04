@@ -128,6 +128,7 @@ const DEVICE_IMAGES: ReadonlyMap<string, string> = new Map([
   ["1532:007d", "razer-deathadder-v2.png"],
   ["1532:0084", "razer-deathadder-v2.png"],
   ["1532:0098", "razer-deathadder-v2.png"],
+  ["1532:009c", "razer-deathadder-v2-x-hyperspeed.png"],
   // DeathAdder V4 Pro and its Carbon Fiber SKU share the same shell.
   ["1532:00be", "razer-deathadder-v4-pro.png"],
   ["1532:00bf", "razer-deathadder-v4-pro.png"],
@@ -401,6 +402,7 @@ function resolveDeviceImageFilename(key: string | null | undefined, displayName:
   // had this split).
   if (/\bdeathadder\s*v3\s*(?:pro|hyperspeed)\b/i.test(displayName)) return "razer-deathadder-v3-hyperspeed.png";
   if (/\bdeathadder\s*v3\b/i.test(displayName)) return "razer-deathadder-v3.png";
+  if (/\bdeathadder\s*v2\s*x\s*hyperspeed\b/i.test(displayName)) return "razer-deathadder-v2-x-hyperspeed.png";
   if (/\bdeathadder\s*v2\b(?!\s*x\s*hyperspeed\b)/i.test(displayName)) return "razer-deathadder-v2.png";
   if (/\bdeathadder\s*essential\b/i.test(displayName)) return "razer-deathadder-v2.png";
   if (/\bviper\s*v3\s*hyperspeed\b/i.test(displayName)) return "razer-viper-v3-hyperspeed.png";
