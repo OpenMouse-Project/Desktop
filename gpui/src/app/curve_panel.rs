@@ -8,7 +8,11 @@ use crate::hid::{ControlSpec, Section};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 
 /// Section titles drawn this way, with the control each writes its curve to.
-const CURVES: [(&str, &str); 2] = [("Dynamic sensitivity", "keychron.curve"), ("Acceleration curve", "x.wall.curve")];
+const CURVES: [(&str, &str); 3] = [
+    ("Dynamic sensitivity", "keychron.curve"),
+    ("Acceleration curve", "x.wall.curve"),
+    ("WLMouse · Dynamic DPI", "wl.curve"),
+];
 const GRAPH_HEIGHT: f32 = 200.0;
 
 /// The typed values of the curve on the open device.

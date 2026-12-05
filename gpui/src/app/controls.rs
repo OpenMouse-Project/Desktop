@@ -257,7 +257,7 @@ impl AppView {
             }
             "text" => self.render_text_control(c, cx),
             "color" => self.render_color_control(c),
-            "button" | "saveFile" | "openFile" => {
+            "button" | "saveFile" | "openFile" | "openImage" => {
                 let label = c.options.first().map(|o| o.label.clone()).unwrap_or_else(|| c.label.clone());
                 let (kind, value) = (c.kind.clone(), c.options.first().map(|o| o.value.clone()).unwrap_or(c.current.clone()));
                 Button::new(SharedString::from(format!("btn-{id}")))
@@ -266,6 +266,7 @@ impl AppView {
                     .on_click(cx.listener(move |this, _, _, cx| match kind.as_str() {
                         "saveFile" => this.save_control_file(id.clone(), value.as_str().unwrap_or("layout.json").to_string(), cx),
                         "openFile" => this.open_control_file(id.clone(), cx),
+                        "openImage" => this.open_control_image(id.clone(), cx),
                         _ => this.set_control(id.clone(), value.clone(), cx),
                     }))
                     .into_any_element()

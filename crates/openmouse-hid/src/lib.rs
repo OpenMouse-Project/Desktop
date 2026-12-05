@@ -289,12 +289,28 @@ const RAZER_VENDOR_ID: u16 = 0x1532;
 /// command of every connect. OpenRazer only ever uses wIndex 0 for this model.
 const RAZER_VIPER_8K_PRODUCT_ID: u16 = 0x0091;
 
+/// Razer DeathAdder V2 Pro wireless receiver (issue #79). Only interface 0
+/// declares the 90-byte vendor feature report (id 0); fanning writes out to
+/// interfaces 1-4 overwrites the receiver's single pending-command buffer so
+/// every read echoes status 0x00.
+const RAZER_DEATHADDER_V2_PRO_WIRELESS_PRODUCT_ID: u16 = 0x007d;
+
+/// Razer Basilisk V3 wired (issue #76). Same firmware behaviour as Viper 8KHz:
+/// sending a Razer feature report to non-declaring interfaces makes the mouse
+/// drop off USB and re-enumerate in a 5-second loop on Linux.
+const RAZER_BASILISK_V3_PRODUCT_ID: u16 = 0x0099;
+
 /// Devices whose feature reports must go *only* to an interface whose
 /// descriptor declares the report, never to a sibling, for writes and reads
 /// alike: no Razer fan-out and no falling through to the other interfaces.
-/// Deliberately a single model: every other device keeps its existing routing.
 fn feature_reports_declaring_only(vendor_id: u16, product_id: u16) -> bool {
-    (vendor_id, product_id) == (RAZER_VENDOR_ID, RAZER_VIPER_8K_PRODUCT_ID)
+    vendor_id == RAZER_VENDOR_ID
+        && matches!(
+            product_id,
+            RAZER_VIPER_8K_PRODUCT_ID
+                | RAZER_DEATHADDER_V2_PRO_WIRELESS_PRODUCT_ID
+                | RAZER_BASILISK_V3_PRODUCT_ID
+        )
 }
 
 /// The split indices a declaring-only request may use: those that declare the
@@ -470,7 +486,7 @@ struct OpenGroup {
     /// the one that actually works, paid again on every one of the dozens of
     /// requests a full `readStatus()` walk makes. Once a split answers for a
     /// report id, remember it and try that one first next time.
-    routes: Mutex<HashMap<u8, usize>>,
+    routes: Mutex<HashMap<(u8, usize), usize>>,
     /// Splits that accepted a request and answered with an empty packet -
     /// an interface that is up but not carrying the device's traffic (the
     /// usual cause: a composite wireless receiver, where the first split by
@@ -1579,7 +1595,7 @@ pub fn hid_get_input_report(
     applog!("[hid] hid_get_input_report {vendor_id:04x}:{product_id:04x} reportId=0x{report_id:02x} length={length}");
     let result = with_open_group(registry, vendor_id, product_id, |group| {
         let mut result: Option<Vec<u8>> = None;
-        let outcome = try_each(&group.splits, &group.routes, &group.silent, report_id, false, false, |device, _layout| {
+        let outcome = try_each(&group.splits, &group.routes, &group.silent, report_id, false, false, None, |device, _layout| {
             let mut buffer = vec![0u8; length + 1];
             buffer[0] = report_id;
             let read = device
@@ -1612,6 +1628,11 @@ pub fn hid_get_feature_report(
     applog!("[hid] hid_get_feature_report {vendor_id:04x}:{product_id:04x} reportId=0x{report_id:02x} length={length}");
     let result = with_open_group(registry, vendor_id, product_id, |group| {
         let mut result: Option<Vec<u8>> = None;
+        let expected_len = group
+            .last_sent
+            .lock()
+            .get(&report_id)
+            .map(|d| d.len() + 1);
         let outcome = try_each(
             &group.splits,
             &group.routes,
@@ -1619,6 +1640,7 @@ pub fn hid_get_feature_report(
             report_id,
             true,
             feature_reports_declaring_only(vendor_id, product_id),
+            expected_len,
             |device, layout| {
             // `length` is the caller's idea of how much to ask for and is often
             // far too small: the adapter in this app passes a flat 90 for every
@@ -1759,11 +1781,21 @@ fn send_each(
         .iter()
         .map(|split| split.layout.declares(report_id, feature))
         .collect();
-    let order = if declaring_only {
+    let mut order = if declaring_only {
         declaring_only_splits(&declares)
     } else {
         declaring_first(&declares)
     };
+    // When multiple interfaces declare the same feature report id with
+    // different sizes (e.g. WLMouse Beast X V2's 64-byte config interface and
+    // 512-byte LCD interface, both on report id 0), try exact-length matches
+    // before other declaring interfaces.
+    if feature {
+        order.sort_by_key(|&index| {
+            let exact = splits[index].layout.feature_buffer_len(report_id) == Some(frame.len());
+            (!exact, !declares[index])
+        });
+    }
     for index in order {
         let split = &splits[index];
         let declares = declares[index];
@@ -1910,18 +1942,20 @@ fn feature_read_len(layout: &ReportLayout, report_id: u8, requested: usize) -> u
 
 fn try_each(
     splits: &[Arc<OpenSplit>],
-    routes: &Mutex<HashMap<u8, usize>>,
+    routes: &Mutex<HashMap<(u8, usize), usize>>,
     silent: &Mutex<HashSet<usize>>,
     report_id: u8,
     feature: bool,
     declaring_only: bool,
+    expected_len: Option<usize>,
     mut operation: impl FnMut(&hidapi::HidDevice, &ReportLayout) -> Result<SplitAnswer, String>,
 ) -> Result<(), String> {
-    // Try whichever split answered this exact report id last time first -
-    // see `OpenGroup::routes`. Falls through to the rest in order on a miss
-    // (first call for this report id, or the routed split stopped working),
+    // Try whichever split answered this exact (report_id, expected_len) last
+    // time first - see `OpenGroup::routes`. Falls through to the rest in order
+    // on a miss (first call for this key, or the routed split stopped working),
     // so this is a pure optimization, never a correctness change.
-    let hinted = routes.lock().get(&report_id).copied();
+    let route_key = (report_id, expected_len.unwrap_or(0));
+    let hinted = routes.lock().get(&route_key).copied();
     let known_silent = silent.lock().clone();
     // An interface whose descriptor declares this report id comes first: it is
     // the one that can answer, and asking the others first is what made a
@@ -1943,19 +1977,18 @@ fn try_each(
     } else {
         (0..splits.len()).collect()
     };
-    // Order: hinted route (when not silent) -> declaring non-silent ->
-    // declaring silent -> non-declaring non-silent -> non-declaring silent.
-    // Crucially, a silent split is ranked *after* non-silent ones rather than
-    // dropped: if a device's only declaring feature-report interface answers
-    // with zeros/echo on the first poll while a wireless receiver is still
-    // processing (e.g. Keychron 1k's ~200ms delay), subsequent retries must
-    // still poll that interface instead of skipping it for non-declaring splits.
+    // Order: exact-length match (for feature reports when multiple interfaces
+    // share a report id at different sizes, e.g. 64B vs 512B) -> hinted route
+    // (when not silent) -> declaring non-silent -> declaring silent ->
+    // non-declaring non-silent -> non-declaring silent.
     let mut order: Vec<usize> = allowed;
     order.sort_by_key(|&index| {
+        let is_exact = feature
+            && expected_len.is_some_and(|want| splits[index].layout.feature_buffer_len(report_id) == Some(want));
         let is_hint = hinted == Some(index) && !known_silent.contains(&index);
         let is_declaring = declares[index];
         let is_silent = known_silent.contains(&index);
-        (!is_hint, !is_declaring, is_silent)
+        (!is_exact, !is_hint, !is_declaring, is_silent)
     });
 
     let mut last_error = None;
@@ -1974,7 +2007,7 @@ fn try_each(
         match outcome {
             Ok(SplitAnswer::Answered) => {
                 silent.lock().remove(&index);
-                routes.lock().insert(report_id, index);
+                routes.lock().insert(route_key, index);
                 return Ok(());
             }
             Ok(SplitAnswer::Silent) => {
