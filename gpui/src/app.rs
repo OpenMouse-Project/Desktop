@@ -94,7 +94,7 @@ impl Page {
             Page::UsbMap => "USB Routing",
             Page::Games => "Games",
             Page::Plugins => "Marketplace",
-            Page::Supported => "Supported mice",
+            Page::Supported => "Supported devices",
             Page::Settings => "Settings",
             Page::Updates => "Updates",
             Page::About => "About",
@@ -217,10 +217,12 @@ pub struct AppView {
     /// Sponsors, contributors and open-source credits for the About page.
     credits: crate::credits::Credits,
     credits_refreshed: bool,
-    /// Search box on the Supported mice page, made the first time the page renders.
+    /// Search box on the Supported devices page, made the first time the page renders.
     supported_search: Option<(Entity<InputState>, Subscription)>,
-    /// Brand chip picked on the Supported mice page; `None` shows every brand.
+    /// Brand chip picked on the Supported devices page; `None` shows every brand.
     supported_brand: Option<&'static str>,
+    /// The Supported devices page shows keyboards instead of mice.
+    supported_keyboards: bool,
     /// The on-screen game overlay while one is up.
     overlay: Option<AnyWindowHandle>,
     /// Newest scheduled presence update wins (Discord rate-limits them).
@@ -366,6 +368,7 @@ impl AppView {
             credits_refreshed: false,
             supported_search: None,
             supported_brand: None,
+            supported_keyboards: false,
             overlay: None,
             presence_seq: 0,
             startup_error: None,
@@ -575,6 +578,7 @@ impl Default for AppView {
             credits_refreshed: false,
             supported_search: None,
             supported_brand: None,
+            supported_keyboards: false,
             overlay: None,
             presence_seq: 0,
             startup_error: None,
