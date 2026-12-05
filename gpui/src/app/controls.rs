@@ -260,9 +260,13 @@ impl AppView {
             "button" | "saveFile" | "openFile" | "openImage" => {
                 let label = c.options.first().map(|o| o.label.clone()).unwrap_or_else(|| c.label.clone());
                 let (kind, value) = (c.kind.clone(), c.options.first().map(|o| o.value.clone()).unwrap_or(c.current.clone()));
+                // One-shot hardware/file actions (e.g. dongle image upload/delete,
+                // sensor reset, layout import/export) are not per-game profile settings.
+                let in_profile = self.editing_profile().is_some();
                 Button::new(SharedString::from(format!("btn-{id}")))
                     .compact()
                     .label(label)
+                    .disabled(in_profile)
                     .on_click(cx.listener(move |this, _, _, cx| match kind.as_str() {
                         "saveFile" => this.save_control_file(id.clone(), value.as_str().unwrap_or("layout.json").to_string(), cx),
                         "openFile" => this.open_control_file(id.clone(), cx),

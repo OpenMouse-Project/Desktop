@@ -293,17 +293,19 @@ export function extras(s: any): Section[] {
         kind: "toggle",
         current: Boolean(wl.bhopWheel.enabled),
       });
-      sensorControls.push({
-        id: "wl.bhopDir",
-        label: "BHop filter direction",
-        kind: "choice",
-        options: [
-          { value: "both", label: "Both" },
-          { value: "up", label: "Up" },
-          { value: "down", label: "Down" },
-        ],
-        current: wl.bhopWheel.direction,
-      });
+      if (wl.bhopWheel.enabled) {
+        sensorControls.push({
+          id: "wl.bhopDir",
+          label: "BHop filter direction",
+          kind: "choice",
+          options: [
+            { value: "both", label: "Both" },
+            { value: "up", label: "Up" },
+            { value: "down", label: "Down" },
+          ],
+          current: wl.bhopWheel.direction,
+        });
+      }
       sensorControls.push({
         id: "wl.bhopWindow",
         label: "BHop filter window",
