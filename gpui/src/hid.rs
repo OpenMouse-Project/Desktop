@@ -189,6 +189,10 @@ impl DeviceArt {
             .chain(self.fallbacks.iter().map(|c| (c.filename.as_str(), c.url.as_str())));
 
         for (filename, url) in candidates {
+            let mut components = std::path::Path::new(filename).components();
+            if !matches!((components.next(), components.next()), (Some(std::path::Component::Normal(_)), None)) {
+                continue;
+            }
             let target = dir.join(filename);
             if target.is_file() && std::fs::metadata(&target).is_ok_and(|m| m.len() > 0) {
                 return Some((target, filename));
@@ -203,11 +207,14 @@ impl DeviceArt {
                         return Some((target, filename));
                     }
                 }
-                let local = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join("../public")
-                    .join(url.trim_start_matches('/'));
-                if local.is_file() && std::fs::metadata(&local).is_ok_and(|m| m.len() > 0) {
-                    return Some((local, filename));
+                let rel = std::path::Path::new(url.trim_start_matches('/'));
+                if rel.components().all(|c| matches!(c, std::path::Component::Normal(_))) {
+                    let local = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                        .join("../public")
+                        .join(rel);
+                    if local.is_file() && std::fs::metadata(&local).is_ok_and(|m| m.len() > 0) {
+                        return Some((local, filename));
+                    }
                 }
                 std::borrow::Cow::Owned(format!("https://img.openmouse.app/{filename}"))
             } else {
@@ -216,8 +223,20 @@ impl DeviceArt {
             let tmp = dir.join(format!("{filename}.part"));
             let ok = crate::proc::quiet(
                 std::process::Command::new("curl")
-                    .args(["-sSfL", "-m", "20", "-o"])
+                    .args([
+                        "-sSfL",
+                        "--proto",
+                        "=https",
+                        "--proto-redir",
+                        "=https",
+                        "--max-filesize",
+                        "20971520",
+                        "-m",
+                        "20",
+                        "-o",
+                    ])
                     .arg(&tmp)
+                    .arg("--")
                     .arg(download_url.as_ref())
                     .stdin(std::process::Stdio::null())
                     .stdout(std::process::Stdio::null())
