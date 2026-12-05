@@ -54,6 +54,11 @@ impl Device {
     pub fn confirmed(&self) -> bool {
         self.status == "supported"
     }
+
+    /// Has a brand and model and a status the page lists.
+    fn showable(&self) -> bool {
+        !self.brand.trim().is_empty() && !self.model.trim().is_empty() && matches!(self.status.as_str(), "supported" | "likely")
+    }
 }
 
 /// Parses and checks a JSON catalog (see [`checked`]).
@@ -68,12 +73,7 @@ fn checked(mut catalog: Catalog) -> Option<Catalog> {
         return None;
     }
     let known: Vec<String> = catalog.types.iter().map(|k| k.id.clone()).collect();
-    catalog.devices.retain(|d| {
-        known.contains(&d.kind)
-            && !d.brand.trim().is_empty()
-            && !d.model.trim().is_empty()
-            && matches!(d.status.as_str(), "supported" | "likely")
-    });
+    catalog.devices.retain(|d| known.contains(&d.kind) && d.showable());
     let devices = &catalog.devices;
     catalog.types.retain(|k| !k.label.trim().is_empty() && devices.iter().any(|d| d.kind == k.id));
     if catalog.types.is_empty() {
@@ -139,19 +139,19 @@ fn landing_catalog(mice: &str, keyboards: &str, via_keyboards: &str) -> Option<C
     let devices = |kind: &str, rows: Vec<(String, String, String)>| {
         rows.into_iter().map(|(brand, model, status)| Device { kind: kind.into(), brand, model, status }).collect::<Vec<_>>()
     };
-    let (mice, keyboards, via) = (ts_rows(mice), ts_rows(keyboards), via_rows(via_keyboards));
-    // A file that yields no rows changed format or was not the file: keep the
-    // current list rather than cache one missing that file's models.
-    if mice.is_empty() || keyboards.is_empty() || via.is_empty() {
+    let sources =
+        [devices("mouse", ts_rows(mice)), devices("keyboard", ts_rows(keyboards)), devices("keyboard", via_rows(via_keyboards))];
+    // Each file must give at least one listable device on its own: one that changed
+    // format, was not the file, or lost every row to validation (renamed statuses,
+    // say) would otherwise cache a list missing that file's models.
+    if !sources.iter().all(|rows| rows.iter().any(Device::showable)) {
         return None;
     }
     checked(Catalog {
         version: VERSION,
         types: vec![kind("mouse", "Mice"), kind("keyboard", "Keyboards")],
-        devices: [devices("mouse", mice), devices("keyboard", keyboards), devices("keyboard", via)].concat(),
+        devices: sources.concat(),
     })
-    // Rows can parse yet all be dropped (renamed statuses, say); that must not empty a tab either.
-    .filter(|catalog| catalog.types.len() == 2)
 }
 
 /// The `["brand", "model", pid…]` rows of `supported-via-keyboards.ts`, which
@@ -292,5 +292,10 @@ export const VIA_KEYBOARDS: Keyboard[] = ROWS.map(([brand, model, ...pids]) => (
         assert!(landing_catalog("", keyboards, via).is_none());
         let renamed = r#"{ brand: "Logitech", model: "G502", status: "verified", req: 1 },"#;
         assert!(landing_catalog(renamed, keyboards, via).is_none(), "mice that all fail validation empty the Mice tab");
+        let renamed_keyboards = r#"{ brand: "Wooting", model: "80HE", status: "verified", req: 0 },"#;
+        assert!(
+            landing_catalog(mice, renamed_keyboards, via).is_none(),
+            "VIA rows alone must not hide that every curated keyboard was dropped"
+        );
     }
 }

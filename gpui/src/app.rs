@@ -450,6 +450,7 @@ impl AppView {
         }
         self.rebind_name_editor(window, cx);
         self.rebind_device_name_editor(window, cx);
+        self.rebind_supported_search(window, cx);
         self.rebind_curve_editor(window, cx);
 
         let opacity_slider = self.opacity_slider.as_ref().expect("opacity slider is built").clone();

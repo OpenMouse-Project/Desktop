@@ -57,16 +57,28 @@ impl AppView {
             return;
         }
         self.refresh_supported_once(cx);
-        if self.supported_search.is_some() {
-            return;
+        if self.supported_search.is_none() {
+            self.supported_search = Some(Self::new_supported_search(String::new(), window, cx));
         }
-        let state = cx.new(|cx| InputState::new(window, cx).placeholder("Search brand or model"));
+    }
+
+    /// An input owns a focus handle from the window it was made in, so
+    /// `bind_window` remakes the search box for a new window, keeping the query.
+    pub(super) fn rebind_supported_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((state, _)) = self.supported_search.take() {
+            let query = state.read(cx).value().to_string();
+            self.supported_search = Some(Self::new_supported_search(query, window, cx));
+        }
+    }
+
+    fn new_supported_search(query: String, window: &mut Window, cx: &mut Context<Self>) -> (Entity<InputState>, Subscription) {
+        let state = cx.new(|cx| InputState::new(window, cx).placeholder("Search brand or model").default_value(query));
         let changed = cx.subscribe(&state, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 cx.notify();
             }
         });
-        self.supported_search = Some((state, changed));
+        (state, changed)
     }
 
     fn refresh_supported_once(&mut self, cx: &mut Context<Self>) {
@@ -79,6 +91,15 @@ impl AppView {
             if let Some(catalog) = fetched {
                 let _ = view.update(cx, |v: &mut Self, cx| {
                     v.supported_catalog = catalog;
+                    // A brand the new list no longer has (for the type on screen) would filter to nothing.
+                    let catalog = &v.supported_catalog;
+                    let kind = catalog.types.iter().find(|k| k.id == v.supported_kind).or(catalog.types.first());
+                    let still_listed = |brand: &String| {
+                        kind.is_some_and(|k| catalog.devices.iter().any(|d| d.kind == k.id && d.brand == *brand))
+                    };
+                    if !v.supported_brand.as_ref().is_some_and(still_listed) {
+                        v.supported_brand = None;
+                    }
                     cx.notify();
                 });
             }
@@ -172,13 +193,13 @@ impl AppView {
         let mut groups: Vec<&[&Device]> = hits.chunk_by(|a, b| a.brand == b.brand).collect();
         let all_brands = groups.len();
         if all_brands > MAX_BRAND_BUTTONS {
-            // The biggest brands get buttons (stable sort keeps ties in list order), plus the picked one.
+            // The biggest brands get buttons (stable sort keeps ties in list order),
+            // and a picked brand outside them is added after them.
             groups.sort_by_key(|g| std::cmp::Reverse(g.len()));
             let picked_group = groups.iter().position(|g| Some(g[0].brand.as_str()) == picked);
-            if let Some(at) = picked_group.filter(|at| *at >= TOP_BRANDS) {
-                groups.swap(TOP_BRANDS - 1, at);
-            }
+            let extra = picked_group.filter(|at| *at >= TOP_BRANDS).map(|at| groups[at]);
             groups.truncate(TOP_BRANDS);
+            groups.extend(extra);
         }
         let hidden_brands = all_brands - groups.len();
         for group in groups {
