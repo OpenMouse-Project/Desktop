@@ -220,9 +220,12 @@ pub struct AppView {
     /// Search box on the Supported devices page, made the first time the page renders.
     supported_search: Option<(Entity<InputState>, Subscription)>,
     /// Brand chip picked on the Supported devices page; `None` shows every brand.
-    supported_brand: Option<&'static str>,
-    /// The Supported devices page shows keyboards instead of mice.
-    supported_keyboards: bool,
+    supported_brand: Option<String>,
+    /// Device type id picked on the Supported devices page; empty shows the first type.
+    supported_kind: String,
+    /// Supported devices catalog: bundled, then the cached or freshly downloaded copy.
+    supported_catalog: crate::supported_catalog::Catalog,
+    supported_refreshed: bool,
     /// The on-screen game overlay while one is up.
     overlay: Option<AnyWindowHandle>,
     /// Newest scheduled presence update wins (Discord rate-limits them).
@@ -368,7 +371,9 @@ impl AppView {
             credits_refreshed: false,
             supported_search: None,
             supported_brand: None,
-            supported_keyboards: false,
+            supported_kind: String::new(),
+            supported_catalog: crate::supported_catalog::load(),
+            supported_refreshed: false,
             overlay: None,
             presence_seq: 0,
             startup_error: None,
@@ -578,7 +583,9 @@ impl Default for AppView {
             credits_refreshed: false,
             supported_search: None,
             supported_brand: None,
-            supported_keyboards: false,
+            supported_kind: String::new(),
+            supported_catalog: crate::supported_catalog::load(),
+            supported_refreshed: false,
             overlay: None,
             presence_seq: 0,
             startup_error: None,
@@ -959,7 +966,7 @@ impl Render for AppView {
         self.ensure_stage_sliders(window, cx);
         self.ensure_text_controls(window, cx);
         self.ensure_macro_recorder(cx);
-        self.ensure_supported_search(window, cx);
+        self.prepare_supported_page(window, cx);
         self.ensure_name_editor(window, cx);
         self.ensure_device_name_editor(window, cx);
         self.ensure_curve_editor(window, cx);
