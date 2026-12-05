@@ -54,6 +54,9 @@ struct StoredSettings {
 
     #[serde(default)]
     launch_on_startup: bool,
+    /// Show the app icon in the macOS Dock (off = menu bar / tray only).
+    #[serde(default = "default_true")]
+    show_in_dock: bool,
     #[serde(default)]
     discord_presence: bool,
     /// What Rich Presence shows: the connected mouse's name, the game being
@@ -180,6 +183,7 @@ impl Default for StoredSettings {
     fn default() -> Self {
         Self {
             launch_on_startup: false,
+            show_in_dock: true,
             discord_presence: false,
             discord_show_device: true,
             discord_show_game: true,
@@ -226,6 +230,8 @@ pub struct Settings {
 
     /// Placeholder: LaunchAgent/plist wiring lands with autostart support.
     pub launch_on_startup: bool,
+    /// Show the app icon in the macOS Dock (off = menu bar / tray only).
+    pub show_in_dock: bool,
     /// Placeholder: Discord IPC wiring lands with rich-presence support.
     pub discord_presence: bool,
     pub discord_show_device: bool,
@@ -323,6 +329,7 @@ impl Settings {
         Self {
             dynamic_hex: stored.dynamic_hex.map(|[r, g, b]| (r, g, b)),
             launch_on_startup: stored.launch_on_startup,
+            show_in_dock: stored.show_in_dock,
             discord_presence: stored.discord_presence,
             discord_show_device: stored.discord_show_device,
             discord_show_game: stored.discord_show_game,
@@ -370,6 +377,7 @@ impl Settings {
         let stored = StoredSettings {
             dynamic_hex: self.dynamic_hex.map(|(r, g, b)| [r, g, b]),
             launch_on_startup: self.launch_on_startup,
+            show_in_dock: self.show_in_dock,
             discord_presence: self.discord_presence,
             discord_show_device: self.discord_show_device,
             discord_show_game: self.discord_show_game,

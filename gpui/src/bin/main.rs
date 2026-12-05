@@ -114,6 +114,11 @@ fn main() {
         let has_tray = install_tray(cx, initial_window.as_ref().map(|(handle, _)| *handle), app_view.clone());
         #[cfg(not(target_os = "linux"))]
         let has_tray = install_tray(cx, initial_window.as_ref().map(|(handle, _)| *handle));
+        // Menu-bar-only mode on macOS: only hide the Dock icon when the tray
+        // icon is available so the window remains reachable.
+        if has_tray && !openmouse_gpui::settings::Settings::load().show_in_dock {
+            openmouse_gpui::tray::set_show_in_dock(false);
+        }
 
         // Drains wakes queued since the listener opened, then keeps serving.
         // Runs after this closure returns, so an autostart's hide below comes

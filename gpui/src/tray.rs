@@ -730,7 +730,7 @@ mod imp {
     }
 
     #[cfg(target_os = "macos")]
-    mod platform {
+    pub(super) mod platform {
         use cocoa::base::{id, nil};
         use gpui_kit::Window;
         use objc::{class, msg_send, sel, sel_impl};
@@ -754,6 +754,22 @@ mod imp {
             unsafe {
                 let app: id = msg_send![class!(NSApplication), sharedApplication];
                 let _: () = msg_send![app, unhide: nil];
+                // Needed when running in Accessory (menu-bar-only) mode so
+                // opening from the tray brings the window to the front.
+                let _: () = msg_send![app, activateIgnoringOtherApps: objc::runtime::YES];
+            }
+        }
+
+        /// Switches between Regular (Dock icon) and Accessory (menu bar only).
+        pub fn set_show_in_dock(show: bool) {
+            // NSApplicationActivationPolicyRegular = 0, Accessory = 1.
+            let policy: isize = if show { 0 } else { 1 };
+            unsafe {
+                let app: id = msg_send![class!(NSApplication), sharedApplication];
+                let _: objc::runtime::BOOL = msg_send![app, setActivationPolicy: policy];
+                if show {
+                    let _: () = msg_send![app, activateIgnoringOtherApps: objc::runtime::YES];
+                }
             }
         }
     }
@@ -898,6 +914,14 @@ pub use imp::{hide, install, set_battery, show};
 
 #[cfg(target_os = "linux")]
 pub use linux_imp::{hide, install, request_show, set_battery};
+
+#[cfg(target_os = "macos")]
+pub fn set_show_in_dock(show: bool) {
+    imp::platform::set_show_in_dock(show);
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn set_show_in_dock(_show: bool) {}
 
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub fn install(_cx: &mut gpui_kit::App, _window: gpui_kit::AnyWindowHandle) -> bool {
