@@ -139,16 +139,19 @@ fn landing_catalog(mice: &str, keyboards: &str, via_keyboards: &str) -> Option<C
     let devices = |kind: &str, rows: Vec<(String, String, String)>| {
         rows.into_iter().map(|(brand, model, status)| Device { kind: kind.into(), brand, model, status }).collect::<Vec<_>>()
     };
+    let (mice, keyboards, via) = (ts_rows(mice), ts_rows(keyboards), via_rows(via_keyboards));
+    // A file that yields no rows changed format or was not the file: keep the
+    // current list rather than cache one missing that file's models.
+    if mice.is_empty() || keyboards.is_empty() || via.is_empty() {
+        return None;
+    }
     checked(Catalog {
         version: VERSION,
         types: vec![kind("mouse", "Mice"), kind("keyboard", "Keyboards")],
-        devices: [
-            devices("mouse", ts_rows(mice)),
-            devices("keyboard", ts_rows(keyboards)),
-            devices("keyboard", via_rows(via_keyboards)),
-        ]
-        .concat(),
+        devices: [devices("mouse", mice), devices("keyboard", keyboards), devices("keyboard", via)].concat(),
     })
+    // Rows can parse yet all be dropped (renamed statuses, say); that must not empty a tab either.
+    .filter(|catalog| catalog.types.len() == 2)
 }
 
 /// The `["brand", "model", pid…]` rows of `supported-via-keyboards.ts`, which
@@ -283,5 +286,11 @@ export const VIA_KEYBOARDS: Keyboard[] = ROWS.map(([brand, model, ...pids]) => (
             ]
         );
         assert!(landing_catalog("<!doctype html>", "404: Not Found", "").is_none());
+        // One unreadable file refuses the whole refresh, even though the others parse.
+        assert!(landing_catalog(mice, keyboards, "<!doctype html>").is_none());
+        assert!(landing_catalog(mice, "", via).is_none());
+        assert!(landing_catalog("", keyboards, via).is_none());
+        let renamed = r#"{ brand: "Logitech", model: "G502", status: "verified", req: 1 },"#;
+        assert!(landing_catalog(renamed, keyboards, via).is_none(), "mice that all fail validation empty the Mice tab");
     }
 }
