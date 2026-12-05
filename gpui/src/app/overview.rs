@@ -195,9 +195,9 @@ impl AppView {
                     TileStatus::Connecting => ("Connecting…".to_string(), muted),
                     // A wireless mouse that is off or asleep answers nothing; say what to do.
                     TileStatus::Failed(error) if error.to_lowercase().contains("asleep") || error.to_lowercase().contains("out of range") => {
-                        ("Asleep or out of range — wake to retry".to_string(), cx.theme().danger)
+                        ("Asleep or out of range - wake to retry".to_string(), cx.theme().danger)
                     }
-                    TileStatus::Failed(_) => ("Couldn't connect — click to retry".to_string(), cx.theme().danger),
+                    TileStatus::Failed(_) => ("Couldn't connect - click to retry".to_string(), cx.theme().danger),
                     TileStatus::Connected(_) => ("Connected".to_string(), muted),
                 };
                 let kind_label = if t.keyboard { "Keyboard" } else { "Mouse" };
@@ -452,7 +452,7 @@ impl AppView {
                     Ok(()) => {
                         v.udev_fix = UdevFix::Idle;
                         v.hid_blocked.clear();
-                        v.show_toast("Permissions updated — scanning for mice", false, cx);
+                        v.show_toast("Permissions updated - scanning for mice", false, cx);
                         v.scan_devices(cx);
                     }
                     Err((error, command)) => {

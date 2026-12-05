@@ -1,4 +1,4 @@
-//! Add/Remove Programs entry (`HKCU\...\Uninstall\OpenMouseDesktop`) — same
+//! Add/Remove Programs entry (`HKCU\...\Uninstall\OpenMouseDesktop`) - same
 //! `winreg` crate and per-user `HKEY_CURRENT_USER` pattern already used by
 //! `gpui/src/autostart.rs` for the Run-key entry.
 
@@ -33,6 +33,13 @@ mod imp {
         Ok(())
     }
 
+    /// Where an earlier install went, from its Add/Remove Programs entry.
+    pub fn installed_location() -> Option<std::path::PathBuf> {
+        let key = RegKey::predef(HKEY_CURRENT_USER).open_subkey(UNINSTALL_KEY).ok()?;
+        let dir: String = key.get_value("InstallLocation").ok()?;
+        (!dir.trim().is_empty()).then(|| dir.into())
+    }
+
     pub fn remove() -> Result<(), String> {
         let hkcu = RegKey::predef(HKEY_CURRENT_USER);
         if let Ok(run_key) = hkcu.open_subkey_with_flags(RUN_KEY, winreg::enums::KEY_WRITE) {
@@ -54,6 +61,9 @@ mod imp {
     pub fn remove() -> Result<(), String> {
         Ok(())
     }
+    pub fn installed_location() -> Option<std::path::PathBuf> {
+        None
+    }
 }
 
-pub use imp::{remove, write};
+pub use imp::{installed_location, remove, write};

@@ -23,15 +23,20 @@ export const mockCandidates = (wanted: string) => [
     brands: ["Wuque Studio"],
     kind: "keyboard",
   }] : []),
+  ...(wanted.includes("mchose") ? [{
+    info: { key: "mock:mchose", vendorId: 0x3837, productId: 0x3024, productString: "Ace 68 V2-III (mock)", manufacturerString: "MCHOSE", collections: [] },
+    brands: ["MCHOSE"],
+    kind: "keyboard",
+  }] : []),
   ...(wanted.includes("x3") ? [{
     info: { key: "mock:x3", vendorId: 0x046d, productId: 0xc0a9, productString: "PRO X 3 Superstrike (mock)", manufacturerString: "Logitech", collections: [] },
     brands: ["Logitech"],
   }] : []),
 ];
 
-export const mockKeyboard = () => ({
-  brand: "Wuque Studio",
-  name: "Mock keyboard",
+export const mockKeyboard = (key = "mock:kb") => ({
+  brand: key === "mock:mchose" ? "MCHOSE" : "Wuque Studio",
+  name: key === "mock:mchose" ? "Ace 68 V2 III" : "Mock keyboard",
   connectionType: "Wired",
   firmwareVersion: "1.0.0.0",
   serial: "KB-0001",
@@ -41,8 +46,115 @@ export const mockKeyboard = () => ({
 });
 
 
+/** The backlight of the fake MCHOSE keyboard; changes are kept for the session. */
+const mockEffect = (value: number, name: string, speed: boolean, colour: boolean, directions: [string, string] | null = null) =>
+  ({ value, name, speed, direction: directions !== null, colour, directions });
+const mockMchoseLights = {
+  on: true, effect: 6, brightness: 100, speed: 2, speedMax: 4, direction: 0, rainbow: false, rgb: [255, 0, 255],
+  effects: [
+    mockEffect(0, "Custom", false, false),
+    mockEffect(6, "Horiz Wave", true, true, ["Left to right", "Right to left"]),
+    mockEffect(7, "Vert Wave", true, true, ["Top to bottom", "Bottom to top"]),
+    mockEffect(8, "Center Spread", true, true, ["Outward", "Inward"]),
+    mockEffect(4, "Breath", true, true),
+    mockEffect(1, "RainbowCycle", true, false),
+    mockEffect(3, "Constant On", false, true),
+  ] as unknown[],
+};
+
+/** The keys of the fake MCHOSE keyboard and their colours. */
+const mockMchoseKeys = [
+  { row: 0, col: 26, x: 0, y: 0, w: 1, label: "Esc", standard: 0x100029, standardLabel: "Esc", colour: [0, 0, 0] },
+  { row: 0, col: 64, x: 1, y: 0, w: 1, label: "1", standard: 0x10001e, standardLabel: "1", colour: [255, 0, 86] },
+  { row: 0, col: 22, x: 2, y: 0, w: 1, label: "2", standard: 0x10001f, standardLabel: "2", colour: [0, 0, 0] },
+  { row: 1, col: 66, x: 0, y: 1, w: 1.5, label: "Tab", standard: 0x10002b, standardLabel: "Tab", colour: [0, 0, 0] },
+  { row: 1, col: 4, x: 1.5, y: 1, w: 1, label: "Q", standard: 0x100014, standardLabel: "Q", colour: [0, 0, 0] },
+  { row: 2, col: 63, x: 0, y: 2, w: 4, label: "Space", standard: 0x10002c, standardLabel: "Space", colour: [0, 0, 0] },
+];
+
+/** Codes put on keys of the fake keyboard by layer, and the names of the codes it knows. */
+const mockMchoseCodes: Record<number, Record<number, number>> = {};
+const mockMchoseLabels: Record<number, string> = { 0x100004: "A", 0x100005: "B", 0x100068: "F13", 0x700000: "Macro 1", 0xe10100: "Toggle Ctrl" };
+const mockMchoseLabel = (code: number, col: number) =>
+  mockMchoseLabels[code] ?? mockMchoseKeys.find((k) => k.col === col && k.standard === code)?.standardLabel ?? "?";
+const mockMchoseSettings = new Map<string, unknown>();
+
+export function mockMchoseWrite(action: string, value: unknown): unknown {
+  mockMchoseSettings.set(action.replace(/^control:/, ""), value);
+  return value;
+}
+const mockMchoseActuation: Record<number, Record<string, number>> = Object.fromEntries(
+  mockMchoseKeys.map((k) => [k.col, { travel: 0.75, rtPress: 0.75, rtRelease: 0.75, deadPress: 0.15, deadRelease: 0.15, mode: 2 }]),
+);
+
+/** Settings sections of the fake MCHOSE keyboard, the way the real adapter lists them. */
+export const mockMchoseSections = () => mockMchoseSectionList().map((section) => ({
+  ...section,
+  controls: section.controls.map((control: any) => mockMchoseSettings.has(control.id) ? { ...control, current: mockMchoseSettings.get(control.id) } : control),
+}));
+
+const mockMchoseSectionList = (): { title: string; controls: any[] }[] => [
+  { title: "Profile", controls: [{ id: "mchose.kb.profile", label: "Active profile", kind: "choice", current: 0,
+    options: [{ value: 0, label: "Profile 1" }, { value: 1, label: "Profile 2" }, { value: 2, label: "Profile 3" }] },
+    { id: "mchose.kb.name", label: "Profile name", kind: "text", current: "MAIN", description: "Up to 15 characters." },
+    { id: "mchose.kb.deleteprofile", label: "Delete profile", kind: "choice", current: -1,
+      options: [{ value: -1, label: "Choose…" }, { value: 1, label: "Profile 2" }, { value: 2, label: "Profile 3" }] },
+    { id: "mchose.kb.resetprofile", label: "Reset profile", kind: "choice", current: -1,
+      options: [{ value: -1, label: "Choose…" }, { value: 1, label: "Profile 2" }, { value: 2, label: "Profile 3" }] }] },
+  { title: "Opposing keys", controls: [
+    { id: "mchose.kb.pair.wasd-ad", label: "A / D", kind: "choice", current: -1, options: [{ value: -1, label: "Off" }, { value: 1, label: "SOCD: first key wins" }, { value: 10, label: "Rapid snap" }] }] },
+  { title: "Calibration", controls: [
+    { id: "mchose.kb.calibrate", label: "Calibrate keys", kind: "choice", current: -1, options: [{ value: -1, label: "Choose…" }, { value: 0, label: "Start" }] }] },
+  { title: "Macros", controls: [
+    { id: "mchose.kb.macro.0", label: "Macro 1", kind: "text", current: "", description: "Keys by name: +Ctrl presses, -Ctrl releases, A taps, a number waits that many ms." },
+    { id: "mchose.kb.macromode.0", label: "Macro 1 plays", kind: "choice", current: 1, options: [{ value: 1, label: "Play once" }, { value: 0, label: "Repeat while held" }] }] },
+  { title: "Performance", controls: [
+    { id: "mchose.kb.polling", label: "Polling rate", kind: "choice", current: 8000, options: [1000, 2000, 4000, 8000].map((hz) => ({ value: hz, label: `${hz} Hz` })) },
+    { id: "mchose.kb.debounce", label: "Debounce optimisation", kind: "toggle", current: true },
+  ] },
+  { title: "Locks", controls: [{ id: "mchose.kb.lockwin", label: "Lock the Windows key", kind: "toggle", current: false }] },
+];
+
 /** A made-up two-row board for the keyboard pages. Nothing is remembered. */
-export const mockKeyboardOp = (op: string, args: any): unknown => {
+export const mockKeyboardOp = (op: string, args: any, device = "mock:kb"): unknown => {
+  if (device === "mock:mchose") {
+    if (op === "setLighting") Object.assign(mockMchoseLights, args);
+    if (op === "keys") {
+      const fields = [
+        { id: "travel", name: "Actuation point", hint: "How far a key goes down before it registers.", min: 0.1, max: 3.4 },
+        { id: "rtPress", name: "Rapid trigger: press", hint: "How far back down it registers again.", min: 0.02, max: 3.4 },
+        { id: "rtRelease", name: "Rapid trigger: release", hint: "How far up it lets go.", min: 0.02, max: 3.4 },
+        { id: "deadPress", name: "Top dead zone", hint: "Travel at the top that does not count.", min: 0, max: 0.5 },
+        { id: "deadRelease", name: "Bottom dead zone", hint: "Travel at the bottom that does not count.", min: 0, max: 0.5 },
+      ];
+      const layer = Number.isInteger(args.layer) ? args.layer : 0;
+      return {
+        layer, layers: 4, layerNames: ["Windows", "Windows Fn", "Mac", "Mac Fn"], width: 5, stored: true, fields,
+        categories: [{ name: "Keys", keys: [{ code: 0x100004, label: "A" }, { code: 0x100005, label: "B" }, { code: 0x100068, label: "F13" }] },
+          { name: "Macros", keys: [{ code: 0x700000, label: "Macro 1" }] }, { name: "Toggle", keys: [{ code: 0xe10100, label: "Toggle Ctrl" }] }],
+        modes: [{ value: 0, label: "Off" }, { value: 1, label: "Quick trigger" }, { value: 2, label: "Quick + rapid trigger" }],
+        keys: mockMchoseKeys.map((k) => ({ ...k, code: mockMchoseCodes[layer]?.[k.col] ?? k.standard, label: mockMchoseLabel(mockMchoseCodes[layer]?.[k.col] ?? k.standard, k.col), actuation: mockMchoseActuation[k.col] })),
+      };
+    }
+    if (op === "setKey") {
+      (mockMchoseCodes[args.layer] ??= {})[args.col] = args.code;
+      return { row: args.row, col: args.col, code: args.code, label: mockMchoseLabel(args.code, args.col) };
+    }
+    if (op === "setActuation") {
+      return args.keys.map(([row, col]: number[]) => {
+        mockMchoseActuation[col] = { ...mockMchoseActuation[col], ...args.patch };
+        return { row, col, actuation: mockMchoseActuation[col] };
+      });
+    }
+    if (op === "keyColours") return { layer: 0, layers: 1, width: 5, categories: [], keys: mockMchoseKeys };
+    if (op === "setKeyColours") {
+      for (const key of mockMchoseKeys) if (args.keys.includes(key.col)) key.colour = args.rgb;
+      mockMchoseLights.effect = 0;
+      mockMchoseLights.on = true;
+      return { keys: args.keys.map((col: number) => ({ col, colour: args.rgb })), lights: mockMchoseLights };
+    }
+    return mockMchoseLights;
+  }
   const actuation = { travel: 1.5, rtPress: 0.3, rtRelease: 0.3, deadPress: 0.2, deadRelease: 0.2 };
   const key = (row: number, col: number, x: number, w: number, code: number, label: string) =>
     ({ row, col, x, y: row, w, code, label, standard: code, standardLabel: label, actuation });

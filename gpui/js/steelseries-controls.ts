@@ -50,7 +50,7 @@ const brightness: Setting = {
   id: "brightness", method: "setLedBrightness", section: "Lighting", label: "Brightness",
   options: () => percent([0, 25, 50, 75, 100]), args: (v) => [Number(v)],
 };
-/** Zones 1–3, taking either `(zone, r, g, b)` or `(zone, colour)`. */
+/** Zones 1-3, taking either `(zone, r, g, b)` or `(zone, colour)`. */
 const zones = (shape: "numbers" | "object"): Setting[] => [1, 2, 3].map((zone) => ({
   id: `zone${zone}`, method: "setZoneColor", section: "Lighting", label: `Zone ${zone} colour`,
   options: swatches,
@@ -142,7 +142,7 @@ export function steelseriesControls(s: any, written: Record<string, unknown>): S
       id, label: setting.label, kind: "choice", options: setting.options(),
       description: "Shows the last value set here.", current: (written[id] as any) ?? null,
     };
-    const title = `SteelSeries — ${setting.section}`;
+    const title = `SteelSeries - ${setting.section}`;
     const section = sections.find((x) => x.title === title);
     if (section) section.controls.push(control);
     else sections.push({ title, controls: [control] });

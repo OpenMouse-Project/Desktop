@@ -2,19 +2,19 @@
  * OpenMouse Marketplace Worker (Cloudflare Workers + R2)
  *
  * Public endpoints:
- *   GET  /index.json                       — Published Marketplace catalog (themes + future plugins)
- *   GET  /themes/<id>.css                  — Published CSS theme file
- *   GET  /auth/discord/start               — Starts Desktop Discord OAuth2 login
- *   GET  /auth/discord/callback            — Completes Discord OAuth2 and redirects to localhost
+ *   GET  /index.json                       - Published Marketplace catalog (themes + future plugins)
+ *   GET  /themes/<id>.css                  - Published CSS theme file
+ *   GET  /auth/discord/start               - Starts Desktop Discord OAuth2 login
+ *   GET  /auth/discord/callback            - Completes Discord OAuth2 and redirects to localhost
  *
  * Authenticated (Discord session token) endpoints:
- *   POST /api/themes/submit                — Direct in-app theme submission
+ *   POST /api/themes/submit                - Direct in-app theme submission
  *
  * Admin endpoints (Authorization: Bearer <ADMIN_TOKEN>):
- *   POST   /api/admin/themes/<id>/verify   — Toggle "Verified by OpenMouse"
- *   POST   /api/admin/themes/<id>/approve  — Publish a pending submission
- *   DELETE /api/admin/themes/<id>          — Remove a theme from the catalog
- *   POST   /api/admin/users/<id>/ban       — Ban a Discord user id from submitting
+ *   POST   /api/admin/themes/<id>/verify   - Toggle "Verified by OpenMouse"
+ *   POST   /api/admin/themes/<id>/approve  - Publish a pending submission
+ *   DELETE /api/admin/themes/<id>          - Remove a theme from the catalog
+ *   POST   /api/admin/users/<id>/ban       - Ban a Discord user id from submitting
  */
 
 const MAX_CSS_BYTES = 64 * 1024;
@@ -379,7 +379,7 @@ export default {
         .map(([label]) => label);
       if (missingTokens.length > 0) {
         return json(
-          { error: `Theme is incomplete — missing or invalid color tokens: ${missingTokens.join(", ")}` },
+          { error: `Theme is incomplete - missing or invalid color tokens: ${missingTokens.join(", ")}` },
           400,
         );
       }

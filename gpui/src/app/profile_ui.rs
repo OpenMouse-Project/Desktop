@@ -98,13 +98,11 @@ fn tile_with_profile(tile: &Tile, profile: &crate::profiles::GameProfile) -> Til
     copy
 }
 
-/// While a game's profile is in control: what to put back when it closes.
 pub(super) struct ProfileOverride {
     pub(super) game_id: String,
     pub(super) game_name: String,
     /// The device the profile was applied to (and will be restored on).
     pub(super) device: String,
-    pub(super) restore: crate::profiles::GameProfile,
 }
 
 impl AppView {
@@ -224,9 +222,13 @@ impl AppView {
     /// Applies every auto-apply profile that should be in force: for each game
     /// that is running and each connected device, unless that pair is already
     /// applied or being applied. Safe to call whenever a game starts or a
-    /// device connects — a device that shows up after the game launched is
+    /// device connects - a device that shows up after the game launched is
     /// picked up here too.
     pub(super) fn sync_running_profiles(&mut self, cx: &mut Context<Self>) {
+        self.sync_profiles(None, cx);
+    }
+
+    fn sync_profiles(&mut self, closed: Option<&str>, cx: &mut Context<Self>) {
         let running: Vec<String> = self.games.iter().filter(|g| g.running).map(|g| g.id.clone()).collect();
         let devices: Vec<String> = self.connected_devices().into_iter().map(|(k, _)| k).collect();
         for game in running {
@@ -237,31 +239,79 @@ impl AppView {
                 }
                 let pair = (game.clone(), device.clone());
                 let taken = self.profile_overrides.iter().any(|o| o.game_id == game && &o.device == device);
-                if taken || self.profile_inflight.contains(&pair) {
+                if taken || self.profile_inflight.contains(&pair) || self.profile_inflight.contains(&(String::new(), device.clone())) {
                     continue;
                 }
                 self.apply_profile(&game, device, profile, true, cx);
             }
         }
+        let restores = crate::profiles::restores();
+        for device in devices {
+            let Some(restore) = restores.get(&device) else { continue };
+            if self.profile_overrides.iter().any(|o| o.device == device) || self.profile_inflight.iter().any(|(_, d)| d == &device) {
+                continue;
+            }
+            if !restore.is_meaningful() {
+                crate::profiles::set_restore(&device, None);
+                continue;
+            }
+            let described = restore.describe();
+            let text = match closed {
+                Some(name) => format!("{name} closed - restored your default {described}."),
+                None => format!("Restored your default {described}."),
+            };
+            self.profile_inflight.push((String::new(), device.clone()));
+            self.apply_profile_inner("", closed.unwrap_or("default"), &device, restore.clone(), None, Some(text), true, cx);
+        }
     }
 
     /// The game closed: put back what each of its profiles replaced.
     pub(super) fn on_game_closed(&mut self, id: &str, cx: &mut Context<Self>) {
-        let (closing, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut self.profile_overrides).into_iter().partition(|o| o.game_id == id);
-        self.profile_overrides = keep;
-        for active in closing {
-            if !active.restore.is_meaningful() {
-                continue;
-            }
-            let (name, described) = (active.game_name.clone(), active.restore.describe());
-            let text = format!("{name} closed — restored your default {described}.");
-            self.apply_profile_inner(id, &name, &active.device, active.restore, None, Some(text), true, cx);
-        }
+        self.profile_overrides.retain(|o| o.game_id != id);
+        let name = self.game_name(id);
+        self.sync_profiles(Some(&name), cx);
     }
 
     /// Pushes a profile to one connected device. `auto` marks a launch-triggered
     /// apply, which remembers the pre-game settings to restore on close.
     pub(super) fn apply_profile(&mut self, game_id: &str, device: &str, profile: crate::profiles::GameProfile, auto: bool, cx: &mut Context<Self>) {
+        let wants_buttons = auto
+            && profile.controls.keys().any(|id| id.starts_with(ONBOARD_BUTTON));
+        if !wants_buttons {
+            return self.apply_profile_with(game_id, device, profile, auto, None, cx);
+        }
+        let selected = self.devices.tiles.get(self.devices.selected).is_some_and(|t| t.key == device);
+        if let Some(list) = self.onboard().filter(|_| selected) {
+            let buttons = onboard_buttons(list);
+            return self.apply_profile_with(game_id, device, profile, auto, Some(buttons), cx);
+        }
+        let pair = (game_id.to_string(), device.to_string());
+        self.profile_inflight.push(pair.clone());
+        let read = self.hid_service().onboard_profiles(device);
+        let (game_id, device) = pair.clone();
+        cx.spawn(async move |view, cx| {
+            let buttons = read.await.ok().and_then(Result::ok).map(|list| onboard_buttons(&list));
+            let _ = view.update(cx, |v: &mut Self, cx| {
+                v.profile_inflight.retain(|p| p != &pair);
+                if !v.games.iter().any(|g| g.id == game_id && g.running) {
+                    v.sync_running_profiles(cx);
+                    return;
+                }
+                v.apply_profile_with(&game_id, &device, profile, auto, buttons, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn apply_profile_with(
+        &mut self,
+        game_id: &str,
+        device: &str,
+        profile: crate::profiles::GameProfile,
+        auto: bool,
+        buttons: Option<std::collections::BTreeMap<String, serde_json::Value>>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(r) = self.connected_devices().into_iter().find(|(k, _)| k == device).map(|(_, r)| r) else {
             self.announce("Connect this device to apply a profile.".into(), true, auto, cx);
             return;
@@ -269,65 +319,71 @@ impl AppView {
         let name = self.game_name(game_id);
         let described = profile.describe();
         let override_ = if auto {
-            // The first game to take over a device defines its "default"; a
-            // second game taking over from a running one only changes who is in
-            // control.
-            let restore = match self.profile_overrides.iter().find(|o| o.device == device) {
-                Some(active) => active.restore.clone(),
-                None => {
-                    let mut controls = std::collections::BTreeMap::new();
-                    for id in profile.controls.keys() {
-                        if let Some(spec) = r.tabs.controls().find(|c| &c.id == id) {
-                            if !spec.current.is_null() {
-                                controls.insert(id.clone(), spec.current.clone());
-                            }
-                        } else if let (Some(rest), Some(mag)) = (id.strip_prefix("mag."), &r.tabs.magnetic) {
-                            if let Some((field, target)) = rest.split_once('.') {
-                                let indices: Vec<usize> = match target {
-                                    "both" => (0..mag.buttons.len()).collect(),
-                                    other => other.parse::<usize>().ok().filter(|&i| i < mag.buttons.len()).into_iter().collect(),
+            let snapshot = {
+                let mut controls = std::collections::BTreeMap::new();
+                for id in profile.controls.keys() {
+                    if let Some(spec) = r.tabs.controls().find(|c| &c.id == id) {
+                        if !spec.current.is_null() {
+                            controls.insert(id.clone(), spec.current.clone());
+                        }
+                    } else if let (Some(rest), Some(mag)) = (id.strip_prefix("mag."), &r.tabs.magnetic) {
+                        if let Some((field, target)) = rest.split_once('.') {
+                            let indices: Vec<usize> = match target {
+                                "both" => (0..mag.buttons.len()).collect(),
+                                other => other.parse::<usize>().ok().filter(|&i| i < mag.buttons.len()).into_iter().collect(),
+                            };
+                            for i in indices {
+                                let b = &mag.buttons[i];
+                                let val = match field {
+                                    "switch" => b.switch_type.as_ref().map(|s| serde_json::json!(s)),
+                                    "trigger" => b.trigger_point.map(|v| serde_json::json!(v)),
+                                    "release" => Some(b.release_point.map_or(serde_json::Value::Null, |v| serde_json::json!(v))),
+                                    "rtOn" => Some(serde_json::json!(b.rapid_trigger_enabled)),
+                                    "rt" => b.rapid_trigger.map(|v| serde_json::json!(v)),
+                                    _ => None,
                                 };
-                                for i in indices {
-                                    let b = &mag.buttons[i];
-                                    let val = match field {
-                                        "switch" => b.switch_type.as_ref().map(|s| serde_json::json!(s)),
-                                        "trigger" => b.trigger_point.map(|v| serde_json::json!(v)),
-                                        "release" => Some(b.release_point.map_or(serde_json::Value::Null, |v| serde_json::json!(v))),
-                                        "rtOn" => Some(serde_json::json!(b.rapid_trigger_enabled)),
-                                        "rt" => b.rapid_trigger.map(|v| serde_json::json!(v)),
-                                        _ => None,
-                                    };
-                                    if let Some(v) = val {
-                                        controls.insert(format!("mag.{field}.{i}"), v);
-                                    }
+                                if let Some(v) = val {
+                                    controls.insert(format!("mag.{field}.{i}"), v);
                                 }
                             }
                         }
                     }
-                    let lighting = profile
-                        .lighting
-                        .as_ref()
-                        .and_then(|_| r.tabs.lighting.as_ref().and_then(snapshot_lighting));
-                    crate::profiles::GameProfile {
-                        dpi: profile.dpi.and(r.dpi),
-                        dpi_y: profile.dpi_y.and(r.dpi_y.or(r.dpi)),
-                        polling: profile.polling.and(r.polling_hz.map(|hz| hz as u32)),
-                        lod: profile.lod.as_ref().and(r.lod.clone()),
-                        surface: profile.surface.as_ref().and(r.surface.clone()),
-                        controls,
-                        lighting,
-                        auto_apply: false,
+                }
+                for (id, action) in buttons.into_iter().flatten() {
+                    if profile.controls.contains_key(&id) {
+                        controls.entry(id).or_insert(action);
                     }
                 }
+                let lighting = profile
+                    .lighting
+                    .as_ref()
+                    .and_then(|_| r.tabs.lighting.as_ref().and_then(snapshot_lighting));
+                crate::profiles::GameProfile {
+                    dpi: profile.dpi.and(r.dpi),
+                    dpi_y: profile.dpi_y.and(r.dpi_y.or(r.dpi)),
+                    polling: profile.polling.and(r.polling_hz.map(|hz| hz as u32)),
+                    lod: profile.lod.as_ref().and(r.lod.clone()),
+                    surface: profile.surface.as_ref().and(r.surface.clone()),
+                    controls,
+                    lighting,
+                    auto_apply: false,
+                }
             };
-            Some(ProfileOverride { game_id: game_id.to_string(), game_name: name.clone(), device: device.to_string(), restore })
+            let restore = match crate::profiles::restores().remove(device) {
+                Some(saved) => saved.or(&snapshot),
+                None => snapshot,
+            };
+            if restore.is_meaningful() {
+                crate::profiles::set_restore(device, Some(restore));
+            }
+            Some(ProfileOverride { game_id: game_id.to_string(), game_name: name.clone(), device: device.to_string() })
         } else {
             None
         };
         if auto {
             self.profile_inflight.push((game_id.to_string(), device.to_string()));
         }
-        self.apply_profile_inner(game_id, &name, device, profile, override_, Some(format!("Applied \"{name}\" profile — {described}.")), auto, cx);
+        self.apply_profile_inner(game_id, &name, device, profile, override_, Some(format!("Applied \"{name}\" profile - {described}.")), auto, cx);
     }
 
     pub(super) fn apply_profile_inner(
@@ -347,6 +403,10 @@ impl AppView {
             let result = service.apply_profile(&key, profile.to_js()).await;
             let _ = view.update(cx, |v: &mut Self, cx| {
                 v.profile_inflight.retain(|(g, d)| !(g == &game_id && d == &key));
+                let restoring = game_id.is_empty();
+                let running = v.games.iter().any(|g| g.id == game_id && g.running);
+                let orphaned = override_.is_some() && !running;
+                let restored = restoring && matches!(result, Ok(Ok(_)));
                 match result {
                     Ok(Ok(applied)) => {
                         for (field, action) in [
@@ -356,12 +416,15 @@ impl AppView {
                             ("gamingSurfaceMode", "surface"),
                         ] {
                             if let Some(value) = applied.get(field) {
-                                v.patch_readout(&key, action, value);
+                                v.patch_readout(&key, action, value, cx);
                             }
                         }
                         // Only take over once the write is confirmed to have landed.
-                        if let Some(o) = override_ {
+                        if let Some(o) = override_.filter(|_| running) {
                             v.profile_overrides.push(o);
+                        }
+                        if restoring {
+                            crate::profiles::set_restore(&key, None);
                         }
                         if let Some(text) = success {
                             v.announce(text, false, overlay, cx);
@@ -378,6 +441,13 @@ impl AppView {
                         v.announce(format!("Couldn't apply \"{name}\" profile. {problem}"), true, overlay, cx);
                     }
                 }
+                if orphaned || restored {
+                    if key.starts_with("mock:") {
+                        v.sync_running_profiles(cx);
+                    } else {
+                        v.devices.sync_after_read.insert(key.clone());
+                    }
+                }
                 v.read_back(&key, Vec::new(), cx);
             });
         })
@@ -388,7 +458,8 @@ impl AppView {
     pub(super) fn edit_profile(&mut self, game_id: &str, device: &str, change: impl FnOnce(&mut crate::profiles::GameProfile), cx: &mut Context<Self>) {
         let mut profile = self.profile_for(game_id, device).unwrap_or_default();
         change(&mut profile);
-        self.profiles.set(game_id, device, profile);
+        let heir = self.legacy_heir().as_deref() == Some(device);
+        self.profiles.set(game_id, device, profile, heir);
         self.profiles.save();
         cx.notify();
     }
@@ -641,4 +712,16 @@ impl AppView {
             .children(self.render_button_modal(cx))
             .into_any_element()
     }
+}
+
+const ONBOARD_BUTTON: &str = "logi.button.primary.";
+
+fn onboard_buttons(list: &crate::hid::OnboardProfiles) -> std::collections::BTreeMap<String, serde_json::Value> {
+    let Some(running) = list.profiles.iter().find(|p| p.is_current) else { return Default::default() };
+    running
+        .button_assignments
+        .iter()
+        .enumerate()
+        .filter_map(|(n, a)| a.get("action").and_then(|v| v.as_str()).filter(|a| *a != "Custom").map(|a| (format!("{ONBOARD_BUTTON}{n}"), serde_json::json!(a))))
+        .collect()
 }

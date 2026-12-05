@@ -22,12 +22,12 @@ Built with [GPUI](https://www.gpui.rs/) and Rust on top of [`@openmouse/protocol
 
 ## Features
 
-- **100+ Gaming Mice & Keyboards** — Powered by [`@openmouse/protocol`](https://github.com/OpenMouse-Project/mouse-protocol) (109+ mouse drivers) and [`@openmouse/keyboard-protocol`](https://github.com/OpenMouse-Project/keyboard-protocol), covering DPI stages, polling rate, lift-off distance, motion sync, macros, button remapping, onboard profiles, HE actuation / rapid trigger, and lighting.
-- **Native Performance** — GPU-accelerated Rust UI via GPUI with direct native HID access and an embedded QuickJS driver runtime. No Electron, no background bloat.
-- **Automatic Game Profiles** — Detects installed Steam, Epic, and Proton/Wine games and automatically switches mouse settings when you launch a game.
-- **Marketplace & Theme Studio** — Browse and install community CSS themes or design your own in the built-in visual **Theme Studio** with live app preview, color pickers, and synced CSS editing.
-- **Cross-Platform Tray & Updates** — System tray with live battery status on Windows, macOS, and Linux (`StatusNotifierItem`), plus SHA-256 verified automatic in-app updates across Windows, macOS, and Linux.
-- **Safe & Transparent** — Re-reads device state after writes, asks before destructive resets, and keeps serial numbers and personal paths out of local logs.
+- **100+ Gaming Mice & Keyboards** - Powered by [`@openmouse/protocol`](https://github.com/OpenMouse-Project/mouse-protocol) (109+ mouse drivers) and [`@openmouse/keyboard-protocol`](https://github.com/OpenMouse-Project/keyboard-protocol), covering DPI stages, polling rate, lift-off distance, motion sync, macros, button remapping, onboard profiles, HE actuation / rapid trigger, and lighting.
+- **Native Performance** - GPU-accelerated Rust UI via GPUI with direct native HID access and an embedded QuickJS driver runtime. No Electron, no background bloat.
+- **Automatic Game Profiles** - Detects installed Steam, Epic, and Proton/Wine games and automatically switches mouse settings when you launch a game.
+- **Marketplace & Theme Studio** - Browse and install community CSS themes or design your own in the built-in visual **Theme Studio** with live app preview, color pickers, and synced CSS editing.
+- **Cross-Platform Tray & Updates** - System tray with live battery status on Windows, macOS, and Linux (`StatusNotifierItem`), plus SHA-256 verified automatic in-app updates across Windows, macOS, and Linux.
+- **Safe & Transparent** - Re-reads device state after writes, asks before destructive resets, and keeps serial numbers and personal paths out of local logs.
 
 ## Screenshots
 
@@ -52,7 +52,7 @@ Download the disk image and drag **OpenMouse.app** to Applications:
 ### Linux
 `x86_64` portable build (compiled on Ubuntu 22.04 / `glibc 2.35`, compatible with Ubuntu 22.04+, Debian 12+, Fedora, Arch/CachyOS, and openSUSE).
 
-Run the interactive CLI installer — it detects your distro (`pacman`, `apt`, `dnf`, `zypper`), installs missing runtime libraries, verifies the SHA-256 checksum, sets up the mouse-only `udev` rule so no root is needed at runtime, and adds an app-menu launcher:
+Run the interactive CLI installer - it detects your distro (`pacman`, `apt`, `dnf`, `zypper`), installs missing runtime libraries, verifies the SHA-256 checksum, sets up the mouse-only `udev` rule so no root is needed at runtime, and adds an app-menu launcher:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/OpenMouse-Project/Desktop/main/install-linux.sh | bash

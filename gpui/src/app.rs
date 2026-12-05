@@ -26,6 +26,7 @@ mod controls;
 mod crash;
 mod curve_panel;
 mod custom_games;
+mod device_custom;
 mod device_io;
 mod device_overview;
 mod device_page;
@@ -50,6 +51,7 @@ mod text_controls;
 mod theme_studio;
 mod travel_panel;
 mod updates;
+mod usb_map_page;
 mod widgets;
 
 use app_picker::AppPicker;
@@ -57,6 +59,7 @@ use appearance::*;
 use chrome::*;
 use curve_panel::CurveEditor;
 use custom_games::NameEditor;
+use device_custom::DeviceNameEditor;
 use device_page::*;
 use device_state::*;
 use profile_ui::*;
@@ -73,6 +76,7 @@ const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Page {
     Overview,
+    UsbMap,
     Games,
     Plugins,
     Supported,
@@ -87,6 +91,7 @@ impl Page {
     pub fn label(self) -> &'static str {
         match self {
             Page::Overview => "Overview",
+            Page::UsbMap => "USB Routing",
             Page::Games => "Games",
             Page::Plugins => "Marketplace",
             Page::Supported => "Supported mice",
@@ -99,6 +104,7 @@ impl Page {
     fn icon(self) -> IconName {
         match self {
             Page::Overview => IconName::LayoutDashboard,
+            Page::UsbMap => IconName::Cpu,
             Page::Games => IconName::Gamepad2,
             Page::Plugins => IconName::Blocks,
             Page::Supported => IconName::BookOpen,
@@ -160,6 +166,8 @@ pub struct AppView {
     confirm: Option<Confirm>,
     /// The name box on a custom game's profile page.
     name_editor: Option<NameEditor>,
+    device_name_editor: Option<DeviceNameEditor>,
+    device_image_imports: std::collections::HashMap<String, u64>,
     /// The boxes of the sensitivity curve on the open device page.
     curve_editor: Option<CurveEditor>,
     receiver: ReceiverPanel,
@@ -168,6 +176,9 @@ pub struct AppView {
     macros: macro_panel::MacroEditor,
     text_controls: text_controls::TextControls,
     battery: battery::BatteryLog,
+    usb_map: usb_map_page::UsbMapState,
+    conflicting_apps: Vec<crate::conflict_apps::ConflictingApp>,
+    conflict_alert_dismissed: bool,
     /// The plugin whose page is open on the Marketplace page; the tiles otherwise.
     plugin_open: Option<plugins_page::Plugin>,
     /// Active tab on the Marketplace page (Plugins / Themes).
@@ -226,6 +237,12 @@ pub struct AppView {
     /// What a slider shows while it is being dragged, before the write lands.
     slider_live: std::collections::HashMap<String, f64>,
     slider_seq: u64,
+    stage_sliders: std::collections::HashMap<(usize, bool), Entity<SliderState>>,
+    stage_unlinked: std::collections::HashSet<usize>,
+    stage_inputs: std::collections::HashMap<(usize, bool), Entity<InputState>>,
+    profile_name: Option<(u32, Entity<InputState>)>,
+    stage_seq: u64,
+    stage_sent: u64,
     _subscriptions: Vec<Subscription>,
     _game_watcher: Option<crate::game_watcher::GameWatcher>,
     _mouse_monitor: Option<crate::active_mouse::Monitor>,
@@ -306,6 +323,8 @@ impl AppView {
             toast_seq: 0,
             confirm: None,
             name_editor: None,
+            device_name_editor: None,
+            device_image_imports: Default::default(),
             curve_editor: None,
             receiver: Default::default(),
             travel: Default::default(),
@@ -313,6 +332,9 @@ impl AppView {
             macros: Default::default(),
             text_controls: Default::default(),
             battery: Default::default(),
+            usb_map: Default::default(),
+            conflicting_apps: Vec::new(),
+            conflict_alert_dismissed: false,
             plugin_open: None,
             marketplace_tab: plugins_page::MarketplaceTab::Plugins,
             installed_themes: crate::marketplace::list_installed_themes(),
@@ -353,6 +375,12 @@ impl AppView {
             vibrancy_slider: Some(vibrancy_slider),
             control_sliders: Default::default(),
             slider_live: Default::default(),
+            stage_sliders: Default::default(),
+            stage_unlinked: Default::default(),
+            stage_inputs: Default::default(),
+            profile_name: None,
+            stage_seq: 0,
+            stage_sent: 0,
             slider_seq: 0,
             _subscriptions: Vec::new(),
             _game_watcher: Some(game_watcher),
@@ -363,7 +391,11 @@ impl AppView {
         };
         // The OS entry is the truth for launch-on-startup, not the saved flag.
         view.profiles = crate::profiles::Profiles::load();
+        crate::autostart::refresh();
         view.settings.launch_on_startup = crate::autostart::is_enabled();
+        if view.settings.tray_pinned {
+            crate::tray::pin(true);
+        }
         if view.settings.discord_presence {
             view.set_discord(true, cx);
         }
@@ -388,7 +420,11 @@ impl AppView {
         self.devices.button_listen = None;
         self.devices.expanded = None;
         self.devices.button_heard = None;
+        self.stage_sliders.clear();
+        self.stage_inputs.clear();
+        self.profile_name = None;
         self.receiver.colour = None;
+        self.text_controls.colours.clear();
         self.macros.recorder = None;
         self.text_controls.listening.clear();
         // Theme Studio's inputs belong to the old window, and the new window
@@ -405,6 +441,7 @@ impl AppView {
             self.text_controls.names.insert(key, (made_with, state));
         }
         self.rebind_name_editor(window, cx);
+        self.rebind_device_name_editor(window, cx);
         self.rebind_curve_editor(window, cx);
 
         let opacity_slider = self.opacity_slider.as_ref().expect("opacity slider is built").clone();
@@ -471,6 +508,12 @@ impl Default for AppView {
             page: Page::Overview,
             control_sliders: Default::default(),
             slider_live: Default::default(),
+            stage_sliders: Default::default(),
+            stage_unlinked: Default::default(),
+            stage_inputs: Default::default(),
+            profile_name: None,
+            stage_seq: 0,
+            stage_sent: 0,
             slider_seq: 0,
             sidebar_collapsed: false,
             settings: Settings::default(),
@@ -489,6 +532,8 @@ impl Default for AppView {
             toast_seq: 0,
             confirm: None,
             name_editor: None,
+            device_name_editor: None,
+            device_image_imports: Default::default(),
             curve_editor: None,
             receiver: Default::default(),
             travel: Default::default(),
@@ -496,6 +541,9 @@ impl Default for AppView {
             macros: Default::default(),
             text_controls: Default::default(),
             battery: Default::default(),
+            usb_map: Default::default(),
+            conflicting_apps: Vec::new(),
+            conflict_alert_dismissed: false,
             plugin_open: None,
             marketplace_tab: plugins_page::MarketplaceTab::Plugins,
             installed_themes: crate::marketplace::list_installed_themes(),
@@ -737,6 +785,131 @@ impl AppView {
         self.settings.theme
     }
 
+    /// Checks in the background whether conflicting peripheral software (Logitech
+    /// G HUB, Razer Synapse, etc.) is currently running.
+    pub(super) fn check_conflicting_apps(&mut self, cx: &mut Context<Self>) {
+        let brands: Vec<String> = self
+            .devices
+            .tiles
+            .iter()
+            .map(|t| {
+                if t.display_brand.is_empty() {
+                    t.brand.clone()
+                } else {
+                    t.display_brand.clone()
+                }
+            })
+            .collect();
+        cx.spawn(async move |view, cx| {
+            let found = cx
+                .background_executor()
+                .spawn(async move { crate::conflict_apps::detect(&brands) })
+                .await;
+            let _ = view.update(cx, |v: &mut Self, cx| {
+                if v.conflicting_apps != found {
+                    v.conflicting_apps = found;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn render_conflict_alert(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.conflict_alert_dismissed || self.conflicting_apps.is_empty() {
+            return None;
+        }
+        let fg = cx.theme().foreground;
+        let muted = cx.theme().muted_foreground;
+        let amber = hsla(38.0 / 360.0, 0.92, 0.50, 1.0);
+
+        let names: Vec<&str> = self.conflicting_apps.iter().map(|a| a.name).collect();
+        let title = if names.len() == 1 {
+            format!("{} is running in the background", names[0])
+        } else {
+            format!("{} are running in the background", names.join(" and "))
+        };
+        let proc_hint: Vec<String> = self
+            .conflicting_apps
+            .iter()
+            .flat_map(|a| a.processes.iter().take(2).cloned())
+            .collect();
+
+        Some(
+            div()
+                .px(px(PAGE_PAD))
+                .pt_2()
+                .child(
+                    h_flex()
+                        .w_full()
+                        .justify_between()
+                        .items_center()
+                        .flex_wrap()
+                        .gap_3()
+                        .px_3p5()
+                        .py_2p5()
+                        .rounded_xl()
+                        .border_1()
+                        .border_color(Hsla { a: 0.55, ..amber })
+                        .bg(Hsla { a: 0.12, ..amber })
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_0p5()
+                                .flex_1()
+                                .min_w_0()
+                                .child(
+                                    h_flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(accent_badge("Conflict", amber, fg))
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(fg)
+                                                .child(title),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(muted)
+                                        .child(format!(
+                                            "Running manufacturer software alongside OpenMouse can cause settings to freeze, time out, or revert. Close it from the system tray or Task Manager ({}).",
+                                            proc_hint.join(", ")
+                                        )),
+                                ),
+                        )
+                        .child(
+                            h_flex()
+                                .flex_none()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    Button::new("conflict-recheck")
+                                        .compact()
+                                        .label("Recheck")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.check_conflicting_apps(cx);
+                                        })),
+                                )
+                                .child(
+                                    Button::new("conflict-dismiss")
+                                        .compact()
+                                        .label("Dismiss")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.conflict_alert_dismissed = true;
+                                            cx.notify();
+                                        })),
+                                ),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+
     fn render_page(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         if self.page == Page::Settings {
             return self.render_settings(window, cx);
@@ -761,6 +934,9 @@ impl AppView {
             let size = window.viewport_size();
             return self.render_overview(size.width.into(), size.height.into(), cx);
         }
+        if self.page == Page::UsbMap {
+            return self.render_usb_map(cx);
+        }
         self.render_supported(cx)
     }
 }
@@ -776,12 +952,16 @@ impl Render for AppView {
             }
         }
         self.ensure_control_sliders(window, cx);
+        self.ensure_stage_sliders(window, cx);
         self.ensure_text_controls(window, cx);
         self.ensure_macro_recorder(cx);
         self.ensure_supported_search(window, cx);
         self.ensure_name_editor(window, cx);
+        self.ensure_device_name_editor(window, cx);
         self.ensure_curve_editor(window, cx);
         self.ensure_receiver_panel(window, cx);
+        self.ensure_keyboard_colour(window, cx);
+        self.ensure_key_paint_picker(window, cx);
         self.ensure_travel(window, cx);
         // Kit's Root paints the translucent semantic background once.
         // Keep the app shell clear so overlapping layers do not compound alpha.
@@ -843,9 +1023,19 @@ impl Render for AppView {
                         .child(
                             div()
                                 .flex()
+                                .flex_col()
                                 .flex_1()
                                 .min_w_0()
-                                .child(self.render_page(window, cx)),
+                                .min_h_0()
+                                .children(self.render_conflict_alert(cx))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .min_h_0()
+                                        .child(self.render_page(window, cx)),
+                                ),
                         ),
                 ),
         )

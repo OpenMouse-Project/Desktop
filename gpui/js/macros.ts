@@ -34,11 +34,11 @@ export interface MacroPanel {
   note: string;
 }
 
-const MODIFIERS: Record<string, number> = { Ctrl: 0xe0, Shift: 0xe1, Alt: 0xe2, Win: 0xe3 };
+export const MODIFIERS: Record<string, number> = { Ctrl: 0xe0, Shift: 0xe1, Alt: 0xe2, Win: 0xe3 };
 const MOUSE = ["Left", "Right", "Middle", "Back", "Forward"];
-const numbered = (count: number, word: string): Choice[] =>
+export const numbered = (count: number, word: string): Choice[] =>
   Array.from({ length: count }, (_, i) => ({ value: i, label: `${word} ${i + 1}` }));
-const nameOf = (usage: number): string => {
+export const nameOf = (usage: number): string => {
   const modifier = Object.keys(MODIFIERS).find((k) => MODIFIERS[k] === usage || MODIFIERS[k]! + 4 === usage);
   if (modifier) return modifier;
   const candidates = [..."ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890", ...Array.from({ length: 24 }, (_, i) => `F${i + 1}`),
@@ -145,9 +145,51 @@ const BRANDS: Record<string, Brand> = {
         steps: i === slot ? steps.map((s) => ({ type: 2, action: s.down ? 1 : 2, delayMs: s.delay, code: hidUsage(s.key) })) : [],
       }))),
   },
+  WLMouseHidClient: {
+    method: "writeMacro",
+    panel: () => ({
+      slots: numbered(4, "Macro"), buttons: [], maxSteps: 64, modifiers: true, mouse: true, readable: true, warning: null,
+      note: "Put a macro on a button by choosing Macro 1–4 in the Buttons tab. Save an empty list to delete a slot.",
+    }),
+    read: async (info, slot) => {
+      const macro = (await callClientMethod(info, "readMacro", slot + 1)) as { events?: any[] } | null;
+      const events = macro?.events ?? [];
+      const out: MacroStep[] = [];
+      for (const ev of events) {
+        if (ev.type === "delay") {
+          if (out.length) out[out.length - 1]!.delay += Number(ev.ms) || 0;
+          continue;
+        }
+        if (ev.type === "keyDown" || ev.type === "keyUp") {
+          out.push({ key: nameOf(Number(ev.keyCode)), down: ev.type === "keyDown", delay: 0 });
+        } else if (ev.type === "mouseDown" || ev.type === "mouseUp") {
+          out.push({ key: `Mouse ${ev.button}`, down: ev.type === "mouseDown", delay: 0 });
+        }
+      }
+      return out;
+    },
+    write: (info, slot, _button, steps) => {
+      if (steps.length === 0) return callClientMethod(info, "deleteMacro", slot + 1);
+      const events: any[] = [];
+      for (const s of steps) {
+        if (s.key.startsWith("Mouse ")) {
+          events.push({ type: s.down ? "mouseDown" : "mouseUp", button: s.key.slice(6) });
+        } else if (s.key in MODIFIERS) {
+          events.push({ type: s.down ? "keyDown" : "keyUp", keyCode: MODIFIERS[s.key]!, modifier: true });
+        } else {
+          events.push({ type: s.down ? "keyDown" : "keyUp", keyCode: hidUsage(s.key) });
+        }
+        if (s.delay > 0) events.push({ type: "delay", ms: s.delay });
+      }
+      return callClientMethod(info, "writeMacro", slot + 1, events);
+    },
+  },
 };
 
 export function macroPanel(status: any): MacroPanel | null {
+  if (status.driverName === "WLMouseHidClient") {
+    return status.wlmouse?.macroSlots ? BRANDS.WLMouseHidClient!.panel() : null;
+  }
   const brand = BRANDS[status.driverName];
   return brand && (status.methods ?? []).includes(brand.method) ? brand.panel() : null;
 }
@@ -171,7 +213,9 @@ export async function macroOp(info: HidInterfaceInfo, status: any, op: string, a
   if (op !== "save") throw new Error(`Unknown macro operation ${op}`);
   const steps = args.steps as MacroStep[];
   if (steps.length > panel.maxSteps) throw new Error(`A macro holds at most ${panel.maxSteps} steps.`);
-  if (steps.length === 0 && status.driverName !== "WallhackMouseHidClient") throw new Error("Record at least one key first.");
+  if (steps.length === 0 && status.driverName !== "WallhackMouseHidClient" && status.driverName !== "WLMouseHidClient") {
+    throw new Error("Record at least one key first.");
+  }
   for (const step of steps) {
     if (!Number.isInteger(step.delay) || step.delay < 0 || step.delay > 65535) throw new Error("A delay must be 0 to 65535 ms.");
     if (step.key in MODIFIERS && !panel.modifiers) throw new Error("This mouse's macros can't hold Ctrl, Shift, Alt or Win.");

@@ -117,6 +117,15 @@ impl AppView {
                     this.set_launch_on_startup(*enabled);
                 } else if switch_id == "auto-updates-switch" {
                     this.settings.auto_check_updates = *enabled;
+                    if *enabled {
+                        cx.spawn(async move |view, cx| {
+                            let info = cx.background_executor().spawn(async { crate::update_check::fetch_latest() }).await;
+                            if let Some(info) = info {
+                                let _ = view.update(cx, |view, cx| view.note_update_available(info, cx));
+                            }
+                        })
+                        .detach();
+                    }
                 } else if switch_id == "discord-device" {
                     this.settings.discord_show_device = *enabled;
                     this.refresh_presence(cx);
@@ -161,14 +170,18 @@ impl AppView {
                 } else if switch_id == "tray-battery-switch" {
                     this.settings.tray_battery_enabled = *enabled;
                     this.refresh_tray_battery();
+                } else if switch_id == "tray-pin-switch" {
+                    this.settings.tray_pinned = *enabled;
+                    crate::tray::pin(*enabled);
                 } else if switch_id == "low-battery-switch" {
                     this.settings.low_battery_alert = *enabled;
                     this.battery.reset_alerts();
                     this.check_low_battery_alerts(cx);
                 } else if switch_id == "instant-apply-switch" {
                     this.settings.instant_apply = *enabled;
-                    // Nothing may stay staged once edits stop being staged.
-                    this.devices.staged = Staged::default();
+                    if *enabled {
+                        this.apply_staged(cx);
+                    }
                 } else {
                     this.settings.discord_presence = *enabled;
                     this.set_discord(*enabled, cx);
@@ -387,6 +400,16 @@ impl AppView {
             self.settings.tray_battery_enabled,
             cx,
         ));
+        if cfg!(windows) {
+            card = card.child(settings_divider(cx)).child(self.render_switch_row(
+                "tray-pin-switch",
+                IconName::Pin,
+                "Keep the icon on the taskbar",
+                "Show the tray icon next to the clock instead of behind the ^ arrow.",
+                self.settings.tray_pinned,
+                cx,
+            ));
+        }
         if self.settings.tray_battery_enabled {
             let selected = crate::tray::TrayBatteryTheme::ALL
                 .iter()

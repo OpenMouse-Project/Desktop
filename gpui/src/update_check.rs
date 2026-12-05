@@ -19,7 +19,7 @@ use crate::app::AppView;
 
 const LATEST_JSON_URL: &str =
     "https://github.com/OpenMouse-Project/Desktop/releases/latest/download/latest.json";
-/// Background cadence. There's no rush — a flaky network shouldn't nag, and
+/// Background cadence. There's no rush - a flaky network shouldn't nag, and
 /// the startup check plus the manual "Check for updates" button cover the
 /// cases where someone actually wants a fresh answer right now.
 const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
@@ -84,7 +84,7 @@ fn latest_json_url() -> String {
         .unwrap_or_else(|| LATEST_JSON_URL.to_string())
 }
 
-/// Fetches `latest.json` via the system `curl` — the same dependency-free
+/// Fetches `latest.json` via the system `curl` - the same dependency-free
 /// convention `games::prefetch_art` uses for network access, rather than
 /// pulling in an HTTP client crate for one small GET. Blocking; callers must
 /// run this off the UI thread.
@@ -174,7 +174,7 @@ pub fn download_and_verify(
 
     let mut child = crate::proc::quiet(
         std::process::Command::new("curl")
-            .args(["-sSfL", "--connect-timeout", "15", "-m", "600", "-o"])
+            .args(["-sSfL", "--connect-timeout", "15", "--speed-limit", "1024", "--speed-time", "120", "-o"])
             .arg(&part_path)
             .arg(&asset.url)
             .stdin(std::process::Stdio::null())
@@ -401,20 +401,20 @@ while kill -0 "$PID" 2>/dev/null && [ "$i" -lt 80 ]; do
   i=$((i + 1))
 done
 
-TMP=$(mktemp -d /tmp/openmouse-update.XXXXXX)
+TMP=$(mktemp -d /tmp/openmouse-update.XXXXXX) || { nohup "$EXE" >/dev/null 2>&1 & exit 1; }
 cleanup() { rm -rf "$TMP"; }
-
-if ! tar -C "$TMP" -xzf "$TARBALL"; then
+fail() {
+  rm -f "${EXE}.new"
   cleanup
+  nohup "$EXE" >/dev/null 2>&1 &
   exit 1
-fi
+}
+
+tar -C "$TMP" -xzf "$TARBALL" || fail
 
 SRC_DIR="$TMP/openmouse-desktop"
 SRC_BIN="$SRC_DIR/openmouse-desktop"
-if [ ! -f "$SRC_BIN" ]; then
-  cleanup
-  exit 1
-fi
+[ -f "$SRC_BIN" ] || fail
 
 if cp "$SRC_BIN" "${EXE}.new" && chmod 0755 "${EXE}.new" && mv -f "${EXE}.new" "$EXE"; then
   [ -f "$SRC_DIR/openmouse-app-icon.png" ] && cp "$SRC_DIR/openmouse-app-icon.png" "$DIR/openmouse-app-icon.png" 2>/dev/null || true
@@ -423,8 +423,7 @@ if cp "$SRC_BIN" "${EXE}.new" && chmod 0755 "${EXE}.new" && mv -f "${EXE}.new" "
   rm -f "$TARBALL"
   nohup "$EXE" >/dev/null 2>&1 &
 else
-  rm -f "${EXE}.new"
-  cleanup
+  fail
 fi
 "#;
         let mut cmd = std::process::Command::new("/bin/sh");
@@ -464,7 +463,7 @@ pub fn verify_file_sha256(path: &Path, expected_hex: &str) -> Result<(), String>
     }
     let actual = sha256_file(path).map_err(|e| format!("Could not read downloaded file: {e}"))?;
     if actual != expected {
-        return Err("Checksum mismatch — the downloaded installer may be corrupted.".to_string());
+        return Err("Checksum mismatch - the downloaded installer may be corrupted.".to_string());
     }
     Ok(())
 }
@@ -585,7 +584,7 @@ impl Sha256 {
 /// True when `latest` is a newer version than `current`. Both are bare
 /// `x.y.z` strings (no prerelease tag, see `APP_VERSION`'s usage in
 /// `app.rs`); a missing/non-numeric component compares as `0`, so a
-/// malformed string never panics — it just sorts low.
+/// malformed string never panics - it just sorts low.
 pub fn is_newer(current: &str, latest: &str) -> bool {
     fn parts(v: &str) -> Vec<u32> {
         v.split('.').map(|p| p.parse().unwrap_or(0)).collect()
@@ -596,7 +595,7 @@ pub fn is_newer(current: &str, latest: &str) -> bool {
 /// Startup check plus a 6-hour background poll, mirroring
 /// `theme::spawn_wallpaper_watcher`'s shape: the fetch runs on the
 /// background executor, the result lands on `AppView` via the foreground
-/// executor. Respects the `auto_check_updates` setting. Detached — ends on its
+/// executor. Respects the `auto_check_updates` setting. Detached - ends on its
 /// own once the view is dropped.
 pub fn spawn_update_watcher(cx: &mut App, view: &Entity<AppView>) {
     let view = view.downgrade();

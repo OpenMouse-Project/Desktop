@@ -3,7 +3,7 @@
 //! The mouse protocols live in `@openmouse/protocol` (TypeScript, shared with
 //! the web app), so they are not ported: `js/build.mjs` bundles that package
 //! plus the Tauri app's own `src/native-hid/{scan,brands,tauri-hid-device}.ts`
-//! — unmodified — and this module runs the bundle in an embedded QuickJS
+//! - unmodified - and this module runs the bundle in an embedded QuickJS
 //! runtime. The only things the bundle needs from the host are what the Tauri
 //! app gets from its webview: the `hid_*` commands (served here by the shared
 //! `openmouse-hid` crate, the same transport the Tauri app uses) and the
@@ -65,6 +65,47 @@ pub struct ArtPlacement {
     pub offset_y: f32,
 }
 
+impl ArtPlacement {
+    pub fn measure(img: &image::RgbaImage) -> Option<Self> {
+        let (cw, ch) = img.dimensions();
+        let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0, 0);
+        for (x, y, px) in img.enumerate_pixels() {
+            if px[3] > 16 {
+                (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+            }
+        }
+        if x0 > x1 || ch == 0 {
+            return None;
+        }
+        let (fw, fh) = (cw as f32, ch as f32);
+        let (x, y, w, h, aspect) = (x0 as f32 / fw, y0 as f32 / fh, (x1 - x0 + 1) as f32 / fw, (y1 - y0 + 1) as f32 / fh, fw / fh);
+        let linear = (w * h * aspect).sqrt();
+        Some(Self {
+            height: (50.0 / linear).min(50.0 / (aspect * w).max(0.01)).min(50.0 / h.max(0.01)),
+            aspect,
+            offset_x: (0.5 - (x + w / 2.0)) * 100.0,
+            offset_y: (0.5 - (y + h / 2.0)) * 100.0,
+        })
+    }
+}
+
+#[cfg(test)]
+mod art_tests {
+    use super::ArtPlacement;
+
+    #[test]
+    fn full_bleed_art_is_shrunk_and_centred() {
+        let p = ArtPlacement::measure(&image::RgbaImage::from_pixel(60, 100, image::Rgba([0, 0, 0, 255]))).unwrap();
+        assert!(p.height <= 50.0 && p.height * p.aspect <= 50.0, "{p:?}");
+        assert!(p.offset_x.abs() < 1e-3 && p.offset_y.abs() < 1e-3);
+        let mut img = image::RgbaImage::new(100, 100);
+        for x in 0..50 { for y in 0..50 { img.put_pixel(x, y, image::Rgba([0, 0, 0, 255])); } }
+        let p = ArtPlacement::measure(&img).unwrap();
+        assert!(p.offset_x > 0.0 && p.offset_y > 0.0);
+        assert!(ArtPlacement::measure(&image::RgbaImage::new(10, 10)).is_none());
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct ArtCandidate {
     pub filename: String,
@@ -86,6 +127,14 @@ impl DeviceArt {
     pub fn fetch(&self) -> Option<std::path::PathBuf> {
         let (path, filename) = self.fetch_original()?;
         Some(Self::shrunk(path, filename))
+    }
+
+    pub fn fetch_placed(&self) -> Option<(std::path::PathBuf, Option<ArtPlacement>)> {
+        let (path, filename) = self.fetch_original()?;
+        let known = self.art.clone().filter(|_| filename == self.filename);
+        let path = Self::shrunk(path, filename);
+        let placement = known.or_else(|| image::open(&path).ok().and_then(|img| ArtPlacement::measure(&img.to_rgba8())));
+        Some((path, placement))
     }
 
     /// Artwork can be several times larger than it is ever drawn (2500 px for a
@@ -189,7 +238,7 @@ impl DeviceArt {
 }
 
 /// Validates a downloaded image by sniffing its file header rather than its
-/// extension — temp files end in `.part`, which `image::image_dimensions`
+/// extension - temp files end in `.part`, which `image::image_dimensions`
 /// rejects as an unsupported extension.
 fn is_valid_image(path: &std::path::Path) -> bool {
     image::ImageReader::open(path)
@@ -206,6 +255,7 @@ fn bundled_device_art(filename: &str) -> Option<&'static [u8]> {
         "attackshark-x11.png" => Some(include_bytes!("../../public/devices/attackshark-x11.png")),
         "keychron-nape-pro.png" => Some(include_bytes!("../../public/devices/keychron-nape-pro.png")),
         "logitech-mx-master-4.png" => Some(include_bytes!("../../public/devices/logitech-mx-master-4.png")),
+        "mchose-ace68-v2.png" => Some(include_bytes!("../../public/devices/mchose-ace68-v2.png")),
         "pulsar-pro-dongle.png" => Some(include_bytes!("../../public/devices/pulsar-pro-dongle.png")),
         _ => None,
     }
@@ -216,6 +266,8 @@ pub struct DpiBounds {
     pub min: f64,
     pub max: f64,
     pub step: f64,
+    #[serde(default)]
+    pub options: Vec<f64>,
 }
 
 /// What the device page may offer, resolved by the shared JS (per-product DPI
@@ -250,7 +302,7 @@ pub struct CommandSection {
 }
 
 /// One reading of the two primary buttons' travel, as a share of full travel
-/// (0–100), `age_ms` before it was collected.
+/// (0-100), `age_ms` before it was collected.
 #[derive(Debug, Clone, Copy, Deserialize)]
 pub struct DepthSample {
     #[serde(rename = "ageMs")]
@@ -370,12 +422,21 @@ pub struct Tabs {
     /// A configurable receiver's own settings.
     #[serde(default)]
     pub receiver: Vec<Section>,
+    #[serde(rename = "keyboardLighting", default)]
+    pub keyboard_lighting: Vec<Section>,
     /// The macro editor, where the mouse has one.
     #[serde(default)]
     pub macros: Option<MacroPanel>,
     /// Magnetic primary buttons, drawn as one panel.
     #[serde(default)]
     pub magnetic: Option<MagneticPanel>,
+    #[serde(rename = "hitsTravel", default)]
+    pub hits_travel: Option<HitsTravel>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct HitsTravel {
+    pub triggers: Vec<Option<f32>>,
 }
 
 /// A slot or button a macro can go to.
@@ -437,7 +498,7 @@ pub struct MagneticPanel {
 impl Tabs {
     /// Every control on every tab.
     pub fn controls(&self) -> impl Iterator<Item = &ControlSpec> {
-        [&self.performance, &self.buttons, &self.advanced, &self.receiver]
+        [&self.performance, &self.buttons, &self.advanced, &self.receiver, &self.keyboard_lighting]
             .into_iter()
             .flatten()
             .flat_map(|section| &section.controls)
@@ -450,6 +511,7 @@ impl Tabs {
             .chain(self.buttons.iter_mut())
             .chain(self.advanced.iter_mut())
             .chain(self.receiver.iter_mut())
+            .chain(self.keyboard_lighting.iter_mut())
             .flat_map(|section| &mut section.controls)
     }
 }
@@ -543,7 +605,7 @@ impl HidService {
         drop(self.call("stopButtonDepth", None, |_| Ok(())));
     }
 
-    /// The Logitech mouse's stored (onboard) profiles. Read on demand — a full
+    /// The Logitech mouse's stored (onboard) profiles. Read on demand - a full
     /// pass is dozens of round trips.
     pub fn onboard_profiles(&self, key: &str) -> oneshot::Receiver<Result<OnboardProfiles, String>> {
         let args = serde_json::json!({ "key": key });
@@ -824,6 +886,11 @@ fn install_host<'js>(
             }
         })?,
     )?;
+    // Saved keyboard profiles: small text files in one folder of the app's own settings.
+    host.set(
+        "profileFiles",
+        Function::new(ctx.clone(), |action: String, name: String, text: String| -> String { profile_files(&action, &name, &text) })?,
+    )?;
     host.set(
         "sleep",
         Function::new(
@@ -864,11 +931,94 @@ fn install_host<'js>(
             }),
         )?,
     )?;
+    host.set(
+        "storageLoad",
+        Function::new(ctx.clone(), || -> String {
+            let Some(path) = driver_storage_path() else {
+                return "{}".to_string();
+            };
+            std::fs::read_to_string(&path).unwrap_or_else(|_| "{}".to_string())
+        })?,
+    )?;
+    host.set(
+        "storageSave",
+        Function::new(ctx.clone(), |json: String| {
+            let Some(path) = driver_storage_path() else {
+                return;
+            };
+            if let Some(parent) = path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let _ = std::fs::write(&path, json);
+        })?,
+    )?;
     ctx.globals().set("__host", host)
 }
 
+/// Folder holding saved keyboard profiles.
+fn profile_dir() -> Option<std::path::PathBuf> {
+    dirs::config_dir().map(|dir| dir.join("openmouse").join("keyboard-profiles"))
+}
+
+/// A saved profile's file name: letters, digits, spaces, dashes and underscores only.
+fn profile_file_name_ok(name: &str) -> bool {
+    !name.is_empty()
+        && name.chars().count() <= 40
+        && name.chars().all(|c| c.is_alphanumeric() || c == ' ' || c == '-' || c == '_')
+        && !name.starts_with(' ')
+}
+
+/// `list`, `save` and `load` for saved keyboard profiles. Answers JSON: `{"ok": ...}` or `{"error": "..."}`.
+fn profile_files(action: &str, name: &str, text: &str) -> String {
+    let fail = |message: &str| serde_json::json!({ "error": message }).to_string();
+    let Some(dir) = profile_dir() else { return fail("No settings folder on this computer.") };
+    match action {
+        "list" => {
+            let mut names: Vec<String> = std::fs::read_dir(&dir)
+                .map(|entries| {
+                    entries
+                        .flatten()
+                        .filter_map(|entry| entry.file_name().to_str()?.strip_suffix(".json").map(str::to_string))
+                        .filter(|name| profile_file_name_ok(name))
+                        .collect()
+                })
+                .unwrap_or_default();
+            names.sort();
+            serde_json::json!({ "ok": names }).to_string()
+        }
+        "save" | "load" if !profile_file_name_ok(name) => fail("Use letters, digits, spaces, - and _ in the name (up to 40)."),
+        "save" => {
+            if text.len() > 1_000_000 {
+                return fail("That profile is too large.");
+            }
+            let temp = dir.join(format!("{name}.json.tmp"));
+            let saved = std::fs::create_dir_all(&dir)
+                .and_then(|_| std::fs::write(&temp, text))
+                .and_then(|_| std::fs::rename(&temp, dir.join(format!("{name}.json"))));
+            if let Err(error) = saved {
+                let _ = std::fs::remove_file(&temp);
+                return fail(&format!("Could not save the profile: {error}"));
+            }
+            serde_json::json!({ "ok": true }).to_string()
+        }
+        "load" => match std::fs::File::open(dir.join(format!("{name}.json"))).and_then(|file| {
+            let mut text = String::new();
+            std::io::Read::read_to_string(&mut std::io::Read::take(file, 1_000_001), &mut text).map(|_| text)
+        }) {
+            Ok(text) if text.len() <= 1_000_000 => serde_json::json!({ "ok": text }).to_string(),
+            Ok(_) => fail("That profile file is too large."),
+            Err(error) => fail(&format!("Could not read the profile: {error}")),
+        },
+        _ => fail("Unknown profile file action."),
+    }
+}
+
+fn driver_storage_path() -> Option<std::path::PathBuf> {
+    dirs::config_dir().map(|dir| dir.join("openmouse").join("driver-storage.json"))
+}
+
 /// The Tauri `hid_*` command surface, by name, with Tauri's camelCase
-/// argument keys — what `src/native-hid/tauri-hid-device.ts` sends.
+/// argument keys - what `src/native-hid/tauri-hid-device.ts` sends.
 fn dispatch(
     api: &core::HidApiHandle,
     registry: &core::HidRegistry,
@@ -948,7 +1098,50 @@ fn dispatch(
                 registry, v, p, num("reportId")? as u8, num("length")? as usize,
             )?)
         }
+        "via_definition" => {
+            let (v, p) = ids()?;
+            json(&via_definition(v, p)?)
+        }
         other => Err(format!("unknown command `{other}`")),
+    }
+}
+
+fn via_definition(vendor_id: u16, product_id: u16) -> Result<Option<String>, String> {
+    let id = vendor_id as u32 * 65536 + product_id as u32;
+    let cache = dirs::cache_dir().map(|d| d.join("openmouse").join("via-definitions").join(format!("{id}.json")));
+    let mut reached = false;
+    for version in ["v3", "v2"] {
+        let output = crate::proc::quiet(
+            std::process::Command::new("curl")
+                .args(["-sSL", "--fail", "-m", "8"])
+                .arg(format!("https://usevia.app/definitions/{version}/{id}.json"))
+                .stdin(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null()),
+        )
+        .output();
+        let Ok(output) = output else {
+            continue;
+        };
+        if output.status.code() == Some(22) {
+            reached = true;
+        }
+        if !output.status.success() {
+            continue;
+        }
+        reached = true;
+        let text = String::from_utf8_lossy(&output.stdout).into_owned();
+        if serde_json::from_str::<serde_json::Value>(&text).is_ok_and(|v| v.get("matrix").is_some_and(|m| m.is_object()) && v.get("layouts").is_some_and(|l| l.is_object())) {
+            if let Some(cache) = &cache {
+                let _ = cache.parent().map(std::fs::create_dir_all);
+                let _ = std::fs::write(cache, &text);
+            }
+            return Ok(Some(text));
+        }
+    }
+    match cache.and_then(|c| std::fs::read_to_string(c).ok()) {
+        Some(text) => Ok(Some(text)),
+        None if reached => Ok(None),
+        None => Err("Couldn't download this keyboard's layout from usevia.app.".to_string()),
     }
 }
 

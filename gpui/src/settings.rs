@@ -4,12 +4,12 @@
 //!
 //! Native home: `<config_dir>/openmouse/settings.json` (e.g.
 //! `~/Library/Application Support/openmouse/settings.json` on macOS).
-//! Load is best-effort — corrupt/missing files yield defaults, never an error
+//! Load is best-effort - corrupt/missing files yield defaults, never an error
 //! surface. Saves are synchronous small-file writes on explicit user action
 //! (release/apply), matching the Tauri `save*` call sites.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -33,6 +33,15 @@ pub const MAX_VIBRANCY: f32 = 200.0;
 pub struct KnownDevice {
     pub name: String,
     pub brand: String,
+}
+
+/// User-selected presentation for one HID device.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct DeviceOverride {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub image_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -121,12 +130,16 @@ struct StoredSettings {
     /// By device key.
     #[serde(default)]
     known_devices: BTreeMap<String, KnownDevice>,
+    #[serde(default)]
+    device_overrides: BTreeMap<String, DeviceOverride>,
     /// Show the active wireless mouse's battery in the system tray.
     #[serde(default = "default_true")]
     tray_battery_enabled: bool,
     /// Visual style of the tray battery icon.
     #[serde(default = "default_tray_battery_theme")]
     tray_battery_theme: String,
+    #[serde(default)]
+    tray_pinned: bool,
     /// Show an on-screen warning when a wireless mouse drops below the threshold.
     #[serde(default = "default_true")]
     low_battery_alert: bool,
@@ -188,6 +201,7 @@ impl Default for StoredSettings {
             link_left_right: None,
             last_device: None,
             known_devices: BTreeMap::new(),
+            device_overrides: BTreeMap::new(),
             obs_overlay: false,
             obs_show_art: true,
             obs_show_brand: true,
@@ -197,6 +211,7 @@ impl Default for StoredSettings {
             obs_theme: default_obs_theme(),
             tray_battery_enabled: true,
             tray_battery_theme: default_tray_battery_theme(),
+            tray_pinned: false,
             low_battery_alert: true,
             low_battery_threshold: default_low_battery_threshold(),
             auto_check_updates: true,
@@ -236,6 +251,7 @@ pub struct Settings {
     pub link_left_right: Option<bool>,
     pub last_device: Option<String>,
     pub known_devices: BTreeMap<String, KnownDevice>,
+    pub device_overrides: BTreeMap<String, DeviceOverride>,
     pub obs_overlay: bool,
     pub obs_show_art: bool,
     pub obs_show_brand: bool,
@@ -245,6 +261,7 @@ pub struct Settings {
     pub obs_theme: String,
     pub tray_battery_enabled: bool,
     pub tray_battery_theme: TrayBatteryTheme,
+    pub tray_pinned: bool,
     pub low_battery_alert: bool,
     pub low_battery_threshold: u8,
     pub auto_check_updates: bool,
@@ -276,6 +293,24 @@ fn theme_to_str(choice: ThemeChoice) -> &'static str {
     }
 }
 
+pub(crate) fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
+    let part = path.with_extension("json.part");
+    std::fs::write(&part, text)?;
+    std::fs::rename(part, path)
+}
+
+pub(crate) fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
+    let text = std::fs::read_to_string(path).ok()?;
+    match serde_json::from_str(&text) {
+        Ok(value) => Some(value),
+        Err(error) => {
+            crate::logging::log(&format!("[settings] {} unreadable, moved to .bad: {error}", path.display()));
+            let _ = std::fs::rename(path, path.with_extension("json.bad"));
+            None
+        }
+    }
+}
+
 fn settings_path() -> Option<PathBuf> {
     dirs::config_dir().map(|dir| dir.join("openmouse").join(SETTINGS_FILE))
 }
@@ -283,8 +318,7 @@ fn settings_path() -> Option<PathBuf> {
 impl Settings {
     pub fn load() -> Self {
         let stored: StoredSettings = settings_path()
-            .and_then(|path| std::fs::read_to_string(path).ok())
-            .and_then(|text| serde_json::from_str(&text).ok())
+            .and_then(|path| read_json(&path))
             .unwrap_or_default();
         Self {
             dynamic_hex: stored.dynamic_hex.map(|[r, g, b]| (r, g, b)),
@@ -309,6 +343,7 @@ impl Settings {
             link_left_right: stored.link_left_right,
             last_device: stored.last_device,
             known_devices: stored.known_devices,
+            device_overrides: stored.device_overrides,
             obs_overlay: stored.obs_overlay,
             obs_show_art: stored.obs_show_art,
             obs_show_brand: stored.obs_show_brand,
@@ -318,6 +353,7 @@ impl Settings {
             obs_theme: stored.obs_theme,
             tray_battery_enabled: stored.tray_battery_enabled,
             tray_battery_theme: TrayBatteryTheme::parse(&stored.tray_battery_theme),
+            tray_pinned: stored.tray_pinned,
             low_battery_alert: stored.low_battery_alert,
             low_battery_threshold: stored.low_battery_threshold.clamp(5, 50),
             auto_check_updates: stored.auto_check_updates,
@@ -354,6 +390,7 @@ impl Settings {
             link_left_right: self.link_left_right,
             last_device: self.last_device.clone(),
             known_devices: self.known_devices.clone(),
+            device_overrides: self.device_overrides.clone(),
             obs_overlay: self.obs_overlay,
             obs_show_art: self.obs_show_art,
             obs_show_brand: self.obs_show_brand,
@@ -363,12 +400,41 @@ impl Settings {
             obs_theme: self.obs_theme.clone(),
             tray_battery_enabled: self.tray_battery_enabled,
             tray_battery_theme: self.tray_battery_theme.as_str().to_string(),
+            tray_pinned: self.tray_pinned,
             low_battery_alert: self.low_battery_alert,
             low_battery_threshold: self.low_battery_threshold,
             auto_check_updates: self.auto_check_updates,
         };
         if let Ok(text) = serde_json::to_string_pretty(&stored) {
-            let _ = std::fs::write(path, text);
+            let _ = write_atomic(&path, &text);
         }
+    }
+}
+
+#[cfg(test)]
+mod device_override_tests {
+    use super::{DeviceOverride, StoredSettings};
+
+    #[test]
+    fn custom_name_round_trips_and_reset_falls_back_to_device_name() {
+        let old: StoredSettings = serde_json::from_str("{}").expect("old settings load");
+        assert!(old.device_overrides.is_empty());
+        let mut settings = old;
+        settings.device_overrides.insert(
+            "046d:c09d".into(),
+            DeviceOverride {
+                name: Some("Desk mouse".into()),
+                image_path: None,
+            },
+        );
+        let encoded = serde_json::to_string(&settings).expect("serialize settings");
+        let mut decoded: StoredSettings = serde_json::from_str(&encoded).expect("deserialize settings");
+        let mut override_ = decoded.device_overrides.remove("046d:c09d").expect("saved device override");
+        assert_eq!(override_.name.as_deref(), Some("Desk mouse"));
+        override_.name = None;
+        assert_eq!(
+            override_.name.as_deref().unwrap_or("Wireless Mouse"),
+            "Wireless Mouse"
+        );
     }
 }

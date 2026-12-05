@@ -211,13 +211,13 @@ impl AppView {
                                 div()
                                     .text_sm()
                                     .text_color(muted)
-                                    .child("Open-source, driverless desktop configuration for gaming mice and keyboards — no bloat, no accounts, no telemetry."),
+                                    .child("Open-source, driverless desktop configuration for gaming mice and keyboards - no bloat, no accounts, no telemetry."),
                             ),
                     ),
             )
             .child(quick_links);
 
-        // 2. Sponsors section — logo tiles matching openmouse.app, plus a subtle header link.
+        // 2. Sponsors section - logo tiles matching openmouse.app, plus a subtle header link.
         let sponsor_url = credits.links.sponsor.clone();
         let sponsors_header = h_flex()
             .justify_between()

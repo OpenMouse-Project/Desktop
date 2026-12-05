@@ -1,4 +1,4 @@
-//! `cargo run --example hid_probe` — lists supported HID interfaces and reads
+//! `cargo run --example hid_probe` - lists supported HID interfaces and reads
 //! the status of the first (or `--key vvvv:pppp`) through the embedded
 //! protocol runtime. Handy for checking device support without the UI.
 

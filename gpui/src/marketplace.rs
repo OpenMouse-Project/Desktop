@@ -27,7 +27,7 @@
 //! }
 //! ```
 //!
-//! Pure data tokens only — no arbitrary selectors or executable code.
+//! Pure data tokens only - no arbitrary selectors or executable code.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -56,6 +56,7 @@ pub struct MarketplaceSession {
 
 /// Maximum accepted `.css` theme file size (256 KiB).
 const MAX_THEME_BYTES: usize = 256 * 1024;
+const MAX_CATALOG_BYTES: usize = 8 * 1024 * 1024;
 
 /// Parsed CSS theme ready to paint onto the live GPUI [`Theme`](gpui_kit::component::Theme).
 #[derive(Debug, Clone)]
@@ -288,7 +289,7 @@ fn title_case_id(id: &str) -> String {
 }
 
 /// Extracts `@key: value` pairs from `/* ... */` block comments.
-fn parse_metadata_comments(css: &str) -> HashMap<String, String> {
+pub(crate) fn parse_metadata_comments(css: &str) -> HashMap<String, String> {
     let mut map = HashMap::new();
     let mut rest = css;
     while let Some(start) = rest.find("/*") {
@@ -313,7 +314,7 @@ fn parse_metadata_comments(css: &str) -> HashMap<String, String> {
 }
 
 /// Strips `/* ... */` comments and extracts `--name: value;` declarations.
-fn parse_css_variables(css: &str) -> HashMap<String, String> {
+pub(crate) fn parse_css_variables(css: &str) -> HashMap<String, String> {
     let mut stripped = String::with_capacity(css.len());
     let mut rest = css;
     while let Some(start) = rest.find("/*") {
@@ -389,6 +390,9 @@ pub fn build_theme_css(
 pub fn parse_css_color(raw: &str) -> Option<Hsla> {
     let s = raw.trim();
     if let Some(hex) = s.strip_prefix('#') {
+        if !hex.is_ascii() {
+            return None;
+        }
         let (r, g, b, a) = match hex.len() {
             3 => {
                 let r = u8::from_str_radix(&hex[0..1], 16).ok()? * 17;
@@ -647,6 +651,7 @@ pub fn sign_in_with_discord() -> Result<MarketplaceSession, String> {
     while Instant::now() < deadline {
         match listener.accept() {
             Ok((mut stream, _)) => {
+                let _ = stream.set_nonblocking(false);
                 let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
                 let mut buf = [0u8; 4096];
                 let n = stream.read(&mut buf).unwrap_or(0);
@@ -670,15 +675,18 @@ pub fn sign_in_with_discord() -> Result<MarketplaceSession, String> {
                         }
                     }
                 }
+                if got_nonce.as_deref() != Some(nonce.as_str()) {
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    );
+                    continue;
+                }
                 let ok_html = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\n\r\n\
                     <!doctype html><html><body style=\"font-family:system-ui;background:#0d0d0f;color:#f7f7f7;display:grid;place-items:center;height:100vh;margin:0\">\
                     <div style=\"text-align:center\"><h2>Signed in to OpenMouse Desktop</h2><p style=\"color:#9aa0a6\">You can close this tab and return to the app.</p></div></body></html>";
                 let _ = stream.write_all(ok_html.as_bytes());
                 let _ = stream.flush();
 
-                if got_nonce.as_deref() != Some(nonce.as_str()) {
-                    return Err("Login state mismatch; please try again.".to_string());
-                }
                 if let (Some(token), Some(username), Some(user_id)) = (token, user, uid) {
                     if !token.is_empty() && !username.is_empty() {
                         return Ok(MarketplaceSession { user_id, username, token });
@@ -747,7 +755,7 @@ pub fn submit_theme(installed: &InstalledTheme, session_token: &str) -> Result<S
     let missing = missing_theme_fields(&css);
     if !missing.is_empty() {
         return Err(format!(
-            "Theme is incomplete — missing or invalid: {}",
+            "Theme is incomplete - missing or invalid: {}",
             missing.join(", ")
         ));
     }
@@ -763,7 +771,12 @@ pub fn submit_theme(installed: &InstalledTheme, session_token: &str) -> Result<S
     let body = serde_json::to_string(&payload).map_err(|e| e.to_string())?;
     let url = std::env::var("OPENMOUSE_MARKETPLACE_API")
         .unwrap_or_else(|_| DEFAULT_SUBMIT_URL.to_string());
-    let auth_header = format!("Authorization: Bearer {session_token}");
+    let curl_quote = |v: &str| format!("\"{}\"", v.replace('\\', "\\\\").replace('"', "\\\""));
+    let config = format!(
+        "header = {}\ndata-binary = {}\n",
+        curl_quote(&format!("Authorization: Bearer {session_token}")),
+        curl_quote(&body)
+    );
 
     let mut cmd = std::process::Command::new("curl");
     #[cfg(windows)]
@@ -780,10 +793,8 @@ pub fn submit_theme(installed: &InstalledTheme, session_token: &str) -> Result<S
             "POST",
             "-H",
             "Content-Type: application/json",
-            "-H",
-            &auth_header,
-            "--data-binary",
-            "@-",
+            "-K",
+            "-",
             "-w",
             "\n%{http_code}",
             &url,
@@ -795,7 +806,7 @@ pub fn submit_theme(installed: &InstalledTheme, session_token: &str) -> Result<S
         .and_then(|mut child| {
             use std::io::Write;
             if let Some(mut stdin) = child.stdin.take() {
-                let _ = stdin.write_all(body.as_bytes());
+                let _ = stdin.write_all(config.as_bytes());
             }
             child.wait_with_output()
         })
@@ -830,7 +841,7 @@ pub fn fetch_theme_css(entry: &MarketplaceTheme) -> Result<String, String> {
         .css_url
         .as_deref()
         .ok_or_else(|| "Theme has no download URL.".to_string())?;
-    curl_get(url)
+    curl_get(url, MAX_THEME_BYTES)
 }
 
 /// Loads the Marketplace catalog: tries the remote index (`OPENMOUSE_MARKETPLACE_URL`
@@ -839,10 +850,11 @@ pub fn fetch_theme_css(entry: &MarketplaceTheme) -> Result<String, String> {
 pub fn fetch_catalog() -> MarketplaceCatalog {
     let mut catalog = bundled_catalog();
     let url = std::env::var("OPENMOUSE_MARKETPLACE_URL").unwrap_or_else(|_| DEFAULT_CATALOG_URL.to_string());
-    if let Ok(body) = curl_get(&url) {
+    if let Ok(body) = curl_get(&url, MAX_CATALOG_BYTES) {
         if let Ok(remote) = serde_json::from_str::<MarketplaceCatalog>(&body) {
             // Remote entries win on matching id; append any new community themes.
-            for item in remote.themes {
+            for mut item in remote.themes {
+                item.id = sanitize_id(&item.id);
                 if let Some(existing) = catalog.themes.iter_mut().find(|t| t.id == item.id) {
                     *existing = item;
                 } else {
@@ -855,7 +867,7 @@ pub fn fetch_catalog() -> MarketplaceCatalog {
     catalog
 }
 
-fn curl_get(url: &str) -> Result<String, String> {
+fn curl_get(url: &str, max_bytes: usize) -> Result<String, String> {
     let mut cmd = std::process::Command::new("curl");
     #[cfg(windows)]
     {
@@ -863,14 +875,14 @@ fn curl_get(url: &str) -> Result<String, String> {
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
     let output = cmd
-        .args(["-fsSL", "--max-time", "10", url])
+        .args(["-fsSL", "--max-time", "10", "--max-filesize", &max_bytes.to_string(), url])
         .output()
         .map_err(|e| format!("Network request failed: {e}"))?;
     if !output.status.success() {
         return Err(format!("Server returned status {}", output.status));
     }
-    if output.stdout.len() > MAX_THEME_BYTES {
-        return Err("Downloaded file exceeded 256 KB limit.".to_string());
+    if output.stdout.len() > max_bytes {
+        return Err(format!("Downloaded file exceeded {} KB limit.", max_bytes / 1024));
     }
     String::from_utf8(output.stdout).map_err(|_| "Downloaded file is not valid UTF-8.".to_string())
 }

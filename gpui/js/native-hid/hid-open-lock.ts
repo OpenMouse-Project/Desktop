@@ -1,4 +1,4 @@
-// Shared across every module that opens a HID interface — scan.ts's
+// Shared across every module that opens a HID interface - scan.ts's
 // connectToInterface() (reads) and logitech-actions.ts's withClient()
 // (writes), and any future brand's own write module.
 //
@@ -7,13 +7,13 @@
 // the SAME open group, reader threads included. Two independent callers
 // walking that group at once (a status read racing a DPI write, two reads
 // racing each other) end up with their requests interleaved on the wire and
-// their replies cross-matched into each other's promises — CONFIRMED on
+// their replies cross-matched into each other's promises - CONFIRMED on
 // real hardware as the cause of a spurious "the mouse did not answer": one
 // walk's reply got consumed by the other walk's matching logic, so the
 // first walk waited forever for a reply that had already arrived and been
 // stolen. This is a plain module-level Set, not a ref, specifically so it
 // survives a dev-server hot-reload remounting whichever component started a
-// walk — a ref tied to that component's instance can't see a walk started
+// walk - a ref tied to that component's instance can't see a walk started
 // by the instance hot-reloading replaced it with.
 const openKeys = new Set<string>();
 
@@ -27,7 +27,7 @@ export function isHidOpenLocked(key: string): boolean {
 /**
  * True for the specific error `withHidOpenLock` throws when already locked,
  * and for the same message arriving from Rust: `invoke` rejects with the
- * command's error value, which is a plain string, not an Error — hid.rs's
+ * command's error value, which is a plain string, not an Error - hid.rs's
  * `with_hid_api` refuses a re-entrant enumeration (hidapi's macOS enumerator
  * pumps the main run loop, so the webview's next invoke lands inside an
  * in-flight `hid_open`) with this exact message. Both mean the same thing to
@@ -41,7 +41,7 @@ export function isHidBusyError(error: unknown): boolean {
 /**
  * Runs `action` under the lock for `key`, refusing to start if another walk
  * for the same device is already running. Throws `isHidBusyError` rather
- * than silently no-opping — callers decide what "someone else is using this
+ * than silently no-opping - callers decide what "someone else is using this
  * device" should look like: a second auto-reconnect attempt racing itself
  * isn't user-visible, so use-mouse-connection.ts's connect() swallows it,
  * while a write action colliding with a live read should surface as a real
@@ -61,12 +61,12 @@ export async function withHidOpenLock<T>(key: string, action: () => Promise<T>):
 
 /**
  * Like `withHidOpenLock`, but retries on contention instead of failing on
- * the first collision — for a caller where the write actually has to land,
+ * the first collision - for a caller where the write actually has to land,
  * not just "try once, it's fine if a background tick beats it." CONFIRMED
  * as a real problem, not theoretical: a game-profile write (logitech-actions.ts)
  * landing in the same window as the status auto-refresh's background poll
  * (use-mouse-connection.ts, every 5s) got rejected outright as "busy," and
- * unlike that auto-refresh — which just tries again next tick regardless —
+ * unlike that auto-refresh - which just tries again next tick regardless -
  * a game launching is a one-shot moment nothing retries on its own.
  *
  * Retries every `intervalMs` until `action` succeeds or `timeoutMs`
@@ -96,13 +96,13 @@ export async function withHidOpenLockRetrying<T>(
 /**
  * True when the device answered a command with "queued, not processed": the
  * request echoed back before the mouse ran it. Razer-specific wording
- * (`returned status 0x00` — RAZER_STATUS has no 0x00 at all; `ok` is 0x02,
+ * (`returned status 0x00` - RAZER_STATUS has no 0x00 at all; `ok` is 0x02,
  * `busy` 0x01, `timeout` 0x04), so it means "received, not done yet" rather
  * than a refusal, and the *same idempotent* operation is safe to repeat after
  * a short wait. CONFIRMED as what a wireless DeathAdder does on both paths
  * here: `setDpi` reporting `Class 0x04 command 0x05 returned status 0x00` and
  * then applying cleanly on a retry, and the status walk failing `Class 0x00
- * command 0x81` for every candidate until the mouse answered — the driver
+ * command 0x81` for every candidate until the mouse answered - the driver
  * reads a setter's reply exactly once and refuses to re-send it (hid.js's
  * awaitReply), which is right, so retrying the whole call is the caller's job.
  *

@@ -63,12 +63,14 @@ function showEffect(effect: LogitechOnboardMemory["profiles"][number]["effects"]
   return label ? [label, effect.color && hex(effect.color), effect.periodMs].filter(value => value != null).join(" ") : "";
 }
 
+const keyName = (name: string) => /^(.|f\d+)$/i.test(name) ? name.toUpperCase() : name.charAt(0).toUpperCase() + name.slice(1);
+
 function disabledKeys(value: string): number[] {
   if (value.toLowerCase() === "none") return [];
   // Use the driver's physical key map once the package version that exposes it is installed.
   const controls = Reflect.get(protocol, "G915_X_TKL_GAME_MODE_KEYS") as ReadonlyMap<number, number> | undefined;
   return value.split(/[\s,]+/).map(name => {
-    const id = controls?.get(hidUsage(name.length === 1 ? name.toUpperCase() : name));
+    const id = controls?.get(hidUsage(keyName(name)));
     if (id === undefined) throw new Error(`The key ${name} is unavailable for Game Mode.`);
     return id;
   });
@@ -165,9 +167,9 @@ export async function writeLogitechKeyboard(client: LogitechKeyboardHidClient, k
   else if (field === "binding") {
     const parts = /^([^=]+)\s*=\s*([^=]+)$/.exec(entry);
     if (!parts) throw new Error("Enter an assignment such as F5 = Ctrl+B or F5 = Original.");
-    const sourceUsage = hidUsage(parts[1].trim());
+    const sourceUsage = hidUsage(keyName(parts[1].trim()));
     const target = parts[2].trim();
-    const shortcut = target.toLowerCase() === "original" ? { usage: null, modifiers: 0 } : parseShortcut(target);
+    const shortcut = target.toLowerCase() === "original" ? { usage: null, modifiers: 0 } : parseShortcut(target.split("+").map(keyName).join("+"));
     changes = { binding: { sourceUsage, targetUsage: shortcut.usage, modifiers: shortcut.modifiers } };
   } else if (Object.hasOwn(targets, field)) {
     const effect = parseEffect(entry);

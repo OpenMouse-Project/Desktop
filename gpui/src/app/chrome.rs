@@ -151,18 +151,24 @@ impl AppView {
         let accent = cx.theme().primary;
 
         let mut nav = div().flex().flex_col().gap_1();
-        for (id, page) in [("nav-overview", Page::Overview), ("nav-games", Page::Games), ("nav-plugins", Page::Plugins), ("nav-supported", Page::Supported)] {
+        for (id, page) in [
+            ("nav-overview", Page::Overview),
+            ("nav-usb-map", Page::UsbMap),
+            ("nav-games", Page::Games),
+            ("nav-plugins", Page::Plugins),
+            ("nav-supported", Page::Supported),
+        ] {
             nav = nav.child(self.nav_row(id, page.icon(), page.label(), self.page == page, collapsed, cx).on_click(
                 cx.listener(move |this, _, _, cx| {
                     // Choosing the page you are on goes back to its top level.
                     match page {
                         Page::Overview => this.devices.open = None,
+                        Page::UsbMap => this.ensure_usb_topology(cx),
                         Page::Games => this.profile_editor = None,
                         Page::Plugins => this.plugin_open = None,
                         _ => {}
                     }
-                    this.page = page;
-                    cx.notify();
+                    this.set_page(page, cx);
                 }),
             ));
         }
@@ -212,17 +218,15 @@ impl AppView {
                 self.footer_row("footer-updates", updates_icon, "Updates", Some(&updates_subtitle), on_updates, has_update, collapsed, cx)
                     .rounded_t_xl()
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.page = Page::Updates;
-                        cx.notify();
+                        this.set_page(Page::Updates, cx);
                     })),
             )
             .child(div().h(px(1.)).w_full().bg(Hsla { a: 0.8, ..border }))
             .child(
                 self.footer_row("footer-about", about_icon, "About", Some("Credits & sponsors"), on_about, false, collapsed, cx)
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.page = Page::About;
+                        this.set_page(Page::About, cx);
                         this.refresh_credits_once(cx);
-                        cx.notify();
                     })),
             )
             .child(div().h(px(1.)).w_full().bg(Hsla { a: 0.8, ..border }))
@@ -235,8 +239,7 @@ impl AppView {
                 self.footer_row("footer-settings", gear, Page::Settings.label(), None, self.page == Page::Settings, false, collapsed, cx)
                     .rounded_b_xl()
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.page = Page::Settings;
-                        cx.notify();
+                        this.set_page(Page::Settings, cx);
                     })),
             );
         let _ = accent;

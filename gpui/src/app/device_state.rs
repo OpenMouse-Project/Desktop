@@ -9,6 +9,10 @@ pub(super) struct Devices {
     pub(super) rescan: bool,
     pub(super) error: Option<String>,
     pub(super) tiles: Vec<Tile>,
+    /// Device keys that proved not to be configurable mice/keyboards (e.g. a
+    /// Logitech HID++ headset) and should stay hidden for this session.
+    pub(super) ignored_keys: std::collections::HashSet<String>,
+    pub(super) wake_connect: Option<String>,
     pub(super) selected: usize,
     /// Key of the device whose settings page is open, if any.
     pub(super) open: Option<String>,
@@ -17,9 +21,11 @@ pub(super) struct Devices {
     /// X and Y DPI edited separately (mice with separate axes); linked by default,
     /// since a single number on screen hides a differing Y.
     pub(super) unlinked_axes: bool,
+    pub(super) dpi_pending: Option<f64>,
     pub(super) tab: DeviceTab,
     /// Stored profiles of the open Logitech device, once read (on demand).
     pub(super) onboard: Option<crate::hid::OnboardProfiles>,
+    pub(super) onboard_key: Option<String>,
     pub(super) onboard_loading: bool,
     /// The long-list control whose options are currently unfolded.
     pub(super) expanded: Option<String>,
@@ -39,6 +45,8 @@ pub(super) struct Devices {
     pub(super) queued: Vec<super::safety::Queued>,
     /// Writes made to each device, so only the latest one reads it back.
     pub(super) write_rounds: std::collections::HashMap<String, u64>,
+    pub(super) polling_written: std::collections::HashSet<String>,
+    pub(super) sync_after_read: std::collections::HashSet<String>,
     pub(super) write_error: Option<String>,
 }
 
@@ -108,9 +116,11 @@ pub(super) struct Tile {
     pub(super) keyboard: bool,
     pub(super) key: String,
     pub(super) name: String,
+    /// Name reported by the device, before the optional user override.
+    pub(super) default_name: String,
     /// The registry's label for the driver; what gating and write routing use.
     pub(super) brand: String,
-    /// The brand to show (the product's own — see `ConnectedDevice::display_brand`).
+    /// The brand to show (the product's own - see `ConnectedDevice::display_brand`).
     pub(super) display_brand: String,
     pub(super) art: Option<LoadedArt>,
     pub(super) status: TileStatus,
@@ -137,6 +147,8 @@ pub(super) struct KeyboardFeatures {
     pub(super) actuation: bool,
     pub(super) remap: bool,
     pub(super) lighting: bool,
+    #[serde(rename = "noSave")]
+    pub(super) no_save: bool,
 }
 
 #[derive(Clone)]
@@ -157,6 +169,7 @@ pub(super) struct DeviceReadout {
     pub(super) onboard_profiles_writable: bool,
     /// Protocol-reported onboard profile format id (e.g. 5, 7, 8).
     pub(super) onboard_profile_format_id: Option<u64>,
+    pub(super) onboard_factory: bool,
     /// `Onboard`, `Host` or `Unknown` (Logitech).
     pub(super) mode: Option<String>,
     pub(super) tabs: crate::hid::Tabs,
@@ -173,6 +186,10 @@ pub(super) struct DeviceReadout {
     pub(super) firmware: Vec<String>,
     /// `ui.settingsReady` reported by the protocol driver (`true` when absent).
     pub(super) settings_ready: bool,
+    /// `ui.valuesVerified` reported by the protocol driver (`true` when absent).
+    /// `false` for write-only drivers (e.g. SteelSeries Prime Mini Wireless)
+    /// whose status read returns fallback defaults rather than hardware state.
+    pub(super) values_verified: bool,
     /// `ui.statusNote` reported by the protocol driver when settings could not
     /// be read (e.g. a sleeping wireless mouse behind a receiver).
     pub(super) status_note: Option<String>,
@@ -222,6 +239,11 @@ impl DeviceReadout {
                 .and_then(|f| f.get("writable"))
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false),
+            onboard_factory: s
+                .get("onboardProfileFormat")
+                .and_then(|f| f.get("factory"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
             onboard_profile_format_id: s
                 .get("onboardProfileFormat")
                 .and_then(|f| f.get("id").or_else(|| f.get("formatId")))
@@ -253,6 +275,11 @@ impl DeviceReadout {
             settings_ready: s
                 .get("ui")
                 .and_then(|u| u.get("settingsReady"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true),
+            values_verified: s
+                .get("ui")
+                .and_then(|u| u.get("valuesVerified"))
                 .and_then(|v| v.as_bool())
                 .unwrap_or(true),
             status_note: s

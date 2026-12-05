@@ -2,7 +2,7 @@
 // they satisfy the WebHID `HIDDevice` interface mouse-protocol's driver
 // classes are written against (see
 // node_modules/@openmouse/protocol/dist/drivers/webhid.d.ts, an ambient-type
-// declaration only — this file is the runtime implementation of that same
+// declaration only - this file is the runtime implementation of that same
 // shape for a Tauri webview).
 //
 // This lets Full Desktop Mode reuse OpenMouse's actual, hardware-verified
@@ -16,8 +16,8 @@
 // `collections` is real: src-tauri/src/hid_descriptor.rs parses each
 // interface's HID report descriptor and hid.rs merges the group's collections
 // into `HidInterface.collections`, in WebHID's own shape. That matters because
-// the protocol library's drivers gate on it — their static `isSupported(device)`
-// reads `device.collections` — so `@openmouse/protocol/drivers/registry`'s own
+// the protocol library's drivers gate on it - their static `isSupported(device)`
+// reads `device.collections` - so `@openmouse/protocol/drivers/registry`'s own
 // `DEVICE_DRIVERS` can match devices here exactly as it does in a browser,
 // instead of the app carrying a hand-copied registry.
 //
@@ -63,7 +63,7 @@ export async function listHidInterfaces(vendorIds: number[]): Promise<HidInterfa
  * The HID collection a brand's driver actually talks on, when it is a
  * *standard* one. The bridge opens every collection of a (vendor, product)
  * pair as one group and tries them in a fixed order, which is wrong for a
- * device whose control channel is an ordinary collection — Razer's is
+ * device whose control channel is an ordinary collection - Razer's is
  * "the interface whose only collection is Generic Desktop Mouse" per its
  * driver's own docs. Without this the request goes to whichever collection
  * ranks first (the consumer-control one, on a DeathAdder V3 HyperSpeed), which
@@ -105,8 +105,8 @@ export class TauriHidDevice implements HIDDevice {
       if (event.payload.key !== this.key()) return;
       const bytes = Uint8Array.from(event.payload.data);
       // HIDInputReportEvent extends DOM's Event in the ambient WebHID types,
-      // but no driver here reads Event's own fields (bubbles, target, ...) —
-      // only device/reportId/data — so a real Event is not worth
+      // but no driver here reads Event's own fields (bubbles, target, ...) -
+      // only device/reportId/data - so a real Event is not worth
       // constructing. Cast through `unknown` to skip that structural check.
       const report = {
         device: this,

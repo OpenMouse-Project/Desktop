@@ -177,10 +177,14 @@ fn show_kind(
         is_resizable: false,
         is_minimizable: false,
         window_background: WindowBackgroundAppearance::Transparent,
+        app_id: Some("app.openmouse.desktop.notification".to_string()),
         ..Default::default()
     };
     let handle = cx
-        .open_window(options, move |_, cx| cx.new(|_| OverlayView { kind }))
+        .open_window(options, move |window, cx| {
+            window.set_window_title("OpenMouse Notification");
+            cx.new(|_| OverlayView { kind })
+        })
         .ok()?;
     configure_overlay(WIDTH as f64, HEIGHT as f64, corner, MARGIN as f64);
     #[cfg(windows)]

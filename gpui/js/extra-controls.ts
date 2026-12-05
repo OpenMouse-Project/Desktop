@@ -133,8 +133,10 @@ const SPECS: Spec[] = [
   toggle("perf.x.ot.responsive", "setMotionSyncResponsive", "performance", "Motion sync tuning", "otMotionSyncResponsive", "Responsive motion sync"),
   toggle("perf.x.ot.smooth", "setMotionSyncSmooth", "performance", "Motion sync tuning", "otMotionSyncSmooth", "Smooth motion sync"),
 
+  // ── Sensor (shared) ─────────────────────────────────────────────────────
+  toggle("perf.x.hit.separate", "setSeparateDpiAxes", "performance", "Sensor", "supportsSeparateDpiAxes", "Separate X and Y DPI"),
+
   // ── Hitscan ─────────────────────────────────────────────────────────────
-  toggle("perf.x.hit.separate", "setSeparateDpiAxes", "performance", "Hitscan sensor", "supportsSeparateDpiAxes", "Separate X and Y DPI"),
   toggle("perf.x.hit.competitive", "setTrackingMode", "performance", "Hitscan sensor", "hitscanCompetitiveMode", "Competitive mode"),
   toggle("x.hit.scroll", "setScrollHighPerformance", "advanced", "Hitscan", "hitscanTournamentScroll", "High-performance scroll wheel"),
   ...(["left", "right"] as const).map((side): Spec => ({
@@ -302,7 +304,7 @@ function razerToggles(s: any, has: (m: string) => boolean): Section[] {
       options: choices([...new Set([info.enabledLabel, "Disabled"])]),
       current: s.razerButtonMappings[control],
     }));
-  return controls.length ? [{ title: "Razer — Scroll & toggles", controls }] : [];
+  return controls.length ? [{ title: "Razer - Scroll & toggles", controls }] : [];
 }
 
 /** ATK R1 button remapping. */
@@ -313,7 +315,7 @@ function atkButtons(s: any, has: (m: string) => boolean): Section[] {
     id: `x.atkButton.${b.id}`, label: `${b.name} button`, kind: "choice", options,
     current: options.find((o) => o.label === b.action)?.value ?? null,
   }));
-  return [{ title: "ATK — Buttons", controls }];
+  return [{ title: "ATK - Buttons", controls }];
 }
 
 /** Every extra control this device has. `status.methods` lists its driver's setters. */

@@ -2116,7 +2116,7 @@ impl PlatformInputHandler {
             }
             bounds_for_range(line_start..line_start)
         } else {
-            // No active composition — use the selection endpoint.
+            // No active composition - use the selection endpoint.
             let offset = if selection.reversed {
                 selection.range.start
             } else {
@@ -2335,7 +2335,7 @@ pub trait InputHandler: 'static {
     ///
     /// This is the reverse data-flow direction from [`Self::selected_text_range`]:
     /// platforms call it when the system text machinery moves the selection on the
-    /// application's behalf — e.g. the user drags a system selection handle or
+    /// application's behalf - e.g. the user drags a system selection handle or
     /// invokes Select All from system UI (iOS `UITextInput setSelectedTextRange:`,
     /// Android `InputConnection.setSelection`).
     ///

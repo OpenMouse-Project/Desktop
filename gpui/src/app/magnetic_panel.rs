@@ -122,8 +122,8 @@ impl AppView {
         }
 
         if let (Some(range), Some(point)) = (panel.trigger, shown.trigger_point) {
-            let values = self.magnetic_values(id("trigger"), range, Some(point), !optical, None, panel.brand == "Keychron", cx);
-            let hint = format!("{}–{}", range.min, range.max);
+            let values = self.magnetic_values(id("trigger"), range, Some(point), !optical, None, None, panel.brand == "Keychron", cx);
+            let hint = format!("{}-{}", range.min, range.max);
             card = card.child(magnetic_row("Actuation point", Some(hint), values, cx));
         }
 
@@ -139,7 +139,7 @@ impl AppView {
                     .child(self.value_chip(id("release"), "Separate", separate, json!(first), !optical, cx)),
             ));
             if separate {
-                control = control.child(self.magnetic_values(id("release"), range, shown.release_point, !optical, None, false, cx));
+                control = control.child(self.magnetic_values(id("release"), range, shown.release_point, !optical, None, Some(9), false, cx));
             }
             card = card.child(magnetic_row("Release point", None, control, cx));
         }
@@ -151,13 +151,13 @@ impl AppView {
             let switch = segmented(cx)
                 .child(self.value_chip(id("rtOn"), "Off", !on, json!(false), !optical, cx))
                 .child(self.value_chip(id("rtOn"), "On", on, json!(true), available, cx));
-            let values = self.magnetic_values(id("rt"), range, shown.rapid_trigger, available && on, Some(most), false, cx);
+            let values = self.magnetic_values(id("rt"), range, shown.rapid_trigger, available && on, Some(most), None, false, cx);
             let control = div().flex().flex_col().gap_2().child(h_flex().child(switch)).child(values);
             let hint = if most < range.min {
                 "Lower the actuation point to use it".to_string()
             } else {
                 let unit = panel.rapid_unit.as_deref().map(|u| format!(" {u}")).unwrap_or_default();
-                format!("{}–{most}{unit}", range.min)
+                format!("{}-{most}{unit}", range.min)
             };
             card = card.child(magnetic_row("Rapid trigger", Some(hint), control, cx));
         } else if shown.rapid_trigger.is_some() {
@@ -201,6 +201,7 @@ impl AppView {
         current: Option<i64>,
         enabled: bool,
         most: Option<i64>,
+        skip: Option<i64>,
         advice: bool,
         cx: &mut Context<Self>,
     ) -> Div {
@@ -223,7 +224,7 @@ impl AppView {
         for value in range.min..=most.max(range.min) {
             let chosen = current == Some(value);
             numbers = numbers.child(
-                self.value_chip(id.clone(), &value.to_string(), chosen, json!(value), enabled && value <= most, cx)
+                self.value_chip(id.clone(), &value.to_string(), chosen, json!(value), enabled && value <= most && skip != Some(value), cx)
                     .flex_1()
                     .flex()
                     .justify_center()

@@ -2,7 +2,7 @@
 //! commands + an `"hid-input-report"` event.
 //!
 //! This exists so the frontend can drive `@openmouse/protocol`'s driver
-//! classes — written against the browser WebHID API — from inside Tauri's
+//! classes - written against the browser WebHID API - from inside Tauri's
 //! webview, which does not implement WebHID. The frontend's
 //! `TauriHidDevice` (see `src/native-hid/tauri-hid-device.ts`) wraps these
 //! commands into the same `HIDDevice`-shaped interface the driver classes
@@ -15,8 +15,8 @@
 //! per interface, so every collection sharing a (vendor id, product id) pair
 //! is grouped and opened together as one logical device.
 //!
-//! This used to group by (vendor id, product id, interface number) instead —
-//! mirroring the Node adapter's `candidateDevices()` — but `interface_number`
+//! This used to group by (vendor id, product id, interface number) instead -
+//! mirroring the Node adapter's `candidateDevices()` - but `interface_number`
 //! turned out to not be stable across separate `device_list()` calls on
 //! macOS for several real devices (a Logitech receiver, a Wooting keyboard),
 //! producing a different number per enumeration for what was the same
@@ -24,19 +24,19 @@
 //! (the same physical device appearing under several different keys) and, on
 //! connect, an "exclusive access, device already open" hidapi error (list
 //! time and open time disagreeing on which path a given key meant). Vendor +
-//! product id alone is coarser — two genuinely different physical devices
-//! that happen to share both ids would incorrectly merge into one entry —
+//! product id alone is coarser - two genuinely different physical devices
+//! that happen to share both ids would incorrectly merge into one entry -
 //! but that's a rare edge case, and it's stable, which interface_number is
 //! not on this platform.
 //!
 //! ## The actual cause of the input-freeze bug (found via the hidapi crate's
 //! own doc comment on `HidApi::set_open_exclusive`, after several wrong
-//! guesses — see git history on this file for the discarded theories):
+//! guesses - see git history on this file for the discarded theories):
 //! **on macOS, hidapi opens every device in *exclusive* mode by default.**
 //! That seizes the device from the OS's own HID client, which is exactly
 //! why any real mouse/keyboard went unresponsive the moment this code
 //! opened it, regardless of which collection, how long it stayed open, or
-//! whether the `HidApi` instance was shared or freshly created each call —
+//! whether the `HidApi` instance was shared or freshly created each call -
 //! none of those things actually mattered; every one of them still opened
 //! in exclusive mode. `with_hid_api()` below calls
 //! `api.set_open_exclusive(false)` once, immediately after creating the
@@ -45,19 +45,19 @@
 //!
 //! **Known gap, confirmed on real hardware, not yet solved:** at least one
 //! device (Endgame Gear's OP1-8K) answers `GetFeatureReport` with an I/O
-//! timeout when opened non-exclusively — its control-transfer protocol
+//! timeout when opened non-exclusively - its control-transfer protocol
 //! appears to require exclusive HID access to work at all. Exclusive access
 //! was tried again with the shortest possible open/one-read/close window
 //! and still froze the device's own input immediately, so duration is not
 //! a mitigating factor. Non-exclusive stays the default because freezing a
 //! user's real mouse/keyboard is a worse failure than a device's config
-//! protocol not answering — a device that needs exclusive access to
+//! protocol not answering - a device that needs exclusive access to
 //! function is presently unreachable through this bridge, not a bug to
 //! "fix" by bringing exclusive mode back.
 //!
 //! A single `HidApi` instance is kept alive for the app's whole lifetime
 //! (`HidApiHandle` below) and refreshed rather than recreated on every
-//! call — simpler and cheaper than a fresh instance per call, and (now that
+//! call - simpler and cheaper than a fresh instance per call, and (now that
 //! exclusive mode is off) has no bearing on the freeze either way.
 use std::collections::{HashMap, HashSet};
 use std::ffi::CString;
@@ -106,7 +106,7 @@ pub type ReportSink = std::sync::Arc<dyn Fn(HidInputReportPayload) + Send + Sync
 // protocol on a *sub*-collection that shares the same USB interface.
 // `open_path` associates the handle with the *first* top-level collection,
 // so feature reports declared on a later sub-collection are unreachable
-// through that handle — `IOCTL_HID_GET_FEATURE` returns ERROR_INVALID_FUNCTION.
+// through that handle - `IOCTL_HID_GET_FEATURE` returns ERROR_INVALID_FUNCTION.
 //
 // The browser's WebHID sidesteps this: the browser parses every collection's
 // report descriptor and routes reports to the correct one.  We replicate
@@ -241,7 +241,7 @@ mod windows_hid_enumerate {
                 }
                 let mut buf: Vec<u8> = vec![0u8; required as usize];
                 let detail = buf.as_mut_ptr() as *mut SP_DEVICE_INTERFACE_DETAIL_DATA_W;
-                (*detail).cbSize = mem::size_of::<SP_DEVICE_INTERFACE_DETAIL_DATA_W>() as DWORD;
+                (*detail).cbSize = if cfg!(target_pointer_width = "64") { 8 } else { 6 };
                 if SetupDiGetDeviceInterfaceDetailW(
                     dev_info,
                     &iface,
@@ -282,19 +282,35 @@ const RAZER_VENDOR_ID: u16 = 0x1532;
 /// whose descriptor declares a feature report (the 90-byte report 0 on usage
 /// page 0xff00); interfaces 1 and 2 declare none. A SET_REPORT(Feature) sent to
 /// interface 1 or 2 makes the mouse drop off the bus within a millisecond, or
-/// stall the control pipe for the full 5 s timeout and then drop — CONFIRMED
+/// stall the control pipe for the full 5 s timeout and then drop - CONFIRMED
 /// with usbmon against the kernel log (bcdDevice 1.01, firmware 1.3): every `USB disconnect`
 /// followed a write to interface 1 or 2, never one to interface 0. The Razer
 /// fan-out in `send_each` therefore re-enumerated the mouse on the first
 /// command of every connect. OpenRazer only ever uses wIndex 0 for this model.
 const RAZER_VIPER_8K_PRODUCT_ID: u16 = 0x0091;
 
+/// Razer DeathAdder V2 Pro wireless receiver (issue #79). Only interface 0
+/// declares the 90-byte vendor feature report (id 0); fanning writes out to
+/// interfaces 1-4 overwrites the receiver's single pending-command buffer so
+/// every read echoes status 0x00.
+const RAZER_DEATHADDER_V2_PRO_WIRELESS_PRODUCT_ID: u16 = 0x007d;
+
+/// Razer Basilisk V3 wired (issue #76). Same firmware behaviour as Viper 8KHz:
+/// sending a Razer feature report to non-declaring interfaces makes the mouse
+/// drop off USB and re-enumerate in a 5-second loop on Linux.
+const RAZER_BASILISK_V3_PRODUCT_ID: u16 = 0x0099;
+
 /// Devices whose feature reports must go *only* to an interface whose
 /// descriptor declares the report, never to a sibling, for writes and reads
 /// alike: no Razer fan-out and no falling through to the other interfaces.
-/// Deliberately a single model: every other device keeps its existing routing.
 fn feature_reports_declaring_only(vendor_id: u16, product_id: u16) -> bool {
-    (vendor_id, product_id) == (RAZER_VENDOR_ID, RAZER_VIPER_8K_PRODUCT_ID)
+    vendor_id == RAZER_VENDOR_ID
+        && matches!(
+            product_id,
+            RAZER_VIPER_8K_PRODUCT_ID
+                | RAZER_DEATHADDER_V2_PRO_WIRELESS_PRODUCT_ID
+                | RAZER_BASILISK_V3_PRODUCT_ID
+        )
 }
 
 /// The split indices a declaring-only request may use: those that declare the
@@ -315,14 +331,14 @@ fn declaring_only_splits(declares: &[bool]) -> Vec<usize> {
 /// This is also the floor on how long a *write* waits, which is why it is
 /// short. `hidapi::HidDevice` is `Send` but not `Sync`, so the reader thread
 /// and the request path (`try_each`) have to share one mutex, and the reader
-/// holds it for the whole blocking read — a request can only be written once
+/// holds it for the whole blocking read - a request can only be written once
 /// that read returns.
 ///
 /// MEASURED on real hardware (a Lightspeed receiver, with `try_each`'s own
 /// lock wait instrumented): at the 200 ms this used to be, the 27-request
 /// stretch of a `readStatus()` walk that was captured showed 24 separate
 /// acquisitions at `wait_ms≈203` before their request could even be written
-/// — only the 3 that happened to land in the idle gap below went out
+/// - only the 3 that happened to land in the idle gap below went out
 /// immediately. A full 37-request Logitech walk is therefore seconds of pure
 /// mutex wait before any protocol time at all. At 10 ms the same walk's worst
 /// case is 37 * 10 ms, and polling this often costs nothing while idle:
@@ -334,21 +350,21 @@ const READ_POLL_TIMEOUT_MS: i32 = 10;
 /// Gap between read iterations, held *outside* the device lock so a writer
 /// parked on `try_each`'s blocking `lock()` can take it. Without this the
 /// reader re-acquires via `try_lock()` the instant the previous guard drops
-/// and the parked writer has no fairness guarantee against it — macOS's
+/// and the parked writer has no fairness guarantee against it - macOS's
 /// pthread mutex (which parking_lot wraps here) does not queue a parked
 /// waiter ahead of a thread that keeps re-acquiring, so the reader could win
 /// every re-lock race indefinitely. That is a livelock, not a slow poll, and
 /// it was seen live: a write for deviceIndex=0xff sat on "waiting for
 /// lock…" forever while the reader looped. The gap is what actually hands the
-/// lock over, so it stays on every iteration — not only after a failed
-/// `try_lock()` — but it now runs *after* an incoming report has been
+/// lock over, so it stays on every iteration - not only after a failed
+/// `try_lock()` - but it now runs *after* an incoming report has been
 /// emitted, so it no longer delays report delivery by 5 ms.
 const READ_IDLE_GAP_MS: u64 = 5;
 
 /// Backoff after a failed read, doubling per consecutive failure.
 ///
-/// A split the process may not read — Windows denies `ReadFile` on keyboard
-/// collections — fails forever with `ERROR_ACCESS_DENIED`. Retrying it at the
+/// A split the process may not read - Windows denies `ReadFile` on keyboard
+/// collections - fails forever with `ERROR_ACCESS_DENIED`. Retrying it at the
 /// normal 15 ms cadence burned CPU and printed tens of error lines a second
 /// for the life of the session; the reader now backs off to one attempt every
 /// couple of seconds and logs the first failure only.
@@ -428,7 +444,7 @@ pub struct HidInterface {
     pub manufacturer_string: String,
     /// This interface's HID collections and the report ids they declare, in
     /// WebHID's own shape. `@openmouse/protocol`'s drivers match devices with
-    /// `isSupported(device)`, every one of which reads `device.collections` —
+    /// `isSupported(device)`, every one of which reads `device.collections` -
     /// a browser populates that for free, hidapi does not, which is why
     /// `src/native-hid/brands.ts` had to hand-copy the library's registry.
     /// Supplying it is what lets the app read the protocols from the library.
@@ -462,16 +478,16 @@ struct OpenGroup {
     /// splits' readers are still backing off on unrelated errors.
     disconnected: Arc<AtomicBool>,
     /// Which split answered a given report id last time. WebHID never has to
-    /// guess this — the browser already knows which collection declares a
+    /// guess this - the browser already knows which collection declares a
     /// report id from `device.collections` and routes straight to it.
     /// hidapi's flat device list gives us no such map, so `try_each` used to
-    /// re-probe from split 0 on every single call — for a device where the
+    /// re-probe from split 0 on every single call - for a device where the
     /// answering split isn't first, that's a guaranteed-fail write before
     /// the one that actually works, paid again on every one of the dozens of
     /// requests a full `readStatus()` walk makes. Once a split answers for a
     /// report id, remember it and try that one first next time.
-    routes: Mutex<HashMap<u8, usize>>,
-    /// Splits that accepted a request and answered with an empty packet —
+    routes: Mutex<HashMap<(u8, usize), usize>>,
+    /// Splits that accepted a request and answered with an empty packet -
     /// an interface that is up but not carrying the device's traffic (the
     /// usual cause: a composite wireless receiver, where the first split by
     /// rank is not the one the mouse answers on). They are skipped by
@@ -480,11 +496,11 @@ struct OpenGroup {
     /// device is replugged, handled in `try_each`.
     silent: Mutex<HashSet<usize>>,
     /// The payload last written per report id, so a read that comes back as
-    /// our own bytes can be told from an answer — see `is_unprocessed_echo`.
+    /// our own bytes can be told from an answer - see `is_unprocessed_echo`.
     last_sent: Mutex<HashMap<u8, Vec<u8>>>,
 }
 
-/// One `HidApi` for the app's lifetime — see the module docs above for why
+/// One `HidApi` for the app's lifetime - see the module docs above for why
 /// this matters, not just for efficiency.
 pub struct HidApiHandle(Mutex<Option<HidApi>>);
 
@@ -495,7 +511,7 @@ impl Default for HidApiHandle {
 }
 
 #[derive(Default)]
-pub struct HidRegistry(Mutex<HashMap<(u16, u16), OpenGroup>>);
+pub struct HidRegistry(Mutex<HashMap<(u16, u16), Arc<OpenGroup>>>);
 
 /// Extra device-interface paths discovered on Windows via `SetupDi*` that
 /// hidapi's own enumeration missed (sub-collection paths with `&colNN` in
@@ -510,7 +526,7 @@ fn interface_key(vendor_id: u16, product_id: u16) -> String {
 }
 
 /// The one message the frontend reads as "someone else is using this device,
-/// try again" — byte-identical to BUSY_MESSAGE in
+/// try again" - byte-identical to BUSY_MESSAGE in
 /// src/native-hid/hid-open-lock.ts, which is what makes a refusal here benign
 /// (the auto-refresh and transport ticks retry on their own) instead of an
 /// error the user is shown.
@@ -549,6 +565,10 @@ fn linux_sysfs_descriptor(path: &str) -> Option<Vec<u8>> {
     (!bytes.is_empty()).then_some(bytes)
 }
 
+fn descriptor_cache_key(vendor_id: u16, product_id: u16, path: &str) -> String {
+    format!("{} {path}", interface_key(vendor_id, product_id))
+}
+
 fn read_descriptor_for_path(
     api: &HidApi,
     vendor_id: u16,
@@ -556,12 +576,13 @@ fn read_descriptor_for_path(
     path_cstr: &std::ffi::CStr,
     path: &str,
 ) -> Option<Vec<CollectionInfo>> {
-    if let Some(cached) = DESCRIPTORS.lock().get(path) {
+    let cache_key = descriptor_cache_key(vendor_id, product_id, path);
+    if let Some(cached) = DESCRIPTORS.lock().get(&cache_key) {
         return Some(cached.clone());
     }
     // A brief open, closed by the drop below: it is the only way to ask an
     // interface what it declares. This is safe to do during a scan now that
-    // `with_hid_api` refuses a re-entrant call instead of blocking on it —
+    // `with_hid_api` refuses a re-entrant call instead of blocking on it -
     // the open pumps the main thread's run loop (hidapi's macOS enumerator
     // does), which is what used to re-enter and deadlock the UI.
     //
@@ -602,18 +623,18 @@ fn read_descriptor_for_path(
         }
     };
     let (collections, layout) = parsed?;
-    LAYOUTS.lock().insert(path.to_string(), layout);
+    LAYOUTS.lock().insert(cache_key.clone(), layout);
     if !collections.is_empty() {
         applog!(
             "[hid] descriptor for {vendor_id:04x}:{product_id:04x} {path}: {} collection(s)",
             collections.len()
         );
     }
-    DESCRIPTORS.lock().insert(path.to_string(), collections.clone());
+    DESCRIPTORS.lock().insert(cache_key, collections.clone());
     Some(collections)
 }
 
-/// The collections of one interface group, merged across its paths — the app
+/// The collections of one interface group, merged across its paths - the app
 /// presents a device's interfaces as one synthetic device (see
 /// `tauri-hid-device.ts`), so this is that device's `collections`.
 ///
@@ -652,7 +673,7 @@ fn interface_collections(
     // On Windows, also inspect SetupDi sub-collection paths (`&colNN`) that
     // hidapi's own enumeration may have skipped.
     for path in extra_paths {
-        if seen_paths.contains(path.as_str()) {
+        if seen_paths.iter().any(|seen| seen.eq_ignore_ascii_case(path)) {
             continue;
         }
         if let Ok(cpath) = CString::new(path.as_str()) {
@@ -683,8 +704,8 @@ fn interface_collections(
 }
 
 /// Runs `f` against the shared `HidApi`, initializing it on first use and
-/// refreshing its device list (cheap — no manager teardown/recreation) on
-/// every later call. Non-exclusive open is set once, right after creation —
+/// refreshing its device list (cheap - no manager teardown/recreation) on
+/// every later call. Non-exclusive open is set once, right after creation -
 /// see the module docs above for why this is the actual freeze fix.
 ///
 /// `try_lock`, never `lock`: hidapi's macOS enumerator pumps the *calling
@@ -692,7 +713,7 @@ fn interface_collections(
 /// `CFRunLoopRunInMode`, hid.c:492), and both callers here run on the main
 /// thread. That pumped run loop services the webview's next `invoke`, which
 /// lands back in this function on the same thread while the outer call still
-/// holds the guard — so a blocking `lock()` can never succeed on that path.
+/// holds the guard - so a blocking `lock()` can never succeed on that path.
 /// It deadlocked exactly that way: `sample` of the frozen app showed the main
 /// thread parked in `__psynch_cvwait` under `hid_list_interfaces` →
 /// `with_hid_api` → `lock_slow`, nested inside `hid_open` →
@@ -716,12 +737,12 @@ fn with_hid_api<T>(
             let api = HidApi::new().map_err(|error| error.to_string())?;
             // CONFIRMED on real hardware: exclusive open freezes the
             // device's own input (mouse cursor/keyboard keys) the moment
-            // it's opened — reproduced even with the shortest possible
+            // it's opened - reproduced even with the shortest possible
             // open/one-read/close window, so duration was never the
             // mitigating factor. Non-exclusive avoids that entirely. The
             // real cost: at least one device's (Endgame Gear OP1-8K)
             // GetFeatureReport-based protocol needs exclusive access to
-            // answer at all and fails outright non-exclusively — a genuine
+            // answer at all and fails outright non-exclusively - a genuine
             // conflict between "don't freeze the user's hardware" and
             // "every protocol variant works." Freezing real input is the
             // worse failure mode, so non-exclusive wins here. A device
@@ -730,7 +751,7 @@ fn with_hid_api<T>(
             // freeze.
             //
             // `set_open_exclusive` only exists on Darwin (hidapi-rs gates it
-            // behind `#[cfg(target_os = "macos")]` — CONFIRMED by reading
+            // behind `#[cfg(target_os = "macos")]` - CONFIRMED by reading
             // its own doc comment: "By default on Darwin platform all
             // devices ... are opened in exclusive mode"). Windows/Linux
             // don't share that exclusive-by-default behavior in the first
@@ -761,18 +782,52 @@ pub fn hid_vendors_with_usage(api_handle: &HidApiHandle, usage_page: u16, usage:
 
 // hid_list_interfaces and hid_open stay synchronous (blocking the main
 // thread) deliberately, unlike every other command below: they're the two
-// that touch `HidApi` itself — `HidApi::new()`/`refresh_devices()`/
+// that touch `HidApi` itself - `HidApi::new()`/`refresh_devices()`/
 // `open_path()`, the calls that actually open a device handle through
 // macOS's IOHIDManager, as opposed to reading/writing an already-open one.
 // Making them `async fn` (moving that off the main thread, onto Tokio's
-// runtime) reproduced a real hang requiring a force-quit — every prior
+// runtime) reproduced a real hang requiring a force-quit - every prior
 // successful connect this session happened with these on the main thread,
 // and there is no equivalent evidence they're safe off it the way the
 // reader threads' plain read()/write() on an open handle demonstrably are
 // (those have run on a spawned thread since the very start of this file's
 // history without incident). Left blocking here; the high-frequency calls
-// during a `readStatus()` walk — the ones that actually caused the original
-// UI freeze — are the ones below that stayed async.
+// during a `readStatus()` walk - the ones that actually caused the original
+const LOGITECH_VENDOR_ID: u16 = 0x046d;
+
+/// On Linux, `hid-logitech-dj` exposes every mouse paired to a Lightspeed/Unifying
+/// receiver (`046d:c5xx`) as a *second* virtual hidraw node with a wireless PID
+/// in `0x4000..=0x40FF` (e.g. `046d:40a9` alongside `046d:c547`). Skip those
+/// duplicates when a Logitech receiver is already present.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn is_linux_logitech_dj_duplicate(
+    vendor_id: u16,
+    product_id: u16,
+    has_logitech_receiver: bool,
+) -> bool {
+    vendor_id == LOGITECH_VENDOR_ID
+        && (0x4000..=0x40FF).contains(&product_id)
+        && has_logitech_receiver
+}
+
+/// Logitech wireless headsets, speakers, microphones, and webcams expose the
+/// same HID++ vendor usage page as Logitech mice (e.g. `046d:0aba` PRO X
+/// Wireless Gaming Headset). Skip them up front so they don't show up as
+/// broken mouse cards.
+fn is_non_mouse_logitech_audio(vendor_id: u16, product_id: u16, product_string: &str) -> bool {
+    if vendor_id != LOGITECH_VENDOR_ID {
+        return false;
+    }
+    if (0x0A00..=0x0AFF).contains(&product_id) {
+        return true;
+    }
+    let lower = product_string.to_ascii_lowercase();
+    ["headset", "headphone", "speaker", "microphone", "webcam", "camera"]
+        .iter()
+        .any(|kw| lower.contains(kw))
+}
+
+// UI freeze - are the ones below that stayed async.
 pub fn hid_list_interfaces(
     api_handle: &HidApiHandle,
     vendor_ids: Vec<u16>,
@@ -845,14 +900,37 @@ pub fn hid_list_interfaces(
             extra_paths
         };
 
+        #[cfg(target_os = "linux")]
+        let has_logitech_receiver = groups
+            .keys()
+            .any(|&(vid, pid)| vid == LOGITECH_VENDOR_ID && (0xC500..=0xC5FF).contains(&pid));
+
         let mut result: Vec<HidInterface> = groups
             .into_iter()
-            .map(|((vendor_id, product_id), infos)| {
+            .filter_map(|((vendor_id, product_id), infos)| {
+                #[cfg(target_os = "linux")]
+                if is_linux_logitech_dj_duplicate(vendor_id, product_id, has_logitech_receiver) {
+                    applog!(
+                        "[hid] skipping Linux hid-logitech-dj virtual sub-device {:04x}:{:04x} (already exposed via USB receiver)",
+                        vendor_id,
+                        product_id
+                    );
+                    return None;
+                }
                 let product_string = infos
                     .iter()
                     .find_map(|info| info.product_string())
                     .unwrap_or("")
                     .to_string();
+                if is_non_mouse_logitech_audio(vendor_id, product_id, &product_string) {
+                    applog!(
+                        "[hid] skipping non-mouse Logitech audio/video device {:04x}:{:04x} ({})",
+                        vendor_id,
+                        product_id,
+                        product_string
+                    );
+                    return None;
+                }
                 let manufacturer_string = infos
                     .iter()
                     .find_map(|info| info.manufacturer_string())
@@ -865,14 +943,14 @@ pub fn hid_list_interfaces(
                     .unwrap_or(&[]);
                 #[cfg(not(target_os = "windows"))]
                 let extra: &[String] = &[];
-                HidInterface {
+                Some(HidInterface {
                     key: interface_key(vendor_id, product_id),
                     vendor_id,
                     product_id,
                     product_string,
                     manufacturer_string,
                     collections: interface_collections(api, vendor_id, product_id, &infos, extra),
-                }
+                })
             })
             .collect();
         result.sort_by(|a, b| a.key.cmp(&b.key));
@@ -880,7 +958,7 @@ pub fn hid_list_interfaces(
     })
 }
 
-// See the comment on hid_list_interfaces above — kept synchronous for the
+// See the comment on hid_list_interfaces above - kept synchronous for the
 // same reason.
 pub fn hid_open(
     sink: ReportSink,
@@ -904,7 +982,7 @@ pub fn hid_open(
             // `any`, not `all`: on a composite device some interfaces never
             // deliver input at all, so their readers end immediately and
             // legitimately. Only every reader being finished means the device
-            // itself is gone — treating partial death as staleness reopened the
+            // itself is gone - treating partial death as staleness reopened the
             // device on nearly every request, which is the churn holding the
             // link is meant to remove.
             if !existing.disconnected.load(Ordering::Relaxed)
@@ -919,7 +997,7 @@ pub fn hid_open(
                 for split in &stale.splits {
                     split.stop.store(true, Ordering::Relaxed);
                 }
-                for reader in stale.readers {
+                for reader in &stale.readers {
                     reader.thread().unpark();
                 }
             }
@@ -927,7 +1005,7 @@ pub fn hid_open(
     }
 
     let devices = with_hid_api(api_handle, |api| {
-        // `mut` looks unnecessary from a macOS build's perspective —
+        // `mut` looks unnecessary from a macOS build's perspective -
         // pushed into only in the #[cfg(target_os = "windows")] block
         // below, so Windows genuinely needs it mutable even though macOS
         // can't see why.
@@ -941,13 +1019,13 @@ pub fn hid_open(
             .collect();
         // Split order decides where `try_each` sends a request first, and a
         // split that accepts a write but never answers pins the route cache to
-        // itself — every request then reads back an all-zero packet.
+        // itself - every request then reads back an all-zero packet.
         //
         // A brand whose control channel is a *standard* collection names it
         // outright and it goes first: Razer is the case in point, whose driver
         // documents the channel as "the interface whose only collection is
         // Generic Desktop Mouse" (usage page 0x0001, usage 0x0002). The
-        // heuristics below are the opposite of what it needs — 0x000C is
+        // heuristics below are the opposite of what it needs - 0x000C is
         // ranked early for the vendor case, and on the attached DeathAdder V3
         // HyperSpeed the consumer collection is the *first* split, which is
         // exactly the all-zero reply the app was reporting ("Class 0x00
@@ -958,7 +1036,7 @@ pub fn hid_open(
         // (>= 0xFF00), then Consumer Control (0x000C). On Linux, hidapi can
         // open the standard mouse pointer collection (0x0001), which often
         // acts as a black hole: it successfully accepts feature reports but
-        // drops them or returns zeroes — which is why vendor collections are
+        // drops them or returns zeroes - which is why vendor collections are
         // tried first for the brands that don't declare one.
         let ranked = |page: u16, usage: u16| match (preferred_usage_page, preferred_usage) {
             (Some(preferred_page), Some(preferred)) if page == preferred_page && usage == preferred => 0,
@@ -973,8 +1051,8 @@ pub fn hid_open(
         // of a split is a different interface to try a request on. hidapi
         // lists one entry per usage on an interface, so one physical interface
         // shows up several times, and opening every entry gave this app
-        // several IOHIDDevice handles — each with its own reader thread
-        // hammering `hid_read` — onto the same device. CONFIRMED in the
+        // several IOHIDDevice handles - each with its own reader thread
+        // hammering `hid_read` - onto the same device. CONFIRMED in the
         // on-disk log for the attached Razer: six opens of
         // DevSrvsID:4295095113 across usage pages 0001/000c/0001/0080, out of
         // nine splits in total, where the device really has three interfaces.
@@ -1002,10 +1080,10 @@ pub fn hid_open(
         // hidapi missed but SetupDi enumerated.
         #[cfg(target_os = "windows")]
         {
-            if let Some(extra) = EXTRA_WINDOWS_PATHS.lock().remove(&(vendor_id, product_id))
+            if let Some(extra) = EXTRA_WINDOWS_PATHS.lock().get(&(vendor_id, product_id)).cloned()
             {
                 for path in &extra {
-                    if !paths.iter().any(|p| p == path) {
+                    if !paths.iter().any(|p| p.eq_ignore_ascii_case(path)) {
                         applog!(
                             "[hid] hid_open: extra windows path for {vendor_id:04x}:{product_id:04x}: {path}"
                         );
@@ -1052,7 +1130,7 @@ pub fn hid_open(
     })?;
 
     let key = interface_key(vendor_id, product_id);
-    // Shared across every split's reader thread for this group — see
+    // Shared across every split's reader thread for this group - see
     // `spawn_reader`'s own docs for why this exists.
     let last_reply = Arc::new(Mutex::new(None));
     let disconnected = Arc::new(AtomicBool::new(false));
@@ -1060,7 +1138,11 @@ pub fn hid_open(
     let mut readers = Vec::new();
     for (index, (path, device)) in devices.into_iter().enumerate() {
         let stop = Arc::new(AtomicBool::new(false));
-        let layout = LAYOUTS.lock().get(&path).cloned().unwrap_or_default();
+        let layout = LAYOUTS
+            .lock()
+            .get(&descriptor_cache_key(vendor_id, product_id, &path))
+            .cloned()
+            .unwrap_or_default();
         let split = Arc::new(OpenSplit {
             device: Mutex::new(device),
             stop: stop.clone(),
@@ -1079,20 +1161,20 @@ pub fn hid_open(
 
     registry.0.lock().insert(
         group_key,
-        OpenGroup {
+        Arc::new(OpenGroup {
             splits,
             readers,
             disconnected,
             routes: Mutex::new(HashMap::new()),
             silent: Mutex::new(HashSet::new()),
             last_sent: Mutex::new(HashMap::new()),
-        },
+        }),
     );
     applog!("[hid] hid_open: done, registered group");
     Ok(())
 }
 
-/// Standard HID++ short/long report ids (0x10/0x11) — see `brands.ts`'s own
+/// Standard HID++ short/long report ids (0x10/0x11) - see `brands.ts`'s own
 /// list: nearly every driver in this app that answers a request/response
 /// exchange through an input report (not a plain feature report) uses these
 /// two, Logitech's HID++ included.
@@ -1112,15 +1194,15 @@ const DUPLICATE_DELIVERY_WINDOW: Duration = Duration::from_millis(50);
 /// to all nine handles" from "the device sent the same bytes twice, in reply
 /// to two different requests". `IRoot.getFeature()` replies carry no trace of
 /// what was asked, so a mouse that lacks two features in a row (a PRO X
-/// Superlight's 0x1000 and 0x1001 battery features, both absent — it reports
+/// Superlight's 0x1000 and 0x1001 battery features, both absent - it reports
 /// through 0x1004) answers both with the same all-zero "not found" payload.
 /// MEASURED on real hardware: those two replies land ~9 ms apart, well inside
 /// the window, so the second was swallowed as a duplicate delivery and
-/// `readStatus()` sat waiting out its 6 s request timeout — "The mouse did not
+/// `readStatus()` sat waiting out its 6 s request timeout - "The mouse did not
 /// answer. Move it or click a button." on every single connect, reproduced 3/3
 /// times, with the walk dying at request 8 of 37 every time. The same walk
 /// completed before the reader/writer mutex fix above only because requests
-/// were ~200 ms apart then, i.e. outside this window — the slow path was
+/// were ~200 ms apart then, i.e. outside this window - the slow path was
 /// hiding it.
 ///
 /// A report's own handle always delivers it exactly once, so an identical
@@ -1133,7 +1215,7 @@ struct LastReply {
     split: usize,
 }
 
-/// HID++ 2.0 error codes (byte 4 of a 0xFF error reply) — mirrors
+/// HID++ 2.0 error codes (byte 4 of a 0xFF error reply) - mirrors
 /// `HIDPP20_ERRORS` in mouse-protocol's `logitech/index.ts`, purely so a
 /// rejection is legible in these logs without needing the webview's own
 /// devtools console open.
@@ -1152,7 +1234,7 @@ fn hidpp20_error_name(code: u8) -> Option<&'static str> {
     })
 }
 
-/// HID++ 1.0 error codes (byte 4 of a 0x8F error reply) — mirrors
+/// HID++ 1.0 error codes (byte 4 of a 0x8F error reply) - mirrors
 /// `HIDPP10_ERRORS` in the same file.
 fn hidpp10_error_name(code: u8) -> Option<&'static str> {
     Some(match code {
@@ -1172,9 +1254,9 @@ fn hidpp10_error_name(code: u8) -> Option<&'static str> {
     })
 }
 
-/// Decodes an outgoing HID++ short/long request's own header — deviceIndex,
+/// Decodes an outgoing HID++ short/long request's own header - deviceIndex,
 /// featureIndex, function id (the software id in the low nibble stripped
-/// off), and parameter bytes — so a request can be matched by eye against
+/// off), and parameter bytes - so a request can be matched by eye against
 /// the reply (or rejection) it produced a few lines later in the log.
 fn describe_hidpp_request(data: &[u8]) -> String {
     if data.len() < 3 {
@@ -1190,7 +1272,7 @@ fn describe_hidpp_request(data: &[u8]) -> String {
     )
 }
 
-/// Decodes an incoming report as a HID++ error notification, if it is one —
+/// Decodes an incoming report as a HID++ error notification, if it is one -
 /// `[deviceIndex, 0xFF|0x8F, featureIndex, function+softwareId, errorCode]`,
 /// mirroring `hidppErrorForRequest` in mouse-protocol's own driver. Returns
 /// `None` for anything else (a normal reply, or a raw input/status report).
@@ -1256,7 +1338,7 @@ fn spawn_reader(
             // try_lock, not lock: a query/response exchange (hid_send_report
             // / hid_get_feature_report, called from the JS driver's own
             // readStatus()) needs this same device's lock and must never
-            // wait behind this loop's read — reads are continuous and
+            // wait behind this loop's read - reads are continuous and
             // best-effort (missing one poll cycle is fine), but a stuck
             // query is what "Connecting…" hanging looked like. If a writer
             // currently holds the lock, skip this cycle instead of blocking
@@ -1271,11 +1353,11 @@ fn spawn_reader(
             // guarantee against that: macOS's pthread mutex doesn't queue a
             // parked waiter ahead of a thread that keeps re-acquiring via
             // try_lock, so this loop could win every single re-lock race
-            // indefinitely — a real livelock, not a slow poll. Seen live:
+            // indefinitely - a real livelock, not a slow poll. Seen live:
             // resolveDeviceIndex walking receiver pairing slots got every
             // reply promptly right up until the write for deviceIndex=0xff,
             // whose try_each sat on "waiting for lock…" and never
-            // progressed — this loop had just finished draining a backlog
+            // progressed - this loop had just finished draining a backlog
             // and immediately re-entered another 200ms held read_timeout,
             // over and over, never leaving a gap for the scheduler to hand
             // the lock to the parked writer. The gap sleep below (outside
@@ -1284,7 +1366,7 @@ fn spawn_reader(
             // Second, the other half of the same coin: because the writer
             // could only ever win the lock during that gap, the *length* of
             // READ_POLL_TIMEOUT_MS was the latency of every single request
-            // in a walk. That is why it is 10ms now, not 200ms — see its own
+            // in a walk. That is why it is 10ms now, not 200ms - see its own
             // docs for the measurements.
             let read = match split.device.try_lock() {
                 Some(device) => device.read_timeout(&mut buffer, READ_POLL_TIMEOUT_MS),
@@ -1301,12 +1383,12 @@ fn spawn_reader(
                     let (report_id, data) = split_report(&split.layout, &buffer[..length]);
                     // CONFIRMED on real hardware: macOS delivers the same
                     // physical report to every open split's handle, not just
-                    // the one collection that actually declares it — every
+                    // the one collection that actually declares it - every
                     // request/reply exchange gets emitted here once per
                     // split, not once. A driver's own reply matching keys on
                     // (deviceIndex, featureIndex, functionId), not report
                     // content, and several unrelated requests can share that
-                    // key (every HID++ getFeature() call does) — so a
+                    // key (every HID++ getFeature() call does) - so a
                     // duplicate arriving late enough to land after the next
                     // request went out gets consumed as that request's
                     // answer instead, silently corrupting whichever field
@@ -1316,7 +1398,7 @@ fn spawn_reader(
                     // collection that actually declared it. Collapsing an
                     // exact repeat of the immediately preceding
                     // request/reply-shaped report is the equivalent fix
-                    // here. Left unrestricted to every report id — a raw
+                    // here. Left unrestricted to every report id - a raw
                     // input stream (movement, clicks) can legitimately
                     // repeat the same idle payload many times in a row, and
                     // collapsing those would silently drop real reports.
@@ -1325,7 +1407,7 @@ fn spawn_reader(
                     // not a bare content match: an IRoot.getFeature() "not
                     // found" reply carries no trace of which feature id was
                     // asked (deviceIndex, echoed featureIndex=0, echoed
-                    // functionId, all-zero payload) — so two DIFFERENT,
+                    // functionId, all-zero payload) - so two DIFFERENT,
                     // genuinely sequential getFeature() calls that both come
                     // back "not found" are byte-for-byte identical. A bare
                     // content-match dedup silently ate the second one
@@ -1338,7 +1420,7 @@ fn spawn_reader(
                     // answers a short HID++ request in ~9 ms (measured, see
                     // LastReply), so two identical replies to two consecutive
                     // requests land *inside* any window wide enough to catch
-                    // macOS's duplicate deliveries — and swallowing the
+                    // macOS's duplicate deliveries - and swallowing the
                     // second one fails the whole walk. `LastReply`'s split is
                     // what actually separates the two cases: one physical
                     // report is delivered to every split's handle exactly
@@ -1368,7 +1450,7 @@ fn spawn_reader(
                     }
                     drop(last);
                     // Only log HID++ protocol traffic (report ids 0x10/0x11),
-                    // and only once it's cleared the dedup check above — not
+                    // and only once it's cleared the dedup check above - not
                     // every raw report a split hands us. The continuous
                     // stream of movement/click/battery-poll reports on other
                     // report ids is real and gets emitted below same as
@@ -1414,7 +1496,7 @@ fn spawn_reader(
                 }
             }
             // Deliberately after the report above has been emitted and with
-            // no lock held — see READ_IDLE_GAP_MS.
+            // no lock held - see READ_IDLE_GAP_MS.
             thread::sleep(Duration::from_millis(READ_IDLE_GAP_MS));
             // Quiet for a while: wait longer, still with no lock held. A request
             // unparks this (see `wake_readers`); see `IDLE_BACKOFF`.
@@ -1433,7 +1515,7 @@ pub fn hid_close(
     // Deliberately does NOT release anything. Every protocol driver calls
     // `close()` at the end of a walk, and honouring it meant the app closed
     // and reopened the device on every status read: a full enumeration plus
-    // one open per split, and — worse — a fresh `OpenGroup`, throwing away
+    // one open per split, and - worse - a fresh `OpenGroup`, throwing away
     // what the app had learned about which split actually answers (see
     // `OpenGroup::silent` and `last_sent`). The handles, the reader threads and
     // that knowledge now live until the process exits. `hid_open` still
@@ -1459,8 +1541,8 @@ pub fn hid_send_report(
         frame.extend_from_slice(&data);
         send_each(&group.splits, &frame, false, vendor_id == RAZER_VENDOR_ID, false)
     });
-    if result.is_err() {
-        drop_group(registry, vendor_id, product_id);
+    if let Err(error) = &result {
+        drop_group_if_disconnected(registry, vendor_id, product_id, error);
     }
     applog!("[hid] hid_send_report done: {result:?}");
     result
@@ -1482,7 +1564,7 @@ pub fn hid_send_feature_report(
         frame.push(report_id);
         frame.extend_from_slice(&data);
         // Remembered so a read that echoes these bytes back is recognised as
-        // silence rather than an answer — see `is_unprocessed_echo`.
+        // silence rather than an answer - see `is_unprocessed_echo`.
         group.last_sent.lock().insert(report_id, data.clone());
         // Fan out for Razer only: see `send_each`. Except the Viper 8KHz,
         // which a feature report on any interface but its control one knocks
@@ -1496,8 +1578,8 @@ pub fn hid_send_feature_report(
             declaring_only,
         )
     });
-    if result.is_err() {
-        drop_group(registry, vendor_id, product_id);
+    if let Err(error) = &result {
+        drop_group_if_disconnected(registry, vendor_id, product_id, error);
     }
     applog!("[hid] hid_send_feature_report done: {result:?}");
     result
@@ -1513,7 +1595,7 @@ pub fn hid_get_input_report(
     applog!("[hid] hid_get_input_report {vendor_id:04x}:{product_id:04x} reportId=0x{report_id:02x} length={length}");
     let result = with_open_group(registry, vendor_id, product_id, |group| {
         let mut result: Option<Vec<u8>> = None;
-        let outcome = try_each(&group.splits, &group.routes, &group.silent, report_id, false, false, |device, _layout| {
+        let outcome = try_each(&group.splits, &group.routes, &group.silent, report_id, false, false, None, |device, _layout| {
             let mut buffer = vec![0u8; length + 1];
             buffer[0] = report_id;
             let read = device
@@ -1524,14 +1606,14 @@ pub fn hid_get_input_report(
                 return Err("input report read returned 0 bytes".to_string());
             }
             result = Some(buffer[1..data_end].to_vec());
-            // Input reports are noise-prone by nature — a mouse's idle report
-            // really is zeros — so an empty one is not treated as silence.
+            // Input reports are noise-prone by nature - a mouse's idle report
+            // really is zeros - so an empty one is not treated as silence.
             Ok(SplitAnswer::Answered)
         });
         outcome.and(result.ok_or_else(|| "no split returned data".to_string()))
     });
-    if result.is_err() {
-        drop_group(registry, vendor_id, product_id);
+    if let Err(error) = &result {
+        drop_group_if_disconnected(registry, vendor_id, product_id, error);
     }
     applog!("[hid] hid_get_input_report done: {result:?}");
     result
@@ -1546,6 +1628,11 @@ pub fn hid_get_feature_report(
     applog!("[hid] hid_get_feature_report {vendor_id:04x}:{product_id:04x} reportId=0x{report_id:02x} length={length}");
     let result = with_open_group(registry, vendor_id, product_id, |group| {
         let mut result: Option<Vec<u8>> = None;
+        let expected_len = group
+            .last_sent
+            .lock()
+            .get(&report_id)
+            .map(|d| d.len() + 1);
         let outcome = try_each(
             &group.splits,
             &group.routes,
@@ -1553,11 +1640,12 @@ pub fn hid_get_feature_report(
             report_id,
             true,
             feature_reports_declaring_only(vendor_id, product_id),
+            expected_len,
             |device, layout| {
             // `length` is the caller's idea of how much to ask for and is often
             // far too small: the adapter in this app passes a flat 90 for every
             // feature read, while a device can declare a much longer report
-            // under the same id family — Endgame Gear's OP1 8K declares its
+            // under the same id family - Endgame Gear's OP1 8K declares its
             // config report 0xa0 as 1040 payload bytes, and asking Windows for
             // 90 of them fails outright (ERROR_INVALID_PARAMETER) instead of
             // truncating. The descriptor knows the real length, so use it: the
@@ -1580,7 +1668,7 @@ pub fn hid_get_feature_report(
             // with two mouse-collection splits on the receiver, the first by
             // rank replies to every command with our own bytes and status 0x00
             // ("Class 0x04 command 0x05 returned status 0x00") while the mouse
-            // is working fine — the desktop's cursor proves it, because the
+            // is working fine - the desktop's cursor proves it, because the
             // desktop is served by the other interface. Counting that as an
             // answer is what pinned `routes` to the dead interface and made the
             // device look asleep. Report it as silence so `try_each` moves on
@@ -1607,16 +1695,16 @@ pub fn hid_get_feature_report(
             },
         }
     });
-    if result.is_err() {
-        drop_group(registry, vendor_id, product_id);
+    if let Err(error) = &result {
+        drop_group_if_disconnected(registry, vendor_id, product_id, error);
     }
     applog!("[hid] hid_get_feature_report done: {result:?}");
     result
 }
 
 /// Runs `operation` against the open splits for a group (plus its
-/// report-id→split route cache — see `OpenGroup::routes`), trying every
-/// split in turn on a cache miss — the report id in question may only be
+/// report-id→split route cache - see `OpenGroup::routes`), trying every
+/// split in turn on a cache miss - the report id in question may only be
 /// declared on one of them, same reasoning as the Node adapter's
 /// `sendReport`/`receiveFeatureReport`.
 fn with_open_group<T>(
@@ -1625,12 +1713,14 @@ fn with_open_group<T>(
     product_id: u16,
     operation: impl FnOnce(&OpenGroup) -> Result<T, String>,
 ) -> Result<T, String> {
-    let map = registry.0.lock();
-    let group = map
+    let group = registry
+        .0
+        .lock()
         .get(&(vendor_id, product_id))
+        .cloned()
         .ok_or_else(|| "This HID interface is not open.".to_string())?;
-    wake_readers(group);
-    operation(group)
+    wake_readers(&group);
+    operation(&group)
 }
 
 /// Every split index, with the interfaces whose descriptor declares the report
@@ -1651,13 +1741,13 @@ fn declaring_first(declares: &[bool]) -> Vec<usize> {
 
 /// Sends one report to the group's interfaces.
 ///
-/// With `fan_out` — which is Razer only, mirroring OpenMouse-Bridge: its
+/// With `fan_out` - which is Razer only, mirroring OpenMouse-Bridge: its
 /// `send_report` routes by *declared report ids* wherever a report descriptor
 /// parses, and only inspects nothing for Razer, fanning the command out to
 /// every interface instead. Which of a composite receiver's interfaces reaches
 /// the mouse is not knowable from the outside, so the command is written to all
 /// of them and whichever one is live processes it. Writing only to the first
-/// interface that merely *accepts* the write — which is what this app did —
+/// interface that merely *accepts* the write - which is what this app did -
 /// leaves the command on an interface that never forwards it, and the read that
 /// follows finds no answer at all.
 ///
@@ -1669,7 +1759,7 @@ fn declaring_first(declares: &[bool]) -> Vec<usize> {
 /// Ordering comes from the descriptors (see `declaring_first`), so the
 /// interface a report id belongs to is tried before ones that cannot carry it.
 /// The error returned when everything fails is the one from an interface that
-/// *does* declare the report — the sibling collections' "Incorrect function"
+/// *does* declare the report - the sibling collections' "Incorrect function"
 /// says only that they have no such report, which is why the message the user
 /// saw named a mouse collection while the vendor collection's real failure went
 /// unreported.
@@ -1685,30 +1775,36 @@ fn send_each(
     let mut sent = false;
     let mut last_error = None;
     let mut declaring_error = None;
+    let mut split_errors: Vec<(usize, String)> = Vec::new();
     let report_id = frame.first().copied().unwrap_or(0);
     let declares: Vec<bool> = splits
         .iter()
         .map(|split| split.layout.declares(report_id, feature))
         .collect();
-    let order = if declaring_only {
+    let mut order = if declaring_only {
         declaring_only_splits(&declares)
     } else {
         declaring_first(&declares)
     };
+    // When multiple interfaces declare the same feature report id with
+    // different sizes (e.g. WLMouse Beast X V2's 64-byte config interface and
+    // 512-byte LCD interface, both on report id 0), try exact-length matches
+    // before other declaring interfaces.
+    if feature {
+        order.sort_by_key(|&index| {
+            let exact = splits[index].layout.feature_buffer_len(report_id) == Some(frame.len());
+            (!exact, !declares[index])
+        });
+    }
     for index in order {
         let split = &splits[index];
         let declares = declares[index];
-        applog!(
-            "[hid] send_each: split {index}/{} waiting for lock… (declares 0x{report_id:02x}: {declares})",
-            splits.len()
-        );
         let device = split.device.lock();
         let outcome = if feature {
             device.send_feature_report(frame)
         } else {
             device.write(frame).map(|_| ())
         };
-        applog!("[hid] send_each: split {index} returned: {outcome:?}");
         match outcome {
             Ok(_) => {
                 sent = true;
@@ -1717,16 +1813,21 @@ fn send_each(
                 }
             }
             Err(error) => {
+                let msg = error.to_string();
                 if declares && declaring_error.is_none() {
-                    declaring_error = Some(error.to_string());
+                    declaring_error = Some(msg.clone());
                 }
-                last_error = Some(error.to_string());
+                split_errors.push((index, msg.clone()));
+                last_error = Some(msg);
             }
         }
     }
     if sent {
         Ok(())
     } else {
+        for (index, msg) in split_errors {
+            applog!("[hid] send_each: split {index} failed: {msg}");
+        }
         Err(declaring_error
             .or(last_error)
             .unwrap_or_else(|| "No HID interface accepted the request.".to_string()))
@@ -1736,7 +1837,7 @@ fn send_each(
 /// Drops a group whose handles no longer work, so the next call reopens the
 /// device from a fresh enumeration.
 ///
-/// `try_each` only gives up when *every* split has failed at the HID level —
+/// `try_each` only gives up when *every* split has failed at the HID level -
 /// "hidapi error: Device is disconnected" after a receiver is unplugged, which
 /// is exactly what the app hit once it started holding handles for the session
 /// (see `hid_close`): the readers stay blocked in `hid_read` on a vanished
@@ -1759,6 +1860,17 @@ pub fn hid_prune_disconnected(registry: &HidRegistry, queried_vendors: &[u16], p
     }
 }
 
+fn drop_group_if_disconnected(registry: &HidRegistry, vendor_id: u16, product_id: u16, error: &str) {
+    let flagged = registry
+        .0
+        .lock()
+        .get(&(vendor_id, product_id))
+        .is_some_and(|group| group.disconnected.load(Ordering::Relaxed));
+    if flagged || is_disconnected_error(error) {
+        drop_group(registry, vendor_id, product_id);
+    }
+}
+
 fn drop_group(registry: &HidRegistry, vendor_id: u16, product_id: u16) {
     if let Some(group) = registry.0.lock().remove(&(vendor_id, product_id)) {
         applog!("[hid] dropped the handles for {vendor_id:04x}:{product_id:04x}: they no longer work");
@@ -1772,7 +1884,7 @@ fn drop_group(registry: &HidRegistry, vendor_id: u16, product_id: u16) {
 }
 
 /// What one split did with a request. `Silent` is this app's own term for an
-/// interface that accepted it and answered with an empty packet — a receiver
+/// interface that accepted it and answered with an empty packet - a receiver
 /// interface that is up but not carrying the mouse's traffic. See
 /// `hid_get_feature_report`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1783,7 +1895,7 @@ enum SplitAnswer {
 
 /// True when a reply is byte-for-byte the request that preceded it: the
 /// interface echoed it back instead of answering. CONFIRMED for this app's own
-/// Razer — with two mouse-collection splits on one receiver, the first by rank
+/// Razer - with two mouse-collection splits on one receiver, the first by rank
 /// replies to every command with our own bytes and status 0x00
 /// ("Class 0x04 command 0x05 returned status 0x00") while the mouse works fine
 /// on the desktop, because the desktop is served by the other interface.
@@ -1818,7 +1930,7 @@ fn feature_payload(buffer: &[u8], read: usize) -> Result<Vec<u8>, String> {
 ///
 /// The descriptor is authoritative: Windows rejects a read *shorter* than the
 /// declared report (ERROR_INVALID_PARAMETER), and some receivers reject a read
-/// *longer* than it too — the WLMouse 8K receiver answers
+/// *longer* than it too - the WLMouse 8K receiver answers
 /// `ERROR_GEN_FAILURE` when asked for 90 bytes of its declared 64-byte config
 /// report. Only when the interface declares no such report (Razer's
 /// undocumented 90-byte reports, say) does the caller's request decide the size.
@@ -1830,18 +1942,20 @@ fn feature_read_len(layout: &ReportLayout, report_id: u8, requested: usize) -> u
 
 fn try_each(
     splits: &[Arc<OpenSplit>],
-    routes: &Mutex<HashMap<u8, usize>>,
+    routes: &Mutex<HashMap<(u8, usize), usize>>,
     silent: &Mutex<HashSet<usize>>,
     report_id: u8,
     feature: bool,
     declaring_only: bool,
+    expected_len: Option<usize>,
     mut operation: impl FnMut(&hidapi::HidDevice, &ReportLayout) -> Result<SplitAnswer, String>,
 ) -> Result<(), String> {
-    // Try whichever split answered this exact report id last time first —
-    // see `OpenGroup::routes`. Falls through to the rest in order on a miss
-    // (first call for this report id, or the routed split stopped working),
+    // Try whichever split answered this exact (report_id, expected_len) last
+    // time first - see `OpenGroup::routes`. Falls through to the rest in order
+    // on a miss (first call for this key, or the routed split stopped working),
     // so this is a pure optimization, never a correctness change.
-    let hinted = routes.lock().get(&report_id).copied();
+    let route_key = (report_id, expected_len.unwrap_or(0));
+    let hinted = routes.lock().get(&route_key).copied();
     let known_silent = silent.lock().clone();
     // An interface whose descriptor declares this report id comes first: it is
     // the one that can answer, and asking the others first is what made a
@@ -1863,27 +1977,19 @@ fn try_each(
     } else {
         (0..splits.len()).collect()
     };
-    // Splits already known to answer with an empty packet go last — but never
-    // dropped entirely: a device that has since been replugged deserves
-    // another chance, so when every split is marked silent the slate is wiped
-    // instead of leaving nothing to try.
-    let mut candidates: Vec<usize> = allowed
-        .iter()
-        .copied()
-        .filter(|index| !known_silent.contains(index))
-        .collect();
-    candidates.sort_by_key(|index| !declares[*index]);
-    let order: Vec<usize> = if candidates.is_empty() {
-        silent.lock().clear();
-        allowed
-    } else {
-        match hinted {
-            Some(hint) if candidates.contains(&hint) => std::iter::once(hint)
-                .chain(candidates.iter().copied().filter(|index| *index != hint))
-                .collect(),
-            _ => candidates,
-        }
-    };
+    // Order: exact-length match (for feature reports when multiple interfaces
+    // share a report id at different sizes, e.g. 64B vs 512B) -> hinted route
+    // (when not silent) -> declaring non-silent -> declaring silent ->
+    // non-declaring non-silent -> non-declaring silent.
+    let mut order: Vec<usize> = allowed;
+    order.sort_by_key(|&index| {
+        let is_exact = feature
+            && expected_len.is_some_and(|want| splits[index].layout.feature_buffer_len(report_id) == Some(want));
+        let is_hint = hinted == Some(index) && !known_silent.contains(&index);
+        let is_declaring = declares[index];
+        let is_silent = known_silent.contains(&index);
+        (!is_exact, !is_hint, !is_declaring, is_silent)
+    });
 
     let mut last_error = None;
     let mut declaring_error = None;
@@ -1900,7 +2006,8 @@ fn try_each(
         applog!("[hid] try_each: split {index} operation returned: {outcome:?}");
         match outcome {
             Ok(SplitAnswer::Answered) => {
-                routes.lock().insert(report_id, index);
+                silent.lock().remove(&index);
+                routes.lock().insert(route_key, index);
                 return Ok(());
             }
             Ok(SplitAnswer::Silent) => {
@@ -1991,7 +2098,7 @@ mod tests {
         // A longer request does not inflate a declared report either.
         assert_eq!(feature_read_len(&layout, 0xa0, 4096), 1041);
         // An interface that does not declare the report keeps the caller's
-        // request — the platform may still answer something.
+        // request - the platform may still answer something.
         assert_eq!(feature_read_len(&layout, 0x99, 90), 91);
         assert!(layout.declares(0xa1, true));
         assert!(!layout.declares(0xa1, false));
@@ -2022,7 +2129,7 @@ mod tests {
     /// holds the handle, never wait for it. Waiting is what froze the app:
     /// hidapi's macOS enumerator pumps the calling thread's run loop
     /// (`process_pending_events`), so an `invoke` serviced by that pump
-    /// re-enters here on the same thread that already holds the guard — a
+    /// re-enters here on the same thread that already holds the guard - a
     /// `lock()` there parks forever (`__psynch_cvwait` under
     /// `hid_list_interfaces`, nested inside `hid_open`'s `hid_enumerate`,
     /// observed with `sample`) and the window stops responding while the
@@ -2143,7 +2250,7 @@ mod tests {
         assert!(!feature_reports_declaring_only(0x046d, RAZER_VIPER_8K_PRODUCT_ID), "same pid, other vendor");
     }
 
-    /// A device dropping off the bus can answer a feature read with 0 bytes —
+    /// A device dropping off the bus can answer a feature read with 0 bytes -
     /// not even the report id. That used to panic the I/O thread on
     /// `buffer[1..0]`; it must be an ordinary error instead.
     #[test]
@@ -2171,5 +2278,26 @@ mod tests {
         for path in ["", "/dev/sda", "/dev/hidraw0/../../etc", "IOService:/x", r"\\?\hid#vid_0bda", "/dev/hidraw999999"] {
             assert_eq!(linux_sysfs_descriptor(path), None, "{path}");
         }
+    }
+
+    #[test]
+    fn skips_linux_logitech_dj_virtual_subdevice_when_receiver_present() {
+        // 046d:40a9 (PRO X Superlight dj child) is skipped when 046d:c547 receiver is present
+        assert!(is_linux_logitech_dj_duplicate(0x046d, 0x40a9, true));
+        // Not skipped if no Logitech receiver is present
+        assert!(!is_linux_logitech_dj_duplicate(0x046d, 0x40a9, false));
+        // Real Logitech receiver (046d:c547) and wired mouse (046d:c09d) are never skipped
+        assert!(!is_linux_logitech_dj_duplicate(0x046d, 0xc547, true));
+        assert!(!is_linux_logitech_dj_duplicate(0x046d, 0xc09d, true));
+    }
+
+    #[test]
+    fn skips_logitech_headsets_and_keeps_mice() {
+        assert!(is_non_mouse_logitech_audio(0x046d, 0x0aba, "PRO X Wireless Gaming Headset"));
+        assert!(is_non_mouse_logitech_audio(0x046d, 0x0ab5, "G733 Gaming Headset"));
+        assert!(is_non_mouse_logitech_audio(0x046d, 0x1234, "Logitech USB Webcam"));
+        assert!(!is_non_mouse_logitech_audio(0x046d, 0xc547, "USB Receiver"));
+        assert!(!is_non_mouse_logitech_audio(0x046d, 0xc09d, "G102 LIGHTSYNC Gaming Mouse"));
+        assert!(!is_non_mouse_logitech_audio(0x1532, 0x0aba, "Some Other Vendor"));
     }
 }

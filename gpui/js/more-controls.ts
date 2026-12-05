@@ -96,7 +96,7 @@ function mapSections(s: any, written: Record<string, unknown>): Section[] {
     };
   });
   controls[0]!.description = "Shows what was set from this app.";
-  return [{ title: "SteelSeries — Button map", controls }];
+  return [{ title: "SteelSeries - Button map", controls }];
 }
 
 async function writeMap(info: HidInterfaceInfo, s: any, id: string, value: string) {
@@ -143,6 +143,35 @@ export function moreControls(s: any, written: Record<string, unknown>): Tabs {
       }],
     });
   }
+  const logitech = s.driverName === "LogitechHidppClient";
+  if (logitech && s.hostCount > 1 && s.currentHost != null) {
+    const options = Array.from({ length: s.hostCount }, (_, slot) => slot)
+      .filter((slot) => slot === s.currentHost || s.hostSlotsPaired?.[slot] === true)
+      .map((slot) => ({ value: slot, label: slot === s.currentHost ? `Computer ${slot + 1} (this one)` : `Computer ${slot + 1}` }));
+    if (options.length > 1) {
+      out.advanced.push({
+        title: "Easy-Switch",
+        controls: [{ id: "x.lg.host", label: "Connected to", description: "Sends the mouse to another paired computer. Press the button underneath the mouse to bring it back.", kind: "choice", options, current: s.currentHost }],
+      });
+    }
+  }
+  const diverted = Array.isArray(s.logitechButtons) ? s.logitechButtons.filter((b: any) => b.diverted) : [];
+  if (logitech && diverted.length) {
+    out.buttons.push({
+      title: "Buttons held by another app",
+      controls: [{
+        id: "x.lg.restoreButtons", label: diverted.map((b: any) => b.name).join(", "),
+        description: "Another program took these buttons over, so they do nothing on their own. Give them back to the mouse.",
+        kind: "choice", options: [{ value: "restore", label: "Give back" }], current: null,
+      }],
+    });
+  }
+  if (logitech && s.hapticEnabled === true) {
+    out.advanced.push({
+      title: "Haptics test",
+      controls: [{ id: "x.lg.hapticTest", label: "Test the haptics", description: "Plays a short buzz at the current strength.", kind: "choice", options: [{ value: "play", label: "Play" }], current: null }],
+    });
+  }
   // Bunny hop lives in the stored profile, or in the mouse's memory while the
   // computer is in charge of it.
   if (capabilitiesForFormat(s.onboardProfileFormat?.id).bunnyHop) {
@@ -175,7 +204,7 @@ export function moreControls(s: any, written: Record<string, unknown>): Tabs {
   }
   if (has("setProximity")) {
     out.performance.push({
-      title: "SteelSeries — Proximity",
+      title: "SteelSeries - Proximity",
       controls: [
         { id: "x.prox.on", label: "Proximity sensor", description: "The three are sent together. Shows what was set here.", kind: "toggle", current: last("x.prox.on") ?? false },
         { id: "x.prox.low", label: "Lower threshold", kind: "choice", options: PROXIMITY_STEPS, current: last("x.prox.low") ?? 10 },
@@ -205,6 +234,12 @@ export async function writeMore(info: HidInterfaceInfo, s: any, id: string, valu
     const name = String(value).trim();
     await withLogitechClient(info, "rename the mouse", (client: any) => client.setFriendlyName(name));
     s.friendlyName = name;
+  } else if (id === "x.lg.host") {
+    await withLogitechClient(info, "switch computers", (client: any) => client.requestHostSwitch(Number(value)));
+  } else if (id === "x.lg.restoreButtons") {
+    s.logitechButtons = await withLogitechClient(info, "give buttons back", (client: any) => client.clearButtonDiversion());
+  } else if (id === "x.lg.hapticTest") {
+    await withLogitechClient(info, "play haptics", (client: any) => client.playHapticEffect());
   } else if (id === "x.lg.hop" || id === "x.lg.hostHop") {
     const method = id === "x.lg.hop" ? "setBunnyHoppingMs" : "setHostBunnyHopMs";
     await withLogitechClient(info, "set bunny hop", (client: any) => client[method](Number(value)));

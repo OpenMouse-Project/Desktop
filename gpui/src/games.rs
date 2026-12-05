@@ -54,7 +54,7 @@ impl Game {
 }
 
 /// `steamAppId` is inconsistently typed in the catalog (number for some
-/// titles, string for others) — accept both.
+/// titles, string for others) - accept both.
 fn de_steam_id<'de, D>(d: D) -> Result<Option<u32>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -100,7 +100,7 @@ fn art_cache_path(dir: &std::path::Path, game: &Game) -> std::path::PathBuf {
 /// Longest edge of the card-sized copy handed to `img()`.
 ///
 /// Cards are 148×200 logical (267×400 device pixels at 1.5× scale). The
-/// originals are 460×215–1440×2160, so decoding them costs 0.4–12.4 MB of RGBA
+/// originals are 460×215-1440×2160, so decoding them costs 0.4-12.4 MB of RGBA
 /// each, and GPUI's asset store retains every decoded image until the process
 /// exits. Resampling once to 400 px keeps a full page of 15 cards at ~6 MB
 /// instead of ~58 MB.
@@ -164,7 +164,7 @@ static CARD_ART_CACHE: std::sync::LazyLock<
 /// Art file cards should load: only the card-sized copy.
 ///
 /// Falling back to the original would decode a 12 MB cover the moment a card
-/// paints, before prefetch has finished shrinking it — the exact spike this
+/// paints, before prefetch has finished shrinking it - the exact spike this
 /// cache exists to avoid. Until the copy lands the card shows its letter tile,
 /// then repaints when prefetch notifies.
 pub fn card_art_path(game: &Game) -> Option<std::path::PathBuf> {

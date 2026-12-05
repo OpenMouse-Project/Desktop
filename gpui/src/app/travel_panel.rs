@@ -12,7 +12,7 @@ const HEIGHT: f32 = 120.0;
 /// What the graphs need to know about a mouse with live travel.
 #[derive(Clone, PartialEq)]
 pub(super) struct Travel {
-    /// Keychron counts travel in levels 0–12; others show a percentage.
+    /// Keychron counts travel in levels 0-12; others show a percentage.
     levels: bool,
     /// Each button's trigger point on the graph's scale; none while optical.
     triggers: [Option<f32>; 2],
@@ -34,6 +34,11 @@ impl Travel {
             Some(if levels { point } else { point / most * 100.0 })
         };
         Some(Self { levels, triggers: [trigger(0), trigger(1)] })
+    }
+
+    pub(super) fn from_hits(hits: &crate::hid::HitsTravel) -> Self {
+        let trigger = |side: usize| hits.triggers.get(side).copied().flatten();
+        Self { levels: false, triggers: [trigger(0), trigger(1)] }
     }
 
     fn top(&self) -> f32 {
@@ -67,7 +72,7 @@ pub(super) struct LiveTravel {
 impl AppView {
     /// The device whose travel should be read right now, if any.
     fn travel_wanted(&self) -> Option<String> {
-        if self.devices.tab != DeviceTab::Buttons || self.devices.writing.is_some() {
+        if !matches!(self.devices.tab, DeviceTab::Buttons | DeviceTab::Advanced) || self.devices.writing.is_some() {
             return None;
         }
         let open = if self.page == Page::Overview {
@@ -79,7 +84,11 @@ impl AppView {
         };
         let tile = self.devices.tiles.get(self.devices.selected).filter(|t| t.key == open)?;
         let TileStatus::Connected(r) = &tile.status else { return None };
-        (r.tabs.magnetic.as_ref().is_some_and(|m| m.live_depth) && crate::activity::ACTIVITY.is_active()).then(|| tile.key.clone())
+        let shown = match self.devices.tab {
+            DeviceTab::Buttons => r.tabs.magnetic.as_ref().is_some_and(|m| m.live_depth),
+            _ => r.tabs.hits_travel.is_some() && self.editing_profile().is_none(),
+        };
+        (shown && crate::activity::ACTIVITY.is_active()).then(|| tile.key.clone())
     }
 
     /// Starts reading when the graphs come into view; the loop ends itself when
@@ -163,8 +172,8 @@ impl AppView {
             let latest = self.travel.samples.back().map(|(_, d)| travel.scaled(d[side]));
             let pressed = matches!((latest, trigger), (Some(now), Some(at)) if now >= at);
             let reading = match latest {
-                None => "–".to_string(),
-                Some(n) if travel.levels && n < 0.5 => "–".to_string(),
+                None => "-".to_string(),
+                Some(n) if travel.levels && n < 0.5 => "-".to_string(),
                 Some(n) if travel.levels => format!("{n:.0}"),
                 Some(n) => format!("{n:.0}%"),
             };
