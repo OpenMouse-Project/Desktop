@@ -146,7 +146,10 @@ fn is_allowed_host(head: &str) -> bool {
         return true;
     };
     let host = host_line[5..].trim();
-    host.eq_ignore_ascii_case(&format!("127.0.0.1:{PORT}"))
+    host.eq_ignore_ascii_case("127.0.0.1")
+        || host.eq_ignore_ascii_case("localhost")
+        || host.eq_ignore_ascii_case("[::1]")
+        || host.eq_ignore_ascii_case(&format!("127.0.0.1:{PORT}"))
         || host.eq_ignore_ascii_case(&format!("localhost:{PORT}"))
         || host.eq_ignore_ascii_case(&format!("[::1]:{PORT}"))
 }
@@ -219,6 +222,7 @@ mod tests {
 
     #[test]
     fn host_check_allows_loopback_and_rejects_foreign_hosts() {
+        assert!(is_allowed_host("GET /state HTTP/1.1\r\nHost: 127.0.0.1\r\n"));
         assert!(is_allowed_host(&format!("GET /state HTTP/1.1\r\nHost: 127.0.0.1:{PORT}\r\n")));
         assert!(is_allowed_host(&format!("GET /state HTTP/1.1\r\nhost: localhost:{PORT}\r\n")));
         assert!(is_allowed_host("GET /state HTTP/1.0\r\n"));
