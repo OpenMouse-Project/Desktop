@@ -153,6 +153,7 @@ impl AppView {
     /// has moved elsewhere.
     pub(super) fn write_failed(&mut self, key: &str, error: &str, cx: &mut Context<Self>) {
         self.devices.dpi_pending = None;
+        self.devices.dpi_pending_y = None;
         // Later edits were made expecting this one; writing them could mislead.
         self.devices.queued.retain(Queued::is_rescue);
         let problem = write_safety::problem(error);

@@ -132,7 +132,7 @@ export function dpiBounds(
   };
 }
 
-const OPEN_TIMEOUT_MS = 10000;
+const OPEN_TIMEOUT_MS = 3000;
 // A single write is one request/response round trip - the same generous but
 // far-short-of-a-readStatus-walk budget logitech-actions.ts uses.
 const ACTION_TIMEOUT_MS = 15000;

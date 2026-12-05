@@ -272,45 +272,26 @@ mod windows_hid_enumerate {
     }
 }
 
-/// Razer's USB vendor id. Used only for the write fan-out in `send_each`, which
-/// mirrors the one brand OpenMouse-Bridge special-cases: it routes by declared
-/// report ids wherever a report descriptor parses, and for Razer (whose
-/// descriptors it does not inspect) writes to every interface instead.
+/// Razer's USB vendor id.
 const RAZER_VENDOR_ID: u16 = 0x1532;
 
-/// Razer Viper 8KHz (wired). Its control channel is interface 0, the only one
-/// whose descriptor declares a feature report (the 90-byte report 0 on usage
-/// page 0xff00); interfaces 1 and 2 declare none. A SET_REPORT(Feature) sent to
-/// interface 1 or 2 makes the mouse drop off the bus within a millisecond, or
-/// stall the control pipe for the full 5 s timeout and then drop - CONFIRMED
-/// with usbmon against the kernel log (bcdDevice 1.01, firmware 1.3): every `USB disconnect`
-/// followed a write to interface 1 or 2, never one to interface 0. The Razer
-/// fan-out in `send_each` therefore re-enumerated the mouse on the first
-/// command of every connect. OpenRazer only ever uses wIndex 0 for this model.
-const RAZER_VIPER_8K_PRODUCT_ID: u16 = 0x0091;
-
-/// Razer DeathAdder V2 Pro wireless receiver (issue #79). Only interface 0
-/// declares the 90-byte vendor feature report (id 0); fanning writes out to
-/// interfaces 1-4 overwrites the receiver's single pending-command buffer so
-/// every read echoes status 0x00.
-const RAZER_DEATHADDER_V2_PRO_WIRELESS_PRODUCT_ID: u16 = 0x007d;
-
-/// Razer Basilisk V3 wired (issue #76). Same firmware behaviour as Viper 8KHz:
-/// sending a Razer feature report to non-declaring interfaces makes the mouse
-/// drop off USB and re-enumerate in a 5-second loop on Linux.
-const RAZER_BASILISK_V3_PRODUCT_ID: u16 = 0x0099;
-
-/// Devices whose feature reports must go *only* to an interface whose
-/// descriptor declares the report, never to a sibling, for writes and reads
-/// alike: no Razer fan-out and no falling through to the other interfaces.
-fn feature_reports_declaring_only(vendor_id: u16, product_id: u16) -> bool {
+/// Devices whose feature reports must go *only* to interfaces whose descriptor
+/// declares the report, never to non-declaring siblings, for writes and reads
+/// alike (falling back to all splits only when no descriptor is readable).
+///
+/// Razer composite receivers and mice expose up to 10 HID collections, only
+/// one (or a subset) of which declares the 90-byte vendor feature report:
+/// - Viper 8KHz (0x0091) and Basilisk V3 (0x0099) drop off USB if a feature
+///   report is sent to non-declaring interfaces (#60, #76).
+/// - DeathAdder V2 Pro wireless (0x007d) overwrites its pending-command buffer
+///   when fanned out to non-declaring interfaces (#79).
+/// - Naga V2 HyperSpeed (0x00b4) rejects 9 of 10 collections with
+///   ERROR_INVALID_FUNCTION on every command (#84).
+///
+/// Routing directly from the parsed descriptors covers every current and future
+/// Razer PID without a hardcoded allowlist.
+fn feature_reports_declaring_only(vendor_id: u16) -> bool {
     vendor_id == RAZER_VENDOR_ID
-        && matches!(
-            product_id,
-            RAZER_VIPER_8K_PRODUCT_ID
-                | RAZER_DEATHADDER_V2_PRO_WIRELESS_PRODUCT_ID
-                | RAZER_BASILISK_V3_PRODUCT_ID
-        )
 }
 
 /// The split indices a declaring-only request may use: those that declare the
@@ -1313,6 +1294,15 @@ fn split_report(layout: &ReportLayout, read: &[u8]) -> (u8, Vec<u8>) {
     }
 }
 
+/// True when a Windows overlapped HID write stalled past hidapi's wait
+/// timeout (`ERROR_IO_PENDING` / `0x000003E5`). Keeping the wedged handles
+/// open for the session means every subsequent command stalls on the same
+/// stuck handle, so drop the group so the next call reopens fresh handles (#85).
+fn is_wedged_io_error(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    lower.contains("0x000003e5") || lower.contains("overlapped i/o")
+}
+
 fn is_disconnected_error(message: &str) -> bool {
     let lower = message.to_ascii_lowercase();
     lower.contains("0x0000048f")
@@ -1539,7 +1529,11 @@ pub fn hid_send_report(
         let mut frame = Vec::with_capacity(data.len() + 1);
         frame.push(report_id);
         frame.extend_from_slice(&data);
-        send_each(&group.splits, &frame, false, vendor_id == RAZER_VENDOR_ID, false)
+        // Route output reports only to splits whose descriptor declares the
+        // report id (falling back to all splits when no descriptor declares
+        // it). Avoids touching non-declaring / OS-owned collections and paying
+        // per-split lock waits when the declaring control split stalls (#85).
+        send_each(&group.splits, &frame, false, vendor_id == RAZER_VENDOR_ID, true)
     });
     if let Err(error) = &result {
         drop_group_if_disconnected(registry, vendor_id, product_id, error);
@@ -1566,15 +1560,15 @@ pub fn hid_send_feature_report(
         // Remembered so a read that echoes these bytes back is recognised as
         // silence rather than an answer - see `is_unprocessed_echo`.
         group.last_sent.lock().insert(report_id, data.clone());
-        // Fan out for Razer only: see `send_each`. Except the Viper 8KHz,
-        // which a feature report on any interface but its control one knocks
-        // off the bus: see `RAZER_VIPER_8K_PRODUCT_ID`.
-        let declaring_only = feature_reports_declaring_only(vendor_id, product_id);
+        // For Razer, restrict to declaring interfaces when descriptors are
+        // readable, fanning out only across those declaring splits (and falling
+        // back to all splits only when no descriptor declares the report).
+        let declaring_only = feature_reports_declaring_only(vendor_id);
         send_each(
             &group.splits,
             &frame,
             true,
-            vendor_id == RAZER_VENDOR_ID && !declaring_only,
+            vendor_id == RAZER_VENDOR_ID,
             declaring_only,
         )
     });
@@ -1639,7 +1633,7 @@ pub fn hid_get_feature_report(
             &group.silent,
             report_id,
             true,
-            feature_reports_declaring_only(vendor_id, product_id),
+            feature_reports_declaring_only(vendor_id),
             expected_len,
             |device, layout| {
             // `length` is the caller's idea of how much to ask for and is often
@@ -1866,7 +1860,7 @@ fn drop_group_if_disconnected(registry: &HidRegistry, vendor_id: u16, product_id
         .lock()
         .get(&(vendor_id, product_id))
         .is_some_and(|group| group.disconnected.load(Ordering::Relaxed));
-    if flagged || is_disconnected_error(error) {
+    if flagged || is_disconnected_error(error) || is_wedged_io_error(error) {
         drop_group(registry, vendor_id, product_id);
     }
 }
@@ -1876,6 +1870,9 @@ fn drop_group(registry: &HidRegistry, vendor_id: u16, product_id: u16) {
         applog!("[hid] dropped the handles for {vendor_id:04x}:{product_id:04x}: they no longer work");
         for split in &group.splits {
             split.stop.store(true, Ordering::Relaxed);
+        }
+        for reader in &group.readers {
+            reader.thread().unpark();
         }
         // Readers are deliberately not joined: they are the ones blocked in
         // `hid_read` on the vanished device, and the OS returns them on its own
@@ -2235,19 +2232,25 @@ mod tests {
         assert_eq!(declares, vec![false, true, false], "only interface 0 declares feature report 0");
         assert_eq!(splits_in_app_order[1].feature_buffer_len(0), Some(91), "90 bytes plus the report id");
 
-        assert!(feature_reports_declaring_only(RAZER_VENDOR_ID, RAZER_VIPER_8K_PRODUCT_ID));
+        assert!(feature_reports_declaring_only(RAZER_VENDOR_ID));
         assert_eq!(declaring_only_splits(&declares), vec![1], "interface 0's split, and nothing else");
         // Unknown descriptors (another platform): nothing to go on, nothing excluded.
         assert_eq!(declaring_only_splits(&[false, false, false]), vec![0, 1, 2]);
     }
 
-    /// The Viper 8KHz rule is one model's, not Razer's: every other Razer keeps
-    /// the fan-out, and other brands are untouched.
+    /// Descriptor-based declaring-only routing applies to every Razer device
+    /// (covering 0x0091, 0x007d, 0x0099, 0x00b4 and future models without a PID
+    /// allowlist), while other vendors keep their existing routing.
     #[test]
-    fn declaring_only_routing_is_limited_to_the_viper_8k() {
-        assert!(!feature_reports_declaring_only(RAZER_VENDOR_ID, 0x0078), "Viper");
-        assert!(!feature_reports_declaring_only(RAZER_VENDOR_ID, 0x00c0), "Viper V3 Pro");
-        assert!(!feature_reports_declaring_only(0x046d, RAZER_VIPER_8K_PRODUCT_ID), "same pid, other vendor");
+    fn declaring_only_routing_applies_to_all_razer_devices() {
+        assert!(feature_reports_declaring_only(RAZER_VENDOR_ID));
+        assert!(!feature_reports_declaring_only(0x046d), "Logitech");
+        // Razer Naga V2 HyperSpeed (0x00b4) on Windows: 10 collections, only 1 declares report 0.
+        let mut naga_declares = [false; 10];
+        naga_declares[4] = true;
+        assert_eq!(declaring_only_splits(&naga_declares), vec![4]);
+        // Multiple declaring splits: fan-out stays limited to those declaring splits.
+        assert_eq!(declaring_only_splits(&[false, true, false, true]), vec![1, 3]);
     }
 
     /// A device dropping off the bus can answer a feature read with 0 bytes -
@@ -2289,6 +2292,14 @@ mod tests {
         // Real Logitech receiver (046d:c547) and wired mouse (046d:c09d) are never skipped
         assert!(!is_linux_logitech_dj_duplicate(0x046d, 0xc547, true));
         assert!(!is_linux_logitech_dj_duplicate(0x046d, 0xc09d, true));
+    }
+
+    #[test]
+    fn recognizes_wedged_windows_overlapped_write_errors() {
+        assert!(is_wedged_io_error(
+            "hidapi error: hid_write/WaitForSingleObject: (0x000003E5) Overlapped I/O operation is in progress."
+        ));
+        assert!(!is_wedged_io_error("WriteFile: (0x00000005) Access is denied."));
     }
 
     #[test]

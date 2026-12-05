@@ -9,7 +9,7 @@ import { candidatesForDevice } from "./native-hid/brands";
 import { TauriHidDevice, type HidInterfaceInfo } from "./native-hid/tauri-hid-device";
 import { isQueuedNotProcessedError, withHidOpenLockRetrying } from "./native-hid/hid-open-lock";
 
-const OPEN_TIMEOUT_MS = 10000;
+const OPEN_TIMEOUT_MS = 3000;
 const RESOLVE_INDEX_TIMEOUT_MS = 45000;
 const ACTION_TIMEOUT_MS = 15000;
 const BUSY_RETRY_DELAY_MS = 500;

@@ -195,8 +195,8 @@ impl AppView {
                 if let (Some(current), Some(c), false) = (r.dpi.filter(|d| *d > 0.0), &r.controls, staged_dpi || profile_stages) {
                     let unlinked = r.separate_axes && self.devices.unlinked_axes;
                     let cur_y = r.dpi_y.unwrap_or(current);
-                    let x_now = staged.dpi.unwrap_or(current);
-                    let y_now = staged.dpi_y.unwrap_or(cur_y);
+                    let x_now = self.devices.dpi_pending.or(staged.dpi).unwrap_or(current);
+                    let y_now = self.devices.dpi_pending_y.or(staged.dpi_y).unwrap_or(cur_y);
                     let (min, max, step) = (c.dpi.min, c.dpi.max, c.dpi.step.max(1.0));
                     let mut presets = segmented(cx);
                     for preset in c.dpi_presets.iter().copied().filter(|p| *p >= min && *p <= max) {
@@ -215,8 +215,8 @@ impl AppView {
                     let axis_row = |label: Option<&str>, value: f64, is_y: bool, cx: &mut Context<Self>| {
                         let (down_id, up_id) = (format!("dpi-down-{is_y}"), format!("dpi-up-{is_y}"));
                         let apply = move |this: &mut Self, delta: f64, cx: &mut Context<Self>| {
-                            let x_cur = this.devices.staged.dpi.unwrap_or(current);
-                            let y_cur = this.devices.staged.dpi_y.unwrap_or(cur_y);
+                            let x_cur = this.devices.dpi_pending.or(this.devices.staged.dpi).unwrap_or(current);
+                            let y_cur = this.devices.dpi_pending_y.or(this.devices.staged.dpi_y).unwrap_or(cur_y);
                             if is_y {
                                 this.edit_dpi(x_cur, Some((y_cur + delta).clamp(min, max)), cx);
                             } else {

@@ -244,6 +244,88 @@ impl AppView {
         });
     }
 
+    fn retry_sleeping(&mut self, key: String, cx: &mut Context<Self>) {
+        if !self.devices.retrying_sleep.insert(key.clone()) {
+            return;
+        }
+        let service = self.hid_service();
+        cx.spawn(async move |view, cx| {
+            let executor = cx.background_executor().clone();
+            loop {
+                crate::activity::ACTIVITY
+                    .sleep(&executor, Duration::from_secs(10), Duration::from_secs(30))
+                    .await;
+                let state = view.update(cx, |v: &mut Self, _| {
+                    let tile = v.devices.tiles.iter().find(|t| t.key == key);
+                    let failed_sleep = tile.is_some_and(|t| matches!(&t.status, TileStatus::Failed(err) if is_sleep_timeout_error(err)));
+                    let busy = v.devices.writing.is_some();
+                    (failed_sleep, busy)
+                });
+                let Ok((failed_sleep, busy)) = state else {
+                    return;
+                };
+                if !failed_sleep {
+                    let _ = view.update(cx, |v: &mut Self, _| {
+                        v.devices.retrying_sleep.remove(&key);
+                    });
+                    return;
+                }
+                if busy {
+                    continue;
+                }
+                match service.connect(&key).await {
+                    Ok(Ok(device)) => {
+                        let mut new_name = None;
+                        let _ = view.update(cx, |v: &mut Self, cx| {
+                            v.devices.retrying_sleep.remove(&key);
+                            let custom_name = v.settings.device_overrides.get(&key).and_then(|o| o.name.clone());
+                            let Some(tile) = v.devices.tiles.iter_mut().find(|t| t.key == key) else { return };
+                            if let Some(name) = device
+                                .status
+                                .get("name")
+                                .and_then(|n| n.as_str())
+                                .filter(|n| !n.is_empty() && *n != tile.default_name)
+                            {
+                                tile.default_name = name.to_string();
+                                tile.name = custom_name.unwrap_or_else(|| name.to_string());
+                                new_name = Some(tile.default_name.clone());
+                            }
+                            tile.brand = device.brand.clone();
+                            tile.display_brand = device
+                                .display_brand
+                                .clone()
+                                .filter(|b| !b.is_empty())
+                                .unwrap_or_else(|| device.brand.clone());
+                            let readout = DeviceReadout::from_status(
+                                &device.status,
+                                device.controls.clone(),
+                                device.tabs.clone().unwrap_or_default(),
+                            );
+                            tile.status = TileStatus::Connected(readout);
+                            v.remember_name(&key);
+                            v.sample_battery(&key);
+                            v.sync_running_profiles(cx);
+                            v.refresh_presence(cx);
+                            cx.notify();
+                        });
+                        if let Some(name) = new_name {
+                            Self::load_art(&service, &key, &name, &view, cx).await;
+                        }
+                        return;
+                    }
+                    Ok(Err(error)) if is_sleep_timeout_error(&error) => continue,
+                    _ => {
+                        let _ = view.update(cx, |v: &mut Self, _| {
+                            v.devices.retrying_sleep.remove(&key);
+                        });
+                        return;
+                    }
+                }
+            }
+        })
+        .detach();
+    }
+
     fn retry_receiver(&mut self, key: String, cx: &mut Context<Self>) {
         let service = self.hid_service();
         cx.spawn(async move |view, cx| {
@@ -311,6 +393,8 @@ impl AppView {
         self.devices.staged = Staged::default();
         self.devices.unlinked_axes = false;
         self.devices.dpi_pending = None;
+        self.devices.dpi_pending_y = None;
+        self.devices.dpi_seq += 1;
         self.devices.tab = DeviceTab::Overview;
         self.devices.expanded = None;
         self.devices.stage_picked = None;
@@ -481,6 +565,11 @@ impl AppView {
             let _ = view.update(cx, |v: &mut Self, cx| {
                 v.devices.writing = None;
                 let failed = !matches!(result, Ok(Ok(_)));
+                let transport_failed = match &result {
+                    Ok(Err(error)) => is_transport_failure(error),
+                    Err(_) => true,
+                    Ok(Ok(_)) => false,
+                };
                 match result {
                     Ok(Ok(applied)) => {
                         if let Some(tile) = v.devices.tiles.iter_mut().find(|t| t.key == key).filter(|_| !matches!(action, "enable" | "rename")) {
@@ -514,14 +603,18 @@ impl AppView {
                         // Which profile is running changed; read the list again.
                         v.load_onboard_profiles(cx);
                     }
-                    Ok(Err(error)) => v.write_failed(&key, &error, cx),
+                    Ok(Err(ref error)) => v.write_failed(&key, error, cx),
                     Err(_) => v.write_failed(&key, "device runtime stopped", cx),
                 }
                 if action == "factory" && failed {
                     v.devices.onboard = None;
-                    v.load_onboard_profiles(cx);
+                    if !transport_failed {
+                        v.load_onboard_profiles(cx);
+                    }
                 }
-                v.read_back(&key, Vec::new(), cx);
+                if !transport_failed {
+                    v.read_back(&key, Vec::new(), cx);
+                }
                 v.next_write(cx);
                 cx.notify();
             });
@@ -592,6 +685,7 @@ impl AppView {
                         _ => String::new(),
                     };
                 }
+                let mut transport_failed = false;
                 let mut expected = Vec::new();
                 match result {
                     Ok(Ok(applied)) => {
@@ -655,10 +749,18 @@ impl AppView {
                             }
                         }
                     }
-                    Ok(Err(error)) => v.write_failed(&key, &error, cx),
-                    Err(_) => v.write_failed(&key, "device runtime stopped", cx),
+                    Ok(Err(error)) => {
+                        transport_failed = is_transport_failure(&error);
+                        v.write_failed(&key, &error, cx);
+                    }
+                    Err(_) => {
+                        transport_failed = true;
+                        v.write_failed(&key, "device runtime stopped", cx);
+                    }
                 }
-                v.read_back(&key, expected, cx);
+                if !transport_failed {
+                    v.read_back(&key, expected, cx);
+                }
                 v.next_write(cx);
                 cx.notify();
             });
@@ -776,11 +878,13 @@ impl AppView {
             let result = service.write(&key, &brand, action, value).await;
             let _ = view.update(cx, |v: &mut Self, cx| {
                 v.devices.writing = None;
+                let mut transport_failed = false;
                 let mut expected = Vec::new();
                 match result {
                     Ok(Ok(applied)) => {
                         if action == "dpi" && !v.devices.queued.iter().any(|q| matches!(q, Queued::Setting { action: "dpi", .. })) {
                             v.devices.dpi_pending = None;
+                            v.devices.dpi_pending_y = None;
                         }
                         v.patch_readout(&key, action, &applied, cx);
                         if let Some(y) = requested_y.filter(|_| applied.get("y").is_none()) {
@@ -791,10 +895,18 @@ impl AppView {
                         expected.push(Expected { action: action.to_string(), value: applied });
                         v.saved(setting_name(action), cx);
                     }
-                    Ok(Err(error)) => v.write_failed(&key, &error, cx),
-                    Err(_) => v.write_failed(&key, "device runtime stopped", cx),
+                    Ok(Err(error)) => {
+                        transport_failed = is_transport_failure(&error);
+                        v.write_failed(&key, &error, cx);
+                    }
+                    Err(_) => {
+                        transport_failed = true;
+                        v.write_failed(&key, "device runtime stopped", cx);
+                    }
                 }
-                v.read_back(&key, expected, cx);
+                if !transport_failed {
+                    v.read_back(&key, expected, cx);
+                }
                 v.next_write(cx);
                 cx.notify();
             });
@@ -905,11 +1017,15 @@ impl AppView {
                     }
                 }
                 v.refresh_presence(cx);
+                let skip_read_back = applied_values.is_empty()
+                    && failure.as_deref().is_some_and(is_transport_failure);
                 let expected = applied_values
                     .into_iter()
                     .map(|(action, value)| Expected { action: action.to_string(), value: value.get("x").cloned().unwrap_or(value) })
                     .collect();
-                v.read_back(&key, expected, cx);
+                if !skip_read_back {
+                    v.read_back(&key, expected, cx);
+                }
                 v.next_write(cx);
                 cx.notify();
             });
@@ -961,7 +1077,30 @@ impl AppView {
         let unlinked = self.devices.unlinked_axes;
         if self.settings.instant_apply {
             let value = if unlinked { serde_json::json!({ "x": x, "y": y.unwrap_or(x) }) } else { serde_json::json!(x) };
-            self.write_setting("dpi", value, cx);
+            // Coalesce rapid DPI stepper / preset clicks into a single HID write
+            // (and single read-back) once the user pauses, matching slider debounce (#85).
+            self.devices.dpi_pending = Some(x);
+            self.devices.dpi_pending_y = unlinked.then(|| y.unwrap_or(x));
+            self.devices.dpi_seq += 1;
+            let seq = self.devices.dpi_seq;
+            let target = self.selected_key();
+            cx.notify();
+            cx.spawn(async move |view, cx| {
+                cx.background_executor().timer(Duration::from_millis(350)).await;
+                let _ = view.update(cx, |this: &mut Self, cx| {
+                    if this.devices.dpi_seq != seq {
+                        return;
+                    }
+                    if this.selected_key() != target {
+                        this.devices.dpi_pending = None;
+                        this.devices.dpi_pending_y = None;
+                        cx.notify();
+                        return;
+                    }
+                    this.write_setting("dpi", value, cx);
+                });
+            })
+            .detach();
             return;
         }
         self.devices.staged.dpi = Some(x);
@@ -1081,8 +1220,12 @@ impl AppView {
                             cx.notify();
                             return;
                         }
+                        let sleep_timeout = is_sleep_timeout_error(&error);
                         if !(quiet && matches!(tile.status, TileStatus::Connected(_))) {
                             tile.status = TileStatus::Failed(error);
+                        }
+                        if sleep_timeout {
+                            v.retry_sleeping(key.clone(), cx);
                         }
                     }
                     Err(_) => tile.status = TileStatus::Failed("device runtime stopped".into()),
@@ -1119,6 +1262,36 @@ impl AppView {
     }
 }
 
+/// True when a write failed at the transport/open layer (timeout, USB
+/// disconnect, vanished interface) rather than a device-level rejection.
+/// Following such a failure with a `read_back` `connect()` only stacks
+/// another full open timeout on top of an already-unreachable device (#85).
+fn is_transport_failure(error: &str) -> bool {
+    let lower = error.to_ascii_lowercase();
+    lower.contains("timed out")
+        || lower.contains("disconnected")
+        || lower.contains("not connected")
+        || lower.contains("no matching hid")
+        || lower.contains("unknown interface")
+        || lower.contains("no such device")
+        || lower.contains("cannot find the file")
+        || lower.contains("path specified")
+        || lower.contains("0x000003e5")
+        || lower.contains("overlapped i/o")
+        || lower.contains("runtime stopped")
+}
+
+/// True when a connect/read error indicates a wireless mouse is asleep or out
+/// of range rather than physically gone (e.g. Razer receiver `status 0x04`
+/// timeout, Logitech "asleep" / "out of range", or "did not answer").
+pub(super) fn is_sleep_timeout_error(error: &str) -> bool {
+    let lower = error.to_ascii_lowercase();
+    lower.contains("status 0x04")
+        || lower.contains("asleep")
+        || lower.contains("out of range")
+        || lower.contains("did not answer")
+}
+
 /// What a live setting is called in a "saved" message.
 fn setting_name(action: &str) -> &'static str {
     match action {
@@ -1128,5 +1301,30 @@ fn setting_name(action: &str) -> &'static str {
         "surface" => "Surface mode",
         "lighting" => "Lighting",
         _ => "Setting",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_sleep_timeout_error, is_transport_failure};
+
+    #[test]
+    fn recognizes_wireless_sleep_timeouts() {
+        assert!(is_sleep_timeout_error("Class 0x00 command 0x81 returned status 0x04"));
+        assert!(is_sleep_timeout_error("Mouse is asleep or out of range"));
+        assert!(is_sleep_timeout_error("The mouse did not answer. Move it or click a button."));
+        assert!(!is_sleep_timeout_error("HidD_SetFeature: (0x00000001) Incorrect function."));
+    }
+
+    #[test]
+    fn recognizes_transport_failures_that_should_skip_read_back() {
+        assert!(is_transport_failure("LogitechHidppClient.open() timed out after 3000ms"));
+        assert!(is_transport_failure("No matching HID interface is currently connected."));
+        assert!(is_transport_failure("Unknown interface 046d:c09d; list candidates first."));
+        assert!(is_transport_failure("open_device: (0x00000002) The system cannot find the file specified"));
+        assert!(is_transport_failure(
+            "hidapi error: hid_write/WaitForSingleObject: (0x000003E5) Overlapped I/O operation is in progress."
+        ));
+        assert!(!is_transport_failure("HID++ 2.0 ERROR: value out of range"));
     }
 }

@@ -8,6 +8,11 @@ use std::time::Instant;
 
 /// How often connected mice are read again for their battery.
 const REFRESH: Duration = Duration::from_secs(300);
+/// Shorter retry cadence while a connected wireless mouse is asleep (e.g.
+/// Razer `status 0x04` timeout), so its battery updates promptly once woken
+/// instead of waiting up to `REFRESH`.
+const SLEEP_RETRY_ACTIVE: Duration = Duration::from_secs(15);
+const SLEEP_RETRY_IDLE: Duration = Duration::from_secs(60);
 /// About twenty hours of samples.
 const MOST: usize = 240;
 const HEIGHT: f32 = 96.0;
@@ -201,43 +206,78 @@ impl AppView {
     /// Reads connected mice again from time to time: their level is otherwise
     /// only as new as the last connect or write.
     pub(super) fn watch_battery(&mut self, cx: &mut Context<Self>) {
-        cx.spawn(async move |view, cx| loop {
-            cx.background_executor().timer(REFRESH).await;
-            // Not while the app is writing, or streaming a mouse's travel.
-            let Ok(Some((service, keys))) = view.update(cx, |v: &mut Self, _| {
-                let busy = v.devices.writing.is_some() || v.devices.tab == DeviceTab::Buttons && v.devices.open.is_some();
-                let keys: Vec<String> = v
-                    .connected_devices()
-                    .into_iter()
-                    .filter(|(_, r)| r.battery.is_some())
-                    .map(|(key, _)| key)
-                    .collect();
-                let service = v.hid_service();
-                Some((service, if busy { Vec::new() } else { keys }))
-            }) else {
-                return;
-            };
-            for key in keys {
-                // A sleeping mouse fails to answer; the next round tries again.
-                let Ok(Ok(device)) = service.connect(&key).await else { continue };
-                let readout = DeviceReadout::from_status(&device.status, None, Default::default());
-                let updated = view.update(cx, |v: &mut Self, cx| {
-                    let Some(Tile { status: TileStatus::Connected(r), .. }) =
-                        v.devices.tiles.iter_mut().find(|t| t.key == key)
-                    else {
-                        return;
+        cx.spawn(async move |view, cx| {
+            let executor = cx.background_executor().clone();
+            let mut sleeping: std::collections::HashSet<String> = std::collections::HashSet::new();
+            let mut last_full = Instant::now();
+            loop {
+                if sleeping.is_empty() {
+                    let wait = REFRESH.saturating_sub(last_full.elapsed());
+                    if !wait.is_zero() {
+                        executor.timer(wait).await;
+                    }
+                } else {
+                    let remaining = REFRESH.saturating_sub(last_full.elapsed());
+                    let active = SLEEP_RETRY_ACTIVE.min(remaining.max(Duration::from_secs(1)));
+                    let idle = SLEEP_RETRY_IDLE.min(remaining.max(Duration::from_secs(1)));
+                    crate::activity::ACTIVITY.sleep(&executor, active, idle).await;
+                }
+                let full_due = last_full.elapsed() >= REFRESH;
+                // Not while the app is writing, or streaming a mouse's travel.
+                let Ok(Some((service, keys))) = view.update(cx, |v: &mut Self, _| {
+                    let busy = v.devices.writing.is_some() || v.devices.tab == DeviceTab::Buttons && v.devices.open.is_some();
+                    let connected: Vec<String> = v
+                        .connected_devices()
+                        .into_iter()
+                        .filter(|(_, r)| r.battery.is_some())
+                        .map(|(key, _)| key)
+                        .collect();
+                    let keys: Vec<String> = if busy {
+                        Vec::new()
+                    } else if full_due {
+                        connected
+                    } else {
+                        connected.into_iter().filter(|k| sleeping.contains(k)).collect()
                     };
-                    let Some(percent) = readout.battery else { return };
-                    r.battery = Some(percent);
-                    r.charging = readout.charging;
-                    v.battery.record(&key, Instant::now(), percent);
-                    v.refresh_obs();
-                    v.refresh_tray_battery();
-                    v.check_low_battery_alerts(cx);
-                    cx.notify();
-                });
-                if updated.is_err() {
+                    let service = v.hid_service();
+                    Some((service, keys))
+                }) else {
                     return;
+                };
+                if full_due {
+                    last_full = Instant::now();
+                }
+                for key in keys {
+                    match service.connect(&key).await {
+                        Ok(Ok(device)) => {
+                            sleeping.remove(&key);
+                            let readout = DeviceReadout::from_status(&device.status, None, Default::default());
+                            let updated = view.update(cx, |v: &mut Self, cx| {
+                                let Some(Tile { status: TileStatus::Connected(r), .. }) =
+                                    v.devices.tiles.iter_mut().find(|t| t.key == key)
+                                else {
+                                    return;
+                                };
+                                let Some(percent) = readout.battery else { return };
+                                r.battery = Some(percent);
+                                r.charging = readout.charging;
+                                v.battery.record(&key, Instant::now(), percent);
+                                v.refresh_obs();
+                                v.refresh_tray_battery();
+                                v.check_low_battery_alerts(cx);
+                                cx.notify();
+                            });
+                            if updated.is_err() {
+                                return;
+                            }
+                        }
+                        Ok(Err(error)) if super::device_io::is_sleep_timeout_error(&error) => {
+                            sleeping.insert(key);
+                        }
+                        _ => {
+                            sleeping.remove(&key);
+                        }
+                    }
                 }
             }
         })

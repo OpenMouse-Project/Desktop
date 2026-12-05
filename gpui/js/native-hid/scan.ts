@@ -24,7 +24,7 @@ import { withHidOpenLock } from "./hid-open-lock";
 // - it just claims the HID handle and registers a listener - so it has no
 // business sharing a timeout sized for a multi-step protocol exchange.
 // Kept short so a genuinely broken open() fails fast.
-const OPEN_TIMEOUT_MS = 10000;
+const OPEN_TIMEOUT_MS = 3000;
 
 // `readStatus()` is a full protocol walk, and two independent costs stack
 // inside it, confirmed live against real hardware:

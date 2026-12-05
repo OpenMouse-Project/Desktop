@@ -20,7 +20,7 @@ import type { MouseStatus } from "@openmouse/protocol/drivers/mouse-types";
 import { TauriHidDevice, type HidInterfaceInfo } from "./tauri-hid-device";
 import { withHidOpenLockRetrying } from "./hid-open-lock";
 
-const OPEN_TIMEOUT_MS = 10000;
+const OPEN_TIMEOUT_MS = 3000;
 // resolveDeviceIndex() alone can cost as much as scan.ts's
 // READ_STATUS_TIMEOUT_MS documents for the full readStatus() walk - it's a
 // receiver's own pairing-slot probe (up to 7 candidates * 6000ms), not a

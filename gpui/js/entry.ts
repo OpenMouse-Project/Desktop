@@ -37,6 +37,20 @@ const travel = new DepthStream(async (key, sample) => {
 });
 const mockWanted = (): string => String((globalThis as any).__mock ?? "");
 
+/**
+ * Resolves a candidate interface by key, re-listing once if missing so a device
+ * that briefly dropped off USB and re-enumerated recovers without requiring a
+ * manual rescan (#85).
+ */
+async function resolveCandidate(key: string): Promise<CandidateInterface> {
+  const cached = lastList.get(key);
+  if (cached) return cached;
+  await (globalThis as any).__api.listCandidates();
+  const refreshed = lastList.get(key);
+  if (refreshed) return refreshed;
+  throw new Error(`Unknown interface ${key}; list candidates first.`);
+}
+
 (globalThis as any).__api = {
   async listCandidates(): Promise<string> {
     // A trailing "!" on OPENMOUSE_MOCK (e.g. "ulx!") lists only the fakes.
@@ -104,8 +118,7 @@ const mockWanted = (): string => String((globalThis as any).__mock ?? "");
   /** Reads or saves one of a mouse's on-board macros. */
   async macros(argsJson: string): Promise<string> {
     const { key, action, args } = JSON.parse(argsJson) as { key: string; action: string; args: any };
-    const candidate = lastList.get(key);
-    if (!candidate) throw new Error(`Unknown interface ${key}; list candidates first.`);
+    const candidate = await resolveCandidate(key);
     await travel.stop(key);
     if (isMockKey(key)) return JSON.stringify(action === "read" ? [] : true);
     if (candidate.kind === "keyboard") return JSON.stringify(await keyboardMacroOp(candidate.info, action, args));
@@ -114,15 +127,13 @@ const mockWanted = (): string => String((globalThis as any).__mock ?? "");
   /** Keys, actuation and lighting of a keyboard. */
   async keyboard(argsJson: string): Promise<string> {
     const { key, action, args } = JSON.parse(argsJson) as { key: string; action: string; args: any };
-    const candidate = lastList.get(key);
-    if (!candidate) throw new Error(`Unknown interface ${key}; list candidates first.`);
+    const candidate = await resolveCandidate(key);
     if (isMockKey(key)) return JSON.stringify(mockKeyboardOp(action, args, key));
     return JSON.stringify(await keyboardOp(candidate.info, action, args));
   },
   async connect(key: string): Promise<string> {
     await travel.stop(key);
-    const candidate = lastList.get(key);
-    if (!candidate) throw new Error(`Unknown interface ${key}; list candidates first.`);
+    const candidate = await resolveCandidate(key);
     const mock = isMockKey(key);
     if ((candidate as any).kind === "keyboard") {
       if (!mock) return JSON.stringify(await connectKeyboard(candidate.info));
@@ -192,8 +203,7 @@ const mockWanted = (): string => String((globalThis as any).__mock ?? "");
     const { key } = JSON.parse(argsJson) as { key: string };
     await travel.stop(key);
     if (isMockKey(key)) return JSON.stringify({ ...mockOnboard(LOGITECH_BUTTON_ACTIONS as string[]), commands: LOGITECH_COMMANDS });
-    const candidate = lastList.get(key);
-    if (!candidate) throw new Error(`Unknown interface ${key}; list candidates first.`);
+    const candidate = await resolveCandidate(key);
     const profiles: any[] = await withLogitechClient(candidate.info, "readOnboardProfiles", (client: any) => client.readOnboardProfiles());
     // `raw` is a Uint8Array kept for maintainers' captures; the page has no use for it.
     // Each button's `action` becomes the page's command value (a shortcut or media
@@ -210,8 +220,7 @@ const mockWanted = (): string => String((globalThis as any).__mock ?? "");
     const { key, action, value } = JSON.parse(argsJson) as { key: string; action: "useProfile" | "mode" | "stages" | "rename" | "factory" | "enable"; value: any };
     await travel.stop(key);
     if (isMockKey(key)) return JSON.stringify(mockOnboardAction(action, value));
-    const candidate = lastList.get(key);
-    if (!candidate) throw new Error(`Unknown interface ${key}; list candidates first.`);
+    const candidate = await resolveCandidate(key);
     return JSON.stringify(
       await withLogitechClient(candidate.info, `onboard ${action}`, async (client: any) => {
         try {
@@ -275,8 +284,7 @@ const mockWanted = (): string => String((globalThis as any).__mock ?? "");
   async applyProfile(argsJson: string): Promise<string> {
     const { key, profile } = JSON.parse(argsJson) as { key: string; profile: any };
     await travel.stop(key);
-    const candidate = lastList.get(key);
-    if (!candidate) throw new Error(`Unknown interface ${key}; list candidates first.`);
+    const candidate = await resolveCandidate(key);
     if (isMockKey(key)) return "{}";
     const applied: Record<string, unknown> = {};
     const errors: string[] = [];
@@ -328,8 +336,7 @@ const mockWanted = (): string => String((globalThis as any).__mock ?? "");
       action: string;
       value: any;
     };
-    const candidate = lastList.get(key);
-    if (!candidate) throw new Error(`Unknown interface ${key}; list candidates first.`);
+    const candidate = await resolveCandidate(key);
     await travel.stop(key);
     if ((candidate as any).kind === "keyboard") {
       if (key === "mock:mchose") return JSON.stringify(mockMchoseWrite(action, value));

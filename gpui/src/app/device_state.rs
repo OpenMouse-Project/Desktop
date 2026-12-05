@@ -12,6 +12,9 @@ pub(super) struct Devices {
     /// Device keys that proved not to be configurable mice/keyboards (e.g. a
     /// Logitech HID++ headset) and should stay hidden for this session.
     pub(super) ignored_keys: std::collections::HashSet<String>,
+    /// Device keys currently running a background wake-retry loop after a
+    /// wireless sleep timeout (e.g. Razer `status 0x04`).
+    pub(super) retrying_sleep: std::collections::HashSet<String>,
     pub(super) wake_connect: Option<String>,
     pub(super) selected: usize,
     /// Key of the device whose settings page is open, if any.
@@ -22,6 +25,8 @@ pub(super) struct Devices {
     /// since a single number on screen hides a differing Y.
     pub(super) unlinked_axes: bool,
     pub(super) dpi_pending: Option<f64>,
+    pub(super) dpi_pending_y: Option<f64>,
+    pub(super) dpi_seq: u64,
     pub(super) tab: DeviceTab,
     /// Stored profiles of the open Logitech device, once read (on demand).
     pub(super) onboard: Option<crate::hid::OnboardProfiles>,
