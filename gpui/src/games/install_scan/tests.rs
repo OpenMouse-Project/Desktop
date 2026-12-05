@@ -91,6 +91,40 @@ fn quoted_path(path: &Path) -> String {
 }
 
 #[test]
+fn installed_programs_need_an_exact_name_and_a_real_icon() {
+    let dir = std::env::temp_dir().join(format!("openmouse-uninstall-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let icon = dir.join("Apex.exe");
+    std::fs::write(&icon, b"fake").unwrap();
+    let quoted = format!("\"{}\"", icon.display());
+    let mut games = vec![game(None, None, None)];
+    games[0].name = "Apex Legends".into();
+
+    assert_eq!(installed_program(&games, "Apex Legends", &quoted), Some("fixture"));
+    assert_eq!(installed_program(&games, "apex legends", &format!("{quoted},0")), Some("fixture"));
+    assert_eq!(installed_program(&games, "Apex Legends Extended", &quoted), None);
+    assert_eq!(
+        installed_program(&games, "Apex Legends", &format!("\"{}\"", dir.join("gone.exe").display())),
+        None
+    );
+
+    // A launcher's display name and executable suffix may both differ.
+    games[0].name = "Rainbow Six Siege".into();
+    games[0].executables = vec!["RainbowSix.exe".into()];
+    assert_eq!(
+        installed_program(&games, "Tom Clancy's Rainbow Six Siege", &quoted),
+        Some("fixture")
+    );
+    let dx12 = dir.join("r5apex_dx12.exe");
+    std::fs::write(&dx12, b"fake").unwrap();
+    assert_eq!(installed_program(&games, "Whatever", &dx12.to_string_lossy()), None);
+    games[0].executables = vec!["r5apex.exe".into()];
+    assert_eq!(installed_program(&games, "Whatever", &dx12.to_string_lossy()), Some("fixture"));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn steam_scans_modern_and_legacy_extra_libraries_and_deduplicates_roots() {
     let f = Fixture::new();
     f.steam("Steam", 10, "Main Game");

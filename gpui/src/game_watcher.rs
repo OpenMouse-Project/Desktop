@@ -130,6 +130,30 @@ pub(crate) fn apply_updates(catalog: &mut [Game], updates: &[GameUpdate]) -> boo
     changed
 }
 
+/// One-off install scan for the Games page's Rescan button. Blocking (reads
+/// launcher manifests and the registry), so callers must run it off the UI
+/// thread. The returned updates carry only `installed`, leaving the running
+/// state to the two-second process tracker.
+pub(crate) fn scan_installed(catalog: &[Game]) -> Vec<GameUpdate> {
+    let mut scanned = catalog.to_vec();
+    games::mark_installed(&mut scanned);
+    install_updates(catalog, &scanned)
+}
+
+fn install_updates(previous: &[Game], scanned: &[Game]) -> Vec<GameUpdate> {
+    previous
+        .iter()
+        .zip(scanned)
+        .filter_map(|(before, after)| {
+            (before.installed != after.installed).then(|| GameUpdate {
+                id: before.id.clone(),
+                installed: Some(after.installed),
+                running: None,
+            })
+        })
+        .collect()
+}
+
 struct RunningTracker {
     system: System,
     matches: ProcessMatches,
@@ -468,6 +492,26 @@ mod tests {
         assert!(apply_updates(&mut catalog, &tracker.updates()));
         assert!(!catalog[0].installed && catalog[0].running);
         assert!(tracker.updates().is_empty());
+    }
+
+    #[test]
+    fn manual_install_scan_reports_only_installed_changes() {
+        let mut before = vec![game("cs2", "cs2.exe"), game("valorant", "VALORANT.exe")];
+        before[0].running = true;
+        let mut after = before.clone();
+        after[0].installed = true;
+        let updates = install_updates(&before, &after);
+        assert_eq!(
+            updates,
+            vec![GameUpdate {
+                id: "cs2".into(),
+                installed: Some(true),
+                running: None,
+            }]
+        );
+        assert!(apply_updates(&mut before, &updates));
+        assert!(before[0].installed && before[0].running, "running state survives");
+        assert!(!apply_updates(&mut before, &updates), "no duplicate change");
     }
 
     #[test]

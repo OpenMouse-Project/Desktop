@@ -25,7 +25,7 @@
       "id": "apex-legends",
       "name": "Apex Legends",
       "steamAppId": 1172470,
-      "executables": ["r5apex.exe", "r5apex"]
+      "executables": ["r5apex.exe", "r5apex_dx12.exe", "r5apex"]
     },
     {
       "id": "overwatch-2",
