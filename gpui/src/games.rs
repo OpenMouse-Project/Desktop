@@ -181,8 +181,20 @@ pub fn prefetch_art(games: &[Game]) {
             let tmp = dir.join(format!("{}.part", game.id));
             let status = crate::proc::quiet(
                 std::process::Command::new("curl")
-                    .args(["-sSfL", "-m", "20", "-o"])
+                    .args([
+                        "-sSfL",
+                        "--proto",
+                        "=https",
+                        "--proto-redir",
+                        "=https",
+                        "--max-filesize",
+                        "20971520",
+                        "-m",
+                        "20",
+                        "-o",
+                    ])
                     .arg(&tmp)
+                    .arg("--")
                     .arg(&url)
                     .stdin(std::process::Stdio::null())
                     .stdout(std::process::Stdio::null())

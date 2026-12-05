@@ -41,7 +41,18 @@ pub fn fetch_latest() -> Option<UpdateInfo> {
 fn request_latest() -> Result<UpdateInfo, String> {
     let output = crate::proc::quiet(
         std::process::Command::new("curl")
-            .args(["-sSfL", "-m", "10"])
+            .args([
+                "-sSfL",
+                "--proto",
+                "=https",
+                "--proto-redir",
+                "=https",
+                "--max-filesize",
+                "1048576",
+                "-m",
+                "10",
+                "--",
+            ])
             .arg(LATEST_JSON_URL)
             .stdin(std::process::Stdio::null())
     )

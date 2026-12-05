@@ -125,6 +125,12 @@ impl DeviceArt {
     }
 
     fn fetch_original(&self) -> Option<std::path::PathBuf> {
+        let filename_path = std::path::Path::new(&self.filename);
+        let mut components = filename_path.components();
+        match (components.next(), components.next()) {
+            (Some(std::path::Component::Normal(_)), None) => {}
+            _ => return None,
+        }
         let dir = dirs::cache_dir()?.join("openmouse").join("device-art");
         let _ = std::fs::create_dir_all(&dir);
         let target = dir.join(&self.filename);
@@ -134,16 +140,32 @@ impl DeviceArt {
         // Art not yet on the CDN is served from public/devices (the Tauri
         // app's LOCAL_OVERRIDES); in this app that is a dev-tree path.
         if self.url.starts_with("/devices/") {
+            let rel = std::path::Path::new(self.url.trim_start_matches('/'));
+            if rel.components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
+                return None;
+            }
             let local = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../public")
-                .join(self.url.trim_start_matches('/'));
+                .join(rel);
             return local.is_file().then_some(local);
         }
         let tmp = dir.join(format!("{}.part", self.filename));
         let ok = crate::proc::quiet(
             std::process::Command::new("curl")
-                .args(["-sSfL", "-m", "20", "-o"])
+                .args([
+                    "-sSfL",
+                    "--proto",
+                    "=https",
+                    "--proto-redir",
+                    "=https",
+                    "--max-filesize",
+                    "20971520",
+                    "-m",
+                    "20",
+                    "-o",
+                ])
                 .arg(&tmp)
+                .arg("--")
                 .arg(&self.url)
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
@@ -708,6 +730,27 @@ fn install_host<'js>(
         })
         .map_err(|_| rquickjs::Error::Unknown)?;
 
+    // Reusable pool for reads/writes on already-open handles, avoiding
+    // per-call OS thread creation during scans, macro uploads, and streaming.
+    let (io_jobs, io_rx) = std::sync::mpsc::channel::<Job>();
+    let io_rx = Arc::new(std::sync::Mutex::new(io_rx));
+    for idx in 0..4 {
+        let rx = io_rx.clone();
+        std::thread::Builder::new()
+            .name(format!("openmouse-hid-io-{idx}"))
+            .spawn(move || loop {
+                let job = match rx.lock() {
+                    Ok(guard) => guard.recv(),
+                    Err(_) => break,
+                };
+                match job {
+                    Ok(job) => job(),
+                    Err(_) => break,
+                }
+            })
+            .map_err(|_| rquickjs::Error::Unknown)?;
+    }
+
     let host = Object::new(ctx.clone())?;
     host.set(
         "platform",
@@ -745,6 +788,7 @@ fn install_host<'js>(
             Async(move |ctx: Ctx<'js>, command: String, args: String| {
                 let (api, registry, sink) = (api.clone(), registry.clone(), sink.clone());
                 let api_jobs = api_jobs.clone();
+                let io_jobs = io_jobs.clone();
                 async move {
                     // HID calls block (and some wait on the device), so they run
                     // off the runtime thread; the promise resolves when done.
@@ -756,7 +800,7 @@ fn install_host<'js>(
                     if pinned {
                         let _ = api_jobs.send(Box::new(job));
                     } else {
-                        std::thread::spawn(job);
+                        let _ = io_jobs.send(Box::new(job));
                     }
                     match wait.await {
                         Ok(Ok(json)) => Ok(json),

@@ -135,6 +135,19 @@ fn request_path(head: &str) -> Option<&str> {
     Some(target.split('?').next().unwrap_or(target))
 }
 
+/// Rejects requests with a non-loopback `Host` header (mitigates DNS rebinding).
+fn is_allowed_host(head: &str) -> bool {
+    let Some(host_line) = head.lines().skip(1).find(|line| {
+        line.len() >= 5 && line[..5].eq_ignore_ascii_case("host:")
+    }) else {
+        return true;
+    };
+    let host = host_line[5..].trim();
+    host.eq_ignore_ascii_case(&format!("127.0.0.1:{PORT}"))
+        || host.eq_ignore_ascii_case(&format!("localhost:{PORT}"))
+        || host.eq_ignore_ascii_case(&format!("[::1]:{PORT}"))
+}
+
 fn serve(mut stream: TcpStream, snapshot: &Mutex<Snapshot>) -> std::io::Result<()> {
     // Accepted sockets inherit the listener's non-blocking mode on Windows.
     stream.set_nonblocking(false)?;
@@ -143,20 +156,33 @@ fn serve(mut stream: TcpStream, snapshot: &Mutex<Snapshot>) -> std::io::Result<(
     let mut buf = [0u8; 2048];
     let n = stream.read(&mut buf)?;
     let head = String::from_utf8_lossy(&buf[..n]);
-    let current = snapshot.lock().map(|s| s.clone()).unwrap_or_default();
-    let (status, kind, body): (&str, &str, Vec<u8>) = match request_path(&head) {
-        Some("/") => ("200 OK", "text/html; charset=utf-8", PAGE.as_bytes().to_vec()),
-        Some("/state") => ("200 OK", "application/json", serde_json::to_vec(&current).unwrap_or_default()),
-        Some("/logo") => ("200 OK", "image/svg+xml", LOGO.to_vec()),
-        Some("/art") => match current.art_path.and_then(|path| std::fs::read(path).ok()) {
-            Some(bytes) => ("200 OK", "image/png", bytes),
-            None => ("404 Not Found", "text/plain", b"no artwork".to_vec()),
-        },
-        _ => ("404 Not Found", "text/plain", b"not found".to_vec()),
+    let (status, kind, body): (&str, &str, std::borrow::Cow<'static, [u8]>) = if !is_allowed_host(&head) {
+        ("403 Forbidden", "text/plain", std::borrow::Cow::Borrowed(b"forbidden"))
+    } else {
+        match request_path(&head) {
+            Some("/") => ("200 OK", "text/html; charset=utf-8", std::borrow::Cow::Borrowed(PAGE.as_bytes())),
+            Some("/logo") => ("200 OK", "image/svg+xml", std::borrow::Cow::Borrowed(LOGO)),
+            Some("/state") => {
+                let bytes = snapshot
+                    .lock()
+                    .ok()
+                    .and_then(|s| serde_json::to_vec(&*s).ok())
+                    .unwrap_or_default();
+                ("200 OK", "application/json", std::borrow::Cow::Owned(bytes))
+            }
+            Some("/art") => {
+                let art_path = snapshot.lock().ok().and_then(|s| s.art_path.clone());
+                match art_path.and_then(|path| std::fs::read(path).ok()) {
+                    Some(bytes) => ("200 OK", "image/png", std::borrow::Cow::Owned(bytes)),
+                    None => ("404 Not Found", "text/plain", std::borrow::Cow::Borrowed(b"no artwork")),
+                }
+            }
+            _ => ("404 Not Found", "text/plain", std::borrow::Cow::Borrowed(b"not found")),
+        }
     };
     write!(
         stream,
-        "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
         body.len()
     )?;
     stream.write_all(&body)?;
@@ -173,6 +199,14 @@ mod tests {
         assert_eq!(request_path("GET / HTTP/1.1\r\n"), Some("/"));
         assert_eq!(request_path("POST /state HTTP/1.1\r\n"), None);
         assert_eq!(request_path(""), None);
+    }
+
+    #[test]
+    fn host_check_allows_loopback_and_rejects_foreign_hosts() {
+        assert!(is_allowed_host(&format!("GET /state HTTP/1.1\r\nHost: 127.0.0.1:{PORT}\r\n")));
+        assert!(is_allowed_host(&format!("GET /state HTTP/1.1\r\nhost: localhost:{PORT}\r\n")));
+        assert!(is_allowed_host("GET /state HTTP/1.0\r\n"));
+        assert!(!is_allowed_host(&format!("GET /state HTTP/1.1\r\nHost: evil.example:{PORT}\r\n")));
     }
 
     #[test]
