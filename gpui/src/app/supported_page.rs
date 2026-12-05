@@ -1,0 +1,356 @@
+//! Supported devices page: the device types and models in the supported
+//! catalog (`crate::supported_catalog`), with search and brand filters.
+
+use super::*;
+use crate::supported_catalog::Device;
+use gpui_kit::component::button::ButtonCustomVariant;
+use gpui_kit::component::input::{Input, InputEvent};
+
+const SUPPORTED_URL: &str = "https://openmouse.app/supported";
+/// Past this many brands (the VIA keyboards have ~640; mice have ~40, all shown),
+/// only the [`TOP_BRANDS`] biggest get a button; search reaches the rest.
+const MAX_BRAND_BUTTONS: usize = 50;
+const TOP_BRANDS: usize = 12;
+/// Models drawn at once: every one is redrawn per frame, and thousands make scrolling and typing lag.
+const MAX_MODELS: usize = 300;
+
+/// True when every one of `words` (already lowercase) appears in the brand or
+/// model, so "logi superlight" and "superlight 2" both work.
+fn matches(brand: &str, model: &str, words: &[&str]) -> bool {
+    words.is_empty() || {
+        let haystack = format!("{brand} {model}").to_lowercase();
+        words.iter().all(|word| haystack.contains(word))
+    }
+}
+
+/// A filter button: a real `Button` so it takes keyboard focus, styled like the
+/// model chips (round, small medium-weight text, accent tint when picked).
+fn filter_button(id: String, label: String, selected: bool, cx: &App) -> Button {
+    let fg = cx.theme().foreground;
+    let accent = cx.theme().primary;
+    let (text, fill, hover, edge) = if selected {
+        (accent, Hsla { a: 0.16, ..accent }, Hsla { a: 0.22, ..accent }, accent)
+    } else {
+        (fg, Hsla { a: 0.04, ..fg }, Hsla { a: 0.10, ..fg }, Hsla { a: 0.45, ..cx.theme().border })
+    };
+    Button::new(SharedString::from(id))
+        .small()
+        .custom(ButtonCustomVariant::new(cx).color(fill).foreground(text).hover(hover).active(hover))
+        .rounded(px(999.))
+        // Set directly: the custom variant fades `color` toward transparent, which hides a faint fill.
+        .bg(fill)
+        .h_7()
+        .px_3()
+        .border_1()
+        .border_color(edge)
+        .text_xs()
+        .font_weight(FontWeight::MEDIUM)
+        .label(label)
+}
+
+impl AppView {
+    /// Runs before each render while the page is open: refreshes the catalog
+    /// once per session and makes the search box. Creating an `InputState`
+    /// needs `&mut self` and a `Window`, which `render_page` does not have.
+    pub(super) fn prepare_supported_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.page != Page::Supported {
+            return;
+        }
+        self.refresh_supported_once(cx);
+        if self.supported_search.is_none() {
+            self.supported_search = Some(Self::new_supported_search(String::new(), window, cx));
+        }
+    }
+
+    /// An input owns a focus handle from the window it was made in, so
+    /// `bind_window` remakes the search box for a new window, keeping the query.
+    pub(super) fn rebind_supported_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((state, _)) = self.supported_search.take() {
+            let query = state.read(cx).value().to_string();
+            self.supported_search = Some(Self::new_supported_search(query, window, cx));
+        }
+    }
+
+    fn new_supported_search(query: String, window: &mut Window, cx: &mut Context<Self>) -> (Entity<InputState>, Subscription) {
+        let state = cx.new(|cx| InputState::new(window, cx).placeholder("Search brand or model").default_value(query));
+        let changed = cx.subscribe(&state, |_, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        });
+        (state, changed)
+    }
+
+    fn refresh_supported_once(&mut self, cx: &mut Context<Self>) {
+        if self.supported_refreshed {
+            return;
+        }
+        self.supported_refreshed = true;
+        cx.spawn(async move |view, cx| {
+            let fetched = cx.background_executor().spawn(async { crate::supported_catalog::fetch_remote() }).await;
+            if let Some(catalog) = fetched {
+                let _ = view.update(cx, |v: &mut Self, cx| {
+                    v.supported_catalog = catalog;
+                    // A brand the new list no longer has (for the type on screen) would filter to nothing.
+                    let catalog = &v.supported_catalog;
+                    let kind = catalog.types.iter().find(|k| k.id == v.supported_kind).or(catalog.types.first());
+                    let still_listed = |brand: &String| {
+                        kind.is_some_and(|k| catalog.devices.iter().any(|d| d.kind == k.id && d.brand == *brand))
+                    };
+                    if !v.supported_brand.as_ref().is_some_and(still_listed) {
+                        v.supported_brand = None;
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Switches the device type; a picked brand belongs to one type only.
+    fn show_supported_kind(&mut self, kind: &str, cx: &mut Context<Self>) {
+        self.supported_kind = kind.to_string();
+        self.supported_brand = None;
+        cx.notify();
+    }
+
+    pub(super) fn render_supported(&self, cx: &mut Context<Self>) -> AnyElement {
+        let fg = cx.theme().foreground;
+        let muted = cx.theme().muted_foreground;
+        let border = cx.theme().border;
+        let catalog = &self.supported_catalog;
+        // The picked type, or the first one until something is picked (or after a refresh dropped it).
+        let kind = catalog.types.iter().find(|k| k.id == self.supported_kind).or(catalog.types.first());
+        let (kind_id, label) = kind.map_or(("", "devices".to_string()), |k| (k.id.as_str(), k.label.clone()));
+        let noun = label.to_lowercase();
+        let list: Vec<&Device> = catalog.devices.iter().filter(|d| d.kind == kind_id).collect();
+
+        let query = self.supported_search.as_ref().map(|(state, _)| state.read(cx).value().to_lowercase()).unwrap_or_default();
+        let words: Vec<&str> = query.split_whitespace().collect();
+        let picked = self.supported_brand.as_deref();
+        // Search hits across all brands drive the brand counts; `shown` adds the brand filter.
+        let hits: Vec<&Device> = list.iter().copied().filter(|d| matches(&d.brand, &d.model, &words)).collect();
+        let shown: Vec<&Device> = hits.iter().copied().filter(|d| picked.is_none_or(|p| p == d.brand)).collect();
+        let filtering = picked.is_some() || !words.is_empty();
+
+        let brands = list.chunk_by(|a, b| a.brand == b.brand).count();
+        let confirmed = list.iter().filter(|d| d.confirmed()).count();
+        let summary = if confirmed == list.len() {
+            format!("{} {noun} from {brands} brands work with OpenMouse. Plug one in and it shows up on Overview.", list.len())
+        } else {
+            format!(
+                "{} {noun} from {brands} brands. {confirmed} are confirmed on real hardware; the rest have a driver that still needs a hardware test.",
+                list.len()
+            )
+        };
+        let header = h_flex()
+            .justify_between()
+            .items_start()
+            .gap_4()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).text_color(fg).child("Supported devices"))
+                    .child(div().text_sm().text_color(muted).child(summary)),
+            )
+            .child(
+                Button::new("supported-site")
+                    .ghost()
+                    .small()
+                    .icon(IconName::Globe)
+                    .label("Full list & progress")
+                    .on_click(cx.listener(|_, _, _, cx| cx.open_url(SUPPORTED_URL))),
+            );
+
+        // Same segmented switch as the Marketplace's Plugins / Themes tabs.
+        let mut kinds = h_flex().flex_none().gap_1().p_1().rounded_lg().bg(Hsla { a: 0.08, ..fg });
+        for k in &catalog.types {
+            let id = k.id.clone();
+            kinds = kinds.child(self.chip(format!("supported-kind-{id}"), k.label.clone(), k.id == kind_id, cx, move |this, cx| {
+                this.show_supported_kind(&id, cx)
+            }));
+        }
+        let search_row = h_flex()
+            .gap_2()
+            .items_center()
+            .children(self.supported_search.as_ref().map(|(state, _)| {
+                div().flex_1().min_w_0().child(
+                    Input::new(state).cleanable(true).prefix(Icon::new(IconName::Search).size(px(14.)).text_color(muted)),
+                )
+            }))
+            .child(kinds);
+
+        let mut brand_row = h_flex().flex_wrap().gap_2().child(
+            filter_button("brand-all".into(), format!("All {}", hits.len()), picked.is_none(), cx).on_click(cx.listener(
+                |this, _, _, cx| {
+                    this.supported_brand = None;
+                    cx.notify();
+                },
+            )),
+        );
+        let mut groups: Vec<&[&Device]> = hits.chunk_by(|a, b| a.brand == b.brand).collect();
+        let all_brands = groups.len();
+        if all_brands > MAX_BRAND_BUTTONS {
+            // The biggest brands get buttons (stable sort keeps ties in list order),
+            // and a picked brand outside them is added after them.
+            groups.sort_by_key(|g| std::cmp::Reverse(g.len()));
+            let picked_group = groups.iter().position(|g| Some(g[0].brand.as_str()) == picked);
+            let extra = picked_group.filter(|at| *at >= TOP_BRANDS).map(|at| groups[at]);
+            groups.truncate(TOP_BRANDS);
+            groups.extend(extra);
+        }
+        let hidden_brands = all_brands - groups.len();
+        for group in groups {
+            let brand = group[0].brand.clone();
+            brand_row = brand_row.child(
+                filter_button(format!("brand-{brand}"), format!("{brand} {}", group.len()), picked == Some(brand.as_str()), cx)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        // Clicking the picked brand again goes back to all.
+                        this.supported_brand =
+                            if this.supported_brand.as_deref() == Some(brand.as_str()) { None } else { Some(brand.clone()) };
+                        cx.notify();
+                    })),
+            );
+        }
+        // A picked brand with no search hits keeps its button, so it can still be unpicked.
+        if let Some(brand) = picked.filter(|p| !hits.iter().any(|d| d.brand == *p)) {
+            brand_row = brand_row.child(filter_button(format!("brand-{brand}"), format!("{brand} 0"), true, cx).on_click(
+                cx.listener(|this, _, _, cx| {
+                    this.supported_brand = None;
+                    cx.notify();
+                }),
+            ));
+        }
+        if hidden_brands > 0 {
+            brand_row = brand_row.child(
+                div().text_xs().text_color(muted).child(format!("and {hidden_brands} more brands, search to find them")),
+            );
+        }
+
+        let clear =|cx: &mut Context<Self>| {
+            Button::new("supported-clear").ghost().small().label("Clear filters").on_click(cx.listener(
+                |this, _, window, cx| {
+                    this.supported_brand = None;
+                    if let Some((state, _)) = &this.supported_search {
+                        state.update(cx, |state, cx| state.set_value("", window, cx));
+                    }
+                    cx.notify();
+                },
+            ))
+        };
+
+        let mut results = div().flex().flex_col().gap_4();
+        if shown.is_empty() {
+            results = results.child(
+                panel(cx)
+                    .items_center()
+                    .gap_2()
+                    .py_8()
+                    .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(format!("No supported {noun} match")))
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(muted)
+                            .child("It may still be in progress. Check the full list, or ask on Discord."),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(clear(cx))
+                            .child(
+                                Button::new("supported-empty-site")
+                                    .ghost()
+                                    .small()
+                                    .icon(IconName::Globe)
+                                    .label("openmouse.app/supported")
+                                    .on_click(cx.listener(|_, _, _, cx| cx.open_url(SUPPORTED_URL))),
+                            ),
+                    ),
+            );
+        } else {
+            let visible = &shown[..shown.len().min(MAX_MODELS)];
+            if filtering || visible.len() < shown.len() {
+                let note = if visible.len() < shown.len() {
+                    format!("Showing the first {} of {} {noun}. Search or pick a brand to see the rest.", visible.len(), shown.len())
+                } else {
+                    format!("Showing {} of {}", shown.len(), list.len())
+                };
+                results = results.child(
+                    h_flex()
+                        .justify_between()
+                        .items_center()
+                        .child(div().text_xs().text_color(muted).child(note))
+                        .when(filtering, |row| row.child(clear(cx))),
+                );
+            }
+            let chips = |models: Vec<String>, color: Hsla| {
+                h_flex().flex_wrap().gap_2().children(models.into_iter().map(move |model| {
+                    div()
+                        .px_3()
+                        .py_1()
+                        .rounded_full()
+                        .border_1()
+                        .border_color(Hsla { a: 0.45, ..border })
+                        .bg(Hsla { a: 0.04, ..fg })
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(color)
+                        .child(model)
+                }))
+            };
+            for group in visible.chunk_by(|a, b| a.brand == b.brand) {
+                let (ready, untested): (Vec<&Device>, Vec<&Device>) = group.iter().partition(|d| d.confirmed());
+                let mut card = panel(cx).gap_3().child(
+                    h_flex()
+                        .gap_2()
+                        .items_baseline()
+                        .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(group[0].brand.clone()))
+                        .child(div().text_xs().text_color(muted).child(group.len().to_string())),
+                );
+                if !ready.is_empty() {
+                    card = card.child(chips(ready.iter().map(|d| d.model.clone()).collect(), fg));
+                }
+                if !untested.is_empty() {
+                    card = card
+                        .child(div().text_xs().text_color(muted).child("Driver ready, not yet confirmed on hardware"))
+                        .child(chips(untested.iter().map(|d| d.model.clone()).collect(), muted));
+                }
+                results = results.child(card);
+            }
+        }
+
+        div()
+            .size_full()
+            .overflow_y_scrollbar()
+            .child(
+                div()
+                    .w_full()
+                    .max_w(px(860.))
+                    .p_6()
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .child(header)
+                    .child(search_row)
+                    .child(brand_row)
+                    .child(results),
+            )
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::matches;
+
+    #[test]
+    fn search_matches_every_word_in_any_order() {
+        let mouse = ("Logitech", "PRO X SUPERLIGHT 2");
+        assert!(matches(mouse.0, mouse.1, &["superlight", "2"]));
+        assert!(matches(mouse.0, mouse.1, &["logi", "superlight"]));
+        assert!(matches(mouse.0, mouse.1, &[]));
+        assert!(!matches(mouse.0, mouse.1, &["razer", "superlight"]));
+    }
+}
