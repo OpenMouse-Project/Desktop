@@ -257,7 +257,38 @@ impl AppView {
             }
             "text" => self.render_text_control(c, cx),
             "color" => self.render_color_control(c),
-            "button" | "saveFile" | "openFile" | "openImage" => {
+            "openImage" => {
+                let in_profile = self.editing_profile().is_some();
+                let uploading = self.devices.writing.as_deref() == Some(id.as_str());
+                let slot_key = self
+                    .devices
+                    .tiles
+                    .get(self.devices.selected)
+                    .map(|t| format!("{}/{}", t.key, c.id))
+                    .unwrap_or_default();
+                let slots = self.text_controls.image_slots.get(&slot_key);
+                let has_main = slots.is_some_and(|s| s[0].is_some());
+                let count = slots.map(|s| s.iter().filter(|p| p.is_some()).count()).unwrap_or(0);
+                let button_label = if uploading {
+                    "Uploading…".to_string()
+                } else if count > 0 {
+                    format!("Upload {count} visual{}", if count == 1 { "" } else { "s" })
+                } else {
+                    "Upload".to_string()
+                };
+                unfolded = Some(self.render_dongle_slots(c, in_profile || uploading, cx));
+                let upload_key = slot_key.clone();
+                Button::new(SharedString::from(format!("btn-{id}")))
+                    .compact()
+                    .primary()
+                    .label(button_label)
+                    .disabled(in_profile || uploading || !has_main)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.upload_dongle_slots(id.clone(), upload_key.clone(), cx);
+                    }))
+                    .into_any_element()
+            }
+            "button" | "saveFile" | "openFile" => {
                 let label = c.options.first().map(|o| o.label.clone()).unwrap_or_else(|| c.label.clone());
                 let (kind, value) = (c.kind.clone(), c.options.first().map(|o| o.value.clone()).unwrap_or(c.current.clone()));
                 // One-shot hardware/file actions (e.g. dongle image upload/delete,
@@ -270,7 +301,6 @@ impl AppView {
                     .on_click(cx.listener(move |this, _, _, cx| match kind.as_str() {
                         "saveFile" => this.save_control_file(id.clone(), value.as_str().unwrap_or("layout.json").to_string(), cx),
                         "openFile" => this.open_control_file(id.clone(), cx),
-                        "openImage" => this.open_control_image(id.clone(), cx),
                         _ => this.set_control(id.clone(), value.clone(), cx),
                     }))
                     .into_any_element()

@@ -21,6 +21,8 @@ pub(super) struct TextControls {
     pub(super) listening: HashMap<String, FocusHandle>,
     /// The press heard but not yet assigned.
     heard: Option<(String, String)>,
+    /// Staged dongle visual slots (0 = Main, 1..6 = Random 1..5), by `<device>/<control id>`.
+    pub(super) image_slots: HashMap<String, [Option<std::path::PathBuf>; 6]>,
 }
 
 impl AppView {
@@ -178,21 +180,53 @@ impl AppView {
         .detach();
     }
 
-    /// Picks 1–6 images or GIFs for a dongle screen (320×170), keeping GIFs
-    /// verbatim and converting static images to big-endian RGB565.
-    pub(super) fn open_control_image(&mut self, id: String, cx: &mut Context<Self>) {
-        let Some(key) = self.devices.tiles.get(self.devices.selected).map(|t| t.key.clone()) else { return };
+    /// Picks one image or GIF for a specific dongle screen slot (0 = Main, 1..5 = Random).
+    pub(super) fn pick_dongle_slot(&mut self, slot_key: String, slot: usize, cx: &mut Context<Self>) {
+        if slot >= 6 {
+            return;
+        }
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
-            multiple: true,
-            prompt: Some("Upload".into()),
+            multiple: false,
+            prompt: Some("Select image or GIF".into()),
         });
         cx.spawn(async move |view, cx| {
-            let Ok(Ok(Some(paths))) = picked.await else { return };
-            if paths.is_empty() {
-                return;
+            let Ok(Ok(Some(mut paths))) = picked.await else { return };
+            let Some(path) = paths.drain(..).next() else { return };
+            let _ = view.update(cx, |v: &mut Self, cx| {
+                v.text_controls.image_slots.entry(slot_key).or_default()[slot] = Some(path);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn clear_dongle_slot(&mut self, slot_key: &str, slot: usize, cx: &mut Context<Self>) {
+        if let Some(slots) = self.text_controls.image_slots.get_mut(slot_key) {
+            if slot < slots.len() {
+                slots[slot] = None;
+                cx.notify();
             }
+        }
+    }
+
+    /// Encodes and uploads the staged Main + Random dongle slots in order.
+    pub(super) fn upload_dongle_slots(&mut self, id: String, slot_key: String, cx: &mut Context<Self>) {
+        let Some(key) = self.devices.tiles.get(self.devices.selected).map(|t| t.key.clone()) else { return };
+        let slots = self.text_controls.image_slots.get(&slot_key).cloned().unwrap_or_default();
+        if slots[0].is_none() {
+            self.show_toast("Pick a Main image or GIF first.", true, cx);
+            return;
+        }
+        let paths: Vec<std::path::PathBuf> = slots.into_iter().flatten().collect();
+        let count = paths.len();
+        self.show_toast(
+            format!("Encoding and uploading {count} visual{} to dongle…", if count == 1 { "" } else { "s" }),
+            false,
+            cx,
+        );
+        cx.spawn(async move |view, cx| {
             let encoded = cx
                 .background_executor()
                 .spawn(async move { encode_dongle_images(paths) })
@@ -200,13 +234,116 @@ impl AppView {
             let _ = view.update(cx, |v: &mut Self, cx| {
                 let same = v.devices.tiles.get(v.devices.selected).is_some_and(|t| t.key == key) && v.editing_profile().is_none();
                 match encoded {
-                    Ok(_) if !same => v.show_toast("The device changed while picking images. Nothing was uploaded.", true, cx),
+                    Ok(_) if !same => v.show_toast("The device changed while encoding images. Nothing was uploaded.", true, cx),
                     Ok(images) => v.set_control(id, images, cx),
                     Err(err) => v.show_toast(err, true, cx),
                 }
             });
         })
         .detach();
+    }
+
+    /// Renders the 1 Main + 5 Random visual slot picker for `openImage` controls.
+    pub(super) fn render_dongle_slots(&self, c: &ControlSpec, disabled: bool, cx: &mut Context<Self>) -> AnyElement {
+        let Some(slot_key) = self.text_key(c) else {
+            return div().into_any_element();
+        };
+        let fg = cx.theme().foreground;
+        let muted = cx.theme().muted_foreground;
+        let border = Hsla { a: 0.4, ..cx.theme().border };
+        let slots = self.text_controls.image_slots.get(&slot_key);
+        let mut list = div()
+            .flex()
+            .flex_col()
+            .gap_1p5()
+            .p_3()
+            .rounded_md()
+            .border_1()
+            .border_color(border);
+
+        for slot in 0..6 {
+            let title = if slot == 0 { "Main".to_string() } else { format!("Random {slot}") };
+            let picked = slots.and_then(|s| s[slot].as_ref());
+            let file_label = picked
+                .and_then(|p| p.file_name().and_then(|n| n.to_str()).map(str::to_string))
+                .unwrap_or_else(|| if slot == 0 { "Required".to_string() } else { "Optional".to_string() });
+            let has_file = picked.is_some();
+            let preview = div()
+                .w(px(64.))
+                .h(px(34.))
+                .flex_none()
+                .rounded_sm()
+                .overflow_hidden()
+                .border_1()
+                .border_color(border)
+                .bg(Hsla { a: 0.35, ..cx.theme().background })
+                .flex()
+                .items_center()
+                .justify_center()
+                .children(picked.map(|path| {
+                    img(path.clone())
+                        .w_full()
+                        .h_full()
+                        .object_fit(ObjectFit::Cover)
+                }));
+            let pick_key = slot_key.clone();
+            let clear_key = slot_key.clone();
+            let row = h_flex()
+                .justify_between()
+                .items_center()
+                .gap_3()
+                .child(
+                    h_flex()
+                        .gap_3()
+                        .items_center()
+                        .flex_1()
+                        .min_w_0()
+                        .child(preview)
+                        .child(
+                            div()
+                                .w(px(68.))
+                                .text_xs()
+                                .font_weight(if slot == 0 { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
+                                .text_color(if slot == 0 { fg } else { muted })
+                                .child(title),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_xs()
+                                .text_color(if has_file { fg } else { muted })
+                                .child(file_label),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .gap_1p5()
+                        .items_center()
+                        .children(has_file.then(|| {
+                            Button::new(SharedString::from(format!("clear-img-{slot_key}-{slot}")))
+                                .compact()
+                                .ghost()
+                                .label("Clear")
+                                .disabled(disabled)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.clear_dongle_slot(&clear_key, slot, cx);
+                                }))
+                        }))
+                        .child(
+                            Button::new(SharedString::from(format!("pick-img-{slot_key}-{slot}")))
+                                .compact()
+                                .label(if has_file { "Change" } else { "Pick" })
+                                .disabled(disabled)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.pick_dongle_slot(pick_key.clone(), slot, cx);
+                                })),
+                        ),
+                );
+            list = list.child(row);
+        }
+        list.into_any_element()
     }
 
     /// Click, press a key or combination, then Assign.
@@ -284,7 +421,13 @@ fn encode_dongle_images(paths: Vec<std::path::PathBuf>) -> Result<serde_json::Va
         let (width, height, format, payload) = if is_gif {
             let w = u16::from_le_bytes([raw[6], raw[7]]) as u32;
             let h = u16::from_le_bytes([raw[8], raw[9]]) as u32;
-            (if w > 0 { w } else { WIDTH }, if h > 0 { h } else { HEIGHT }, "gif", raw)
+            if w > 0 && h > 0 && w <= WIDTH && h <= HEIGHT {
+                (w, h, "gif", raw)
+            } else {
+                let resized_gif = resize_gif_to_dongle(&raw, WIDTH, HEIGHT)
+                    .map_err(|e| format!("Couldn't resize GIF {}: {e}", path.display()))?;
+                (WIDTH, HEIGHT, "gif", resized_gif)
+            }
         } else {
             let img = image::load_from_memory(&raw)
                 .map_err(|_| format!("Couldn't decode {} as an image or GIF.", path.display()))?;
@@ -321,6 +464,39 @@ fn encode_dongle_images(paths: Vec<std::path::PathBuf>) -> Result<serde_json::Va
     Ok(serde_json::Value::Array(out))
 }
 
+fn resize_gif_to_dongle(raw: &[u8], target_w: u32, target_h: u32) -> Result<Vec<u8>, String> {
+    use image::codecs::gif::{GifDecoder, GifEncoder, Repeat};
+    use image::AnimationDecoder;
+    use std::io::Cursor;
+
+    let decoder = GifDecoder::new(Cursor::new(raw)).map_err(|e| e.to_string())?;
+    let frames = decoder.into_frames().collect_frames().map_err(|e| e.to_string())?;
+    if frames.is_empty() {
+        return Err("GIF has no frames".into());
+    }
+    let mut out_frames = Vec::with_capacity(frames.len());
+    for frame in frames {
+        let delay = frame.delay();
+        let rgba = frame.into_buffer();
+        let (src_w, src_h) = (rgba.width().max(1), rgba.height().max(1));
+        let (crop_w, crop_h) = if u64::from(src_w) * u64::from(target_h) > u64::from(src_h) * u64::from(target_w) {
+            (((u64::from(src_h) * u64::from(target_w)) / u64::from(target_h)).max(1) as u32, src_h)
+        } else {
+            (src_w, ((u64::from(src_w) * u64::from(target_h)) / u64::from(target_w)).max(1) as u32)
+        };
+        let cropped = image::imageops::crop_imm(&rgba, (src_w - crop_w) / 2, (src_h - crop_h) / 2, crop_w, crop_h).to_image();
+        let resized = image::imageops::resize(&cropped, target_w, target_h, image::imageops::FilterType::Triangle);
+        out_frames.push(image::Frame::from_parts(resized, 0, 0, delay));
+    }
+    let mut buf = Vec::new();
+    {
+        let mut encoder = GifEncoder::new_with_speed(&mut buf, 10);
+        encoder.set_repeat(Repeat::Infinite).map_err(|e| e.to_string())?;
+        encoder.encode_frames(out_frames).map_err(|e| e.to_string())?;
+    }
+    Ok(buf)
+}
+
 fn base64_encode(bytes: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
@@ -335,4 +511,29 @@ fn base64_encode(bytes: &[u8]) -> String {
         out.push(if chunk.len() > 2 { TABLE[(n & 63) as usize] as char } else { '=' });
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resize_gif_to_dongle;
+    use image::codecs::gif::{GifDecoder, GifEncoder};
+    use image::{AnimationDecoder, Delay, Frame, Rgba, RgbaImage};
+    use std::io::Cursor;
+
+    #[test]
+    fn oversized_gif_is_cropped_and_resized_to_dongle_dimensions() {
+        let mut src = Vec::new();
+        {
+            let mut enc = GifEncoder::new(&mut src);
+            let f1 = Frame::from_parts(RgbaImage::from_pixel(640, 480, Rgba([255, 0, 0, 255])), 0, 0, Delay::from_numer_denom_ms(100, 1));
+            let f2 = Frame::from_parts(RgbaImage::from_pixel(640, 480, Rgba([0, 0, 255, 255])), 0, 0, Delay::from_numer_denom_ms(100, 1));
+            enc.encode_frames([f1, f2]).unwrap();
+        }
+        let out = resize_gif_to_dongle(&src, 320, 170).unwrap();
+        assert_eq!(&out[..6], b"GIF89a");
+        assert_eq!(u16::from_le_bytes([out[6], out[7]]), 320);
+        assert_eq!(u16::from_le_bytes([out[8], out[9]]), 170);
+        let decoded = GifDecoder::new(Cursor::new(&out)).unwrap().into_frames().collect_frames().unwrap();
+        assert_eq!(decoded.len(), 2);
+    }
 }

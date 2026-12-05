@@ -12,6 +12,7 @@ import { isQueuedNotProcessedError, withHidOpenLockRetrying } from "./native-hid
 const OPEN_TIMEOUT_MS = 3000;
 const RESOLVE_INDEX_TIMEOUT_MS = 45000;
 const ACTION_TIMEOUT_MS = 15000;
+const UPLOAD_TIMEOUT_MS = 10 * 60 * 1000;
 const BUSY_RETRY_DELAY_MS = 500;
 const BUSY_RETRIES = 6;
 
@@ -45,7 +46,11 @@ export function callClientMethod(info: HidInterfaceInfo, method: string, ...args
             await withTimeout(client.resolveDeviceIndex(), RESOLVE_INDEX_TIMEOUT_MS, `${name}.resolveDeviceIndex()`);
           }
           if (typeof client[method] !== "function") throw new Error(`${method} not supported`);
-          const result = await withTimeout(client[method](...args), ACTION_TIMEOUT_MS, `${name}.${method}`);
+          const actionTimeoutMs =
+            method === "uploadDongleImages" || method === "readDongleImages"
+              ? UPLOAD_TIMEOUT_MS
+              : ACTION_TIMEOUT_MS;
+          const result = await withTimeout(client[method](...args), actionTimeoutMs, `${name}.${method}`);
           await client.close().catch(() => undefined);
           return result;
         } catch (error) {
