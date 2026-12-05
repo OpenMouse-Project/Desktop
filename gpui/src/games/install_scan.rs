@@ -158,9 +158,6 @@ fn scan_installed_programs(games: &[Game], ids: &mut HashSet<String>) {
         };
         for name in key.enum_keys().flatten() {
             let Ok(entry) = key.open_subkey(&name) else { continue };
-            let Ok(display) = entry.get_value::<String, _>("DisplayName") else {
-                continue;
-            };
             let location = entry
                 .get_value::<String, _>("InstallLocation")
                 .ok()
@@ -173,9 +170,7 @@ fn scan_installed_programs(games: &[Game], ids: &mut HashSet<String>) {
                 .ok()
                 .map(|value| icon_file(&value).to_path_buf())
                 .filter(|path| path.is_file() && is_executable(path));
-            let exe = icon.or_else(|| location.as_deref().and_then(first_executable));
-            let Some(exe) = exe else { continue };
-            if let Some(id) = installed_program(games, &display, &exe, location.as_deref()) {
+            if let Some(id) = installed_program(games, icon.as_deref(), location.as_deref()) {
                 ids.insert(id.to_string());
             }
         }
@@ -183,27 +178,23 @@ fn scan_installed_programs(games: &[Game], ids: &mut HashSet<String>) {
 }
 
 /// Pure part of the uninstall scan, kept separate so it can be tested
-/// without touching the real registry. An icon file alone is not enough: the
-/// executable named by the catalog must exist either as `exe` itself or in
-/// the program's install directory.
+/// without touching the real registry. The display name is irrelevant: a
+/// catalog executable must exist, either as the icon target itself or in the
+/// install directory. No executable match means not installed.
 fn installed_program<'a>(
     games: &'a [Game],
-    display: &str,
-    exe: &Path,
+    icon: Option<&Path>,
     install_dir: Option<&Path>,
 ) -> Option<&'a str> {
-    if !exe.is_file() || !is_executable(exe) {
-        return None;
-    }
-    let key = executable_key(exe);
-    let displayed = normalized_name(display);
+    let key = icon
+        .filter(|path| path.is_file() && is_executable(path))
+        .map(executable_key);
     games
         .iter()
         .find(|game| {
-            let by_exe = game.executables.iter().any(|candidate| executable_key(candidate) == key);
-            by_exe
-                || (normalized_name(&game.name) == displayed
-                    && install_dir.is_some_and(|dir| has_catalog_executable(game, dir)))
+            key.as_deref().is_some_and(|key| {
+                game.executables.iter().any(|candidate| executable_key(candidate) == key)
+            }) || install_dir.is_some_and(|dir| has_catalog_executable(game, dir))
         })
         .map(|game| game.id.as_str())
 }
@@ -237,41 +228,6 @@ fn icon_file(value: &str) -> &Path {
         value.split_once(',').map_or(value, |(path, _)| path)
     };
     Path::new(value.trim())
-}
-
-/// First executable in an installed program's directory, for entries that
-/// publish no `DisplayIcon`.
-fn first_executable(dir: &Path) -> Option<PathBuf> {
-    std::fs::read_dir(dir)
-        .ok()?
-        .flatten()
-        .map(|entry| entry.path())
-        .find(|path| path.is_file() && is_executable(path))
-}
-
-/// Names differ by launcher ("Tom Clancy's Rainbow Six Siege", "EA SPORTS
-/// Battlefield 6", "League of Legends / TFT"). Strip the decoration so the
-/// same game matches its catalog name wherever it was installed.
-fn normalized_name(value: &str) -> String {
-    let mut name = value.trim().to_ascii_lowercase();
-    for prefix in [
-        "tom clancy's ",
-        "ea sports ",
-        "call of duty: ",
-        "star wars ",
-        "the ",
-    ] {
-        if let Some(rest) = name.strip_prefix(prefix) {
-            name = rest.to_string();
-            break;
-        }
-    }
-    // "League of Legends / TFT" is one catalog entry for both products.
-    name = name.split(" / ").next().unwrap_or(&name).to_string();
-    if let Some((bare, _)) = name.split_once('(') {
-        name = bare.to_string();
-    }
-    name.chars().filter(|ch| ch.is_ascii_alphanumeric()).collect()
 }
 
 /// Compare executables without the launcher's build suffixes: EA's
