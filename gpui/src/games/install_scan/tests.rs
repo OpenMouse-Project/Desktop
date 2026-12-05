@@ -91,35 +91,47 @@ fn quoted_path(path: &Path) -> String {
 }
 
 #[test]
-fn installed_programs_need_an_exact_name_and_a_real_icon() {
+fn installed_programs_need_executable_evidence() {
     let dir = std::env::temp_dir().join(format!("openmouse-uninstall-{}", std::process::id()));
-    let _ = std::fs::create_dir_all(&dir);
-    let icon = dir.join("Apex.exe");
-    std::fs::write(&icon, b"fake").unwrap();
-    let quoted = format!("\"{}\"", icon.display());
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let exe = dir.join("r5apex.exe");
+    let dx12 = dir.join("r5apex_dx12.exe");
+    let icon = dir.join("apex.ico");
+    for path in [&exe, &dx12, &icon] {
+        std::fs::write(path, b"fake").unwrap();
+    }
     let mut games = vec![game(None, None, None)];
     games[0].name = "Apex Legends".into();
+    games[0].executables = vec!["r5apex.exe".into()];
 
-    assert_eq!(installed_program(&games, "Apex Legends", &quoted), Some("fixture"));
-    assert_eq!(installed_program(&games, "apex legends", &format!("{quoted},0")), Some("fixture"));
-    assert_eq!(installed_program(&games, "Apex Legends Extended", &quoted), None);
-    assert_eq!(
-        installed_program(&games, "Apex Legends", &format!("\"{}\"", dir.join("gone.exe").display())),
-        None
-    );
+    assert_eq!(installed_program(&games, "Apex Legends", &exe, Some(&dir)), Some("fixture"));
+    assert_eq!(installed_program(&games, "apex legends", &dx12, Some(&dir)), Some("fixture"));
+    // An icon resource left behind by an uninstall is not evidence.
+    assert_eq!(installed_program(&games, "Apex Legends", &icon, Some(&dir)), None);
+    // A known executable is enough even when the display name differs.
+    assert_eq!(installed_program(&games, "Apex Legends Extended", &exe, Some(&dir)), Some("fixture"));
+    // Exact name but no catalog executable anywhere: stale entry.
+    games[0].executables = vec!["missing.exe".into()];
+    assert_eq!(installed_program(&games, "Apex Legends", &exe, Some(&dir)), None);
 
-    // A launcher's display name and executable suffix may both differ.
+    // Paths containing commas must reach the check intact.
+    games[0].executables = vec!["r5apex.exe".into()];
+    let comma = dir.join("Apex, Legends");
+    std::fs::create_dir_all(&comma).unwrap();
+    let comma_exe = comma.join("r5apex.exe");
+    std::fs::write(&comma_exe, b"fake").unwrap();
+    assert_eq!(installed_program(&games, "Apex Legends", &comma_exe, Some(&comma)), Some("fixture"));
+
+    // Publisher prefix and a different executable name.
     games[0].name = "Rainbow Six Siege".into();
     games[0].executables = vec!["RainbowSix.exe".into()];
+    let r6 = dir.join("RainbowSix.exe");
+    std::fs::write(&r6, b"fake").unwrap();
     assert_eq!(
-        installed_program(&games, "Tom Clancy's Rainbow Six Siege", &quoted),
+        installed_program(&games, "Tom Clancy's Rainbow Six Siege", &r6, Some(&dir)),
         Some("fixture")
     );
-    let dx12 = dir.join("r5apex_dx12.exe");
-    std::fs::write(&dx12, b"fake").unwrap();
-    assert_eq!(installed_program(&games, "Whatever", &dx12.to_string_lossy()), None);
-    games[0].executables = vec!["r5apex.exe".into()];
-    assert_eq!(installed_program(&games, "Whatever", &dx12.to_string_lossy()), Some("fixture"));
 
     let _ = std::fs::remove_dir_all(&dir);
 }

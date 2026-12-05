@@ -161,21 +161,21 @@ fn scan_installed_programs(games: &[Game], ids: &mut HashSet<String>) {
             let Ok(display) = entry.get_value::<String, _>("DisplayName") else {
                 continue;
             };
+            let location = entry
+                .get_value::<String, _>("InstallLocation")
+                .ok()
+                .map(PathBuf::from);
+            // `DisplayIcon` may point at a .ico resource; that is not evidence
+            // the game is installed. Only an executable counts, otherwise look
+            // in InstallLocation (also covers Store entries with no icon).
             let icon = entry
                 .get_value::<String, _>("DisplayIcon")
                 .ok()
                 .map(|value| icon_file(&value).to_path_buf())
-                .filter(|path| path.is_file())
-                .or_else(|| {
-                    // Store/UWP entries often have no icon; fall back to the
-                    // first executable in their install directory.
-                    entry
-                        .get_value::<String, _>("InstallLocation")
-                        .ok()
-                        .and_then(|value| first_executable(Path::new(&value)))
-                });
-            let Some(icon) = icon else { continue };
-            if let Some(id) = installed_program(games, &display, &icon.to_string_lossy()) {
+                .filter(|path| path.is_file() && is_executable(path));
+            let exe = icon.or_else(|| location.as_deref().and_then(first_executable));
+            let Some(exe) = exe else { continue };
+            if let Some(id) = installed_program(games, &display, &exe, location.as_deref()) {
                 ids.insert(id.to_string());
             }
         }
@@ -183,22 +183,49 @@ fn scan_installed_programs(games: &[Game], ids: &mut HashSet<String>) {
 }
 
 /// Pure part of the uninstall scan, kept separate so it can be tested
-/// without touching the real registry. A program counts when its name is the
-/// catalog name (with the usual publisher prefixes/editions ignored) or its
-/// executable is one the catalog knows, and the executable is really there.
-fn installed_program<'a>(games: &'a [Game], display: &str, icon: &str) -> Option<&'a str> {
-    let icon = icon_file(icon);
-    if !icon.is_file() {
+/// without touching the real registry. An icon file alone is not enough: the
+/// executable named by the catalog must exist either as `exe` itself or in
+/// the program's install directory.
+fn installed_program<'a>(
+    games: &'a [Game],
+    display: &str,
+    exe: &Path,
+    install_dir: Option<&Path>,
+) -> Option<&'a str> {
+    if !exe.is_file() || !is_executable(exe) {
         return None;
     }
+    let key = executable_key(exe);
     let displayed = normalized_name(display);
-    let file = executable_key(icon);
     games
         .iter()
         .find(|game| {
-            normalized_name(&game.name) == displayed || game.executables.iter().any(|exe| executable_key(exe) == file)
+            let by_exe = game.executables.iter().any(|candidate| executable_key(candidate) == key);
+            by_exe
+                || (normalized_name(&game.name) == displayed
+                    && install_dir.is_some_and(|dir| has_catalog_executable(game, dir)))
         })
         .map(|game| game.id.as_str())
+}
+
+fn is_executable(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+}
+
+/// The display name may differ from the catalog's, so also check the install
+/// directory for one of the executables the catalog knows.
+fn has_catalog_executable(game: &Game, dir: &Path) -> bool {
+    std::fs::read_dir(dir).ok().is_some_and(|entries| {
+        entries.flatten().any(|entry| {
+            let path = entry.path();
+            path.is_file()
+                && is_executable(&path)
+                && game
+                    .executables
+                    .iter()
+                    .any(|candidate| executable_key(candidate) == executable_key(&path))
+        })
+    })
 }
 
 /// `DisplayIcon` is often `"C:\...\game.exe"` or `"...\game.exe",0`.
@@ -219,7 +246,7 @@ fn first_executable(dir: &Path) -> Option<PathBuf> {
         .ok()?
         .flatten()
         .map(|entry| entry.path())
-        .find(|path| path.is_file() && path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("exe")))
+        .find(|path| path.is_file() && is_executable(path))
 }
 
 /// Names differ by launcher ("Tom Clancy's Rainbow Six Siege", "EA SPORTS
