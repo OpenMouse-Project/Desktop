@@ -264,6 +264,16 @@ impl AppView {
         if old.tabs.lighting.as_ref().is_some_and(|l| l.write_only) {
             new.tabs.lighting = old.tabs.lighting.clone();
         }
+        // Write-only drivers (e.g. SteelSeries Prime Mini Wireless, issue #77)
+        // return hard-coded fallback defaults on a fresh status read; preserve
+        // all previously known settings rather than snapping back to defaults.
+        if !new.values_verified {
+            new.dpi = old.dpi;
+            new.dpi_y = old.dpi_y;
+            new.polling_hz = old.polling_hz;
+            new.lod = old.lod.clone();
+            new.surface = old.surface.clone();
+        }
         let differs: Vec<String> = expected
             .iter()
             .filter(|e| !(stale_polling && e.action == "pollingRate"))
@@ -429,6 +439,9 @@ impl AppView {
 
 /// The name of the setting, if the mouse does not report what was written.
 fn mismatch(readout: &DeviceReadout, expected: &Expected) -> Option<String> {
+    if !readout.values_verified {
+        return None;
+    }
     let wrote = &expected.value;
     let number = |n: Option<f64>| n.map(Value::from);
     let text = |t: &Option<String>| t.clone().map(Value::from);

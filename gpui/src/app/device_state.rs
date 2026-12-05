@@ -186,6 +186,10 @@ pub(super) struct DeviceReadout {
     pub(super) firmware: Vec<String>,
     /// `ui.settingsReady` reported by the protocol driver (`true` when absent).
     pub(super) settings_ready: bool,
+    /// `ui.valuesVerified` reported by the protocol driver (`true` when absent).
+    /// `false` for write-only drivers (e.g. SteelSeries Prime Mini Wireless)
+    /// whose status read returns fallback defaults rather than hardware state.
+    pub(super) values_verified: bool,
     /// `ui.statusNote` reported by the protocol driver when settings could not
     /// be read (e.g. a sleeping wireless mouse behind a receiver).
     pub(super) status_note: Option<String>,
@@ -271,6 +275,11 @@ impl DeviceReadout {
             settings_ready: s
                 .get("ui")
                 .and_then(|u| u.get("settingsReady"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true),
+            values_verified: s
+                .get("ui")
+                .and_then(|u| u.get("valuesVerified"))
                 .and_then(|v| v.as_bool())
                 .unwrap_or(true),
             status_note: s

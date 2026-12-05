@@ -178,6 +178,37 @@ impl AppView {
         .detach();
     }
 
+    /// Picks 1–6 images or GIFs for a dongle screen (320×170), keeping GIFs
+    /// verbatim and converting static images to big-endian RGB565.
+    pub(super) fn open_control_image(&mut self, id: String, cx: &mut Context<Self>) {
+        let Some(key) = self.devices.tiles.get(self.devices.selected).map(|t| t.key.clone()) else { return };
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Upload".into()),
+        });
+        cx.spawn(async move |view, cx| {
+            let Ok(Ok(Some(paths))) = picked.await else { return };
+            if paths.is_empty() {
+                return;
+            }
+            let encoded = cx
+                .background_executor()
+                .spawn(async move { encode_dongle_images(paths) })
+                .await;
+            let _ = view.update(cx, |v: &mut Self, cx| {
+                let same = v.devices.tiles.get(v.devices.selected).is_some_and(|t| t.key == key) && v.editing_profile().is_none();
+                match encoded {
+                    Ok(_) if !same => v.show_toast("The device changed while picking images. Nothing was uploaded.", true, cx),
+                    Ok(images) => v.set_control(id, images, cx),
+                    Err(err) => v.show_toast(err, true, cx),
+                }
+            });
+        })
+        .detach();
+    }
+
     /// Click, press a key or combination, then Assign.
     pub(super) fn render_shortcut_control(&self, c: &ControlSpec, cx: &mut Context<Self>) -> AnyElement {
         let Some((key, handle)) = self.text_key(c).and_then(|k| self.text_controls.listening.get(&k).map(|h| (k, h.clone())))
@@ -223,4 +254,85 @@ impl AppView {
             }));
         h_flex().gap_2().items_center().child(boxed).child(assign).into_any_element()
     }
+}
+
+fn encode_dongle_images(paths: Vec<std::path::PathBuf>) -> Result<serde_json::Value, String> {
+    use std::io::Read;
+
+    const MAX_SLOTS: usize = 6;
+    const MAX_BYTES: usize = 13 * 1024 * 1024;
+    const MAX_INPUT_BYTES: usize = 32 * 1024 * 1024;
+    const WIDTH: u32 = 320;
+    const HEIGHT: u32 = 170;
+
+    if paths.len() > MAX_SLOTS {
+        return Err(format!("Pick at most {MAX_SLOTS} images (1 Main + up to 5 Random)."));
+    }
+
+    let mut total_bytes = 0usize;
+    let mut out = Vec::with_capacity(paths.len());
+    for path in paths {
+        let file = std::fs::File::open(&path).map_err(|_| format!("Couldn't open {}.", path.display()))?;
+        let mut raw = Vec::new();
+        file.take((MAX_INPUT_BYTES + 1) as u64)
+            .read_to_end(&mut raw)
+            .map_err(|_| format!("Couldn't read {}.", path.display()))?;
+        if raw.len() > MAX_INPUT_BYTES {
+            return Err(format!("{} is too large (max 32 MB per file).", path.display()));
+        }
+        let is_gif = raw.len() >= 10 && (&raw[..6] == b"GIF87a" || &raw[..6] == b"GIF89a");
+        let (width, height, format, payload) = if is_gif {
+            let w = u16::from_le_bytes([raw[6], raw[7]]) as u32;
+            let h = u16::from_le_bytes([raw[8], raw[9]]) as u32;
+            (if w > 0 { w } else { WIDTH }, if h > 0 { h } else { HEIGHT }, "gif", raw)
+        } else {
+            let img = image::load_from_memory(&raw)
+                .map_err(|_| format!("Couldn't decode {} as an image or GIF.", path.display()))?;
+            // Crop to target aspect ratio before resizing so extreme aspect ratios
+            // (e.g. 1x65535) never allocate a giant intermediate buffer.
+            let (src_w, src_h) = (img.width().max(1), img.height().max(1));
+            let (crop_w, crop_h) = if u64::from(src_w) * u64::from(HEIGHT) > u64::from(src_h) * u64::from(WIDTH) {
+                (((u64::from(src_h) * u64::from(WIDTH)) / u64::from(HEIGHT)).max(1) as u32, src_h)
+            } else {
+                (src_w, ((u64::from(src_w) * u64::from(HEIGHT)) / u64::from(WIDTH)).max(1) as u32)
+            };
+            let cropped = img.crop_imm((src_w - crop_w) / 2, (src_h - crop_h) / 2, crop_w, crop_h);
+            let resized = cropped.resize_exact(WIDTH, HEIGHT, image::imageops::FilterType::Lanczos3).to_rgb8();
+            let mut rgb565 = Vec::with_capacity((WIDTH * HEIGHT * 2) as usize);
+            for pixel in resized.pixels() {
+                let [r, g, b] = pixel.0;
+                let value = (((r as u16) & 0xf8) << 8) | (((g as u16) & 0xfc) << 3) | ((b as u16) >> 3);
+                rgb565.push((value >> 8) as u8);
+                rgb565.push((value & 0xff) as u8);
+            }
+            (WIDTH, HEIGHT, "rgb565", rgb565)
+        };
+        total_bytes += payload.len();
+        if total_bytes > MAX_BYTES {
+            return Err("Selected images exceed the dongle's 13 MB limit.".to_string());
+        }
+        out.push(json!({
+            "width": width,
+            "height": height,
+            "format": format,
+            "base64": base64_encode(&payload),
+        }));
+    }
+    Ok(serde_json::Value::Array(out))
+}
+
+fn base64_encode(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
+        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 63) as usize] as char);
+        out.push(TABLE[((n >> 12) & 63) as usize] as char);
+        out.push(if chunk.len() > 1 { TABLE[((n >> 6) & 63) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 2 { TABLE[(n & 63) as usize] as char } else { '=' });
+    }
+    out
 }

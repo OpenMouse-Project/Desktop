@@ -259,14 +259,6 @@ export function extras(s: any): Section[] {
         current: wl.lodMode,
       });
     }
-    if (typeof s.supportsSeparateDpiAxes === "boolean") {
-      sensorControls.push({
-        id: "wl.separateAxes",
-        label: "Independent X/Y DPI",
-        kind: "toggle",
-        current: s.supportsSeparateDpiAxes,
-      });
-    }
     if (wl.sensorPosition) {
       sensorControls.push({
         id: "wl.sensorX",
@@ -285,6 +277,13 @@ export function extras(s: any): Section[] {
         max: 5,
         step: 1,
         current: wl.sensorPosition.y,
+      });
+      sensorControls.push({
+        id: "wl.sensorReset",
+        label: "Sensor position",
+        kind: "button",
+        options: [{ value: true, label: "Restore (0, 0)" }],
+        current: null,
       });
     }
     if (wl.bhopWheel) {
@@ -306,27 +305,40 @@ export function extras(s: any): Section[] {
           ],
           current: wl.bhopWheel.direction,
         });
-        sensorControls.push({
-          id: "wl.bhopWindow",
-          label: "BHop filter window",
-          kind: "number",
-          min: 0,
-          max: 750,
-          step: 10,
-          unit: "ms",
-          current: wl.bhopWheel.windowMs,
-        });
       }
-    }
-    if (wl.dynamicDpi) {
       sensorControls.push({
-        id: "wl.dynDpi",
-        label: "Dynamic DPI",
-        kind: "toggle",
-        current: Boolean(wl.dynamicDpi.enabled),
+        id: "wl.bhopWindow",
+        label: "BHop filter window",
+        kind: "number",
+        min: 0,
+        max: 750,
+        step: 10,
+        unit: "ms",
+        current: wl.bhopWheel.windowMs,
       });
     }
     if (sensorControls.length) out.push({ title: "WLMouse · Sensor & scroll", controls: sensorControls });
+
+    if (wl.dynamicDpi) {
+      const pts: Array<{ speed: number; ratio: number }> = Array.isArray(wl.dynamicDpi.points) && wl.dynamicDpi.points.length
+        ? wl.dynamicDpi.points
+        : [{ speed: 0, ratio: 1 }, { speed: 20, ratio: 2.62 }, { speed: 40, ratio: 4.8 }];
+      const curveControls: Control[] = [
+        {
+          id: "wl.curve/enabled",
+          label: "Dynamic DPI",
+          kind: "toggle",
+          current: Boolean(wl.dynamicDpi.enabled),
+        },
+      ];
+      pts.forEach((pt, idx) => {
+        curveControls.push(
+          { id: `wl.curve.${idx}.speed`, label: `Point ${idx + 1} speed`, kind: "number", min: 0, max: 250, step: 1, current: pt.speed },
+          { id: `wl.curve.${idx}.gain`, label: `Point ${idx + 1} ratio`, kind: "number", min: 0.1, max: 8, step: 0.01, current: pt.ratio },
+        );
+      });
+      out.push({ title: "WLMouse · Dynamic DPI", controls: curveControls });
+    }
 
     if (wl.dongleScreen) {
       const lcd = wl.dongleScreen;
@@ -356,6 +368,22 @@ export function extras(s: any): Section[] {
             description: "Double-tap the receiver touchscreen to open the configurator.",
             kind: "toggle",
             current: Boolean(lcd.doubleTapEnabled),
+          },
+          {
+            id: "wl.lcdUpload",
+            label: "Custom visuals",
+            description: "Pick 1 Main + up to 5 Random images or GIFs (320×170, max 13 MB).",
+            kind: "openImage",
+            options: [{ value: true, label: "Upload images / GIFs" }],
+            current: null,
+          },
+          {
+            id: "wl.lcdDelete",
+            label: "Reset visuals",
+            description: "Deletes uploaded images and restores the default dongle visuals.",
+            kind: "button",
+            options: [{ value: true, label: "Delete custom images" }],
+            current: null,
           },
         ],
       });
@@ -908,6 +936,10 @@ export async function writeControl(info: HidInterfaceInfo, status: any, id: stri
       await callClientMethod(info, "setSeparateDpiAxes", Boolean(value));
       status.supportsSeparateDpiAxes = Boolean(value);
       return;
+    case "wl.sensorReset":
+      await callClientMethod(info, "setSensorPosition", 0, 0);
+      if (status.wlmouse) status.wlmouse.sensorPosition = { x: 0, y: 0 };
+      return;
     case "wl.sensorX": case "wl.sensorY": {
       const cur = status.wlmouse?.sensorPosition ?? { x: 0, y: 0 };
       const x = id === "wl.sensorX" ? Math.round(Number(value)) : cur.x;
@@ -927,9 +959,19 @@ export async function writeControl(info: HidInterfaceInfo, status: any, id: stri
       if (status.wlmouse) status.wlmouse.bhopWheel = next;
       return;
     }
-    case "wl.dynDpi": {
+    case "wl.dynDpi": case "wl.curve/enabled": {
       const cur = status.wlmouse?.dynamicDpi ?? { enabled: false, points: [{ speed: 0, ratio: 1 }, { speed: 20, ratio: 2.62 }, { speed: 40, ratio: 4.8 }] };
       const next = { ...cur, enabled: Boolean(value) };
+      await callClientMethod(info, "setDynamicDpi", next);
+      if (status.wlmouse) status.wlmouse.dynamicDpi = next;
+      return;
+    }
+    case "wl.curve": {
+      const cur = status.wlmouse?.dynamicDpi ?? { enabled: true, points: [{ speed: 0, ratio: 1 }, { speed: 20, ratio: 2.62 }, { speed: 40, ratio: 4.8 }] };
+      const points = Array.isArray(value)
+        ? value.map((pair: any) => ({ speed: Math.round(Number(pair[0])), ratio: Number(pair[1]) }))
+        : cur.points;
+      const next = { ...cur, points };
       await callClientMethod(info, "setDynamicDpi", next);
       if (status.wlmouse) status.wlmouse.dynamicDpi = next;
       return;
@@ -945,6 +987,21 @@ export async function writeControl(info: HidInterfaceInfo, status: any, id: stri
     case "wl.lcdDoubleTap":
       await callClientMethod(info, "setDongleDoubleTap", Boolean(value));
       if (status.wlmouse?.dongleScreen) status.wlmouse.dongleScreen.doubleTapEnabled = Boolean(value);
+      return;
+    case "wl.lcdUpload": {
+      const items = Array.isArray(value) ? value : [];
+      if (!items.length) return;
+      const images = items.map((item: any) => ({
+        width: Number(item.width) || 320,
+        height: Number(item.height) || 170,
+        format: item.format === "gif" ? "gif" : "rgb565",
+        data: decodeBase64(String(item.base64 ?? "")),
+      }));
+      await callClientMethod(info, "uploadDongleImages", images);
+      return;
+    }
+    case "wl.lcdDelete":
+      await callClientMethod(info, "deleteDongleImages");
       return;
     case "gen.profile": return w.setProfile(info, Number(value));
     case "gen.powerMode": return callClientMethod(info, "setPowerMode", value);
@@ -1004,4 +1061,39 @@ export async function writeLighting(info: HidInterfaceInfo, status: any, edit: {
     speed: showSpeed ? edit.speed ?? l.speed ?? 1 : null,
     writeOnly: l.writeOnly,
   } as any);
+}
+
+const B64_LOOKUP = (() => {
+  const table = new Uint8Array(128).fill(255);
+  const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  for (let i = 0; i < chars.length; i += 1) table[chars.charCodeAt(i)] = i;
+  return table;
+})();
+
+function decodeBase64(input: string): Uint8Array {
+  const clean = input.replace(/[^A-Za-z0-9+/]/g, "");
+  const out = new Uint8Array(Math.floor((clean.length * 3) / 4));
+  let pos = 0;
+  for (let i = 0; i + 3 < clean.length; i += 4) {
+    const a = B64_LOOKUP[clean.charCodeAt(i)]!;
+    const b = B64_LOOKUP[clean.charCodeAt(i + 1)]!;
+    const c = B64_LOOKUP[clean.charCodeAt(i + 2)]!;
+    const d = B64_LOOKUP[clean.charCodeAt(i + 3)]!;
+    out[pos++] = (a << 2) | (b >> 4);
+    out[pos++] = ((b & 15) << 4) | (c >> 2);
+    out[pos++] = ((c & 3) << 6) | d;
+  }
+  const rem = clean.length & 3;
+  if (rem === 2) {
+    const a = B64_LOOKUP[clean.charCodeAt(clean.length - 2)]!;
+    const b = B64_LOOKUP[clean.charCodeAt(clean.length - 1)]!;
+    out[pos++] = (a << 2) | (b >> 4);
+  } else if (rem === 3) {
+    const a = B64_LOOKUP[clean.charCodeAt(clean.length - 3)]!;
+    const b = B64_LOOKUP[clean.charCodeAt(clean.length - 2)]!;
+    const c = B64_LOOKUP[clean.charCodeAt(clean.length - 1)]!;
+    out[pos++] = (a << 2) | (b >> 4);
+    out[pos++] = ((b & 15) << 4) | (c >> 2);
+  }
+  return out.subarray(0, pos);
 }

@@ -133,8 +133,10 @@ const SPECS: Spec[] = [
   toggle("perf.x.ot.responsive", "setMotionSyncResponsive", "performance", "Motion sync tuning", "otMotionSyncResponsive", "Responsive motion sync"),
   toggle("perf.x.ot.smooth", "setMotionSyncSmooth", "performance", "Motion sync tuning", "otMotionSyncSmooth", "Smooth motion sync"),
 
+  // ── Sensor (shared) ─────────────────────────────────────────────────────
+  toggle("perf.x.hit.separate", "setSeparateDpiAxes", "performance", "Sensor", "supportsSeparateDpiAxes", "Separate X and Y DPI"),
+
   // ── Hitscan ─────────────────────────────────────────────────────────────
-  toggle("perf.x.hit.separate", "setSeparateDpiAxes", "performance", "Hitscan sensor", "supportsSeparateDpiAxes", "Separate X and Y DPI"),
   toggle("perf.x.hit.competitive", "setTrackingMode", "performance", "Hitscan sensor", "hitscanCompetitiveMode", "Competitive mode"),
   toggle("x.hit.scroll", "setScrollHighPerformance", "advanced", "Hitscan", "hitscanTournamentScroll", "High-performance scroll wheel"),
   ...(["left", "right"] as const).map((side): Spec => ({
