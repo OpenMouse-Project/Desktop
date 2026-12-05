@@ -187,7 +187,9 @@ const BRANDS: Record<string, Brand> = {
 };
 
 export function macroPanel(status: any): MacroPanel | null {
-  if (status.driverName === "WLMouseHidClient" && !status.wlmouse?.macroSlots) return null;
+  if (status.driverName === "WLMouseHidClient") {
+    return status.wlmouse?.macroSlots ? BRANDS.WLMouseHidClient!.panel() : null;
+  }
   const brand = BRANDS[status.driverName];
   return brand && (status.methods ?? []).includes(brand.method) ? brand.panel() : null;
 }

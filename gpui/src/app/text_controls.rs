@@ -257,8 +257,11 @@ impl AppView {
 }
 
 fn encode_dongle_images(paths: Vec<std::path::PathBuf>) -> Result<serde_json::Value, String> {
+    use std::io::Read;
+
     const MAX_SLOTS: usize = 6;
     const MAX_BYTES: usize = 13 * 1024 * 1024;
+    const MAX_INPUT_BYTES: usize = 32 * 1024 * 1024;
     const WIDTH: u32 = 320;
     const HEIGHT: u32 = 170;
 
@@ -269,7 +272,14 @@ fn encode_dongle_images(paths: Vec<std::path::PathBuf>) -> Result<serde_json::Va
     let mut total_bytes = 0usize;
     let mut out = Vec::with_capacity(paths.len());
     for path in paths {
-        let raw = std::fs::read(&path).map_err(|_| format!("Couldn't read {}.", path.display()))?;
+        let file = std::fs::File::open(&path).map_err(|_| format!("Couldn't open {}.", path.display()))?;
+        let mut raw = Vec::new();
+        file.take((MAX_INPUT_BYTES + 1) as u64)
+            .read_to_end(&mut raw)
+            .map_err(|_| format!("Couldn't read {}.", path.display()))?;
+        if raw.len() > MAX_INPUT_BYTES {
+            return Err(format!("{} is too large (max 32 MB per file).", path.display()));
+        }
         let is_gif = raw.len() >= 10 && (&raw[..6] == b"GIF87a" || &raw[..6] == b"GIF89a");
         let (width, height, format, payload) = if is_gif {
             let w = u16::from_le_bytes([raw[6], raw[7]]) as u32;
@@ -278,7 +288,16 @@ fn encode_dongle_images(paths: Vec<std::path::PathBuf>) -> Result<serde_json::Va
         } else {
             let img = image::load_from_memory(&raw)
                 .map_err(|_| format!("Couldn't decode {} as an image or GIF.", path.display()))?;
-            let resized = img.resize_to_fill(WIDTH, HEIGHT, image::imageops::FilterType::Lanczos3).to_rgb8();
+            // Crop to target aspect ratio before resizing so extreme aspect ratios
+            // (e.g. 1x65535) never allocate a giant intermediate buffer.
+            let (src_w, src_h) = (img.width().max(1), img.height().max(1));
+            let (crop_w, crop_h) = if u64::from(src_w) * u64::from(HEIGHT) > u64::from(src_h) * u64::from(WIDTH) {
+                (((u64::from(src_h) * u64::from(WIDTH)) / u64::from(HEIGHT)).max(1) as u32, src_h)
+            } else {
+                (src_w, ((u64::from(src_w) * u64::from(HEIGHT)) / u64::from(WIDTH)).max(1) as u32)
+            };
+            let cropped = img.crop_imm((src_w - crop_w) / 2, (src_h - crop_h) / 2, crop_w, crop_h);
+            let resized = cropped.resize_exact(WIDTH, HEIGHT, image::imageops::FilterType::Lanczos3).to_rgb8();
             let mut rgb565 = Vec::with_capacity((WIDTH * HEIGHT * 2) as usize);
             for pixel in resized.pixels() {
                 let [r, g, b] = pixel.0;

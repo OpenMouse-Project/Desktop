@@ -323,7 +323,7 @@ export function extras(s: any): Section[] {
         : [{ speed: 0, ratio: 1 }, { speed: 20, ratio: 2.62 }, { speed: 40, ratio: 4.8 }];
       const curveControls: Control[] = [
         {
-          id: "wl.dynDpi",
+          id: "wl.curve/enabled",
           label: "Dynamic DPI",
           kind: "toggle",
           current: Boolean(wl.dynamicDpi.enabled),
@@ -331,8 +331,8 @@ export function extras(s: any): Section[] {
       ];
       pts.forEach((pt, idx) => {
         curveControls.push(
-          { id: `wl.curve.${idx}.speed`, label: `Point ${idx + 1} speed`, kind: "number", min: 0, max: 100, step: 1, current: pt.speed },
-          { id: `wl.curve.${idx}.gain`, label: `Point ${idx + 1} ratio`, kind: "number", min: 0.1, max: 10, step: 0.01, current: pt.ratio },
+          { id: `wl.curve.${idx}.speed`, label: `Point ${idx + 1} speed`, kind: "number", min: 0, max: 250, step: 1, current: pt.speed },
+          { id: `wl.curve.${idx}.gain`, label: `Point ${idx + 1} ratio`, kind: "number", min: 0.1, max: 8, step: 0.01, current: pt.ratio },
         );
       });
       out.push({ title: "WLMouse · Dynamic DPI", controls: curveControls });
@@ -930,6 +930,10 @@ export async function writeControl(info: HidInterfaceInfo, status: any, id: stri
       if (status.wlmouse) { status.wlmouse.lodMode = mode; status.wlmouse.lodMm = mm; }
       return;
     }
+    case "wl.separateAxes":
+      await callClientMethod(info, "setSeparateDpiAxes", Boolean(value));
+      status.supportsSeparateDpiAxes = Boolean(value);
+      return;
     case "wl.sensorReset":
       await callClientMethod(info, "setSensorPosition", 0, 0);
       if (status.wlmouse) status.wlmouse.sensorPosition = { x: 0, y: 0 };
@@ -953,7 +957,7 @@ export async function writeControl(info: HidInterfaceInfo, status: any, id: stri
       if (status.wlmouse) status.wlmouse.bhopWheel = next;
       return;
     }
-    case "wl.dynDpi": {
+    case "wl.dynDpi": case "wl.curve/enabled": {
       const cur = status.wlmouse?.dynamicDpi ?? { enabled: false, points: [{ speed: 0, ratio: 1 }, { speed: 20, ratio: 2.62 }, { speed: 40, ratio: 4.8 }] };
       const next = { ...cur, enabled: Boolean(value) };
       await callClientMethod(info, "setDynamicDpi", next);

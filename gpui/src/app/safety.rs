@@ -265,22 +265,14 @@ impl AppView {
             new.tabs.lighting = old.tabs.lighting.clone();
         }
         // Write-only drivers (e.g. SteelSeries Prime Mini Wireless, issue #77)
-        // return hard-coded fallback defaults on a fresh status read; keep the
-        // values just written rather than snapping back to 400 DPI / 1000 Hz.
+        // return hard-coded fallback defaults on a fresh status read; preserve
+        // all previously known settings rather than snapping back to defaults.
         if !new.values_verified {
-            if expected.iter().any(|e| e.action == "dpi") {
-                new.dpi = old.dpi;
-                new.dpi_y = old.dpi_y;
-            }
-            if expected.iter().any(|e| e.action == "pollingRate") {
-                new.polling_hz = old.polling_hz;
-            }
-            if expected.iter().any(|e| e.action == "liftOff") {
-                new.lod = old.lod.clone();
-            }
-            if expected.iter().any(|e| e.action == "surface") {
-                new.surface = old.surface.clone();
-            }
+            new.dpi = old.dpi;
+            new.dpi_y = old.dpi_y;
+            new.polling_hz = old.polling_hz;
+            new.lod = old.lod.clone();
+            new.surface = old.surface.clone();
         }
         let differs: Vec<String> = expected
             .iter()
