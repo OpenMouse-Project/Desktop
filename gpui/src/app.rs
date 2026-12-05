@@ -145,6 +145,8 @@ pub struct AppView {
     sidebar_collapsed: bool,
     settings: Settings,
     games: Vec<Game>,
+    /// True while the Games page's manual rescan runs off the UI thread.
+    games_scanning: bool,
     devices: Devices,
     /// Linux `/dev/hidraw*` mouse nodes blocked by permissions (always empty off Linux).
     hid_blocked: Vec<String>,
@@ -314,6 +316,7 @@ impl AppView {
             sidebar_collapsed: false,
             settings,
             games,
+            games_scanning: false,
             devices: Devices::default(),
             hid_blocked: Vec::new(),
             udev_fix: UdevFix::Idle,
@@ -527,6 +530,7 @@ impl Default for AppView {
             sidebar_collapsed: false,
             settings: Settings::default(),
             games: Vec::new(),
+            games_scanning: false,
             devices: Devices::default(),
             hid_blocked: Vec::new(),
             udev_fix: UdevFix::Idle,

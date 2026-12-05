@@ -91,6 +91,59 @@ fn quoted_path(path: &Path) -> String {
 }
 
 #[test]
+fn icon_file_keeps_commas_in_paths_and_strips_only_resource_indexes() {
+    let cases = [
+        (r"C:\Games\Apex, Legends\r5apex.exe,0", r"C:\Games\Apex, Legends\r5apex.exe"),
+        (r#" "C:\Games\Apex, Legends\r5apex.exe",0 "#, r"C:\Games\Apex, Legends\r5apex.exe"),
+        (r"C:\Games\Apex, Legends\r5apex.exe", r"C:\Games\Apex, Legends\r5apex.exe"),
+        (r"C:\Games\game.exe, 12", r"C:\Games\game.exe"),
+    ];
+    for (value, expected) in cases {
+        assert_eq!(icon_file(value).to_string_lossy(), expected, "{value}");
+    }
+}
+
+#[test]
+fn installed_programs_need_executable_evidence() {
+    let dir = std::env::temp_dir().join(format!("openmouse-uninstall-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let exe = dir.join("r5apex.exe");
+    let dx12 = dir.join("r5apex_dx12.exe");
+    let helper = dir.join("EADesktop.exe");
+    let icon = dir.join("apex.ico");
+    for path in [&exe, &dx12, &helper, &icon] {
+        std::fs::write(path, b"fake").unwrap();
+    }
+    let mut games = vec![game(None, None, None)];
+    games[0].name = "Apex Legends".into();
+    games[0].executables = vec!["r5apex.exe".into()];
+
+    assert_eq!(installed_program(&games, Some(&exe), None), Some("fixture"));
+    assert_eq!(installed_program(&games, Some(&dx12), None), Some("fixture"));
+    // An icon resource on its own is not evidence, and neither is nothing.
+    assert_eq!(installed_program(&games, Some(&icon), None), None);
+    assert_eq!(installed_program(&games, None, None), None);
+    // A helper executable and a different display name do not hide a catalog
+    // executable that is present in InstallLocation.
+    assert_eq!(installed_program(&games, Some(&helper), Some(&dir)), Some("fixture"));
+    assert_eq!(installed_program(&games, None, Some(&dir)), Some("fixture"));
+    // Stale entry: no catalog executable anywhere.
+    games[0].executables = vec!["missing.exe".into()];
+    assert_eq!(installed_program(&games, Some(&helper), Some(&dir)), None);
+
+    // Paths containing commas must reach the check intact.
+    games[0].executables = vec!["r5apex.exe".into()];
+    let comma = dir.join("Apex, Legends");
+    std::fs::create_dir_all(&comma).unwrap();
+    let comma_exe = comma.join("r5apex.exe");
+    std::fs::write(&comma_exe, b"fake").unwrap();
+    assert_eq!(installed_program(&games, Some(&comma_exe), None), Some("fixture"));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn steam_scans_modern_and_legacy_extra_libraries_and_deduplicates_roots() {
     let f = Fixture::new();
     f.steam("Steam", 10, "Main Game");

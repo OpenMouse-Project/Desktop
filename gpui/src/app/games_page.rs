@@ -22,6 +22,42 @@ fn badge(text: &'static str, accent: Hsla, cx: &App) -> Div {
 }
 
 impl AppView {
+    /// Re-read the launcher manifests right now. The scan is blocking, so it
+    /// runs on the background executor; back on the UI thread only the
+    /// `installed` flags are applied, leaving running games, profiles and the
+    /// periodic watchers untouched. One scan at a time, like device rescan.
+    pub(super) fn rescan_games(&mut self, cx: &mut Context<Self>) {
+        if self.games_scanning {
+            return;
+        }
+        crate::logging::log("[games] manual rescan requested");
+        self.games_scanning = true;
+        cx.notify();
+        let catalog = self.games.clone();
+        cx.spawn(async move |view, cx| {
+            let updates = cx
+                .background_executor()
+                .spawn(async move { crate::game_watcher::scan_installed(&catalog) })
+                .await;
+            let _ = view.update(cx, |this, cx| {
+                this.games_scanning = false;
+                let changed = updates.iter().filter(|update| update.installed.is_some()).count();
+                this.apply_game_updates(&updates, cx);
+                let message = if changed == 0 {
+                    "Games rescanned — no changes found".to_string()
+                } else {
+                    format!(
+                        "Games rescanned — {} {} updated",
+                        changed,
+                        if changed == 1 { "game" } else { "games" }
+                    )
+                };
+                this.show_toast(message, false, cx);
+            });
+        })
+        .detach();
+    }
+
     /// Games page: a header with live counts, then the installed/running
     /// games and the rest of the catalog as grids of poster cards. Cached art
     /// falls back to a name-initial tile until prefetch completes.
@@ -49,12 +85,28 @@ impl AppView {
             .gap_6()
             .overflow_y_scrollbar()
             .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).text_color(fg).child("Games"))
-                    .child(div().text_sm().text_color(muted).child(subtitle)),
+                h_flex()
+                    .justify_between()
+                    .items_center()
+                    .gap_4()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).text_color(fg).child("Games"))
+                            .child(div().text_sm().text_color(muted).child(subtitle)),
+                    )
+                    .child(
+                        Button::new("rescan-games")
+                            .compact()
+                            .icon(IconName::RefreshCw)
+                            .label(if self.games_scanning { "Scanning…" } else { "Rescan" })
+                            .loading(self.games_scanning)
+                            .disabled(self.games_scanning)
+                            .tooltip("Look for newly installed games again")
+                            .on_click(cx.listener(|this, _, _, cx| this.rescan_games(cx))),
+                    ),
             )
             .child(self.render_game_section(cx, "Installed & running", "Pick a game or app to give it its own mouse profile.", &installed, false))
             .child(self.render_game_section(cx, "More games", "Not found on this PC. Profiles you set up still apply once they are installed.", &rest, true))

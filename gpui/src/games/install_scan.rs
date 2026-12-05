@@ -93,6 +93,10 @@ struct Installed {
     steam: HashSet<u32>,
     epic: HashSet<String>,
     riot: HashSet<&'static str>,
+    /// Catalog ids found in the OS's installed-programs list. A last resort
+    /// for launchers with no manifest of their own (EA's Apex, Battle.net's
+    /// Overwatch, and so on).
+    programs: HashSet<String>,
 }
 
 pub(super) fn mark_installed(games: &mut [Game]) {
@@ -104,6 +108,7 @@ fn mark_with_roots(games: &mut [Game], roots: &Roots) {
     scan_steam(&roots.steam, &mut installed.steam);
     scan_epic(&roots.epic, &mut installed.epic);
     scan_riot(roots, &mut installed.riot);
+    scan_installed_programs(games, &mut installed.programs);
     for game in games {
         game.installed = game
             .steam_app_id
@@ -115,8 +120,142 @@ fn mark_with_roots(games: &mut [Game], roots: &Roots) {
             || game
                 .riot_id
                 .as_deref()
-                .is_some_and(|id| installed.riot.contains(id));
+                .is_some_and(|id| installed.riot.contains(id))
+            || installed.programs.contains(&game.id);
     }
+}
+
+/// Non-Windows platforms have no central uninstall registry; launcher
+/// manifests above cover the games we know about there.
+#[cfg(not(target_os = "windows"))]
+fn scan_installed_programs(_games: &[Game], _ids: &mut HashSet<String>) {}
+
+/// Windows records every installed game under Uninstall, including EA and
+/// Battle.net titles that publish no manifest we recognise. Only an exact
+/// catalog name with a real executable on disk counts: stale entries and
+/// similarly named tools never make a game look installed.
+#[cfg(target_os = "windows")]
+fn scan_installed_programs(games: &[Game], ids: &mut HashSet<String>) {
+    use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ};
+    use winreg::RegKey;
+
+    for (root, path) in [
+        (
+            HKEY_LOCAL_MACHINE,
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+        ),
+        (
+            HKEY_LOCAL_MACHINE,
+            r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
+        ),
+        (
+            HKEY_CURRENT_USER,
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+        ),
+    ] {
+        let Ok(key) = RegKey::predef(root).open_subkey_with_flags(path, KEY_READ) else {
+            continue;
+        };
+        for name in key.enum_keys().flatten() {
+            let Ok(entry) = key.open_subkey(&name) else { continue };
+            let location = entry
+                .get_value::<String, _>("InstallLocation")
+                .ok()
+                .map(PathBuf::from);
+            // `DisplayIcon` may point at a .ico resource; that is not evidence
+            // the game is installed. Only an executable counts, otherwise look
+            // in InstallLocation (also covers Store entries with no icon).
+            let icon = entry
+                .get_value::<String, _>("DisplayIcon")
+                .ok()
+                .map(|value| icon_file(&value).to_path_buf())
+                .filter(|path| path.is_file() && is_executable(path));
+            if let Some(id) = installed_program(games, icon.as_deref(), location.as_deref()) {
+                ids.insert(id.to_string());
+            }
+        }
+    }
+}
+
+/// Pure part of the uninstall scan, kept separate so it can be tested
+/// without touching the real registry. The display name is irrelevant: a
+/// catalog executable must exist, either as the icon target itself or in the
+/// install directory. No executable match means not installed.
+fn installed_program<'a>(
+    games: &'a [Game],
+    icon: Option<&Path>,
+    install_dir: Option<&Path>,
+) -> Option<&'a str> {
+    let key = icon
+        .filter(|path| path.is_file() && is_executable(path))
+        .map(executable_key);
+    games
+        .iter()
+        .find(|game| {
+            key.as_deref().is_some_and(|key| {
+                game.executables.iter().any(|candidate| executable_key(candidate) == key)
+            }) || install_dir.is_some_and(|dir| has_catalog_executable(game, dir))
+        })
+        .map(|game| game.id.as_str())
+}
+
+fn is_executable(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+}
+
+/// The display name may differ from the catalog's, so also check the install
+/// directory for one of the executables the catalog knows.
+fn has_catalog_executable(game: &Game, dir: &Path) -> bool {
+    std::fs::read_dir(dir).ok().is_some_and(|entries| {
+        entries.flatten().any(|entry| {
+            let path = entry.path();
+            path.is_file()
+                && is_executable(&path)
+                && game
+                    .executables
+                    .iter()
+                    .any(|candidate| executable_key(candidate) == executable_key(&path))
+        })
+    })
+}
+
+/// `DisplayIcon` is often `"C:\...\game.exe"` or `"...\game.exe",0`.
+/// Only a trailing numeric resource index is decoration; a comma inside the
+/// path (`Apex, Legends`) is part of the file name.
+fn icon_file(value: &str) -> &Path {
+    let value = value.trim();
+    let path = if let Some(rest) = value.strip_prefix('"') {
+        rest.split_once('"').map_or(rest, |(path, _)| path)
+    } else {
+        let end = value
+            .rfind(',')
+            .filter(|&comma| {
+                let index = value[comma + 1..].trim();
+                !index.is_empty() && index.chars().all(|ch| ch.is_ascii_digit())
+            })
+            .unwrap_or(value.len());
+        &value[..end]
+    };
+    Path::new(path.trim())
+}
+
+/// Compare executables without the launcher's build suffixes: EA's
+/// `r5apex_dx12.exe` and Steam's `r5apex.exe` are the same game.
+fn executable_key(value: impl AsRef<Path>) -> String {
+    let stem = value
+        .as_ref()
+        .file_stem()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_ascii_lowercase();
+    let mut key: String = stem.chars().filter(|ch| ch.is_ascii_alphanumeric()).collect();
+    for suffix in ["win64shipping", "win32shipping", "dx12", "dx11", "win64", "shipping", "retail", "x64"] {
+        if let Some(bare) = key.strip_suffix(suffix) {
+            key = bare.to_string();
+            break;
+        }
+    }
+    key
 }
 
 fn unique_existing_dirs<P: AsRef<Path>>(paths: impl IntoIterator<Item = P>) -> Vec<PathBuf> {
