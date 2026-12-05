@@ -220,14 +220,23 @@ fn has_catalog_executable(game: &Game, dir: &Path) -> bool {
 }
 
 /// `DisplayIcon` is often `"C:\...\game.exe"` or `"...\game.exe",0`.
+/// Only a trailing numeric resource index is decoration; a comma inside the
+/// path (`Apex, Legends`) is part of the file name.
 fn icon_file(value: &str) -> &Path {
     let value = value.trim();
-    let value = if let Some(rest) = value.strip_prefix('"') {
+    let path = if let Some(rest) = value.strip_prefix('"') {
         rest.split_once('"').map_or(rest, |(path, _)| path)
     } else {
-        value.split_once(',').map_or(value, |(path, _)| path)
+        let end = value
+            .rfind(',')
+            .filter(|&comma| {
+                let index = value[comma + 1..].trim();
+                !index.is_empty() && index.chars().all(|ch| ch.is_ascii_digit())
+            })
+            .unwrap_or(value.len());
+        &value[..end]
     };
-    Path::new(value.trim())
+    Path::new(path.trim())
 }
 
 /// Compare executables without the launcher's build suffixes: EA's

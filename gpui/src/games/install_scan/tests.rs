@@ -91,6 +91,19 @@ fn quoted_path(path: &Path) -> String {
 }
 
 #[test]
+fn icon_file_keeps_commas_in_paths_and_strips_only_resource_indexes() {
+    let cases = [
+        (r"C:\Games\Apex, Legends\r5apex.exe,0", r"C:\Games\Apex, Legends\r5apex.exe"),
+        (r#" "C:\Games\Apex, Legends\r5apex.exe",0 "#, r"C:\Games\Apex, Legends\r5apex.exe"),
+        (r"C:\Games\Apex, Legends\r5apex.exe", r"C:\Games\Apex, Legends\r5apex.exe"),
+        (r"C:\Games\game.exe, 12", r"C:\Games\game.exe"),
+    ];
+    for (value, expected) in cases {
+        assert_eq!(icon_file(value).to_string_lossy(), expected, "{value}");
+    }
+}
+
+#[test]
 fn installed_programs_need_executable_evidence() {
     let dir = std::env::temp_dir().join(format!("openmouse-uninstall-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
