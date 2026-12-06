@@ -47,6 +47,15 @@ impl Queued {
             Queued::Apply { key } => (key, ""),
         }
     }
+
+    pub(super) fn rekey(&mut self, from: &str, to: &str) {
+        let key = match self {
+            Queued::Setting { key, .. } | Queued::Control { key, .. } | Queued::Apply { key } => key,
+        };
+        if key == from {
+            *key = to.to_string();
+        }
+    }
 }
 
 pub(super) enum Pending {
