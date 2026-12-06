@@ -231,9 +231,7 @@ pub fn view(s: &AppState, kit: &Kit, readout: &DeviceReadout, spec: &ControlSpec
         strip = strip.child(
             Button::new(format!("S{} {}", i + 1, stage.dpi))
                 .variant(if i == active { ButtonVariant::Submit } else { ButtonVariant::Neutral })
-                .on_press_tx(move |st: &mut AppState, tx: &mut rune::Tx| {
-                    // Fly the pill's text into the hero DPI numeral as the stage changes.
-                    tx.fly_text(format!("om/dpi/stage_{i}/label"), "om/kpi/dpi/num");
+                .on_press_tx(move |st: &mut AppState, _tx: &mut rune::Tx| {
                     st.send_write(&dk, "dpi_active", json!(i as u32), false);
                 })
                 .build(kit)
