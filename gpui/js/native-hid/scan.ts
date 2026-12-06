@@ -189,8 +189,10 @@ export async function connectToInterface(info: HidInterfaceInfo): Promise<Connec
  * The driver already suppresses DPI/stages until its table is read back, so
  * on failure this falls back to the plain read (assembly only - the flag-off
  * read runs no configuration queries for this family, so there is no second
- * pass and no duplicate reads), keeps DPI editing hidden, and says why in
- * the status note the UI shows as a banner.
+ * pass and no duplicate reads). The status note then matches what came back:
+ * verified stages (DPI read before a later block failed) stay shown with an
+ * incomplete-configuration note, unconfirmed stages are called out as
+ * defaults, and otherwise DPI editing stays hidden and the note says why.
  */
 async function readInitialStatus(
   info: HidInterfaceInfo,
@@ -209,7 +211,7 @@ async function readInitialStatus(
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     console.warn(
-      `[device] ${info.key} (${name}) X11 configuration read-back failed: ${message} - continuing without DPI stages`,
+      `[device] ${info.key} (${name}) X11 configuration read-back failed: ${message} - continuing with the plain status read`,
     );
     let status: MouseStatus;
     try {
@@ -218,9 +220,22 @@ async function readInitialStatus(
       const fallbackMessage = fallbackError instanceof Error ? fallbackError.message : String(fallbackError);
       throw new Error(`${message}; status read without the X11 configuration pass also failed: ${fallbackMessage}`);
     }
-    const note =
-      "DPI settings could not be read from the mouse. Wake it and refresh to load its DPI stages; " +
-      "DPI editing stays unavailable until they are read back.";
+    // The pass reads DPI first, so a failure in a later block can still leave
+    // verified stages in the fallback status. The note must match what the
+    // controls show: only claim DPI editing is unavailable when no stages
+    // came back, and only call shown stages a read-back when the driver's
+    // confirmed-X11 flag (`x11ConfigurationAvailable`) backed them - without
+    // it the driver presents its factory table instead.
+    const hasStages = Array.isArray(status.dpiStages) && status.dpiStages.length > 0;
+    const verifiedStages = hasStages && status.ui?.x11ConfigurationAvailable === true;
+    const note = verifiedStages
+      ? "The mouse's full configuration could not be read. Wake it and refresh to load the remaining settings; " +
+        "the DPI stages shown were read back from the mouse."
+      : hasStages
+        ? "The mouse's full configuration could not be read. Wake it and refresh to load the remaining settings; " +
+          "the DPI values shown are defaults, not settings read back from the mouse."
+        : "DPI settings could not be read from the mouse. Wake it and refresh to load its DPI stages; " +
+          "DPI editing stays unavailable until they are read back.";
     const existing = status.ui?.statusNote;
     status.ui = { ...status.ui, statusNote: existing ? `${existing} ${note}` : note };
     return status;
