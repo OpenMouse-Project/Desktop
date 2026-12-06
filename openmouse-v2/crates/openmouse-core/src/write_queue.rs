@@ -4,6 +4,7 @@ use serde_json::Value;
 use std::collections::VecDeque;
 
 pub const SETTLE_MS: u64 = 800;
+pub const MAX_QUEUE_LEN: usize = 32;
 pub const BUSY_RETRY_COUNT: usize = 10;
 pub const BUSY_RETRY_MS: u64 = 500;
 
@@ -39,6 +40,9 @@ impl WriteQueue {
             return false;
         }
         self.pending.retain(|e| !(e.key == edit.key && e.control_id == edit.control_id));
+        if !edit.is_rescue() && self.pending.len() >= MAX_QUEUE_LEN {
+            return false;
+        }
         self.pending.push_back(edit);
         true
     }
@@ -49,13 +53,25 @@ impl WriteQueue {
         self.inflight.clone()
     }
 
-    pub fn finish(&mut self, ok: bool) {
-        let Some(done) = self.inflight.take() else { return };
-        if !ok {
-            self.pending.retain(|e| e.is_rescue());
+    pub fn finish(&mut self, ok: bool) -> Vec<QueuedEdit> {
+        let Some(done) = self.inflight.take() else { return Vec::new() };
+        if ok {
+            Vec::new()
+        } else {
+            let mut dropped = Vec::new();
+            let mut kept = VecDeque::new();
+            while let Some(e) = self.pending.pop_front() {
+                if e.is_rescue() {
+                    kept.push_back(e);
+                } else {
+                    dropped.push(e);
+                }
+            }
+            self.pending = kept;
             if done.is_rescue() {
                 self.pending.push_front(done);
             }
+            dropped
         }
     }
 
@@ -65,6 +81,18 @@ impl WriteQueue {
 /// Skipped for unverified values, write-only controls, and Logitech polling_rate.
 pub fn is_mismatch(readout: &DeviceReadout, control_id: &str, expected: &Value) -> bool {
     if !readout.values_verified { return false; }
+    if control_id == "dpi_active" {
+        let Some(spec) = readout.control("dpi") else { return false };
+        let openmouse_protocol::ControlKind::DpiStages { active, .. } = &spec.kind else { return false };
+        return expected.as_f64().map(|f| !f.is_finite() || f < 0.0 || f.round() as usize != *active).unwrap_or(true);
+    }
+    if let Some(idx_str) = control_id.strip_prefix("dpi_stage.") {
+        let Ok(idx) = idx_str.parse::<usize>() else { return true };
+        let Some(spec) = readout.control("dpi") else { return false };
+        let openmouse_protocol::ControlKind::DpiStages { stages, .. } = &spec.kind else { return false };
+        let Some(stage) = stages.get(idx) else { return true };
+        return expected.as_f64().map(|f| !f.is_finite() || (f64::from(stage.dpi) - f).abs() >= 0.005).unwrap_or(true);
+    }
     let Some(spec) = readout.control(control_id) else { return false };
     if spec.write_only { return false; }
     if readout.brand.eq_ignore_ascii_case("Logitech") && control_id == "polling_rate" { return false; }
@@ -142,10 +170,57 @@ mod tests {
         q.push(edit("046d:c547", "polling_rate", json!(500)));
         q.push(edit("1532:0091", "button.0", json!("Left click")));
         let _ = q.begin_next();
-        q.finish(false);
+        let dropped = q.finish(false);
+        assert_eq!(dropped.len(), 1);
+        assert_eq!(dropped[0].control_id, "polling_rate");
         let remaining = q.peek_pending();
         assert_eq!(remaining.len(), 1, "only rescue survives failure: {remaining:?}");
         assert!(remaining[0].is_rescue());
+    }
+
+    #[test]
+    fn is_mismatch_verifies_dpi_active_and_dpi_stage_n() {
+        let mut r = DeviceReadout::new(DeviceKey("046d:c547".into()), "Dev", "Logitech", "drv", false);
+        r.values_verified = true;
+        r.controls = vec![ControlSpec::dpi_stages(
+            vec![
+                openmouse_protocol::DpiStage { dpi: 400, x: None, y: None, lod: None },
+                openmouse_protocol::DpiStage { dpi: 800, x: None, y: None, lod: None },
+            ],
+            1,
+            50,
+            22000,
+            50,
+        )];
+        r = r.finish();
+
+        assert!(!is_mismatch(&r, "dpi_active", &json!(1)));
+        assert!(is_mismatch(&r, "dpi_active", &json!(0)));
+
+        assert!(!is_mismatch(&r, "dpi_stage.1", &json!(800.0)));
+        assert!(is_mismatch(&r, "dpi_stage.1", &json!(400.0)));
+    }
+
+    #[test]
+    fn finish_false_returns_dropped_non_rescue_edits() {
+        let mut q = WriteQueue::new();
+        q.set_selected(Some("046d:c547".into()));
+        q.push(edit("046d:c547", "dpi", json!(800)));
+        q.push(edit("046d:c547", "polling_rate", json!(500)));
+        let _ = q.begin_next();
+        let dropped = q.finish(false);
+        assert_eq!(dropped.len(), 1);
+        assert_eq!(dropped[0].control_id, "polling_rate");
+    }
+
+    #[test]
+    fn queue_respects_max_cap_for_non_rescue() {
+        let mut q = WriteQueue::new();
+        q.set_selected(Some("046d:c547".into()));
+        for i in 0..35 {
+            let _ = q.push(edit("046d:c547", &format!("ctrl.{}", i), json!(i)));
+        }
+        assert!(q.pending_len() <= MAX_QUEUE_LEN);
     }
     #[test]
     fn mismatch_skip_rules_and_tolerance() {

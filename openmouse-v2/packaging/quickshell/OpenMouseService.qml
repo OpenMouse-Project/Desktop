@@ -31,6 +31,9 @@ Singleton {
                 try {
                     const d = JSON.parse(line);
                     root.connected = !!d.connected;
+                    if (!root.connected) {
+                        root.lastEvent = "";
+                    }
                     root.deviceName = d.device_name || "";
                     root.batteryPct = (d.battery_pct !== null && d.battery_pct !== undefined) ? d.battery_pct : -1;
                     root.charging = !!d.charging;

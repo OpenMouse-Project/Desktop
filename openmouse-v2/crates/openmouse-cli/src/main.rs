@@ -6,12 +6,7 @@ use std::time::Duration;
 
 #[cfg(unix)]
 fn daemon_sock_path() -> PathBuf {
-    if let Ok(x) = std::env::var("XDG_RUNTIME_DIR") {
-        if !x.is_empty() {
-            return PathBuf::from(x).join("openmouse/openmouse-daemon.sock");
-        }
-    }
-    std::env::temp_dir().join("openmouse/openmouse-daemon.sock")
+    openmouse_platform::single_instance::default_dir().join("openmouse-daemon.sock")
 }
 
 #[cfg(not(unix))]
@@ -19,47 +14,81 @@ fn daemon_sock_path() -> PathBuf {
     PathBuf::from("openmouse-daemon.sock")
 }
 
-fn connect_daemon() -> Option<interprocess::local_socket::Stream> {
-    #[cfg(unix)]
-    {
-        use interprocess::local_socket::{GenericFilePath, ToFsName, prelude::*};
-        let path = daemon_sock_path();
-        let name = path
-            .to_string_lossy()
-            .into_owned()
-            .as_str()
-            .to_fs_name::<GenericFilePath>()
-            .ok()?
-            .into_owned();
-        interprocess::local_socket::Stream::connect(name).ok()
+pub const MAX_LINE_BYTES: usize = 65_536;
+
+fn read_line_capped<R: BufRead>(reader: &mut R, cap: usize) -> Option<String> {
+    let mut buf = Vec::new();
+    loop {
+        let available = match reader.fill_buf() {
+            Ok([]) => break,
+            Ok(n) => n,
+            Err(_) => return None,
+        };
+        if let Some(i) = available.iter().position(|&b| b == b'\n') {
+            buf.extend_from_slice(&available[..=i]);
+            reader.consume(i + 1);
+            break;
+        } else {
+            buf.extend_from_slice(available);
+            let len = available.len();
+            reader.consume(len);
+            if buf.len() > cap {
+                return None;
+            }
+        }
     }
-    #[cfg(windows)]
-    {
-        use interprocess::local_socket::{GenericNamespaced, ToNsName, prelude::*};
-        let name = "openmouse-daemon".to_ns_name::<GenericNamespaced>().ok()?.into_owned();
-        interprocess::local_socket::Stream::connect(name).ok()
+    if buf.ends_with(b"\n") {
+        buf.pop();
+        if buf.ends_with(b"\r") {
+            buf.pop();
+        }
     }
-    #[cfg(not(any(unix, windows)))]
-    {
-        None
-    }
+    String::from_utf8(buf).ok()
 }
 
-fn send_request(req: &RpcRequest) -> Option<String> {
-    let mut stream = connect_daemon()?;
+#[cfg(unix)]
+fn connect_daemon_with_timeout(read_timeout: Option<Duration>) -> Option<std::os::unix::net::UnixStream> {
+    let path = daemon_sock_path();
+    let stream = std::os::unix::net::UnixStream::connect(path).ok()?;
+    let _ = stream.set_read_timeout(read_timeout);
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+    Some(stream)
+}
+
+#[cfg(not(unix))]
+fn connect_daemon_with_timeout(read_timeout: Option<Duration>) -> Option<interprocess::local_socket::Stream> {
+    let _ = read_timeout;
+    connect_daemon()
+}
+
+
+
+fn send_request_timeout(req: &RpcRequest, read_timeout: Option<Duration>) -> Option<String> {
+    let mut stream = connect_daemon_with_timeout(read_timeout)?;
     let line = serde_json::to_string(req).ok()?;
     stream.write_all(line.as_bytes()).ok()?;
     stream.write_all(b"\n").ok()?;
     stream.flush().ok()?;
     let mut reader = BufReader::new(stream);
-    let mut out = String::new();
-    reader.read_line(&mut out).ok()?;
-    Some(out.trim_end().to_string())
+    read_line_capped(&mut reader, MAX_LINE_BYTES)
+}
+
+fn send_request(req: &RpcRequest) -> Option<String> {
+    let timeout = match req {
+        RpcRequest::Write { .. } | RpcRequest::WriteBatch { .. } => Some(Duration::from_secs(35)),
+        RpcRequest::ListDevices
+        | RpcRequest::GetState
+        | RpcRequest::ApplyProfile { .. }
+        | RpcRequest::ReleaseProfile
+        | RpcRequest::Ping => Some(Duration::from_secs(5)),
+        _ => Some(Duration::from_secs(5)),
+    };
+    send_request_timeout(req, timeout)
 }
 
 fn send_request_multi(req: &RpcRequest, lines: usize) -> Vec<String> {
     let mut out = Vec::new();
-    let Some(mut stream) = connect_daemon() else { return out };
+    let Some(mut stream) = connect_daemon_with_timeout(Some(Duration::from_secs(5))) else { return out };
     let Ok(line) = serde_json::to_string(req) else { return out };
     if stream.write_all(line.as_bytes()).is_err() {
         return out;
@@ -68,10 +97,10 @@ fn send_request_multi(req: &RpcRequest, lines: usize) -> Vec<String> {
     let _ = stream.flush();
     let mut reader = BufReader::new(stream);
     for _ in 0..lines {
-        let mut l = String::new();
-        match reader.read_line(&mut l) {
-            Ok(0) | Err(_) => break,
-            Ok(_) => out.push(l.trim_end().to_string()),
+        if let Some(l) = read_line_capped(&mut reader, MAX_LINE_BYTES) {
+            out.push(l);
+        } else {
+            break;
         }
     }
     out
@@ -115,16 +144,11 @@ pub fn waybar_format(snapshot: &StatusSnapshot) -> String {
 }
 
 fn fetch_snapshot() -> Option<StatusSnapshot> {
-    if let Some(line) = send_request(&RpcRequest::GetState) {
-        if let Ok(RpcEvent::State { snapshot }) = serde_json::from_str::<RpcEvent>(&line) {
-            return Some(snapshot);
-        }
-        if let Ok(snap) = serde_json::from_str::<StatusSnapshot>(&line) {
-            return Some(snap);
-        }
+    let line = send_request(&RpcRequest::GetState)?;
+    if let Ok(RpcEvent::State { snapshot }) = serde_json::from_str::<RpcEvent>(&line) {
+        return Some(snapshot);
     }
-    let json = openmouse_platform::single_instance::query_status(Duration::from_millis(500))?;
-    serde_json::from_str::<StatusSnapshot>(&json).ok()
+    serde_json::from_str::<StatusSnapshot>(&line).ok()
 }
 
 fn parse_value(s: &str) -> serde_json::Value {
@@ -235,27 +259,36 @@ fn print_devices(devices: &[DeviceSummary]) {
     }
 }
 
+pub fn normalize_watch_line(line: &str) -> Option<String> {
+    if let Ok(ev) = serde_json::from_str::<RpcEvent>(line) {
+        if let RpcEvent::State { snapshot } = ev {
+            return serde_json::to_string(&snapshot).ok();
+        }
+        return None;
+    }
+    if let Ok(snap) = serde_json::from_str::<StatusSnapshot>(line) {
+        if snap.connected {
+            return Some(line.to_string());
+        }
+    }
+    None
+}
+
 fn run_watch() -> ! {
     let mut printed_offline = false;
     let mut backoff_ms: u64 = 500;
     loop {
-        if let Some(mut stream) = connect_daemon() {
-            if stream.write_all(b"{\"op\":\"subscribe\"}\n").is_ok() {
+        if let Some(mut stream) = connect_daemon_with_timeout(None) {
+            let req_str = serde_json::to_string(&RpcRequest::SubscribeStatus)
+                .unwrap_or_else(|_| "{\"op\":\"subscribe_status\"}".to_string());
+            if stream.write_all(req_str.as_bytes()).is_ok() && stream.write_all(b"\n").is_ok() && stream.flush().is_ok() {
                 printed_offline = false;
                 backoff_ms = 500;
                 let mut reader = BufReader::new(stream);
-                let mut line = String::new();
-                loop {
-                    line.clear();
-                    match reader.read_line(&mut line) {
-                        Ok(0) | Err(_) => break,
-                        Ok(_) => {
-                            print!("{line}");
-                            if !line.ends_with('\n') {
-                                println!();
-                            }
-                            let _ = std::io::stdout().flush();
-                        }
+                while let Some(line) = read_line_capped(&mut reader, MAX_LINE_BYTES) {
+                    if let Some(normalized) = normalize_watch_line(&line) {
+                        println!("{normalized}");
+                        let _ = std::io::stdout().flush();
                     }
                 }
             }
@@ -367,7 +400,6 @@ fn main() {
             };
             match send_request(&RpcRequest::Write { device_key, control_id, value, confirmed }) {
                 Some(line) => {
-                    // Synchronous decision from the daemon (older daemons reply {"op":"ok"}).
                     if let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) {
                         match v.get("op").and_then(|o| o.as_str()) {
                             Some("write_result") => {
@@ -378,9 +410,17 @@ fn main() {
                                         eprintln!("Re-run with --confirmed to apply");
                                         std::process::exit(3);
                                     }
-                                    Some("written") => {}
+                                    Some("written") | Some("rerouted") => {
+                                        std::process::exit(0);
+                                    }
+                                    Some("failed") | Some("rejected") | Some("error") => {
+                                        let msg = v.get("message").and_then(|m| m.as_str()).unwrap_or(&line);
+                                        eprintln!("omctl: {msg}");
+                                        std::process::exit(1);
+                                    }
                                     _ => {
-                                        eprintln!("omctl: unexpected daemon reply: {line}");
+                                        let msg = v.get("message").and_then(|m| m.as_str()).unwrap_or(&line);
+                                        eprintln!("omctl: {msg}");
                                         std::process::exit(1);
                                     }
                                 }
@@ -390,8 +430,14 @@ fn main() {
                                 eprintln!("omctl: {msg}");
                                 std::process::exit(1);
                             }
-                            _ => {}
+                            _ => {
+                                eprintln!("omctl: unexpected daemon reply: {line}");
+                                std::process::exit(1);
+                            }
                         }
+                    } else {
+                        eprintln!("omctl: unexpected daemon reply: {line}");
+                        std::process::exit(1);
                     }
                 }
                 None => {
@@ -410,19 +456,16 @@ fn main() {
             }
         }
         CliCmd::ProfileRelease => {
-            let device_key = match send_request(&RpcRequest::ListDevices) {
-                Some(line) => serde_json::from_str::<RpcEvent>(&line).ok().and_then(|ev| match ev {
-                    RpcEvent::Devices { devices } => devices.first().map(|d| d.key.clone()),
-                    _ => None,
-                }),
-                None => None,
-            };
-            let Some(device_key) = device_key else {
-                eprintln!("omctl: no device available (daemon offline?)");
-                std::process::exit(1);
-            };
-            match send_request(&RpcRequest::SetOverride { device_key, game: None }) {
-                Some(_) => {}
+            match send_request(&RpcRequest::ReleaseProfile) {
+                Some(line) => {
+                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) {
+                        if v.get("op").and_then(|o| o.as_str()) == Some("error") {
+                            let msg = v.get("message").and_then(|m| m.as_str()).unwrap_or("daemon error");
+                            eprintln!("omctl: {msg}");
+                            std::process::exit(1);
+                        }
+                    }
+                }
                 None => {
                     eprintln!("omctl: daemon unreachable");
                     std::process::exit(1);
@@ -483,6 +526,35 @@ mod tests {
         assert_eq!(parse_value("true"), serde_json::json!(true));
         assert_eq!(parse_value("1.5"), serde_json::json!(1.5));
         assert_eq!(parse_value("abc"), serde_json::json!("abc"));
+    }
+
+    #[test]
+    fn normalize_watch_line_unwraps_state_and_passes_flat_snapshot() {
+        let snap = StatusSnapshot {
+            connected: true,
+            device_name: Some("Superlight".into()),
+            ..Default::default()
+        };
+        let ev = RpcEvent::State { snapshot: snap.clone() };
+        let ev_json = serde_json::to_string(&ev).unwrap();
+        let norm = normalize_watch_line(&ev_json).unwrap();
+        let parsed_snap: StatusSnapshot = serde_json::from_str(&norm).unwrap();
+        assert_eq!(parsed_snap.device_name.as_deref(), Some("Superlight"));
+
+        let flat_json = serde_json::to_string(&snap).unwrap();
+        assert_eq!(normalize_watch_line(&flat_json).unwrap(), flat_json);
+
+        let other_ev = RpcEvent::Ok;
+        let other_json = serde_json::to_string(&other_ev).unwrap();
+        assert!(normalize_watch_line(&other_json).is_none());
+    }
+
+    #[test]
+    fn read_line_capped_enforces_limit() {
+        let data = b"hello\nthis line is way too long and exceeds limit\nworld\n";
+        let mut cursor = std::io::Cursor::new(data);
+        assert_eq!(read_line_capped(&mut cursor, 5), Some("hello".into()));
+        assert_eq!(read_line_capped(&mut cursor, 10), Some("this line is way too long and exceeds limit".into()));
     }
 
     #[test]

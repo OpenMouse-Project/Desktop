@@ -1,7 +1,7 @@
 use crate::types::{ControlSpec, DeviceKey, DeviceReadout, ProtocolError};
 use crate::HidTransport;
 use serde_json::{json, Value};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct MockSpec { pub tokens: Vec<String>, pub suppress_real_hid: bool }
@@ -49,7 +49,7 @@ pub fn mock_readouts(spec: &MockSpec) -> Vec<DeviceReadout> {
                         [400u32, 800, 1600, 3200, 6400, 22000].iter().enumerate().map(|(i, d)| crate::types::DpiStage {
                             dpi: *d,
                             x: (i >= 2).then_some(*d),
-                            y: (i >= 2).then(|| (*d as f32 * 0.94) as u32),
+                            y: (i >= 2).then_some((*d as f32 * 0.94) as u32),
                             lod: None,
                         }).collect(),
                         2, 50, 22000, 50,
@@ -117,11 +117,24 @@ pub struct ScriptedTransport {
     pub features: Vec<Vec<u8>>,
     pub fail_feature: bool,
     pub inputs: VecDeque<Vec<u8>>,
+    pub declared_feature_lens: HashMap<u8, usize>,
 }
 
 impl ScriptedTransport {
     pub fn new(responders: Vec<(Vec<u8>, Vec<u8>)>) -> Self {
-        Self { responders: responders.into(), written: Vec::new(), features: Vec::new(), fail_feature: false, inputs: VecDeque::new() }
+        Self { responders: responders.into(), written: Vec::new(), features: Vec::new(), fail_feature: false, inputs: VecDeque::new(), declared_feature_lens: HashMap::new() }
+    }
+    pub fn add_output(&mut self, req: impl AsRef<[u8]>, reply: Option<Vec<u8>>) {
+        self.written.push(req.as_ref().to_vec());
+        if let Some(rep) = reply {
+            self.inputs.push_back(rep);
+        }
+    }
+    pub fn add_get_feature(&mut self, report_id: u8, _len: usize, reply: Vec<u8>) {
+        self.responders.push_back((vec![report_id], reply));
+    }
+    pub fn add_set_feature(&mut self, req: impl AsRef<[u8]>) {
+        self.features.push(req.as_ref().to_vec());
     }
 }
 
@@ -148,7 +161,7 @@ impl HidTransport for ScriptedTransport {
     fn set_feature(&mut self, payload: &[u8]) -> Result<(), ProtocolError> {
         self.features.push(payload.to_vec());
         if self.fail_feature { return Err(ProtocolError::Transport("scripted failure".into())); }
-        if let Some(pos) = self.responders.iter().position(|(pre, _)| payload.starts_with(pre)) {
+        if let Some(pos) = self.responders.iter().position(|(pre, _)| pre.len() > 1 && payload.starts_with(pre)) {
             self.responders.remove(pos).expect("pos from iterator");
         }
         Ok(())
@@ -156,6 +169,9 @@ impl HidTransport for ScriptedTransport {
     fn output(&mut self, payload: &[u8]) -> Result<(), ProtocolError> {
         self.written.push(payload.to_vec());
         Ok(())
+    }
+    fn declared_feature_len(&self, report_id: u8) -> Option<usize> {
+        self.declared_feature_lens.get(&report_id).copied()
     }
     fn input(&mut self, _timeout_ms: u32) -> Result<Option<Vec<u8>>, ProtocolError> { Ok(self.inputs.pop_front()) }
 }

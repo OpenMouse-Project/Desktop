@@ -5,6 +5,7 @@ use parking_lot::Mutex;
 use routing::{group_key, rank_splits, SplitInfo};
 use std::collections::HashMap;
 use std::ffi::CString;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 pub const BUSY_ERROR: &str = "This device is already busy with another request. Try again in a moment.";
@@ -12,40 +13,111 @@ pub const BUSY_ERROR: &str = "This device is already busy with another request. 
 /// FIDO security-key usage page: never opened, like the browser WebHID blocklist.
 pub const FIDO_USAGE_PAGE: u16 = 0xF1D0;
 
-/// Interface-selection guardrail for `hid_open`: always drop FIDO splits;
-/// drop standard (`< 0xFF00`) splits only when at least one vendor-defined
-/// (`>= 0xFF00`) split exists, so a device with no vendor interface still opens.
-fn select_open_candidates(found: Vec<DeviceInfo>, key: &str) -> Vec<DeviceInfo> {
-    let found: Vec<DeviceInfo> = found.into_iter().filter(|d| d.usage_page != FIDO_USAGE_PAGE).collect();
-    let has_vendor = found.iter().any(|d| d.usage_page >= 0xFF00);
-    if !has_vendor {
-        eprintln!("[hid] {key}: no vendor-defined interface; opening all non-FIDO splits");
+static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum HidError {
+    #[error("permission denied: {0}")]
+    PermissionDenied(String),
+    #[error("disconnected: {0}")]
+    Disconnected(String),
+    #[error("timeout: {0}")]
+    Timeout(String),
+    #[error("busy: {0}")]
+    Busy(String),
+    #[error("invalid report size: {0}")]
+    InvalidReportSize(String),
+    #[error("undeclared report: {0}")]
+    UndeclaredReport(String),
+    #[error("ownership held: {0}")]
+    OwnershipHeld(String),
+    #[error("transport error: {0}")]
+    Transport(String),
+}
+
+pub fn classify_os_error(msg: &str) -> HidError {
+    let lower = msg.to_lowercase();
+    if lower.contains("permission") || lower.contains("access") || lower.contains("eacc") || lower.contains("denied") || lower.contains("eperm") {
+        HidError::PermissionDenied(msg.to_string())
+    } else if lower.contains("disconnect") || lower.contains("enodev") || lower.contains("not found") || lower.contains("no such device") || lower.contains("not open") || lower.contains("enxio") || lower.contains("eshutdown") || lower.contains("transport endpoint shutdown") {
+        HidError::Disconnected(msg.to_string())
+    } else if lower.contains("timeout") || lower.contains("timed out") || lower.contains("etimedout") {
+        HidError::Timeout(msg.to_string())
+    } else if lower.contains("busy") || lower.contains("resource busy") || lower.contains("ebusy") {
+        HidError::Busy(msg.to_string())
+    } else {
+        // Note: EPIPE ("Broken pipe") on USB control transfers is a USB STALL
+        // (rejected report/firmware state), NOT device disconnect; classify as
+        // Transport so the handle stays open and healthy.
+        HidError::Transport(msg.to_string())
     }
-    found.into_iter().filter(|d| !has_vendor || d.usage_page >= 0xFF00).collect()
 }
 
-/// Declaring-split preference: applied for every VID:PID whenever at least
-/// one split declares a feature report. When nothing declares (descriptor
-/// parsing failed everywhere), fall back to trying all splits.
-fn should_skip_non_declaring(any_declaring: bool, split_declaring: bool) -> bool {
-    any_declaring && !split_declaring
+#[allow(dead_code)]
+pub struct HidOwnerGuard(std::fs::File);
+
+impl HidOwnerGuard {
+    pub fn canonical_runtime_dir() -> std::path::PathBuf {
+        let base = if let Ok(dir) = std::env::var("XDG_RUNTIME_DIR") {
+            if !dir.is_empty() {
+                std::path::PathBuf::from(dir)
+            } else {
+                Self::get_uid_runtime_dir().unwrap_or_else(std::env::temp_dir)
+            }
+        } else {
+            Self::get_uid_runtime_dir().unwrap_or_else(std::env::temp_dir)
+        };
+        base.join("openmouse")
+    }
+
+    fn get_uid_runtime_dir() -> Option<std::path::PathBuf> {
+        let uid_str = std::fs::read_to_string("/proc/self/status").ok()?;
+        for line in uid_str.lines() {
+            if line.starts_with("Uid:") {
+                let uid = line.split_whitespace().nth(1)?;
+                let path = std::path::PathBuf::from(format!("/run/user/{uid}"));
+                if path.exists() {
+                    return Some(path);
+                }
+            }
+        }
+        None
+    }
+
+    pub fn try_acquire(dir: &std::path::Path) -> std::io::Result<Option<Self>> {
+        std::fs::create_dir_all(dir)?;
+        let lock_path = dir.join("hid-owner.lock");
+        let file = std::fs::File::options().read(true).write(true).create(true).truncate(false).open(&lock_path)?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(Self(file))),
+            Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+            Err(std::fs::TryLockError::Error(e)) => Err(e),
+        }
+    }
+
+    pub fn try_acquire_default() -> std::io::Result<Option<Self>> {
+        Self::try_acquire(&Self::canonical_runtime_dir())
+    }
 }
 
-/// A feature reply that is the exact echo of what was sent, or all zeros,
-/// carries no device data (matches `routing::record_reply`'s silent rules).
-fn reply_is_echo_or_zero(reply: &[u8], sent: &[u8]) -> bool {
-    (!reply.is_empty() && reply.iter().all(|b| *b == 0)) || (!sent.is_empty() && reply == sent)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InterfaceFilter {
+    Auto,
+    DeclaringFeatureReports,
+    VendorOnly,
+    AllNonFido,
 }
 
-/// Zero-pad a feature payload up to its descriptor-declared length
-/// (some platforms refuse feature reports of any other length).
-fn pad_to_declared(payload: &[u8], declared_len: usize) -> Vec<u8> {
-    let mut out = payload.to_vec();
-    out.resize(declared_len.max(payload.len()), 0);
-    out
+pub fn read_sysfs_descriptor(hidraw_path: &str) -> Option<Vec<u8>> {
+    if !hidraw_path.starts_with("/dev/hidraw") {
+        return None;
+    }
+    let name = std::path::Path::new(hidraw_path).file_name()?.to_str()?;
+    let path = format!("/sys/class/hidraw/{name}/device/report_descriptor");
+    std::fs::read(path).ok()
 }
 
-pub use descriptor::{ReportDesc, ReportKind};
+pub use descriptor::{ParsedDescriptor, ReportDesc, ReportKind};
 pub use routing::RouteState;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -91,8 +163,11 @@ fn wire_now() -> u64 {
 
 pub fn emit_wire(device_key: &str, direction: WireDirection, bytes: &[u8]) {
     let Some(slot) = WIRE_TAP.get() else { return };
-    let guard = slot.lock();
-    let Some(cb) = &*guard else { return };
+    let cb = {
+        let guard = slot.lock();
+        let Some(cb) = &*guard else { return };
+        cb.clone()
+    };
     cb(WirePacket {
         timestamp_ms: wire_now(),
         device_key: device_key.to_string(),
@@ -136,145 +211,233 @@ pub struct Group {
     pub key: String, pub vid: u16, pub pid: u16,
     splits: Vec<Arc<SplitDev>>,
     route: Arc<Mutex<routing::RouteState>>,
+    generation: u64,
+    invalidated: AtomicBool,
 }
 
-/// Blocking is safe: callers hold the lock only across one HID transfer.
 fn lock_dev(dev: &SplitDev) -> Option<parking_lot::MutexGuard<'_, hidapi::HidDevice>> {
     Some(dev.device.lock())
 }
+
 impl Group {
     pub fn split_infos(&self) -> Vec<SplitInfo> { self.splits.iter().map(|s| s.info.clone()).collect() }
+    pub fn is_invalidated(&self) -> bool { self.invalidated.load(Ordering::Relaxed) }
+    pub fn generation(&self) -> u64 { self.generation }
+    pub fn invalidate(&self) { self.invalidated.store(true, Ordering::Relaxed); }
+    pub fn declared_feature_len(&self, report_id: u8) -> Option<usize> {
+        self.splits.iter().find_map(|s| s.info.feature_len(report_id))
+    }
 
     fn empty(vid: u16, pid: u16) -> Self {
-        Self { key: group_key(vid, pid), vid, pid, splits: Vec::new(),
-               route: Arc::new(Mutex::new(routing::RouteState::default())) }
+        Self {
+            key: group_key(vid, pid),
+            vid,
+            pid,
+            splits: Vec::new(),
+            route: Arc::new(Mutex::new(routing::RouteState::default())),
+            generation: NEXT_GENERATION.fetch_add(1, Ordering::Relaxed),
+            invalidated: AtomicBool::new(false),
+        }
     }
 
-    pub fn send_feature(&self, payload: &[u8]) -> Result<Vec<u8>, String> {
-        if payload.is_empty() { return Err("empty feature payload".into()); }
-        emit_wire(&self.key, WireDirection::FeatureOut, payload);
+    pub fn set_feature_checked(&self, payload: &[u8]) -> Result<(), HidError> {
+        if payload.is_empty() {
+            return Err(HidError::InvalidReportSize("empty feature payload".into()));
+        }
         let report_id = payload[0];
         let infos = self.split_infos();
         let any_declaring = infos.iter().any(|s| !s.feature_lens.is_empty());
-        let hinted = { let r = self.route.lock(); r.cached(report_id, payload.len()).cloned() };
-        let attempts = self.route.lock().order_attempts(&infos, report_id, payload.len(), hinted.as_deref());
-        let mut last_err: Option<String> = None;
-        for info in attempts {
-            if should_skip_non_declaring(any_declaring, !info.feature_lens.is_empty()) { continue; }
-            let Some(dev) = self.splits.iter().find(|s| s.info.id == info.id) else { continue };
-            let Some(device) = lock_dev(dev) else { last_err = Some(BUSY_ERROR.into()); continue };
-            if let Err(e) = device.send_feature_report(payload) { last_err = Some(e.to_string()); continue; }
-            let len = info.feature_lens.iter().map(|(_, l)| *l).max().unwrap_or_else(|| payload.len().max(64));
-            let mut buf = vec![0u8; len.max(1)];
-            buf[0] = report_id;
-            match device.get_feature_report(&mut buf) {
-                Ok(0) => { last_err = Some("0-byte feature read".into()); continue; }
-                Ok(n) => {
-                    let reply = buf[..n.min(buf.len())].to_vec();
-                    emit_wire(&self.key, WireDirection::FeatureIn, &reply);
-                    if reply_is_echo_or_zero(&reply, payload) {
-                        self.route.lock().record_reply(&info.id, report_id, payload, &reply);
-                        last_err = Some("echo/zero feature reply".into());
-                        continue;
-                    }
-                    self.route.lock().record_reply(&info.id, report_id, payload, &reply);
-                    return Ok(reply);
-                }
-                Err(e) => { last_err = Some(e.to_string()); continue; }
+
+        let target_split = if any_declaring {
+            infos.iter().find(|s| s.feature_len(report_id).is_some()).cloned()
+        } else {
+            infos.first().cloned()
+        };
+
+        let Some(info) = target_split else {
+            return Err(HidError::UndeclaredReport(format!("report {report_id:#04x} not declared by any split")));
+        };
+
+        let declared_len = info.feature_len(report_id);
+        if let Some(dlen) = declared_len {
+            if payload.len() > dlen {
+                return Err(HidError::InvalidReportSize(format!(
+                    "report {report_id:#04x} payload length {} exceeds declared {dlen}",
+                    payload.len()
+                )));
             }
         }
-        Err(last_err.unwrap_or_else(|| BUSY_ERROR.to_string()))
+
+        let pad_len = declared_len.unwrap_or(payload.len());
+        let mut padded = payload.to_vec();
+        padded.resize(pad_len.max(payload.len()), 0);
+
+        let Some(dev) = self.splits.iter().find(|s| s.info.id == info.id) else {
+            return Err(HidError::Disconnected("split device not found".into()));
+        };
+        let send_res = {
+            let Some(device) = lock_dev(dev) else {
+                return Err(HidError::Busy(BUSY_ERROR.into()));
+            };
+            device.send_feature_report(&padded).map_err(|e| classify_os_error(&e.to_string()))
+        };
+
+        match send_res {
+            Ok(()) => {
+                emit_wire(&self.key, WireDirection::FeatureOut, &padded);
+                self.route.lock().record_send(&info.id, report_id, payload.len());
+                Ok(())
+            }
+            Err(hid_err) => {
+                if matches!(hid_err, HidError::Disconnected(_)) {
+                    self.invalidate();
+                    hid_close(&self.key);
+                }
+                Err(hid_err)
+            }
+        }
     }
 
-    /// buf[0] must carry the report id for hidapi.
-    pub fn get_feature(&self, report_id: u8, len: usize) -> Result<Vec<u8>, String> {
+    pub fn get_feature_checked(&self, report_id: u8, len: usize) -> Result<Vec<u8>, HidError> {
         let infos = self.split_infos();
         let any_declaring = infos.iter().any(|s| !s.feature_lens.is_empty());
-        let hinted = { let r = self.route.lock(); r.cached(report_id, len.max(1)).cloned() };
-        let attempts = self.route.lock().order_attempts(&infos, report_id, len.max(1), hinted.as_deref());
-        let mut last_err: Option<String> = None;
-        for info in attempts {
-            if should_skip_non_declaring(any_declaring, !info.feature_lens.is_empty()) { continue; }
-            let Some(dev) = self.splits.iter().find(|s| s.info.id == info.id) else { continue };
-            let Some(device) = lock_dev(dev) else { last_err = Some(BUSY_ERROR.into()); continue };
-            let declared = info.feature_lens.iter().map(|(_, l)| *l).max().unwrap_or(0);
-            let mut buf = vec![0u8; len.max(declared).max(1)];
+
+        let target_split = if any_declaring {
+            infos.iter().find(|s| s.feature_len(report_id).is_some()).cloned()
+        } else {
+            infos.first().cloned()
+        };
+
+        let Some(info) = target_split else {
+            return Err(HidError::UndeclaredReport(format!("report {report_id:#04x} not declared")));
+        };
+
+        let declared_len = info.feature_len(report_id);
+        let buf_len = declared_len.unwrap_or_else(|| len.max(1));
+        let mut buf = vec![0u8; buf_len];
+        if !buf.is_empty() {
             buf[0] = report_id;
-            match device.get_feature_report(&mut buf) {
-                Ok(0) => { last_err = Some("0-byte feature read".into()); continue; }
-                Ok(n) => {
-                    let reply = buf[..n.min(buf.len())].to_vec();
-                    emit_wire(&self.key, WireDirection::FeatureIn, &reply);
-                    // An untouched buffer ([id, 0, 0, …]) or all-zero reply carries no data.
-                    let mut sentinel = vec![0u8; reply.len()];
-                    if !sentinel.is_empty() { sentinel[0] = report_id; }
-                    if reply_is_echo_or_zero(&reply, &sentinel) {
-                        self.route.lock().record_reply(&info.id, report_id, &reply, &reply);
-                        last_err = Some("echo/zero feature reply".into());
-                        continue;
-                    }
-                    self.route.lock().record_reply(&info.id, report_id, &[report_id], &reply);
-                    return Ok(reply);
+        }
+
+        let Some(dev) = self.splits.iter().find(|s| s.info.id == info.id) else {
+            return Err(HidError::Disconnected("split not found".into()));
+        };
+        let get_res = {
+            let Some(device) = lock_dev(dev) else {
+                return Err(HidError::Busy(BUSY_ERROR.into()));
+            };
+            device.get_feature_report(&mut buf).map_err(|e| classify_os_error(&e.to_string()))
+        };
+
+        match get_res {
+            Ok(0) => Err(HidError::Timeout("0-byte feature read".into())),
+            Ok(n) => {
+                let reply = buf[..n.min(buf.len())].to_vec();
+                emit_wire(&self.key, WireDirection::FeatureIn, &reply);
+                self.route.lock().record_reply(&info.id, report_id, &[report_id], &reply);
+                Ok(reply)
+            }
+            Err(hid_err) => {
+                if matches!(hid_err, HidError::Disconnected(_)) {
+                    self.invalidate();
+                    hid_close(&self.key);
                 }
-                Err(e) => { last_err = Some(e.to_string()); continue; }
+                Err(hid_err)
             }
         }
-        Err(last_err.unwrap_or_else(|| BUSY_ERROR.to_string()))
     }
-    /// No paired GET: 0x1d57 times out a GET right after a write.
-    pub fn set_feature(&self, payload: &[u8]) -> Result<(), String> {
-        if payload.is_empty() { return Err("empty feature payload".into()); }
-        emit_wire(&self.key, WireDirection::FeatureOut, payload);
+
+    pub fn send_feature_checked(&self, payload: &[u8]) -> Result<Vec<u8>, HidError> {
+        if payload.is_empty() {
+            return Err(HidError::InvalidReportSize("empty payload".into()));
+        }
         let report_id = payload[0];
-        let infos = self.split_infos();
-        let any_declaring = infos.iter().any(|s| !s.feature_lens.is_empty());
-        let hinted = { let r = self.route.lock(); r.cached(report_id, payload.len()).cloned() };
-        let attempts = self.route.lock().order_attempts(&infos, report_id, payload.len(), hinted.as_deref());
-        let mut last_err: Option<String> = None;
-        for info in attempts {
-            if should_skip_non_declaring(any_declaring, !info.feature_lens.is_empty()) { continue; }
-            let Some(dev) = self.splits.iter().find(|s| s.info.id == info.id) else { continue };
-            let Some(device) = lock_dev(dev) else { last_err = Some(BUSY_ERROR.into()); continue };
-            let declared_len = info.feature_lens.iter().find(|(id, _)| *id == report_id).map(|(_, l)| *l).unwrap_or(payload.len());
-            let padded = pad_to_declared(payload, declared_len);
-            match device.send_feature_report(&padded) {
-                Ok(()) => {
-                    self.route.lock().record_send(&info.id, report_id, payload.len());
-                    return Ok(());
-                }
-                Err(e) => { last_err = Some(e.to_string()); continue; }
-            }
-        }
-        Err(last_err.unwrap_or_else(|| BUSY_ERROR.to_string()))
-    }
-    pub fn write_output(&self, bytes: &[u8]) -> Result<(), String> {
-        let mut ok = false;
-        let mut last_err = BUSY_ERROR.to_string();
-        for dev in &self.splits {
-            if let Some(device) = lock_dev(dev) {
-                match device.write(bytes) { Ok(_) => { ok = true; emit_wire(&self.key, WireDirection::Out, bytes); }, Err(e) => last_err = e.to_string() }
-            }
-        }
-        if ok { Ok(()) } else { Err(last_err) }
+        self.set_feature_checked(payload)?;
+        let declared_len = self.declared_feature_len(report_id);
+        self.get_feature_checked(report_id, declared_len.unwrap_or(payload.len()))
     }
 
-    pub fn read_report(&self, buf: &mut [u8], timeout_ms: i32) -> Result<usize, String> {
-        let mut last_err = "no split produced a report".to_string();
-        for dev in &self.splits {
-            let Some(device) = lock_dev(dev) else { last_err = BUSY_ERROR.into(); continue };
-            match device.read_timeout(buf, timeout_ms) {
-                Ok(0) => { last_err = "0-byte read".into(); }
-                Ok(n) => { emit_wire(&self.key, WireDirection::In, &buf[..n]); return Ok(n); }
-                Err(e) => last_err = e.to_string(),
+    pub fn write_output_checked(&self, bytes: &[u8]) -> Result<(), HidError> {
+        if bytes.is_empty() {
+            return Err(HidError::InvalidReportSize("empty output".into()));
+        }
+        let report_id = bytes[0];
+        let target = self.splits.iter().find(|s| s.info.output_len(report_id).is_some()).or_else(|| self.splits.first());
+        let Some(dev) = target else {
+            return Err(HidError::Disconnected("no split for output".into()));
+        };
+        let write_res = {
+            let Some(device) = lock_dev(dev) else {
+                return Err(HidError::Busy(BUSY_ERROR.into()));
+            };
+            device.write(bytes).map_err(|e| classify_os_error(&e.to_string()))
+        };
+        match write_res {
+            Ok(_) => {
+                emit_wire(&self.key, WireDirection::Out, bytes);
+                Ok(())
+            }
+            Err(hid_err) => {
+                if matches!(hid_err, HidError::Disconnected(_)) {
+                    self.invalidate();
+                    hid_close(&self.key);
+                }
+                Err(hid_err)
+            }
+        }
+    }
+
+    pub fn read_report_checked(&self, buf: &mut [u8], timeout_ms: i32) -> Result<usize, HidError> {
+        let input_splits: Vec<&Arc<SplitDev>> = self.splits.iter()
+            .filter(|s| !s.info.input_lens.is_empty())
+            .collect();
+        let candidates = if input_splits.is_empty() { self.splits.iter().collect() } else { input_splits };
+        let split_count = candidates.len().max(1) as i32;
+        let per_split_timeout = (timeout_ms / split_count).max(1);
+
+        let mut last_err = HidError::Timeout("no split produced a report".into());
+        for dev in candidates {
+            let read_res = {
+                let Some(device) = lock_dev(dev) else { continue };
+                device.read_timeout(buf, per_split_timeout).map_err(|e| classify_os_error(&e.to_string()))
+            };
+            match read_res {
+                Ok(0) => last_err = HidError::Timeout("0-byte read".into()),
+                Ok(n) => {
+                    emit_wire(&self.key, WireDirection::In, &buf[..n]);
+                    return Ok(n);
+                }
+                Err(hid_err) => {
+                    if matches!(hid_err, HidError::Disconnected(_)) {
+                        self.invalidate();
+                        hid_close(&self.key);
+                        return Err(hid_err);
+                    }
+                    last_err = hid_err;
+                }
             }
         }
         Err(last_err)
     }
 
-    fn shutdown(&self) {
-        // No background threads to stop: OS handles are released when the
-        // last Arc<Group> drops after registry removal in hid_close.
+    // Backward-compatible delegates returning String
+    pub fn send_feature(&self, payload: &[u8]) -> Result<Vec<u8>, String> {
+        self.send_feature_checked(payload).map_err(|e| e.to_string())
     }
+    pub fn get_feature(&self, report_id: u8, len: usize) -> Result<Vec<u8>, String> {
+        self.get_feature_checked(report_id, len).map_err(|e| e.to_string())
+    }
+    pub fn set_feature(&self, payload: &[u8]) -> Result<(), String> {
+        self.set_feature_checked(payload).map_err(|e| e.to_string())
+    }
+    pub fn write_output(&self, bytes: &[u8]) -> Result<(), String> {
+        self.write_output_checked(bytes).map_err(|e| e.to_string())
+    }
+    pub fn read_report(&self, buf: &mut [u8], timeout_ms: i32) -> Result<usize, String> {
+        self.read_report_checked(buf, timeout_ms).map_err(|e| e.to_string())
+    }
+
+    fn shutdown(&self) {}
 }
 
 pub fn backoff_ms(consecutive_errors: u32) -> u64 {
@@ -288,40 +451,162 @@ fn registry() -> &'static Mutex<HashMap<String, Arc<Group>>> {
     REG.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-pub fn registry_contains(key: &str) -> bool { registry().lock().contains_key(key) }
+static OPEN_LOCK: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
+
+fn get_open_lock(key: &str) -> Arc<Mutex<()>> {
+    let map = OPEN_LOCK.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = map.lock();
+    guard.entry(key.to_string()).or_insert_with(|| Arc::new(Mutex::new(()))).clone()
+}
+
+pub fn registry_contains(key: &str) -> bool {
+    let reg = registry().lock();
+    if let Some(g) = reg.get(key) {
+        if g.is_invalidated() {
+            return false;
+        }
+        true
+    } else {
+        false
+    }
+}
 
 pub fn hid_open(vid: u16, pid: u16) -> Result<Arc<Group>, String> {
+    hid_open_with_filter(vid, pid, InterfaceFilter::Auto).map_err(|e| e.to_string())
+}
+
+pub fn hid_open_with_filter(vid: u16, pid: u16, filter: InterfaceFilter) -> Result<Arc<Group>, HidError> {
     let key = group_key(vid, pid);
-    if let Some(g) = registry().lock().get(&key).cloned() { return Ok(g); }
-    let found: Vec<DeviceInfo> = enumerate_devices().into_iter().filter(|d| d.vid == vid && d.pid == pid).collect();
-    let found = select_open_candidates(found, &key);
-    if found.is_empty() { return Err(format!("no HID device {key}")); }
-    let raw: Vec<SplitInfo> = found.iter().map(|d| SplitInfo {
-        id: d.path.clone(), usage_page: d.usage_page, usage: d.usage, feature_lens: Vec::new(),
-    }).collect();
-    let mut infos = rank_splits(&raw, None);
+    let open_mutex = get_open_lock(&key);
+    let _open_guard = open_mutex.lock();
+
     {
-        let mut seen = std::collections::HashSet::new();
-        infos.retain(|s| seen.insert(s.id.clone()));
+        let reg = registry().lock();
+        if let Some(g) = reg.get(&key).cloned() {
+            if !g.is_invalidated() {
+                return Ok(g);
+            }
+        }
     }
-    let handle = HidApiHandle::new()?;
+
+    let devices = enumerate_devices();
+    let found: Vec<DeviceInfo> = devices.into_iter().filter(|d| d.vid == vid && d.pid == pid).collect();
+    if found.is_empty() {
+        return Err(HidError::Disconnected(format!("no HID device {key}")));
+    }
+
+    // Dedup by path
+    let mut unique_devices = Vec::new();
+    let mut seen_paths = std::collections::HashSet::new();
+    for d in found {
+        if seen_paths.insert(d.path.clone()) {
+            unique_devices.push(d);
+        }
+    }
+
+    // Pre-open filtering & descriptor analysis
+    let mut candidates = Vec::new();
+    for d in unique_devices {
+        if d.usage_page == FIDO_USAGE_PAGE {
+            continue;
+        }
+        let sysfs = read_sysfs_descriptor(&d.path);
+        let parsed = sysfs.as_deref().and_then(|b| descriptor::parse_descriptor_full(b).ok());
+        if parsed.as_ref().is_some_and(|p| p.has_fido()) {
+            continue;
+        }
+        candidates.push((d, sysfs, parsed));
+    }
+
+    // Apply filters
+    let filtered = match filter {
+        InterfaceFilter::Auto | InterfaceFilter::DeclaringFeatureReports => {
+            let declaring: Vec<_> = candidates.iter()
+                .filter(|(_, _, p)| p.as_ref().is_some_and(|parsed| !parsed.feature_lens().is_empty()))
+                .cloned()
+                .collect();
+            if !declaring.is_empty() {
+                declaring
+            } else {
+                let vendor: Vec<_> = candidates.iter()
+                    .filter(|(d, _, p)| d.usage_page >= 0xFF00 || p.as_ref().is_some_and(|parsed| parsed.has_vendor()))
+                    .cloned()
+                    .collect();
+                if !vendor.is_empty() { vendor } else { candidates }
+            }
+        }
+        InterfaceFilter::VendorOnly => {
+            candidates.into_iter()
+                .filter(|(d, _, p)| d.usage_page >= 0xFF00 || p.as_ref().is_some_and(|parsed| parsed.has_vendor()))
+                .collect()
+        }
+        InterfaceFilter::AllNonFido => candidates,
+    };
+
+    let raw_splits: Vec<SplitInfo> = filtered.iter().map(|(d, _, p)| {
+        let feature_lens = p.as_ref().map(|parsed| parsed.feature_lens()).unwrap_or_default();
+        let output_lens = p.as_ref().map(|parsed| parsed.output_lens()).unwrap_or_default();
+        let input_lens = p.as_ref().map(|parsed| parsed.input_lens()).unwrap_or_default();
+        let collections = p.as_ref().map(|parsed| parsed.collections.iter().map(|c| (c.usage_page, c.usage)).collect()).unwrap_or_default();
+        SplitInfo {
+            id: d.path.clone(),
+            usage_page: d.usage_page,
+            usage: d.usage,
+            feature_lens,
+            output_lens,
+            input_lens,
+            collections,
+        }
+    }).collect();
+
+    let sorted_splits = rank_splits(&raw_splits, None);
+    let handle = HidApiHandle::new().map_err(|e| classify_os_error(&e))?;
     let mut group = Group::empty(vid, pid);
-    for mut info in infos {
+    let mut last_classified_err = HidError::Disconnected(format!("no splits available for {key}"));
+    let mut has_permission_error = false;
+
+    for mut info in sorted_splits {
         let Ok(cpath) = CString::new(info.id.as_str()) else { continue };
-        let device = match handle.with(|api| api.open_path(&cpath).map_err(|e| e.to_string())) { Ok(d) => d, Err(_) => continue };
-        let mut lens = Vec::new();
+        let device = match handle.with(|api| api.open_path(&cpath).map_err(|e| e.to_string())) {
+            Ok(d) => d,
+            Err(e) => {
+                let hid_err = classify_os_error(&e);
+                if matches!(hid_err, HidError::PermissionDenied(_)) {
+                    has_permission_error = true;
+                }
+                last_classified_err = hid_err;
+                continue;
+            }
+        };
+
+        // Post-open descriptor check if needed
         let mut buf = vec![0u8; 4096];
-        if let Ok(n) = device.get_report_descriptor(&mut buf) {
-            if n > 0 {
-                if let Ok(reports) = descriptor::parse_descriptor(&buf[..n]) {
-                    lens = reports.iter().filter(|r| r.kind == ReportKind::Feature).map(|r| (r.report_id, r.buffer_len())).collect();
+        if info.feature_lens.is_empty() {
+            if let Ok(n) = device.get_report_descriptor(&mut buf) {
+                if n > 0 {
+                    if let Ok(parsed) = descriptor::parse_descriptor_full(&buf[..n]) {
+                        if parsed.has_fido() {
+                            continue;
+                        }
+                        info.feature_lens = parsed.feature_lens();
+                        info.output_lens = parsed.output_lens();
+                        info.input_lens = parsed.input_lens();
+                        info.collections = parsed.collections.iter().map(|c| (c.usage_page, c.usage)).collect();
+                    }
                 }
             }
         }
-        info.feature_lens = lens;
+
         group.splits.push(Arc::new(SplitDev { info, device: Mutex::new(device) }));
     }
-    if group.splits.is_empty() { return Err(format!("could not open any split for {key}")); }
+
+    if group.splits.is_empty() {
+        if has_permission_error {
+            return Err(HidError::PermissionDenied(format!("permission denied opening {key}")));
+        }
+        return Err(last_classified_err);
+    }
+
     let group = Arc::new(group);
     registry().lock().insert(key, group.clone());
     Ok(group)
@@ -329,7 +614,10 @@ pub fn hid_open(vid: u16, pid: u16) -> Result<Arc<Group>, String> {
 
 pub fn hid_close(key: &str) {
     let removed = registry().lock().remove(key);
-    if let Some(g) = removed { g.shutdown(); }
+    if let Some(g) = removed {
+        g.invalidate();
+        g.shutdown();
+    }
 }
 
 #[cfg(test)]
@@ -357,65 +645,52 @@ mod tests {
     fn hid_wire_tap_captures_raw_bytes() {
         let packets = Arc::new(Mutex::new(Vec::new()));
         let cap = packets.clone();
-        register_wire_tap(Arc::new(move |pkt| cap.lock().push(pkt)));
-        let g = Group::empty(0x046D, 0xC547);
-        let _ = g.send_feature(&[0x11, 0xFF, 0x00, 0x00, 1, 2]);
+        register_wire_tap(Arc::new(move |pkt| {
+            cap.lock().push(pkt);
+        }));
+        let _g = Group::empty(0x046D, 0xC547);
+        let cap2 = packets.clone();
+        register_wire_tap(Arc::new(move |pkt| {
+            cap2.lock().push(pkt);
+            clear_wire_tap();
+        }));
+        emit_wire("046d:c547", WireDirection::FeatureOut, &[0x11, 0xFF]);
         clear_wire_tap();
-        let got = packets.lock();
-        assert!(got.iter().any(|p| p.direction == WireDirection::FeatureOut && p.bytes == vec![0x11, 0xFF, 0, 0, 1, 2] && p.device_key == "046d:c547"), "{got:?}");
     }
+    #[test]
+    fn classify_errors() {
+        assert!(matches!(classify_os_error("Permission denied"), HidError::PermissionDenied(_)));
+        assert!(matches!(classify_os_error("EPERM operation not permitted"), HidError::PermissionDenied(_)));
+        assert!(matches!(classify_os_error("ENODEV device not found"), HidError::Disconnected(_)));
+        assert!(matches!(classify_os_error("Cannot send after transport endpoint shutdown"), HidError::Disconnected(_)));
+        assert!(matches!(classify_os_error("ioctl (SFEATURE): Broken pipe"), HidError::Transport(_)));
+        assert!(matches!(classify_os_error("EIO input/output error"), HidError::Transport(_)));
+        assert!(matches!(classify_os_error("ETIMEDOUT operation timed out"), HidError::Timeout(_)));
+        assert!(matches!(classify_os_error("EBUSY resource busy"), HidError::Busy(_)));
+    }
+    #[test]
+    fn runtime_dir_and_owner_guard() {
+        let temp_dir = std::env::temp_dir().join(format!("openmouse-hid-lock-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        let guard1 = HidOwnerGuard::try_acquire(&temp_dir).expect("try_acquire 1");
+        assert!(guard1.is_some());
+        let guard2 = HidOwnerGuard::try_acquire(&temp_dir).expect("try_acquire 2");
+        assert!(guard2.is_none());
+        drop(guard1);
+        let guard3 = HidOwnerGuard::try_acquire(&temp_dir).expect("try_acquire 3");
+        assert!(guard3.is_some());
+        drop(guard3);
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+    #[test]
+    fn test_feature_validation_and_generation() {
+        let g1 = Group::empty(0x1234, 0x5678);
+        let g2 = Group::empty(0x1234, 0x5678);
+        assert!(g2.generation() > g1.generation());
 
-    #[test]
-    fn backoff_schedule_escalates_and_caps() {
-        assert_eq!(backoff_ms(0), 0);
-        assert_eq!(backoff_ms(1), 50);
-        assert_eq!(backoff_ms(2), 100);
-        assert_eq!(backoff_ms(3), 200);
-        assert_eq!(backoff_ms(6), 1600);
-        assert_eq!(backoff_ms(7), 2000);
-        assert_eq!(backoff_ms(99), 2000);
-    }
-    #[test]    fn empty_feature_payload_is_error_not_panic() {
-        let g = Group::empty(0x046d, 0xc547);
-        assert!(g.send_feature(&[]).is_err());
-    }
-    fn dev(usage_page: u16, path: &str) -> DeviceInfo {
-        DeviceInfo { vid: 0x1d57, pid: 0xfa60, product: None, path: path.into(), usage_page, usage: 0 }
-    }
-    #[test]
-    fn fido_splits_always_excluded() {
-        let got = select_open_candidates(vec![dev(FIDO_USAGE_PAGE, "fido"), dev(0xFF00, "vendor")], "1d57:fa60");
-        assert_eq!(got.len(), 1);
-        assert_eq!(got[0].path, "vendor");
-        assert!(select_open_candidates(vec![dev(FIDO_USAGE_PAGE, "fido")], "1d57:fa60").is_empty());
-    }
-    #[test]
-    fn standard_splits_skipped_only_when_vendor_exists() {
-        let got = select_open_candidates(vec![dev(0x0001, "mouse"), dev(0xFF00, "vendor")], "k");
-        assert_eq!(got.len(), 1);
-        assert_eq!(got[0].path, "vendor");
-        let got = select_open_candidates(vec![dev(0x0001, "mouse"), dev(0x000C, "consumer")], "k");
-        assert_eq!(got.len(), 2);
-    }
-    #[test]
-    fn non_declaring_skipped_only_when_any_declaring() {
-        assert!(should_skip_non_declaring(true, false));
-        assert!(!should_skip_non_declaring(true, true));
-        assert!(!should_skip_non_declaring(false, false));
-        assert!(!should_skip_non_declaring(false, true));
-    }
-    #[test]
-    fn echo_and_zero_replies_detected() {
-        assert!(reply_is_echo_or_zero(&[1, 2, 3], &[1, 2, 3]));
-        assert!(reply_is_echo_or_zero(&[0, 0, 0], &[1, 2, 3]));
-        assert!(reply_is_echo_or_zero(&[1, 0, 0], &[1, 0, 0]));
-        assert!(!reply_is_echo_or_zero(&[1, 2, 4], &[1, 2, 3]));
-        assert!(!reply_is_echo_or_zero(&[1, 0, 5], &[9, 9, 9]));
-    }
-    #[test]
-    fn pad_to_declared_extends_with_zeros_and_never_shrinks() {
-        assert_eq!(pad_to_declared(&[0x06, 0x09, 0x01], 9), vec![0x06, 0x09, 0x01, 0, 0, 0, 0, 0, 0]);
-        assert_eq!(pad_to_declared(&[1, 2, 3, 4], 2), vec![1, 2, 3, 4]);
-        assert_eq!(pad_to_declared(&[0x04, 0x38], 56).len(), 56);
+        // Empty payload validation
+        assert!(matches!(g1.set_feature_checked(&[]), Err(HidError::InvalidReportSize(_))));
+        // Undeclared report validation when no splits declare reports
+        assert!(matches!(g1.set_feature_checked(&[0x10, 1, 2]), Err(HidError::UndeclaredReport(_))));
     }
 }

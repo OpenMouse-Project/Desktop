@@ -380,7 +380,7 @@ impl AppState {
                 .find(|(tk, _)| tk == k)
                 .and_then(|(_, t)| t.readout())
                 .and_then(|ro| ro.value(c))
-                .map(|cv| fmt_staged_value(cv))
+                .map(fmt_staged_value)
                 .unwrap_or_else(|| "—".to_string());
             format!("{} {} \u{2192} {}", staged_control_label(c), cur, fmt_staged_value(v))
         }).collect();

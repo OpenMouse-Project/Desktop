@@ -45,7 +45,7 @@ fn pci_from_canonical(path: &Path) -> String {
         let mut it = s.rsplit(':');
         if let (Some(func), Some(mid), Some(dom)) = (it.next(), it.next(), it.next()) {
             if dom.len() == 4 && mid.len() == 2 && func.len() == 4
-                && hex(&dom) && hex(&mid)
+                && hex(dom) && hex(mid)
                 && func.chars().nth(2) == Some('.') && hex(&func[..2]) && hex(&func[3..])
             {
                 return s.into_owned();

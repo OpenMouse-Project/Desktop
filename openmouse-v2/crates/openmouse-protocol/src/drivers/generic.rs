@@ -8,6 +8,7 @@ pub struct GenericMouseDriver;
 impl DeviceDriver for GenericMouseDriver {
     fn name(&self) -> &str { "generic" }
     fn brand(&self) -> &str { "Generic" }
+    fn requires_hid_open(&self) -> bool { false }
     fn score(&self, _vid: u16, _pid: u16, _product: &str) -> Option<u32> { Some(10) }
     fn connect_and_read(&mut self, _t: &mut dyn HidTransport, info: &openmouse_hid::DeviceInfo) -> ProtocolResult<DeviceReadout> {
         let mut r = DeviceReadout::new(DeviceKey::from_vid_pid(info.vid, info.pid),

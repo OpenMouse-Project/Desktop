@@ -1,6 +1,5 @@
 use crate::install_scan::InstalledGame;
 use std::collections::BTreeSet;
-use std::path::Path;
 use std::time::Duration;
 
 pub const POLL_INTERVAL: Duration = Duration::from_secs(2);
@@ -51,10 +50,15 @@ pub fn list_processes() -> Vec<ProcessInfo> {
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
         if name.parse::<u32>().is_err() { continue; }
-        let exe_name = std::fs::read_link(entry.path().join("exe"))
+        let path = entry.path();
+        let exe_name = std::fs::read_link(path.join("exe"))
             .map(|p| base_name(&p.to_string_lossy()))
-            .unwrap_or_default();
-        let argv0 = std::fs::read(entry.path().join("cmdline")).ok()
+            .unwrap_or_else(|_| {
+                std::fs::read_to_string(path.join("comm"))
+                    .map(|s| s.trim().to_lowercase())
+                    .unwrap_or_default()
+            });
+        let argv0 = std::fs::read(path.join("cmdline")).ok()
             .and_then(|b| b.split(|c| *c == 0).next().map(|s| String::from_utf8_lossy(s).into_owned()));
         if !exe_name.is_empty() || argv0.is_some() {
             out.push(ProcessInfo { exe_name, argv0 });
@@ -117,9 +121,11 @@ impl GameWatcher {
         let procs = list_processes();
         self.poll_with(&procs, games)
     }
-}
 
-fn _unused(_p: &Path) {}
+    pub fn active_game(&self) -> Option<String> {
+        self.running.iter().next().cloned()
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -164,5 +170,26 @@ mod tests {
         let g = game("Cool Game", None);
         assert!(game_matches(&g, &ProcessInfo::new("cool game", None)));
         assert!(!game_matches(&g, &ProcessInfo::new("other.exe", None)));
+    }
+
+    #[test]
+    fn multi_game_exit_keeps_remaining_game_active() {
+        let mut w = GameWatcher::new();
+        let games = vec![
+            game("Game A", Some("gamea.exe")),
+            game("Game B", Some("gameb.exe")),
+        ];
+        let procs = vec![
+            ProcessInfo::new("gamea.exe", None),
+            ProcessInfo::new("gameb.exe", None),
+        ];
+        w.poll_with(&procs, &games);
+        assert!(w.active_game().is_some());
+
+        // Exit Game A, keep Game B
+        let procs_b = vec![ProcessInfo::new("gameb.exe", None)];
+        let events = w.poll_with(&procs_b, &games);
+        assert_eq!(events, vec![GameEvent::Exited("Game A".into())]);
+        assert_eq!(w.active_game(), Some("Game B".into()));
     }
 }

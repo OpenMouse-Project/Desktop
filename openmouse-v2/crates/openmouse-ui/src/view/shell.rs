@@ -24,6 +24,9 @@ fn device_subtitle(tile: &TileState) -> String {
         }
         TileState::Connecting => "Connecting\u{2026}".to_string(),
         TileState::Idle => "Idle".to_string(),
+        TileState::Asleep { message, .. } => message.clone(),
+        TileState::PermissionDenied(msg) => msg.clone(),
+        TileState::Disconnected => "Disconnected".to_string(),
         TileState::Failed(msg) => msg.clone(),
     }
 }
@@ -41,9 +44,9 @@ fn status_color(s: &AppState, kit: &Kit, tile: &TileState) -> Color {
                 kit.c.success.fg
             }
         }
-        TileState::Connecting => kit.c.warning.fg,
-        TileState::Failed(_) => kit.c.danger.fg,
-        TileState::Idle => kit.c.text_faint,
+        TileState::Connecting | TileState::Asleep { .. } => kit.c.warning.fg,
+        TileState::Failed(_) | TileState::PermissionDenied(_) => kit.c.danger.fg,
+        TileState::Idle | TileState::Disconnected => kit.c.text_faint,
     }
 }
 
@@ -54,6 +57,12 @@ fn device_row(s: &AppState, kit: &Kit, key: &str, tile: &TileState) -> El {
             ro.name.clone(),
             ro.battery_pct.map(|b| format!("{b}%")).unwrap_or_else(|| "Wired".to_string()),
         ),
+        TileState::Asleep { last, .. } => (
+            last.as_ref().map(|r| r.name.clone()).unwrap_or_else(|| key.to_string()),
+            "Asleep".to_string(),
+        ),
+        TileState::PermissionDenied(_) => (key.to_string(), "No permission".to_string()),
+        TileState::Disconnected => (key.to_string(), "Disconnected".to_string()),
         TileState::Failed(_) => (key.to_string(), String::new()),
         TileState::Connecting => ("Connecting\u{2026}".to_string(), String::new()),
         TileState::Idle => (key.to_string(), String::new()),

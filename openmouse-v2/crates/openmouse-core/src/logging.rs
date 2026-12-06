@@ -169,6 +169,21 @@ pub struct LogWriter {
     pending_count: u64,
 }
 
+impl Drop for LogWriter {
+    fn drop(&mut self) {
+        self.flush();
+    }
+}
+
+pub fn flush_global() {
+    if let Some(lock) = GLOBAL_LOG.get() {
+        let mut guard = match lock.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        guard.flush();
+    }
+}
 impl LogWriter {
     pub fn new(path: PathBuf) -> Self {
         let bytes = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
@@ -222,10 +237,6 @@ pub fn write_crash_file(dir: &Path, message: &str) -> PathBuf {
     let millis = millis_now();
     let path = dir.join(format!("crash-{millis}.txt"));
     let _ = fs::write(&path, message);
-    let seen = dir.join(".seen.txt");
-    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&seen) {
-        let _ = writeln!(f, "crash-{millis}.txt");
-    }
     let mut crashes: Vec<PathBuf> = Vec::new();
     if let Ok(entries) = fs::read_dir(dir) {
         for e in entries.flatten() {
@@ -238,6 +249,15 @@ pub fn write_crash_file(dir: &Path, message: &str) -> PathBuf {
         let oldest = crashes.remove(0);
         let _ = fs::remove_file(oldest);
     }
+    let seen = dir.join(".seen.txt");
+    let mut retained_names = Vec::new();
+    for c in &crashes {
+        if let Some(n) = c.file_name().map(|s| s.to_string_lossy()) {
+            retained_names.push(n.into_owned());
+        }
+    }
+    let seen_content = retained_names.join("\n") + if retained_names.is_empty() { "" } else { "\n" };
+    let _ = fs::write(&seen, seen_content);
     path
 }
 
@@ -265,20 +285,23 @@ fn home_dir_path() -> PathBuf {
 }
 
 pub fn log_line(message: &str) {
+    let redacted = redact(message, &home_dir_path());
     let Some(lock) = GLOBAL_LOG.get() else { return };
     let mut guard = match lock.lock() { Ok(g) => g, Err(p) => p.into_inner() };
-    guard.write_line(message);
+    guard.write_line(&redacted);
+    guard.flush();
 }
 
 fn install_panic_hook() {
     std::panic::set_hook(Box::new(|info| {
-        let msg = format!("panic: {info}");
+        let msg = redact(&format!("panic: {info}"), &home_dir_path());
         if let Some(dir) = LOG_DIR.get() {
             write_crash_file(dir, &msg);
         }
         if let Some(lock) = GLOBAL_LOG.get() {
             if let Ok(mut g) = lock.try_lock() {
                 g.write_line(&msg);
+                g.flush();
             }
         }
     }));
@@ -295,8 +318,8 @@ mod tests {
     #[test]
     fn logging_redacts_other_users() {
         let out = redact("read /Users/alice/code and /home/bob/x and \\Users\\carol\\y", &home());
-        assert!(out.contains(r"<user>\y"), "{out}");
-        assert!(out.contains(r"<user>\y"), "{out}");
+        assert!(out.contains("<user>/code"), "{out}");
+        assert!(out.contains("<user>/x"), "{out}");
         assert!(out.contains(r"<user>\y"), "{out}");
         assert!(!out.contains("alice"), "{out}");
     }
@@ -340,6 +363,20 @@ mod tests {
         let rotated = { let mut s = path.as_os_str().to_os_string(); s.push(".old.log"); PathBuf::from(s) };
         assert!(rotated.exists(), "rotated log exists");
     }
+    #[test]
+    fn log_writer_flushes_on_drop() {
+        let dir = std::env::temp_dir().join(format!("openmouse-drop-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("mkdir");
+        let path = dir.join("app.log");
+        {
+            let mut w = LogWriter::new(path.clone());
+            w.write_line("hello drop");
+        }
+        let text = fs::read_to_string(&path).expect("log");
+        assert!(text.contains("hello drop"));
+    }
+
     #[test]
     fn logging_crash_files_retained() {
         let dir = std::env::temp_dir().join(format!("openmouse-crash-test-{}", std::process::id()));

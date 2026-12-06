@@ -191,3 +191,32 @@ fn daemon_slow_subscriber_does_not_block_broadcast() {
     let pong = next_line(&probe_rx, Duration::from_secs(3)).expect("pong");
     assert!(pong.contains("pong"), "{pong}");
 }
+
+#[test]
+fn daemon_hello_version_gate_and_mismatch() {
+    let (_guard, sock) = spawn_daemon("hello");
+    let (mut s1, rx1) = line_source(&sock);
+    s1.write_all(b"{\"op\":\"hello\",\"version\":3}\n").expect("hello v3");
+    let w = next_line(&rx1, Duration::from_secs(3)).expect("welcome");
+    assert!(w.contains("\"welcome\"") && w.contains("\"version\":3"), "{w}");
+
+    let (mut s2, rx2) = line_source(&sock);
+    s2.write_all(b"{\"op\":\"hello\",\"version\":999}\n").expect("hello bad");
+    let mm = next_line(&rx2, Duration::from_secs(3)).expect("mismatch");
+    assert!(mm.contains("version_mismatch"), "{mm}");
+}
+
+#[test]
+fn daemon_truthful_write_result_rejects_unselected_device() {
+    let (_guard, sock) = spawn_daemon("truthful");
+    let (mut s, rx) = line_source(&sock);
+    // Writing to a non-existent/unselected device must return truthful rejected/failed, NOT "written"!
+    s.write_all(b"{\"op\":\"write\",\"device_key\":\"9999:9999\",\"control_id\":\"dpi\",\"value\":800,\"confirmed\":true}\n")
+        .expect("write bogus");
+    let reply = next_line(&rx, Duration::from_secs(5)).expect("write_result");
+    assert!(
+        reply.contains("\"rejected\"") || reply.contains("\"failed\"") || reply.contains("\"error\""),
+        "must never claim written for non-existent device: {reply}"
+    );
+    assert!(!reply.contains("\"written\""), "must not lie: {reply}");
+}

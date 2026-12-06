@@ -1,12 +1,10 @@
 use openmouse_core::engine::{DeviceWorker, EngineCmd, EngineEvent, OmarchyThemeSeed, StatusSnapshot};
 use openmouse_core::logging;
-use openmouse_platform::game_watcher::{GameEvent, GameWatcher, POLL_INTERVAL};
-use openmouse_platform::hotplug::{HotplugMonitor, poll_interval};
 use openmouse_platform::single_instance::{
-    InstanceRole, acquire, default_dir, query_status, set_status_provider, stream_status,
+    acquire_named, default_dir, set_status_provider, InstanceRole,
 };
-use openmouse_platform::{autostart, install_scan};
-use std::io::Write;
+use openmouse_platform::autostart;
+use std::io::{BufRead, Write};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -68,17 +66,77 @@ pub fn waybar_format(snapshot_json: &str) -> String {
 fn run_status_watch() -> ! {
     let mut printed_offline = false;
     loop {
-        let _ = stream_status(|line| {
-            println!("{line}");
-            let _ = std::io::stdout().flush();
-            printed_offline = false;
-        });
+        #[cfg(unix)]
+        {
+            use interprocess::local_socket::{GenericFilePath, ToFsName, prelude::*};
+            let path = daemon_sock_path();
+            if let Ok(name) = path.to_string_lossy().into_owned().as_str().to_fs_name::<GenericFilePath>() {
+                if let Ok(mut stream) = interprocess::local_socket::Stream::connect(name.into_owned()) {
+                    if stream.write_all(b"{\"op\":\"subscribe_status\"}\n").is_ok() && stream.flush().is_ok() {
+                        let mut reader = std::io::BufReader::new(stream);
+                        let mut line = String::new();
+                        loop {
+                            line.clear();
+                            match reader.read_line(&mut line) {
+                                Ok(0) | Err(_) => break,
+                                Ok(_) => {
+                                    let trimmed = line.trim();
+                                    if !trimmed.is_empty() {
+                                        println!("{trimmed}");
+                                        let _ = std::io::stdout().flush();
+                                        printed_offline = false;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
         if !printed_offline {
             println!("{{\"connected\":false}}");
             let _ = std::io::stdout().flush();
             printed_offline = true;
         }
         std::thread::sleep(Duration::from_secs(2));
+    }
+}
+
+fn daemon_sock_path() -> PathBuf {
+    #[cfg(unix)]
+    {
+        default_dir().join("openmouse-daemon.sock")
+    }
+    #[cfg(not(unix))]
+    {
+        PathBuf::from("openmouse-daemon.sock")
+    }
+}
+
+fn query_daemon_status(timeout: Duration) -> Option<String> {
+    #[cfg(unix)]
+    {
+        use interprocess::local_socket::{GenericFilePath, ToFsName, prelude::*};
+        let path = daemon_sock_path();
+        let name = path
+            .to_string_lossy()
+            .into_owned()
+            .as_str()
+            .to_fs_name::<GenericFilePath>()
+            .ok()?
+            .into_owned();
+        let mut stream = interprocess::local_socket::Stream::connect(name).ok()?;
+        stream.set_recv_timeout(Some(timeout)).ok()?;
+        stream.write_all(b"status\n").ok()?;
+        stream.flush().ok()?;
+        let mut reader = std::io::BufReader::new(stream);
+        let mut line = String::new();
+        reader.read_line(&mut line).ok()?;
+        if line.is_empty() { None } else { Some(line.trim().to_string()) }
+    }
+    #[cfg(not(unix))]
+    {
+        None
     }
 }
 
@@ -90,13 +148,13 @@ fn handle_status_cli(args: &[String]) -> Option<i32> {
         run_status_watch();
     }
     if args.iter().any(|a| a == "--waybar") {
-        match query_status(Duration::from_millis(500)) {
+        match query_daemon_status(Duration::from_millis(500)) {
             Some(json) => println!("{}", waybar_format(&json)),
             None => println!("{{\"text\":\"\",\"class\":\"offline\"}}"),
         }
         return Some(0);
     }
-    match query_status(Duration::from_millis(500)) {
+    match query_daemon_status(Duration::from_millis(500)) {
         Some(json) => println!("{json}"),
         None => println!("{{\"connected\":false}}"),
     }
@@ -123,84 +181,61 @@ fn main() {
         }
     }
 
-    let mock_mode = std::env::var("OPENMOUSE_MOCK").map(|v| !v.is_empty()).unwrap_or(false);
     let autostart_flag = autostart::is_autostart_arg(&args[1..]);
+    let _ui_instance = match acquire_named(&default_dir(), "ui", autostart_flag) {
+        Ok(InstanceRole::Primary(p)) => p,
+        Ok(InstanceRole::Secondary { .. }) => {
+            return;
+        }
+        Err(e) => {
+            logging::log_line(&format!("single-instance UI acquire failed: {e}"));
+            eprintln!("openmouse: {e}");
+            std::process::exit(1);
+        }
+    };
+
+    let (mock_readouts, suppress_real) = openmouse_protocol::mock_devices_from_env();
+    let local_mock_mode = !mock_readouts.is_empty() || suppress_real;
 
     let mut worker_keepalive: Option<Arc<Mutex<DeviceWorker>>> = None;
-    let mut _hid_owner_lock: Option<openmouse_platform::single_instance::HidOwnerLock> = None;
-    let bridge_tx = if !mock_mode {
-        openmouse_ui::client::spawn_bridge(
+    let cmd_tx = if local_mock_mode {
+        let worker = DeviceWorker::spawn_with_mocks(mock_readouts);
+        let tx = worker.cmd_tx.clone();
+        openmouse_ui::state::attach_cmd_tx(tx.clone());
+        {
+            let shared = worker.status.clone();
+            set_status_provider(Arc::new(move || {
+                let snap = shared
+                    .0
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+                serde_json::to_string(&snap)
+                    .unwrap_or_else(|_| "{\"connected\":false}".to_string())
+            }));
+        }
+        let event_rx = worker.event_rx.clone();
+        std::thread::Builder::new().name("openmouse-event-forward".into()).spawn(move || {
+            let lock = match event_rx.lock() { Ok(g) => g, Err(p) => p.into_inner() };
+            while let Ok(ev) = lock.recv() {
+                if let Some(q) = openmouse_ui::state::shared_event_queue() {
+                    if let Ok(mut guard) = q.lock() { guard.push_back(ev); }
+                }
+                openmouse_ui::state::wake_from_anywhere();
+            }
+        }).ok();
+        worker_keepalive = Some(Arc::new(Mutex::new(worker)));
+        tx
+    } else {
+        match openmouse_ui::client::spawn_bridge(
             openmouse_ui::state::ensure_event_queue(),
             openmouse_ui::state::wake_from_anywhere,
-        )
-    } else {
-        None
-    };
-    let cmd_tx = match bridge_tx {
-        Some(tx) => {
-            openmouse_ui::state::attach_cmd_tx(tx.clone());
-            tx
-        }
-        None => {
-            let instance = match acquire(&default_dir(), autostart_flag) {
-                Ok(InstanceRole::Primary(p)) => p,
-                Ok(InstanceRole::Secondary { .. }) => {
-                    return;
-                }
-                Err(e) => {
-                    logging::log_line(&format!("single-instance acquire failed: {e}"));
-                    eprintln!("openmouse: {e}");
-                    std::process::exit(1);
-                }
-            };
-            let _instance = instance;
-            let worker_opt: Option<DeviceWorker> = if mock_mode {
-                Some(DeviceWorker::spawn())
-            } else {
-                match openmouse_platform::single_instance::HidOwnerLock::try_acquire(&default_dir()) {
-                    Ok(Some(lock)) => {
-                        _hid_owner_lock = Some(lock);
-                        Some(DeviceWorker::spawn())
-                    }
-                    Ok(None) => {
-                        eprintln!("openmouse: another process owns HID devices; starting read-only (no HID access)");
-                        None
-                    }
-                    Err(e) => {
-                        eprintln!("openmouse: HID owner lock failed ({e}); starting read-only (no HID access)");
-                        None
-                    }
-                }
-            };
-            if let Some(worker) = worker_opt {
-            let tx = worker.cmd_tx.clone();
-            openmouse_ui::state::attach_cmd_tx(tx.clone());
-            {
-                let shared = worker.status.clone();
-                set_status_provider(Arc::new(move || {
-                    let snap = shared
-                        .0
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .clone();
-                    serde_json::to_string(&snap)
-                        .unwrap_or_else(|_| "{\"connected\":false}".to_string())
-                }));
+        ) {
+            Some(tx) => {
+                openmouse_ui::state::attach_cmd_tx(tx.clone());
+                tx
             }
-            let event_rx = worker.event_rx.clone();
-            std::thread::Builder::new().name("openmouse-event-forward".into()).spawn(move || {
-                let lock = match event_rx.lock() { Ok(g) => g, Err(p) => p.into_inner() };
-                while let Ok(ev) = lock.recv() {
-                    if let Some(q) = openmouse_ui::state::shared_event_queue() {
-                        if let Ok(mut guard) = q.lock() { guard.push_back(ev); }
-                    }
-                    openmouse_ui::state::wake_from_anywhere();
-                }
-            }).ok();
-            worker_keepalive = Some(Arc::new(Mutex::new(worker)));
-            tx
-            } else {
-                // Read-only: a detached channel whose sends fail harmlessly.
+            None => {
                 let (tx, rx) = std::sync::mpsc::channel::<EngineCmd>();
                 drop(rx);
                 openmouse_ui::state::attach_cmd_tx(tx.clone());
@@ -208,9 +243,8 @@ fn main() {
             }
         }
     };
-    let embedded = worker_keepalive.is_some();
 
-    if embedded {
+    if local_mock_mode {
         cmd_tx.send(EngineCmd::Refresh { quiet: false, force: true }).ok();
     }
 
@@ -231,69 +265,6 @@ fn main() {
         openmouse_ui::state::wake_from_anywhere();
     });
 
-    if embedded {
-        // Event-driven USB topology for the embedded worker (daemon mode gets it over RPC).
-        {
-            let cmd_tx_u = cmd_tx.clone();
-            let _ = openmouse_platform::usb_hotplug::spawn_usb_watcher(move || {
-                let _ = cmd_tx_u.send(EngineCmd::UsbTopologyChanged);
-            });
-        }
-
-        let cmd_tx_h = cmd_tx.clone();
-        std::thread::Builder::new().name("openmouse-hotplug".into()).spawn(move || {
-            let mut monitor = HotplugMonitor::new();
-            loop {
-                std::thread::sleep(poll_interval(true));
-                if let Some(ev) = monitor.poll() {
-                    logging::log_line(&format!("hotplug: +{:?} -{:?}", ev.added, ev.removed));
-                    if cmd_tx_h.send(EngineCmd::Refresh { quiet: true, force: false }).is_err() { break; }
-                }
-            }
-        }).ok();
-
-        let cmd_tx_g = cmd_tx.clone();
-        std::thread::Builder::new().name("openmouse-game-watch".into()).spawn(move || {
-            let steam = install_scan::steam_default_root();
-            let home = std::env::var("HOME").unwrap_or_default();
-            let epic = PathBuf::from(&home).join(".config/epic");
-            let riot = PathBuf::from(&home).join("Riot Games");
-            let custom = PathBuf::from(&home).join(".config/openmouse/custom-games.json");
-            let games = install_scan::scan_all(&steam, &epic, &riot, &custom);
-            logging::log_line(&format!("scanned {} installed games", games.len()));
-            let mut watcher = GameWatcher::new();
-            let mut prev_conflicts: Vec<String> = Vec::new();
-            loop {
-                std::thread::sleep(POLL_INTERVAL);
-                let procs = openmouse_platform::game_watcher::list_processes();
-                let names = openmouse_platform::game_watcher::friendly_conflict_names(
-                    &openmouse_platform::game_watcher::conflicting_apps(&procs),
-                );
-                if names != prev_conflicts {
-                    prev_conflicts = names.clone();
-                    if let Some(q) = openmouse_ui::state::shared_event_queue() {
-                        if let Ok(mut guard) = q.lock() {
-                            guard.push_back(EngineEvent::ConflictsChanged(names));
-                        }
-                    }
-                    openmouse_ui::state::wake_from_anywhere();
-                }
-                for ev in watcher.poll(&games) {
-                    logging::log_line(&format!("game event: {ev:?}"));
-                    match &ev {
-                        GameEvent::Launched(name) => {
-                            let _ = cmd_tx_g.send(EngineCmd::ActiveGame(Some(name.clone())));
-                        }
-                        GameEvent::Exited(_) => {
-                            let _ = cmd_tx_g.send(EngineCmd::ActiveGame(None));
-                        }
-                    }
-                    if cmd_tx_g.send(EngineCmd::Refresh { quiet: true, force: false }).is_err() { return; }
-                }
-            }
-        }).ok();
-    }
-
     let _keepalive = worker_keepalive;
     let spec = openmouse_ui::app_spec();
     let app = rune::App::new(spec);
@@ -309,7 +280,7 @@ fn main() {
         .map_err(|e| logging::log_line(&format!("tray unavailable: {e}")))
         .ok()
     };
-    // Launch with the persisted font-smoothing mode (Settings can switch it live after).
+
     let startup_smoothing = openmouse_ui::theme::font_smoothing_mode(
         &openmouse_core::settings::load_settings().font_smoothing,
     );
@@ -318,6 +289,8 @@ fn main() {
             .app_id("openmouse")
             .font_smoothing(startup_smoothing)]
     });
+
+    let _ = cmd_tx.send(EngineCmd::Shutdown);
 }
 
 #[cfg(test)]

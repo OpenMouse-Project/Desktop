@@ -21,7 +21,7 @@ pub struct HotplugEvent {
 pub fn device_signature() -> BTreeSet<String> {
     openmouse_hid::enumerate_devices()
         .iter()
-        .map(|d| openmouse_hid::routing::group_key(d.vid, d.pid))
+        .map(|d| format!("{}@{}", openmouse_hid::routing::group_key(d.vid, d.pid), d.path))
         .collect()
 }
 

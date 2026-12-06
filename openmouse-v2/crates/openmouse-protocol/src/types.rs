@@ -93,13 +93,18 @@ pub struct DeviceReadout {
     pub is_keyboard: bool, pub battery_pct: Option<u8>, pub is_charging: Option<bool>,
     pub values_verified: bool, pub controls: Vec<ControlSpec>, pub tabs: Vec<String>,
     pub values: BTreeMap<String, Value>, pub written: BTreeMap<String, Value>,
+    #[serde(default)] pub is_wireless: bool,
+    #[serde(default)] pub read_at_ms: Option<u64>,
+    #[serde(default)] pub battery_at_ms: Option<u64>,
+    #[serde(default)] pub battery_stale: bool,
 }
 
 impl DeviceReadout {
     pub fn new(key: DeviceKey, name: impl Into<String>, brand: &str, driver: &str, is_keyboard: bool) -> Self {
         Self { key, name: name.into(), brand: brand.into(), driver: driver.into(), is_keyboard,
                battery_pct: None, is_charging: None, values_verified: false,
-               controls: Vec::new(), tabs: Vec::new(), values: BTreeMap::new(), written: BTreeMap::new() }
+               controls: Vec::new(), tabs: Vec::new(), values: BTreeMap::new(), written: BTreeMap::new(),
+               is_wireless: false, read_at_ms: None, battery_at_ms: None, battery_stale: false }
     }
     pub fn finish(mut self) -> Self {
         let mut tabs: Vec<String> = Vec::new();
@@ -118,6 +123,8 @@ impl DeviceReadout {
 pub enum ProtocolError {
     #[error("device busy: {0}")] Busy(String),
     #[error("device disconnected or not open: {0}")] Disconnected(String),
+    #[error("permission denied: {0}")] PermissionDenied(String),
+    #[error("device asleep or unreachable: {0}")] Asleep(String),
     #[error("timeout: {0}")] Timeout(String),
     #[error("unsupported: {0}")] Unsupported(String),
     #[error("transport error: {0}")] Transport(String),

@@ -78,7 +78,7 @@ mod platform_tray {
             .build()
             .map_err(|e| e.to_string())?;
         std::thread::spawn(move || {
-            while let Ok(event) = MenuEvent::receiver().try_recv() {
+            while let Ok(event) = MenuEvent::receiver().recv() {
                 if event.id == show_item_id { on_show(); }
                 if event.id == quit_item_id { on_quit(); }
             }

@@ -19,7 +19,7 @@ impl GameProfile {
         GameProfile { values: out.values, auto_apply: self.auto_apply }
     }
     pub fn is_meaningful(&self) -> bool {
-        self.values.keys().any(|k| matches!(k.as_str(), "dpi" | "polling" | "polling_rate" | "lod" | "surface"))
+        !self.values.is_empty()
     }
 
     pub fn merge_missing(&mut self, other: &GameProfile) {
@@ -57,8 +57,14 @@ impl Profiles {
         Self { store: load_store(), inflight: HashSet::new(), overrides: HashSet::new() }
     }
     pub fn remove(&mut self, game: &str, device_key: &str) {
-        if let Some(m) = self.store.get_mut(game) { m.remove(device_key); }
+        if let Some(m) = self.store.get_mut(game) {
+            m.remove(device_key);
+            if m.is_empty() {
+                self.store.remove(game);
+            }
+        }
     }
+    pub fn is_overridden(&self, game: &str, device_key: &str) -> bool { self.overrides.contains(&guard_key(game, device_key)) }
     pub fn adopt_legacy_for_first(&mut self, game: &str, devices: &[openmouse_protocol::DeviceReadout]) -> Option<String> {
         let heir = self.store.get(game).and_then(|m| m.get("*")).cloned()?;
         for dev in devices {
@@ -180,26 +186,32 @@ fn parse_store(value: &Value) -> ProfileStore {
     store
 }
 
-pub fn load_store() -> ProfileStore {
+pub fn load_store_checked() -> Result<ProfileStore, String> {
     let path = profiles_path();
-    match read_store_file(&path) {
-        Some(store) => store,
-        None if path.exists() => quarantine(&path),
-        None => migrate_v1_store(&path).unwrap_or_default(),
+    match std::fs::read_to_string(&path) {
+        Ok(text) => match serde_json::from_str::<Value>(&text) {
+            Ok(val) => Ok(parse_store(&val)),
+            Err(e) => {
+                crate::persistence::quarantine_file(&path);
+                crate::logging::log_line(&format!("profiles json corruption: {e}"));
+                Ok(BTreeMap::new())
+            }
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            Ok(migrate_v1_store(&path).unwrap_or_default())
+        }
+        Err(e) => Err(format!("read {}: {e}", path.display())),
     }
 }
 
-fn read_store_file(path: &Path) -> Option<ProfileStore> {
-    let text = std::fs::read_to_string(path).ok()?;
-    let value: Value = serde_json::from_str(&text).ok()?;
-    Some(parse_store(&value))
-}
-
-fn quarantine(path: &Path) -> ProfileStore {
-    let mut bad = path.as_os_str().to_os_string();
-    bad.push(".bad");
-    let _ = std::fs::rename(path, PathBuf::from(bad));
-    BTreeMap::new()
+pub fn load_store() -> ProfileStore {
+    match load_store_checked() {
+        Ok(store) => store,
+        Err(e) => {
+            crate::logging::log_line(&e);
+            BTreeMap::new()
+        }
+    }
 }
 
 /// Zero-loss v1 -> v2 migration: when no v2 `profiles.json` exists but the
@@ -231,7 +243,60 @@ pub fn save_store(store: &ProfileStore) -> Result<(), String> {
     crate::persistence::write_json_atomic(&profiles_path(), store)
 }
 
-pub type Restores = BTreeMap<String, GameProfile>;
+pub const MAX_RESTORE_ENTRIES: usize = 64;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RestoreEntry {
+    pub game: String,
+    pub device_key: String,
+    pub baseline: GameProfile,
+    #[serde(default)]
+    pub intended: BTreeMap<String, Value>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Restores {
+    #[serde(default)]
+    pub version: u32,
+    #[serde(default)]
+    pub entries: Vec<RestoreEntry>,
+}
+
+impl Restores {
+    pub fn new() -> Self { Self { version: 2, entries: Vec::new() } }
+    pub fn is_empty(&self) -> bool { self.entries.is_empty() }
+    pub fn len(&self) -> usize { self.entries.len() }
+    pub fn get(&self, game: &str, device_key: &str) -> Option<&RestoreEntry> {
+        self.entries.iter().find(|e| e.game == game && e.device_key == device_key)
+    }
+    pub fn contains(&self, game: &str, device_key: &str) -> bool {
+        self.get(game, device_key).is_some()
+    }
+    pub fn insert_if_absent(&mut self, entry: RestoreEntry) -> Result<bool, String> {
+        if self.contains(&entry.game, &entry.device_key) {
+            return Ok(false);
+        }
+        if self.entries.len() >= MAX_RESTORE_ENTRIES {
+            return Err("restoration journal is full (max 64 entries)".into());
+        }
+        self.entries.push(entry);
+        Ok(true)
+    }
+    pub fn remove(&mut self, game: &str, device_key: &str) -> Option<RestoreEntry> {
+        let pos = self.entries.iter().position(|e| e.game == game && e.device_key == device_key)?;
+        Some(self.entries.remove(pos))
+    }
+    pub fn entries_for_game(&self, game: &str) -> Vec<RestoreEntry> {
+        self.entries.iter().filter(|e| e.game == game).cloned().collect()
+    }
+    pub fn orphaned_for_devices(&self, connected: &[String], active_game: Option<&str>) -> Vec<RestoreEntry> {
+        self.entries
+            .iter()
+            .filter(|e| connected.iter().any(|c| c == &e.device_key) && (e.game.is_empty() || active_game != Some(e.game.as_str())))
+            .cloned()
+            .collect()
+    }
+}
 
 pub fn restores_path_with(config_base: &Path) -> PathBuf {
     config_base.join("openmouse/game-restores.json")
@@ -245,18 +310,56 @@ pub fn restores_path() -> PathBuf {
 }
 
 pub fn load_restores() -> Restores {
-    // v1 restores are typed profiles keyed by bare device; convert values to
-    // the generic shape (keys kept — v2 keys its own restores `game|device`).
     let path = restores_path();
-    let raw: Value = crate::persistence::read_json_quarantine(&path);
-    let Some(map) = raw.as_object() else { return BTreeMap::new() };
-    map.iter()
-        .filter_map(|(k, v)| convert_profile(v).map(|p| (k.clone(), p)))
-        .collect()
+    let raw = match crate::persistence::read_json_checked::<Value>(&path) {
+        Ok(v) => v,
+        Err(e) => {
+            crate::logging::log_line(&e);
+            return Restores::new();
+        }
+    };
+    if let Some(obj) = raw.as_object() {
+        if obj.contains_key("entries") {
+            if let Ok(mut r) = serde_json::from_value::<Restores>(raw) {
+                if r.entries.len() > MAX_RESTORE_ENTRIES {
+                    r.entries.truncate(MAX_RESTORE_ENTRIES);
+                }
+                r.version = 2;
+                return r;
+            }
+        } else {
+            let mut entries = Vec::new();
+            for (k, v) in obj {
+                if entries.len() >= MAX_RESTORE_ENTRIES { break; }
+                let (game, device_key) = if let Some((g, d)) = k.rsplit_once('|') {
+                    (g.to_string(), d.to_string())
+                } else {
+                    ("".to_string(), k.clone())
+                };
+                if let Some(baseline) = convert_profile(v) {
+                    entries.push(RestoreEntry {
+                        game,
+                        device_key,
+                        baseline,
+                        intended: BTreeMap::new(),
+                    });
+                }
+            }
+            return Restores { version: 2, entries };
+        }
+    }
+    Restores::new()
 }
 
 pub fn save_restores(restores: &Restores) -> Result<(), String> {
-    crate::persistence::write_json_atomic(&restores_path(), restores)
+    let mut r = restores.clone();
+    if r.version == 0 {
+        r.version = 2;
+    }
+    if r.entries.len() > MAX_RESTORE_ENTRIES {
+        r.entries.truncate(MAX_RESTORE_ENTRIES);
+    }
+    crate::persistence::write_json_atomic(&restores_path(), &r)
 }
 
 pub fn restore_key(game: &str, device_key: &str) -> String {
@@ -424,4 +527,59 @@ mod tests {
         p.clear_override("g", "046d:c547");
         assert!(p.try_begin_apply("g", "046d:c547"));
     }
+
+    #[test]
+    fn debounce_and_stage_only_profiles_are_meaningful() {
+        let p_debounce = GameProfile::new(BTreeMap::from([("debounce".into(), json!(5))]));
+        assert!(p_debounce.is_meaningful());
+        let p_stage = GameProfile::new(BTreeMap::from([("dpi_stage.1".into(), json!(800))]));
+        assert!(p_stage.is_meaningful());
+    }
+
+    #[test]
+    fn remove_cleans_empty_game_map() {
+        let mut p = Profiles::default();
+        p.set("valorant", "046d:c547", GameProfile::new(BTreeMap::from([("dpi".into(), json!(800))])));
+        assert!(p.store.contains_key("valorant"));
+        p.remove("valorant", "046d:c547");
+        assert!(!p.store.contains_key("valorant"));
+    }
+
+    #[test]
+    fn restores_journal_enforces_cap_64_and_pipe_in_game_name() {
+        let mut r = Restores::new();
+        for i in 0..70 {
+            let entry = RestoreEntry {
+                game: format!("game{}", i),
+                device_key: format!("dev{}", i),
+                baseline: GameProfile::new(BTreeMap::from([("dpi".into(), json!(800))])),
+                intended: BTreeMap::new(),
+            };
+            let _ = r.insert_if_absent(entry);
+        }
+        assert_eq!(r.len(), MAX_RESTORE_ENTRIES);
+    }
+
+    #[test]
+    fn restores_migrates_legacy_and_v1_bare_device_keys() {
+        let legacy_json = json!({
+            "046d:c547": { "dpi": 800.0, "auto_apply": false },
+            "valorant|1532:0091": { "values": { "dpi": 1600.0 }, "auto_apply": false }
+        });
+        let dir = std::env::temp_dir().join(format!("openmouse-restores-mig-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let path = dir.join("game-restores.json");
+        std::fs::write(&path, legacy_json.to_string()).expect("write");
+        std::env::set_var("OPENMOUSE_RESTORES_FILE", &path);
+        let restored = load_restores();
+        assert_eq!(restored.entries.len(), 2);
+        let bare = restored.entries.iter().find(|e| e.device_key == "046d:c547").expect("bare");
+        assert_eq!(bare.game, "");
+        let piped = restored.entries.iter().find(|e| e.game == "valorant").expect("piped");
+        assert_eq!(piped.device_key, "1532:0091");
+        std::env::remove_var("OPENMOUSE_RESTORES_FILE");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
+

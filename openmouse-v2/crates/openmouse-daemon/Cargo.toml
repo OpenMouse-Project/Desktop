@@ -10,6 +10,7 @@ path = "src/main.rs"
 
 [dependencies]
 openmouse-core = { path = "../openmouse-core" }
+openmouse-protocol = { path = "../openmouse-protocol" }
 openmouse-platform = { path = "../openmouse-platform" }
 openmouse-hid = { path = "../openmouse-hid"}
 interprocess = "2"

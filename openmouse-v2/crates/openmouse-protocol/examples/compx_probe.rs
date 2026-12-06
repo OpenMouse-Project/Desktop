@@ -40,10 +40,11 @@ fn main() {
     let group = openmouse_hid::hid_open(0x1D57, 0xFA60).expect("open device group");
     println!("splits: {:?}", group.split_infos());
     let mut t = GroupTransport(group);
+    t.set_pacing_policy(openmouse_protocol::PacingPolicy::compx_wireless());
     if args.iter().any(|a| a == "--debug") {
         for attempt in 1..=12 {
             let req = build_query_request(0x04, 0x01).expect("query req");
-            let _ = t.feature(&req);
+            let _ = t.set_feature(&req);
             std::thread::sleep(std::time::Duration::from_millis(520));
             match t.get_feature(0xA0, 16) {
                 Ok(r) if r.get(1) == Some(&0x01) => {

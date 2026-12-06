@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 pub const RAZER_DECLARING_ONLY: [(u16, u16); 3] = [(0x1532, 0x0091), (0x1532, 0x007d), (0x1532, 0x0099)];
@@ -14,6 +14,21 @@ pub struct SplitInfo {
     pub usage: u16,
     /// Declared feature reports as (report_id, buffer_len incl. id byte).
     pub feature_lens: Vec<(u8, usize)>,
+    pub output_lens: Vec<(u8, usize)>,
+    pub input_lens: Vec<(u8, usize)>,
+    pub collections: Vec<(u16, u16)>,
+}
+
+impl SplitInfo {
+    pub fn feature_len(&self, report_id: u8) -> Option<usize> {
+        self.feature_lens.iter().find(|(id, _)| *id == report_id).map(|(_, len)| *len)
+    }
+    pub fn output_len(&self, report_id: u8) -> Option<usize> {
+        self.output_lens.iter().find(|(id, _)| *id == report_id).map(|(_, len)| *len)
+    }
+    pub fn input_len(&self, report_id: u8) -> Option<usize> {
+        self.input_lens.iter().find(|(id, _)| *id == report_id).map(|(_, len)| *len)
+    }
 }
 
 pub fn rank_splits(splits: &[SplitInfo], preferred: Option<(u16, u16)>) -> Vec<SplitInfo> {
@@ -30,37 +45,29 @@ pub fn rank_splits(splits: &[SplitInfo], preferred: Option<(u16, u16)>) -> Vec<S
 #[derive(Debug, Default)]
 pub struct RouteState {
     cache: HashMap<(u8, usize), String>,
-    silent: HashSet<String>,
 }
 
 impl RouteState {
-    pub fn is_silent(&self, split: &str) -> bool { self.silent.contains(split) }
+    pub fn is_silent(&self, _split: &str) -> bool { false }
     pub fn cached(&self, report_id: u8, expected_len: usize) -> Option<&String> {
         self.cache.get(&(report_id, expected_len))
     }
-    pub fn order_attempts(&self, splits: &[SplitInfo], _report_id: u8, expected_len: usize, hinted: Option<&str>) -> Vec<SplitInfo> {
+    pub fn order_attempts(&self, splits: &[SplitInfo], report_id: u8, expected_len: usize, hinted: Option<&str>) -> Vec<SplitInfo> {
         let mut v: Vec<&SplitInfo> = splits.iter().collect();
         v.sort_by_key(|s| {
-            let exact_len = s.feature_lens.iter().any(|(_, len)| *len == expected_len);
+            let exact_match = s.feature_lens.iter().any(|(id, len)| *id == report_id && *len == expected_len);
+            let id_match = s.feature_lens.iter().any(|(id, _)| *id == report_id);
             let is_hinted = hinted == Some(s.id.as_str());
             let declaring = !s.feature_lens.is_empty();
-            let silent = self.is_silent(&s.id);
-            (!exact_len, !is_hinted, !declaring, silent)
+            (!exact_match, !id_match, !is_hinted, !declaring)
         });
         v.into_iter().cloned().collect()
     }
     pub fn record_send(&mut self, split: &str, report_id: u8, len: usize) {
         self.cache.insert((report_id, len), split.to_string());
     }
-    pub fn record_reply(&mut self, split: &str, report_id: u8, sent: &[u8], reply: &[u8]) {
-        let echo = sent.len() == reply.len() && sent == reply;
-        let all_zero = !reply.is_empty() && reply.iter().all(|b| *b == 0);
-        if echo || all_zero {
-            self.silent.insert(split.to_string());
-            self.cache.retain(|_, v| v != split);
-        } else {
-            self.cache.insert((report_id, reply.len()), split.to_string());
-        }
+    pub fn record_reply(&mut self, split: &str, report_id: u8, _sent: &[u8], reply: &[u8]) {
+        self.cache.insert((report_id, reply.len()), split.to_string());
     }
 }
 
@@ -82,7 +89,15 @@ pub fn is_duplicate(
 mod tests {
     use super::*;
     fn split(id: &str, page: u16, usage: u16, lens: &[usize]) -> SplitInfo {
-        SplitInfo { id: id.into(), usage_page: page, usage, feature_lens: lens.iter().map(|l| (0, *l)).collect() }
+        SplitInfo {
+            id: id.into(),
+            usage_page: page,
+            usage,
+            feature_lens: lens.iter().map(|l| (0, *l)).collect(),
+            output_lens: Vec::new(),
+            input_lens: Vec::new(),
+            collections: Vec::new(),
+        }
     }
     #[test]
     fn ranking_prefers_exact_then_vendor_then_consumer() {
@@ -93,26 +108,34 @@ mod tests {
         assert_eq!(r[2].id, "b");
     }
     #[test]
-    fn echo_and_zero_mark_silent_not_cached() {
+    fn record_reply_caches() {
         let mut st = RouteState::default();
         st.record_reply("s1", 1, &[1, 2, 3], &[1, 2, 3]);
-        assert!(st.is_silent("s1"));
-        assert!(st.cached(1, 3).is_none());
-        let mut st2 = RouteState::default();
-        st2.record_reply("s2", 1, &[1, 2, 3], &[0, 0, 0]);
-        assert!(st2.is_silent("s2"));
-        let mut st3 = RouteState::default();
-        st3.record_reply("s3", 0x10, &[1, 2], &[9, 8, 7]);
-        assert!(!st3.is_silent("s3"));
-        assert_eq!(st3.cached(0x10, 3).map(|s| s.as_str()), Some("s3"));
+        assert_eq!(st.cached(1, 3).map(|s| s.as_str()), Some("s1"));
     }
     #[test]
-    fn attempt_order_exact_len_first() {
+    fn attempt_order_exact_report_id_and_len_first() {
         let st = RouteState::default();
-        let s = vec![split("unknown", 1, 1, &[]), split("exact", 1, 1, &[7]), split("declaring", 1, 1, &[9])];
-        let o = st.order_attempts(&s, 1, 7, None);
-        assert_eq!(o[0].id, "exact");
-        assert_eq!(o[1].id, "declaring");
+        let s1 = SplitInfo {
+            id: "s1".into(),
+            usage_page: 1,
+            usage: 1,
+            feature_lens: vec![(1, 8)],
+            output_lens: Vec::new(),
+            input_lens: Vec::new(),
+            collections: Vec::new(),
+        };
+        let s2 = SplitInfo {
+            id: "s2".into(),
+            usage_page: 1,
+            usage: 1,
+            feature_lens: vec![(2, 8)],
+            output_lens: Vec::new(),
+            input_lens: Vec::new(),
+            collections: Vec::new(),
+        };
+        let o = st.order_attempts(&[s1.clone(), s2.clone()], 1, 8, None);
+        assert_eq!(o[0].id, "s1");
     }
     #[test]
     fn duplicate_suppression_window() {

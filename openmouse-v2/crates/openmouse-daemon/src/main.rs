@@ -1,33 +1,68 @@
+#[cfg(not(unix))]
 use interprocess::TryClone as _;
-use interprocess::local_socket::{
-    GenericFilePath, ListenerOptions, Name, Stream, ToFsName, prelude::*,
-};
+#[cfg(not(unix))]
+use interprocess::local_socket::{ListenerOptions, Name, Stream, prelude::*};
 #[cfg(windows)]
 use interprocess::local_socket::{GenericNamespaced, ToNsName};
 use openmouse_core::engine::{DeviceWorker, EngineCmd, EngineEvent, SharedStatus, TileState};
 use openmouse_core::logging;
 use openmouse_core::profiles::Profiles;
-use openmouse_core::rpc::{DeviceSummary, RpcEvent, RpcRequest, RPC_PROTOCOL_VERSION};
-use openmouse_core::write_safety::PendingWarning;
-use openmouse_platform::single_instance::{
-    InstanceRole, acquire, default_dir, set_status_provider,
-};
+use openmouse_core::rpc::{DeviceSummary, RPC_PROTOCOL_VERSION, RpcEvent, RpcRequest};
+use openmouse_platform::single_instance::{HidOwnerLock, ProcessLock, default_dir};
 use std::io::{BufRead, BufReader, Write};
+#[cfg(not(unix))]
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{SyncSender, sync_channel};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const MAX_LINE_BYTES: usize = 8192;
 pub const MAX_CLIENTS: usize = 32;
 pub const SUB_CHANNEL_CAP: usize = 64;
 
+static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
+
+struct ClientGuard(Arc<AtomicUsize>);
+impl Drop for ClientGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Single-writer handle for one connected client. Every direct reply AND every
+/// broadcast event flows through this single bounded channel, preventing
+/// concurrent fd write interleaving and enabling explicit disconnect on overflow.
+#[derive(Clone)]
+struct ClientSink {
+    tx: SyncSender<String>,
+    close: Arc<dyn Fn() + Send + Sync>,
+}
+
+impl ClientSink {
+    fn send_line(&self, line: &str) -> bool {
+        let mut framed = line.to_string();
+        if !framed.ends_with('\n') {
+            framed.push('\n');
+        }
+        if self.tx.try_send(framed).is_ok() {
+            true
+        } else {
+            (self.close)();
+            false
+        }
+    }
+
+    fn close_conn(&self) {
+        (self.close)();
+    }
+}
+
 #[derive(Default)]
 struct Hub {
-    rpc_subscribers: Mutex<Vec<SyncSender<String>>>,
-    legacy_subscribers: Mutex<Vec<SyncSender<String>>>,
-    sniff_clients: Mutex<Vec<(String, SyncSender<String>)>>,
+    rpc_subscribers: Mutex<Vec<ClientSink>>,
+    status_subscribers: Mutex<Vec<ClientSink>>,
+    sniff_clients: Mutex<Vec<(String, ClientSink)>>,
     tiles: Mutex<Vec<(String, TileState)>>,
     selected: Mutex<Option<String>>,
     profiles: Mutex<Profiles>,
@@ -36,12 +71,14 @@ struct Hub {
 impl Hub {
     fn broadcast(&self, line: &str) {
         let mut subs = self.rpc_subscribers.lock().unwrap_or_else(|e| e.into_inner());
-        subs.retain(|tx| tx.try_send(line.to_string()).is_ok());
+        subs.retain(|c| c.send_line(line));
     }
-    fn broadcast_legacy(&self, line: &str) {
-        let mut subs = self.legacy_subscribers.lock().unwrap_or_else(|e| e.into_inner());
-        subs.retain(|tx| tx.try_send(line.to_string()).is_ok());
+
+    fn broadcast_status(&self, line: &str) {
+        let mut subs = self.status_subscribers.lock().unwrap_or_else(|e| e.into_inner());
+        subs.retain(|c| c.send_line(line));
     }
+
     fn sniff(&self, device_key: &str, lines: &[String]) {
         if lines.is_empty() {
             return;
@@ -50,27 +87,55 @@ impl Hub {
             device_key: device_key.to_string(),
             lines: lines.to_vec(),
         };
-        let text = format!("{}\n", event.to_line());
+        let text = event.to_line();
         let mut clients = self.sniff_clients.lock().unwrap_or_else(|e| e.into_inner());
-        clients.retain(|(k, tx)| k == device_key && tx.try_send(text.clone()).is_ok());
+        // Preserve sniff clients watching OTHER devices; only drop overflowing/closed clients for this key.
+        clients.retain(|(k, c)| if k == device_key { c.send_line(&text) } else { true });
     }
 }
 
-fn spawn_writer(stream: Stream) -> SyncSender<String> {
+#[cfg(unix)]
+fn spawn_client_writer(stream: std::os::unix::net::UnixStream) -> ClientSink {
+    let close_stream = stream.try_clone().ok();
+    let close: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+        if let Some(ref s) = close_stream {
+            let _ = s.shutdown(std::net::Shutdown::Both);
+        }
+    });
+    let (tx, rx) = sync_channel::<String>(SUB_CHANNEL_CAP);
+    let close_on_err = close.clone();
+    std::thread::Builder::new()
+        .name("openmoused-writer".into())
+        .spawn(move || {
+            let mut w = stream;
+            let _ = w.set_write_timeout(Some(Duration::from_secs(5)));
+            while let Ok(line) = rx.recv() {
+                if w.write_all(line.as_bytes()).is_err() || w.flush().is_err() {
+                    close_on_err();
+                    break;
+                }
+            }
+        })
+        .ok();
+    ClientSink { tx, close }
+}
+
+#[cfg(not(unix))]
+fn spawn_client_writer(stream: Stream) -> ClientSink {
+    let close: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
     let (tx, rx) = sync_channel::<String>(SUB_CHANNEL_CAP);
     std::thread::Builder::new()
         .name("openmoused-writer".into())
         .spawn(move || {
             let mut w = stream;
             while let Ok(line) = rx.recv() {
-                let _ = w.write_all(line.as_bytes());
-                if w.flush().is_err() {
+                if w.write_all(line.as_bytes()).is_err() || w.flush().is_err() {
                     break;
                 }
             }
         })
         .ok();
-    tx
+    ClientSink { tx, close }
 }
 
 enum LineRead {
@@ -82,9 +147,15 @@ enum LineRead {
 fn read_line_capped<R: BufRead>(reader: &mut R, cap: usize) -> LineRead {
     let mut out: Vec<u8> = Vec::new();
     loop {
-        let Ok(buf) = reader.fill_buf() else { return LineRead::Eof };
+        let Ok(buf) = reader.fill_buf() else {
+            return LineRead::Eof;
+        };
         if buf.is_empty() {
-            return if out.is_empty() { LineRead::Eof } else { LineRead::Line(String::from_utf8_lossy(&out).into_owned()) };
+            return if out.is_empty() {
+                LineRead::Eof
+            } else {
+                LineRead::Line(String::from_utf8_lossy(&out).into_owned())
+            };
         }
         let consumed = buf.len();
         if let Some(pos) = buf.iter().position(|b| *b == b'\n') {
@@ -115,162 +186,167 @@ fn summaries(tiles: &[(String, TileState)]) -> Vec<DeviceSummary> {
         .collect()
 }
 
+#[cfg(not(unix))]
 fn daemon_socket_name(dir: &Path) -> Result<Name<'static>, String> {
-    #[cfg(unix)]
-    {
-        let path = dir.join("openmouse-daemon.sock").to_string_lossy().into_owned();
-        path.as_str()
-            .to_fs_name::<GenericFilePath>()
-            .map(|n| n.into_owned())
-            .map_err(|e| e.to_string())
-    }
     #[cfg(windows)]
     {
+        let _ = dir;
         "openmouse-daemon"
             .to_ns_name::<GenericNamespaced>()
             .map(|n| n.into_owned())
             .map_err(|e| e.to_string())
     }
-    #[cfg(not(any(unix, windows)))]
+    #[cfg(not(windows))]
     {
         let _ = dir;
         Err("local sockets unsupported on this platform".into())
     }
 }
 
-fn write_line(stream: &Stream, line: &str) -> bool {
-    let mut w = stream;
-    w.write_all(line.as_bytes()).is_ok()
-        && w.write_all(b"\n").is_ok()
-        && w.flush().is_ok()
-}
-
-/// Structured synchronous write outcome for one-shot RPC callers (omctl):
-/// `{"op":"write_result","status":"written"|"warning_required",...}`.
-fn write_result_line(status: &str, message: Option<&str>) -> String {
-    let mut v = serde_json::json!({ "op": "write_result", "status": status });
-    if let Some(m) = message {
-        v["message"] = serde_json::json!(m);
-    }
-    v.to_string()
-}
-
-/// Pre-flight safety check against the daemon's cached tiles, mirroring the engine's
-/// `plan_write` gate so one-shot callers get a synchronous decision instead of a
-/// fire-and-forget `ok`. The engine re-checks on receipt (defense in depth); blocked
-/// writes are ALSO broadcast as Warning events so subscriber UIs still get the
-/// confirmation dialog flow.
-fn warning_for(hub: &Hub, device_key: &str, control_id: &str, value: &serde_json::Value) -> Option<PendingWarning> {
-    let tiles = hub.tiles.lock().unwrap_or_else(|e| e.into_inner());
-    let ro = tiles.iter().find(|(k, _)| k == device_key).and_then(|(_, t)| t.readout())?;
-    let current = ro.value(control_id).cloned().unwrap_or(serde_json::Value::Null);
-    openmouse_core::write_safety::warning(control_id, value, &current, &ro.brand)
-        .map(|message| PendingWarning { key: device_key.into(), control_id: control_id.into(), value: value.clone(), message })
-}
-
-/// Fail-closed mirror of the engine gate for one-shot callers: a device whose values
-/// are not verified gets a synchronous error instead of a speculative `written`.
-fn unverified_error(hub: &Hub, device_key: &str) -> Option<String> {
-    if std::env::var("OPENMOUSE_ALLOW_UNVERIFIED").as_deref() == Ok("1") {
-        return None;
-    }
-    let tiles = hub.tiles.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(ro) = tiles.iter().find(|(k, _)| k == device_key).and_then(|(_, t)| t.readout()) else {
-        return Some(format!("UnverifiedDevice: device {device_key} not connected (override OPENMOUSE_ALLOW_UNVERIFIED=1)"));
-    };
-    if ro.values_verified {
-        None
-    } else {
-        Some(format!(
-            "UnverifiedDevice: writes disabled for {device_key} until device values are verified (override OPENMOUSE_ALLOW_UNVERIFIED=1)"
-        ))
-    }
-}
-
+/// Returns `false` if the connection should be closed immediately (e.g. version mismatch).
 fn handle_rpc(
     req: RpcRequest,
-    writer: &Stream,
-    reader_stream: &Stream,
+    sink: &ClientSink,
     cmd_tx: &std::sync::mpsc::Sender<EngineCmd>,
     shared: &SharedStatus,
     hub: &Arc<Hub>,
-) {
+) -> bool {
     match req {
+        RpcRequest::Hello { version } => {
+            if version == RPC_PROTOCOL_VERSION {
+                sink.send_line(&RpcEvent::Welcome { version: RPC_PROTOCOL_VERSION }.to_line());
+                true
+            } else {
+                sink.send_line(
+                    &RpcEvent::VersionMismatch {
+                        daemon_version: RPC_PROTOCOL_VERSION,
+                        client_version: version,
+                    }
+                    .to_line(),
+                );
+                false
+            }
+        }
         RpcRequest::Ping => {
-            write_line(writer, &RpcEvent::Pong { version: RPC_PROTOCOL_VERSION }.to_line());
+            sink.send_line(&RpcEvent::Pong { version: RPC_PROTOCOL_VERSION }.to_line());
+            true
         }
         RpcRequest::ListDevices => {
             let tiles = hub.tiles.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            write_line(writer, &RpcEvent::Devices { devices: summaries(&tiles) }.to_line());
+            sink.send_line(&RpcEvent::Devices { devices: summaries(&tiles) }.to_line());
+            true
         }
         RpcRequest::GetState => {
             let snap = shared.0.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            write_line(writer, &RpcEvent::State { snapshot: snap }.to_line());
+            sink.send_line(&RpcEvent::State { snapshot: snap }.to_line());
+            true
         }
         RpcRequest::Write { device_key, control_id, value, confirmed } => {
-            if let Some(err) = unverified_error(hub, &device_key) {
-                write_line(writer, &RpcEvent::Error { message: err }.to_line());
-                return;
+            if SHUTTING_DOWN.load(Ordering::SeqCst) {
+                sink.send_line(&RpcEvent::Error { message: "daemon shutting down".into() }.to_line());
+                return true;
             }
-            if !confirmed {
-                if let Some(w) = warning_for(hub, &device_key, &control_id, &value) {
-                    hub.broadcast(&format!("{}
-", RpcEvent::Warning { warning: w.clone() }.to_line()));
-                    write_line(writer, &write_result_line("warning_required", Some(&w.message)));
-                    return;
-                }
-            }
-            if cmd_tx.send(EngineCmd::Write { key: device_key, control_id, value, confirmed }).is_ok() {
-                write_line(writer, &write_result_line("written", None));
-            } else {
-                write_line(writer, &RpcEvent::Error { message: "engine unavailable".into() }.to_line());
-            }
-        }
-        RpcRequest::WriteBatch { device_key, edits, confirmed } => {
-            if let Some(err) = unverified_error(hub, &device_key) {
-                write_line(writer, &RpcEvent::Error { message: err }.to_line());
-                return;
-            }
-            if !confirmed {
-                let mut blocked: Option<PendingWarning> = None;
-                for (control_id, value) in &edits {
-                    if let Some(w) = warning_for(hub, &device_key, control_id, value) {
-                        blocked = Some(w);
-                        break;
-                    }
-                }
-                if let Some(w) = blocked {
-                    hub.broadcast(&format!("{}
-", RpcEvent::Warning { warning: w.clone() }.to_line()));
-                    write_line(writer, &write_result_line("warning_required", Some(&w.message)));
-                    return;
-                }
-            }
-            let mut sent = true;
-            for (control_id, value) in edits {
-                if cmd_tx.send(EngineCmd::Write {
-                    key: device_key.clone(),
+            let (rtx, rrx) = sync_channel(1);
+            if cmd_tx
+                .send(EngineCmd::WriteSync {
+                    key: device_key,
                     control_id,
                     value,
                     confirmed,
-                }).is_err() {
-                    sent = false;
-                    break;
+                    reply: rtx,
+                })
+                .is_err()
+            {
+                sink.send_line(&RpcEvent::Error { message: "engine unavailable".into() }.to_line());
+                return true;
+            }
+            match rrx.recv_timeout(Duration::from_secs(30)) {
+                Ok(outcome) => {
+                    sink.send_line(
+                        &RpcEvent::WriteResult {
+                            status: outcome.status,
+                            message: Some(outcome.message),
+                        }
+                        .to_line(),
+                    );
+                }
+                Err(_) => {
+                    sink.send_line(
+                        &RpcEvent::Error {
+                            message: "write timed out waiting for hardware verification".into(),
+                        }
+                        .to_line(),
+                    );
                 }
             }
-            if sent {
-                write_line(writer, &write_result_line("written", None));
-            } else {
-                write_line(writer, &RpcEvent::Error { message: "engine unavailable".into() }.to_line());
+            true
+        }
+        RpcRequest::WriteBatch { device_key, edits, confirmed } => {
+            if SHUTTING_DOWN.load(Ordering::SeqCst) {
+                sink.send_line(&RpcEvent::Error { message: "daemon shutting down".into() }.to_line());
+                return true;
             }
+            for (control_id, value) in edits {
+                let (rtx, rrx) = sync_channel(1);
+                if cmd_tx
+                    .send(EngineCmd::WriteSync {
+                        key: device_key.clone(),
+                        control_id,
+                        value,
+                        confirmed,
+                        reply: rtx,
+                    })
+                    .is_err()
+                {
+                    sink.send_line(&RpcEvent::Error { message: "engine unavailable".into() }.to_line());
+                    return true;
+                }
+                match rrx.recv_timeout(Duration::from_secs(30)) {
+                    Ok(outcome) if outcome.ok => {}
+                    Ok(outcome) => {
+                        sink.send_line(
+                            &RpcEvent::WriteResult {
+                                status: outcome.status,
+                                message: Some(outcome.message),
+                            }
+                            .to_line(),
+                        );
+                        return true;
+                    }
+                    Err(_) => {
+                        sink.send_line(
+                            &RpcEvent::Error {
+                                message: "batch write timed out waiting for hardware verification".into(),
+                            }
+                            .to_line(),
+                        );
+                        return true;
+                    }
+                }
+            }
+            sink.send_line(
+                &RpcEvent::WriteResult {
+                    status: "written".into(),
+                    message: None,
+                }
+                .to_line(),
+            );
+            true
+        }
+        RpcRequest::Refresh { quiet, force } => {
+            let _ = cmd_tx.send(EngineCmd::Refresh { quiet, force });
+            sink.send_line(&RpcEvent::Ok.to_line());
+            true
         }
         RpcRequest::Rescan => {
             let _ = cmd_tx.send(EngineCmd::Rescan);
-            write_line(writer, &RpcEvent::Ok.to_line());
+            sink.send_line(&RpcEvent::Ok.to_line());
+            true
         }
         RpcRequest::ApplyProfile { game } => {
             let _ = cmd_tx.send(EngineCmd::ActiveGame(Some(game)));
-            write_line(writer, &RpcEvent::Ok.to_line());
+            sink.send_line(&RpcEvent::Ok.to_line());
+            true
         }
         RpcRequest::SetOverride { device_key, game } => {
             match game {
@@ -299,69 +375,90 @@ fn handle_rpc(
                     }
                 }
             }
-            write_line(writer, &RpcEvent::Ok.to_line());
+            sink.send_line(&RpcEvent::Ok.to_line());
+            true
         }
         RpcRequest::SaveSettings { settings } => {
             let _ = cmd_tx.send(EngineCmd::SaveSettings(settings));
-            write_line(writer, &RpcEvent::Ok.to_line());
+            sink.send_line(&RpcEvent::Ok.to_line());
+            true
         }
         RpcRequest::Select { device_key } => {
             let _ = cmd_tx.send(EngineCmd::Select { key: device_key });
-            write_line(writer, &RpcEvent::Ok.to_line());
+            sink.send_line(&RpcEvent::Ok.to_line());
+            true
         }
         RpcRequest::SetProfile { game, device_key, profile } => {
             let _ = cmd_tx.send(EngineCmd::SetProfile { game, device_key, profile });
-            write_line(writer, &RpcEvent::Ok.to_line());
+            sink.send_line(&RpcEvent::Ok.to_line());
+            true
         }
         RpcRequest::DeleteProfile { game, device_key } => {
             let _ = cmd_tx.send(EngineCmd::DeleteProfile { game, device_key });
-            write_line(writer, &RpcEvent::Ok.to_line());
+            sink.send_line(&RpcEvent::Ok.to_line());
+            true
         }
         RpcRequest::SetProfileOverride { game, device_key, overridden } => {
             let _ = cmd_tx.send(EngineCmd::SetProfileOverride { game, device_key, overridden });
-            write_line(writer, &RpcEvent::Ok.to_line());
+            sink.send_line(&RpcEvent::Ok.to_line());
+            true
         }
         RpcRequest::ReleaseProfile => {
-            let _ = cmd_tx.send(EngineCmd::ActiveGame(None));
-            write_line(writer, &RpcEvent::Ok.to_line());
+            let _ = cmd_tx.send(EngineCmd::ReleaseProfile);
+            sink.send_line(&RpcEvent::Ok.to_line());
+            true
         }
         RpcRequest::Subscribe => {
-            if let Ok(clone) = reader_stream.try_clone() {
-                let tx = spawn_writer(clone);
-                hub.rpc_subscribers.lock().unwrap_or_else(|e| e.into_inner()).push(tx);
-            }
+            // Enqueue initial state/snapshot/profiles through the SAME single writer channel
+            // BEFORE pushing to hub.rpc_subscribers so order is guaranteed and zero interleaving occurs.
             let snap = shared.0.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            write_line(writer, &RpcEvent::State { snapshot: snap }.to_line());
+            sink.send_line(&RpcEvent::State { snapshot: snap }.to_line());
             let tiles = hub.tiles.lock().unwrap_or_else(|e| e.into_inner()).clone();
             let selected = hub.selected.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            write_line(writer, &RpcEvent::Snapshot { tiles, selected }.to_line());
+            sink.send_line(&RpcEvent::Snapshot { tiles, selected }.to_line());
             let profiles = hub.profiles.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            write_line(writer, &RpcEvent::ProfilesChanged { profiles }.to_line());
+            sink.send_line(&RpcEvent::ProfilesChanged { profiles }.to_line());
+            hub.rpc_subscribers
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(sink.clone());
+            true
+        }
+        RpcRequest::SubscribeStatus => {
+            sink.send_line(&snapshot_json(shared));
+            hub.status_subscribers
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(sink.clone());
+            true
         }
         RpcRequest::Sniff { device_key } => {
-            if let Ok(clone) = reader_stream.try_clone() {
-                let tx = spawn_writer(clone);
-                hub.sniff_clients.lock().unwrap_or_else(|e| e.into_inner()).push((device_key, tx));
-            }
-            write_line(writer, &RpcEvent::Ok.to_line());
+            sink.send_line(&RpcEvent::Ok.to_line());
+            hub.sniff_clients
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push((device_key, sink.clone()));
+            true
         }
     }
 }
 
-fn handle_client(
-    stream: Stream,
+fn handle_client_reader<R: std::io::Read>(
+    reader_stream: R,
+    sink: ClientSink,
     cmd_tx: std::sync::mpsc::Sender<EngineCmd>,
     shared: SharedStatus,
     hub: Arc<Hub>,
 ) {
-    let Ok(reader_clone) = stream.try_clone() else { return };
-    let mut reader = BufReader::new(reader_clone);
-    let writer = stream;
+    let mut reader = BufReader::new(reader_stream);
     loop {
         let line = match read_line_capped(&mut reader, MAX_LINE_BYTES) {
             LineRead::Line(l) => l,
             LineRead::TooLarge => {
-                write_line(&writer, "{\"op\":\"error\",\"message\":\"request too large\"}");
+                sink.send_line("{\"op\":\"error\",\"message\":\"request too large\"}");
+                // Allow writer thread a brief moment to flush the error before shutdown.
+                std::thread::sleep(Duration::from_millis(20));
+                sink.close_conn();
                 break;
             }
             LineRead::Eof => break,
@@ -372,64 +469,91 @@ fn handle_client(
         }
         if trimmed.starts_with('{') {
             match serde_json::from_str::<RpcRequest>(trimmed) {
-                Ok(req) => handle_rpc(req, &writer, &writer, &cmd_tx, &shared, &hub),
+                Ok(req) => {
+                    if !handle_rpc(req, &sink, &cmd_tx, &shared, &hub) {
+                        std::thread::sleep(Duration::from_millis(20));
+                        sink.close_conn();
+                        break;
+                    }
+                }
                 Err(e) => {
-                    write_line(&writer, &RpcEvent::Error { message: e.to_string() }.to_line());
+                    sink.send_line(&RpcEvent::Error { message: e.to_string() }.to_line());
                 }
             }
         } else {
             match trimmed {
-                "show" => {
-                    write_line(&writer, &format!("ok {}", std::process::id()));
-                    write_line(&writer, "ready");
-                }
                 "status" => {
-                    write_line(&writer, &snapshot_json(&shared));
+                    sink.send_line(&snapshot_json(&shared));
                 }
                 "subscribe" => {
-                    if let Ok(clone) = writer.try_clone() {
-                        let tx = spawn_writer(clone);
-                        hub.legacy_subscribers.lock().unwrap_or_else(|e| e.into_inner()).push(tx);
-                    }
-                    write_line(&writer, &snapshot_json(&shared));
+                    sink.send_line(&snapshot_json(&shared));
+                    hub.status_subscribers
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push(sink.clone());
                 }
                 _ => {
-                    write_line(&writer, "{\"op\":\"error\",\"message\":\"invalid json\"}");
+                    sink.send_line("{\"op\":\"error\",\"message\":\"invalid json\"}");
                 }
             }
         }
     }
 }
 
+fn sleep_interruptible(total: Duration) -> bool {
+    let start = Instant::now();
+    while start.elapsed() < total {
+        if SHUTTING_DOWN.load(Ordering::SeqCst) {
+            return true;
+        }
+        let rem = total.saturating_sub(start.elapsed());
+        std::thread::sleep(rem.min(Duration::from_millis(200)));
+    }
+    SHUTTING_DOWN.load(Ordering::SeqCst)
+}
+
 fn main() {
     logging::init();
-    let _primary = match acquire(&default_dir(), false) {
-        Ok(InstanceRole::Primary(p)) => p,
-        Ok(InstanceRole::Secondary { .. }) => return,
-        Err(e) => {
-            eprintln!("openmoused: single-instance acquire failed: {e}");
-            return;
-        }
-    };
-    let _hid_owner_lock = match openmouse_platform::single_instance::HidOwnerLock::try_acquire(&default_dir()) {
+    let runtime_dir = default_dir();
+
+    // 1. Daemon-specific kernel flock (never collides with UI lock, never unlinked).
+    let _daemon_lock = match ProcessLock::try_acquire(&runtime_dir, "daemon") {
         Ok(Some(lock)) => lock,
         Ok(None) => {
-            eprintln!("openmoused: another process owns HID devices (hid-owner.lock held); exiting");
+            logging::log_line("openmoused: daemon.lock already held by running instance; exiting");
+            logging::flush_global();
             return;
         }
         Err(e) => {
-            eprintln!("openmoused: failed to acquire HID owner lock: {e}");
-            return;
+            logging::log_line(&format!("openmoused: daemon lock failed: {e}"));
+            eprintln!("openmoused: daemon lock failed: {e}");
+            logging::flush_global();
+            std::process::exit(1);
         }
     };
+
+    // 2. Exclusive cross-process HID ownership flock.
+    let _hid_owner_lock = match HidOwnerLock::try_acquire(&runtime_dir) {
+        Ok(Some(lock)) => lock,
+        Ok(None) => {
+            logging::log_line("openmoused: another process holds hid-owner.lock; exiting with failure");
+            eprintln!("openmoused: another process owns HID devices (hid-owner.lock held); exiting");
+            logging::flush_global();
+            std::process::exit(1);
+        }
+        Err(e) => {
+            logging::log_line(&format!("openmoused: failed to acquire HID owner lock: {e}"));
+            eprintln!("openmoused: failed to acquire HID owner lock: {e}");
+            logging::flush_global();
+            std::process::exit(1);
+        }
+    };
+
     let worker = DeviceWorker::spawn();
     let shared = worker.status.clone();
-    {
-        let shared2 = shared.clone();
-        set_status_provider(Arc::new(move || snapshot_json(&shared2)));
-    }
-
     let hub = Arc::new(Hub::default());
+
+    // Wire tap -> Lab sample telemetry + Sniff stream.
     {
         let hub_tap = hub.clone();
         let (lab_tx, lab_rx) = std::sync::mpsc::channel::<openmouse_hid::WirePacket>();
@@ -443,16 +567,22 @@ fn main() {
                 let mut switches: Vec<f64> = Vec::new();
                 let mut counts: u32 = 0;
                 loop {
-                    match lab_rx.recv_timeout(std::time::Duration::from_millis(100)) {
+                    if SHUTTING_DOWN.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    match lab_rx.recv_timeout(Duration::from_millis(100)) {
                         Ok(pkt) => {
                             if pkt.direction == openmouse_hid::WireDirection::In {
+                                let (motion, buttons_now) = lab_motion_and_buttons(&pkt.device_key, &pkt.bytes);
+                                if motion == 0 && buttons_now.is_none() {
+                                    continue;
+                                }
                                 if let Some(prev) = last_in.insert(pkt.device_key.clone(), pkt.timestamp_ms) {
                                     let iv = pkt.timestamp_ms.saturating_sub(prev) as f64;
                                     if iv > 0.0 && iv < 100.0 {
                                         intervals.push(iv);
                                     }
                                 }
-                                let (motion, buttons_now) = lab_motion_and_buttons(&pkt.device_key, &pkt.bytes);
                                 counts += motion;
                                 if let Some(buttons) = buttons_now {
                                     let entry = last_buttons
@@ -471,14 +601,14 @@ fn main() {
                         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                             if !intervals.is_empty() || !switches.is_empty() || counts > 0 {
                                 let mean = intervals.iter().sum::<f64>() / intervals.len().max(1) as f64;
-                                let ev = openmouse_core::rpc::RpcEvent::LabSample {
+                                let ev = RpcEvent::LabSample {
                                     interval_ms: mean,
                                     switch_intervals: std::mem::take(&mut switches),
                                     motion_counts: counts,
                                 };
                                 counts = 0;
                                 intervals.clear();
-                                hub_lab.broadcast(&format!("{}\n", ev.to_line()));
+                                hub_lab.broadcast(&ev.to_line());
                             }
                         }
                         Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
@@ -488,7 +618,12 @@ fn main() {
             .ok();
         openmouse_hid::register_wire_tap(Arc::new(move |pkt| {
             let _ = lab_tx.send(pkt.clone());
-            if matches!(pkt.direction, openmouse_hid::WireDirection::FeatureOut | openmouse_hid::WireDirection::FeatureIn | openmouse_hid::WireDirection::Out) {
+            if matches!(
+                pkt.direction,
+                openmouse_hid::WireDirection::FeatureOut
+                    | openmouse_hid::WireDirection::FeatureIn
+                    | openmouse_hid::WireDirection::Out
+            ) {
                 let hex: Vec<String> = pkt.bytes.iter().map(|b| format!("{b:02x}")).collect();
                 hub_tap.sniff(&pkt.device_key, &[format!("{:?} {}", pkt.direction, hex.join(" "))]);
             }
@@ -496,11 +631,14 @@ fn main() {
     }
 
     let cmd_tx = worker.cmd_tx.clone();
+    let active_game_shared: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
 
+    // EngineEvent -> Hub broadcaster.
     {
         let hub2 = hub.clone();
         let shared2 = shared.clone();
         let event_rx = worker.event_rx.clone();
+        let active_game_ev = active_game_shared.clone();
         std::thread::Builder::new()
             .name("openmoused-events".into())
             .spawn(move || {
@@ -508,7 +646,7 @@ fn main() {
                     Ok(g) => g,
                     Err(p) => p.into_inner(),
                 };
-                let mut last_legacy = String::new();
+                let mut last_status = String::new();
                 while let Ok(ev) = lock.recv() {
                     let rpc: Option<RpcEvent> = match &ev {
                         EngineEvent::Snapshot { tiles, selected } => {
@@ -517,7 +655,10 @@ fn main() {
                                 .unwrap_or_else(|e| e.into_inner())
                                 .clone_from(tiles);
                             *hub2.selected.lock().unwrap_or_else(|e| e.into_inner()) = selected.clone();
-                            Some(RpcEvent::Snapshot { tiles: tiles.clone(), selected: selected.clone() })
+                            Some(RpcEvent::Snapshot {
+                                tiles: tiles.clone(),
+                                selected: selected.clone(),
+                            })
                         }
                         EngineEvent::Warning(w) => Some(RpcEvent::Warning { warning: w.clone() }),
                         EngineEvent::WriteFinished { key, control_id, ok, message } => {
@@ -540,25 +681,25 @@ fn main() {
                             Some(RpcEvent::OmarchyThemeChanged { seed: seed.clone() })
                         }
                         EngineEvent::ActiveGameChanged(game) => {
+                            *active_game_ev.lock().unwrap_or_else(|e| e.into_inner()) = game.clone();
                             Some(RpcEvent::ActiveGameChanged { game: game.clone() })
                         }
-                        EngineEvent::PacketDiff { device_key, lines } => {
-                            Some(RpcEvent::PacketDiff { device_key: device_key.clone(), lines: lines.clone() })
-                        }
-                        EngineEvent::DaemonDisconnected => None,
-                        EngineEvent::LabSample { .. } => None,
-                        // Conflict detection lives in the embedded UI watcher;
-                        // the daemon engine never emits this.
-                        EngineEvent::ConflictsChanged(_) => None,
+                        EngineEvent::PacketDiff { device_key, lines } => Some(RpcEvent::PacketDiff {
+                            device_key: device_key.clone(),
+                            lines: lines.clone(),
+                        }),
+                        EngineEvent::DaemonDisconnected
+                        | EngineEvent::LabSample { .. }
+                        | EngineEvent::ConflictsChanged(_) => None,
                         EngineEvent::UsbTopologyChanged => Some(RpcEvent::UsbTopologyChanged),
                     };
                     if let Some(event) = rpc {
-                        hub2.broadcast(&format!("{}\n", event.to_line()));
+                        hub2.broadcast(&event.to_line());
                     }
-                    let legacy = snapshot_json(&shared2);
-                    if legacy != last_legacy {
-                        hub2.broadcast_legacy(&format!("{legacy}\n"));
-                        last_legacy = legacy;
+                    let status = snapshot_json(&shared2);
+                    if status != last_status {
+                        hub2.broadcast_status(&status);
+                        last_status = status;
                     }
                 }
             })
@@ -580,135 +721,265 @@ fn main() {
                 let epic = std::path::PathBuf::from(&home).join(".config/epic");
                 let riot = std::path::PathBuf::from(&home).join("Riot Games");
                 let custom = std::path::PathBuf::from(&home).join(".config/openmouse/custom-games.json");
-                let games = openmouse_platform::install_scan::scan_all(&steam, &epic, &riot, &custom);
+                let mut games = openmouse_platform::install_scan::scan_all(&steam, &epic, &riot, &custom);
                 *games_shared.lock().unwrap_or_else(|e| e.into_inner()) = games.clone();
+                let mut last_rescan = Instant::now();
                 let mut watcher = openmouse_platform::game_watcher::GameWatcher::new();
                 loop {
-                    std::thread::sleep(openmouse_platform::game_watcher::POLL_INTERVAL);
-                    for ev in watcher.poll(&games) {
-                        match &ev {
-                            openmouse_platform::game_watcher::GameEvent::Launched(name) => {
-                                let _ = cmd_tx.send(EngineCmd::ActiveGame(Some(name.clone())));
-                            }
-                            openmouse_platform::game_watcher::GameEvent::Exited(_) => {
-                                let _ = cmd_tx.send(EngineCmd::ActiveGame(None));
-                            }
+                    if sleep_interruptible(openmouse_platform::game_watcher::POLL_INTERVAL) {
+                        break;
+                    }
+                    if last_rescan.elapsed() >= Duration::from_secs(60) {
+                        games = openmouse_platform::install_scan::scan_all(&steam, &epic, &riot, &custom);
+                        *games_shared.lock().unwrap_or_else(|e| e.into_inner()) = games.clone();
+                        last_rescan = Instant::now();
+                    }
+                    let events = watcher.poll(&games);
+                    if !events.is_empty() {
+                        // Compute resulting active game from BTreeSet so exiting Game A while
+                        // Game B still runs keeps Game B active instead of wiping to None.
+                        let next_active = watcher.active_game();
+                        if cmd_tx.send(EngineCmd::ActiveGame(next_active)).is_err() {
+                            return;
                         }
-                        if cmd_tx.send(EngineCmd::Refresh { quiet: true, force: false }).is_err() { return; }
                     }
                 }
             })
             .ok();
     }
 
+    // Debounced Hyprland focus watcher with strict game-class matching and boolean transition dedup.
     {
         let cmd_tx = worker.cmd_tx.clone();
         let games_shared = games_shared.clone();
+        let active_game_f = active_game_shared.clone();
+        let last_is_game: Arc<Mutex<Option<bool>>> = Arc::new(Mutex::new(None));
         let _focus = openmouse_platform::focus::spawn_focus_watcher(move |ev| {
-            let is_game = games_shared
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .iter()
-                .any(|g| {
-                    let exe = g.exe_rel.as_deref().unwrap_or("");
-                    (!exe.is_empty() && ev.app_class.to_lowercase().contains(&exe.to_lowercase()))
-                        || ev.title.to_lowercase().contains(&g.name.to_lowercase())
-                });
-            let _ = cmd_tx.send(EngineCmd::FocusActive(is_game));
+            if SHUTTING_DOWN.load(Ordering::SeqCst) {
+                return;
+            }
+            let active = active_game_f.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let is_game = match active {
+                Some(ref g) => {
+                    let games = games_shared.lock().unwrap_or_else(|e| e.into_inner());
+                    openmouse_platform::focus::window_matches_game(&ev, g, &games)
+                }
+                None => false,
+            };
+            let mut prev = last_is_game.lock().unwrap_or_else(|e| e.into_inner());
+            if *prev != Some(is_game) {
+                *prev = Some(is_game);
+                let _ = cmd_tx.send(EngineCmd::FocusActive(is_game));
+            }
         });
     }
 
-    {
+    // Event-driven managed USB/hidraw watcher (owned RAII child — zero orphan udevadm on shutdown!).
+    let usb_watcher = {
+        let cmd_tx = worker.cmd_tx.clone();
+        openmouse_platform::usb_hotplug::spawn_usb_watcher_managed(move || {
+            if !SHUTTING_DOWN.load(Ordering::SeqCst) {
+                let _ = cmd_tx.send(EngineCmd::UsbTopologyChanged);
+                let _ = cmd_tx.send(EngineCmd::Refresh { quiet: true, force: false });
+            }
+        })
+    };
+
+    // Fallback slow hotplug poll ONLY if udevadm watcher isn't available.
+    if usb_watcher.is_none() {
         let cmd_tx = worker.cmd_tx.clone();
         std::thread::Builder::new()
-            .name("openmoused-hotplug".into())
+            .name("openmoused-hotplug-fallback".into())
             .spawn(move || {
                 let mut monitor = openmouse_platform::hotplug::HotplugMonitor::new();
                 loop {
-                    std::thread::sleep(openmouse_platform::hotplug::poll_interval(true));
-                    if monitor.poll().is_some() && cmd_tx.send(EngineCmd::Refresh { quiet: true, force: false }).is_err() { break; }
+                    if sleep_interruptible(openmouse_platform::hotplug::poll_interval(false)) {
+                        break;
+                    }
+                    if monitor.poll().is_some()
+                        && cmd_tx
+                            .send(EngineCmd::Refresh { quiet: true, force: false })
+                            .is_err()
+                    {
+                        break;
+                    }
                 }
             })
             .ok();
     }
 
-    {
-        // Event-driven USB topology: udev kernel events -> debounced EngineCmd (S-Class §4.1).
+    // Linux suspend/resume detector -> SystemResumed closes stale HID handles and forces fresh probe.
+    let suspend_watcher = {
         let cmd_tx = worker.cmd_tx.clone();
-        let _ = openmouse_platform::usb_hotplug::spawn_usb_watcher(move || {
-            let _ = cmd_tx.send(EngineCmd::UsbTopologyChanged);
-        });
-    }
-
-    {
-        let cmd_tx2 = cmd_tx.clone();
-        std::thread::spawn(move || {
-            let mut signals = signal_hook::iterator::Signals::new([
-                signal_hook::consts::SIGTERM,
-                signal_hook::consts::SIGINT,
-            ])
-            .expect("signal iterator");
-            if signals.forever().next().is_some() {
-                logging::log_line("received SIGTERM, restoring profiles and shutting down");
-                eprintln!("openmoused: received SIGTERM, restoring profiles and shutting down");
-                let (done_tx, done_rx) = sync_channel::<()>(0);
-                let _ = cmd_tx2.send(EngineCmd::ShutdownAndRestore(done_tx));
-                let _ = done_rx.recv_timeout(Duration::from_secs(2));
-                std::process::exit(0);
+        openmouse_platform::suspend::spawn_suspend_watcher(move || {
+            if !SHUTTING_DOWN.load(Ordering::SeqCst) {
+                logging::log_line("system resume detected; resetting HID handles and rescanning");
+                let _ = cmd_tx.send(EngineCmd::SystemResumed);
             }
-        });
-    }
+        })
+    };
 
-    let name = match daemon_socket_name(&default_dir()) {
-        Ok(n) => n,
-        Err(e) => {
-            eprintln!("openmoused: socket name: {e}");
-            std::process::exit(1);
-        }
-    };
-    let listener = match ListenerOptions::new().name(name).try_overwrite(true).create_sync() {
-        Ok(l) => l,
-        Err(e) => {
-            eprintln!("openmoused: bind daemon socket: {e}");
-            std::process::exit(1);
-        }
-    };
-    let _keep_worker = worker;
-    let active_clients = Arc::new(AtomicUsize::new(0));
-    for conn in listener.incoming() {
-        let Ok(stream) = conn else { continue };
-        if active_clients.load(Ordering::SeqCst) >= MAX_CLIENTS {
-            let _ = write_line(&stream, "{\"op\":\"error\",\"message\":\"too many clients\"}");
-            continue;
-        }
-        active_clients.fetch_add(1, Ordering::SeqCst);
-        let cmd_tx = cmd_tx.clone();
-        let shared = shared.clone();
-        let hub = hub.clone();
-        let counter = active_clients.clone();
+    // Cooperative SIGTERM / SIGINT signal listener (NO mid-stack std::process::exit(0)!).
+    {
         std::thread::Builder::new()
-            .name("openmoused-client".into())
+            .name("openmoused-signals".into())
             .spawn(move || {
-                handle_client(stream, cmd_tx, shared, hub);
-                counter.fetch_sub(1, Ordering::SeqCst);
+                let Ok(mut signals) = signal_hook::iterator::Signals::new([
+                    signal_hook::consts::SIGTERM,
+                    signal_hook::consts::SIGINT,
+                ]) else {
+                    return;
+                };
+                if signals.forever().next().is_some() {
+                    logging::log_line("received shutdown signal, restoring profiles and shutting down");
+                    eprintln!("openmoused: received shutdown signal, restoring profiles and shutting down");
+                    SHUTTING_DOWN.store(true, Ordering::SeqCst);
+                    // Interrupt any in-progress wireless scan immediately; ShutdownAndRestore
+                    // re-enables pacing for safe hardware restoration.
+                    openmouse_protocol::set_pacing_cancelled(true);
+                }
             })
             .ok();
     }
+
+    let active_clients = Arc::new(AtomicUsize::new(0));
+
+    #[cfg(unix)]
+    {
+        let sock_path = runtime_dir.join("openmouse-daemon.sock");
+        let _ = std::fs::remove_file(&sock_path);
+        let listener = match std::os::unix::net::UnixListener::bind(&sock_path) {
+            Ok(l) => l,
+            Err(e) => {
+                logging::log_line(&format!("openmoused: bind {}: {e}", sock_path.display()));
+                eprintln!("openmoused: bind daemon socket: {e}");
+                logging::flush_global();
+                std::process::exit(1);
+            }
+        };
+        if let Err(e) = listener.set_nonblocking(true) {
+            logging::log_line(&format!("openmoused: nonblocking listener: {e}"));
+        }
+
+        while !SHUTTING_DOWN.load(Ordering::SeqCst) {
+            match listener.accept() {
+                Ok((stream, _)) => {
+                    let _ = stream.set_nonblocking(false);
+                    if active_clients.load(Ordering::SeqCst) >= MAX_CLIENTS {
+                        let mut s = stream;
+                        let _ = s.write_all(b"{\"op\":\"error\",\"message\":\"too many clients\"}\n");
+                        let _ = s.flush();
+                        continue;
+                    }
+                    active_clients.fetch_add(1, Ordering::SeqCst);
+                    let guard = ClientGuard(active_clients.clone());
+                    let Ok(reader_stream) = stream.try_clone() else {
+                        continue;
+                    };
+                    let sink = spawn_client_writer(stream);
+                    let cmd_tx = cmd_tx.clone();
+                    let shared = shared.clone();
+                    let hub = hub.clone();
+                    let _ = std::thread::Builder::new()
+                        .name("openmoused-client".into())
+                        .spawn(move || {
+                            let _guard = guard;
+                            handle_client_reader(reader_stream, sink, cmd_tx, shared, hub);
+                        });
+                }
+                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                Err(_) => {
+                    if SHUTTING_DOWN.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            }
+        }
+        drop(listener);
+        let _ = std::fs::remove_file(&sock_path);
+    }
+
+    #[cfg(not(unix))]
+    {
+        let name = match daemon_socket_name(&runtime_dir) {
+            Ok(n) => n,
+            Err(e) => {
+                eprintln!("openmoused: socket name: {e}");
+                std::process::exit(1);
+            }
+        };
+        let listener = match ListenerOptions::new().name(name).try_overwrite(true).create_sync() {
+            Ok(l) => l,
+            Err(e) => {
+                eprintln!("openmoused: bind daemon socket: {e}");
+                std::process::exit(1);
+            }
+        };
+        for conn in listener.incoming() {
+            if SHUTTING_DOWN.load(Ordering::SeqCst) {
+                break;
+            }
+            let Ok(stream) = conn else { continue };
+            if active_clients.load(Ordering::SeqCst) >= MAX_CLIENTS {
+                let mut s = stream;
+                let _ = s.write_all(b"{\"op\":\"error\",\"message\":\"too many clients\"}\n");
+                continue;
+            }
+            active_clients.fetch_add(1, Ordering::SeqCst);
+            let guard = ClientGuard(active_clients.clone());
+            let Ok(reader_stream) = stream.try_clone() else {
+                continue;
+            };
+            let sink = spawn_client_writer(stream);
+            let cmd_tx = cmd_tx.clone();
+            let shared = shared.clone();
+            let hub = hub.clone();
+            let _ = std::thread::Builder::new()
+                .name("openmoused-client".into())
+                .spawn(move || {
+                    let _guard = guard;
+                    handle_client_reader(reader_stream, sink, cmd_tx, shared, hub);
+                });
+        }
+    }
+
+    // Cooperative shutdown sequence: restore active game profiles with realistic 15 s budget,
+    // reap child watchers (udevadm, dbus-monitor), close HID handles, and flush logs cleanly!
+    let (done_tx, done_rx) = sync_channel::<()>(1);
+    let _ = cmd_tx.send(EngineCmd::ShutdownAndRestore(done_tx));
+    if done_rx.recv_timeout(Duration::from_secs(15)).is_err() {
+        logging::log_line("openmoused: shutdown restore exceeded 15s budget; proceeding with cleanup");
+    }
+    openmouse_hid::clear_wire_tap();
+    drop(usb_watcher);
+    drop(suspend_watcher);
+    worker.shutdown();
+    drop(_hid_owner_lock);
+    drop(_daemon_lock);
+    logging::flush_global();
 }
+
 fn lab_motion_and_buttons(device_key: &str, bytes: &[u8]) -> (u32, Option<u8>) {
-    // 1d57: [buttons, dx i16 LE, dy i16 LE]; boot: [id, buttons, dx i8, dy i8].
+    // 1d57 receiver report 0x03 carries battery/model/write-ack frames (NOT cursor motion/buttons!).
     if device_key.starts_with("1d57:") {
-        if bytes.len() < 5 {
+        if bytes.first() == Some(&0x03) || bytes.len() < 5 {
             return (0, None);
         }
         let dx = i16::from_le_bytes([bytes[1], bytes[2]]);
         let dy = i16::from_le_bytes([bytes[3], bytes[4]]);
-        return (dx.unsigned_abs() as u32 + dy.unsigned_abs() as u32, Some(bytes[0] & 0x07));
+        return (
+            dx.unsigned_abs() as u32 + dy.unsigned_abs() as u32,
+            Some(bytes[0] & 0x07),
+        );
     }
     if bytes.len() < 4 {
         return (0, None);
     }
-    let motion = (bytes[2] as i8).unsigned_abs() as u32 + (bytes[3] as i8).unsigned_abs() as u32;
+    let motion =
+        (bytes[2] as i8).unsigned_abs() as u32 + (bytes[3] as i8).unsigned_abs() as u32;
     (motion, Some(bytes[1] & 0x07))
 }
 
@@ -720,6 +991,14 @@ mod tests {
     fn lab_parse_compx_layout() {
         assert_eq!(lab_motion_and_buttons("1d57:fa60", &[0x01, 0xFF, 0xFF, 0x02, 0x00, 0, 0]), (3, Some(1)));
         assert_eq!(lab_motion_and_buttons("1d57:fa60", &[0x02, 0, 0, 0, 0, 0, 0]), (0, Some(2)));
+    }
+
+    #[test]
+    fn lab_ignores_1d57_battery_report_0x03() {
+        // Live Attack Shark R1 battery packet [03 10 40 01 0a] and Delux M600 Pro [03 20 40 01 64]
+        assert_eq!(lab_motion_and_buttons("1d57:fa60", &[0x03, 0x10, 0x40, 0x01, 0x0a]), (0, None));
+        assert_eq!(lab_motion_and_buttons("1d57:fa60", &[0x03, 0x20, 0x40, 0x01, 0x64]), (0, None));
+        assert_eq!(lab_motion_and_buttons("1d57:fa60", &[0x03, 0x20, 0x50, 0x00, 0x06]), (0, None));
     }
 
     #[test]

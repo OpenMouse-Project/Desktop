@@ -8,3 +8,4 @@ license.workspace = true
 hidapi.workspace = true
 parking_lot.workspace = true
 serde.workspace = true
+thiserror.workspace = true

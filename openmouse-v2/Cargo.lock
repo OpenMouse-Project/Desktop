@@ -2871,6 +2871,7 @@ dependencies = [
  "openmouse-core",
  "openmouse-hid",
  "openmouse-platform",
+ "openmouse-protocol",
  "serde_json",
  "signal-hook",
 ]
@@ -2882,6 +2883,7 @@ dependencies = [
  "hidapi",
  "parking_lot",
  "serde",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

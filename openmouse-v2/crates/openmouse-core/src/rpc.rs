@@ -3,22 +3,25 @@ use crate::profiles::Profiles;
 use crate::write_safety::PendingWarning;
 use serde::{Deserialize, Serialize};
 
-/// Wire protocol version exchanged via `Ping`/`Pong` on (re)connect.
-pub const RPC_PROTOCOL_VERSION: u32 = 2;
+/// Wire protocol version exchanged via `Hello`/`Welcome` (and `Ping`/`Pong`) on (re)connect.
+pub const RPC_PROTOCOL_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum RpcRequest {
+    Hello { version: u32 },
     Ping,
     ListDevices,
     GetState,
     Write { device_key: String, control_id: String, value: serde_json::Value, #[serde(default)] confirmed: bool },
     WriteBatch { device_key: String, edits: Vec<(String, serde_json::Value)>, #[serde(default)] confirmed: bool },
+    Refresh { #[serde(default)] quiet: bool, #[serde(default)] force: bool },
     Rescan,
     ApplyProfile { game: String },
     SetOverride { device_key: String, game: Option<String> },
     SaveSettings { settings: crate::settings::AppSettings },
     Subscribe,
+    SubscribeStatus,
     Sniff { device_key: String },
     Select { device_key: String },
     SetProfile { game: String, device_key: String, profile: crate::profiles::GameProfile },
@@ -57,6 +60,8 @@ impl DeviceSummary {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum RpcEvent {
+    Welcome { version: u32 },
+    VersionMismatch { daemon_version: u32, client_version: u32 },
     Pong { #[serde(default)] version: u32 },
     Ok,
     Devices { devices: Vec<DeviceSummary> },

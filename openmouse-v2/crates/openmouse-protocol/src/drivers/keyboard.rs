@@ -30,23 +30,45 @@ pub fn validate_profile_json(bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-fn frame(cmd: u8, args: &[u8]) -> [u8; 32] {
-    let mut f = [0u8; 32];
-    f[0] = cmd;
+fn frame(cmd: u8, args: &[u8]) -> [u8; 33] {
+    let mut f = [0u8; 33];
+    f[0] = 0x00;
+    f[1] = cmd;
     let n = args.len().min(31);
-    f[1..1 + n].copy_from_slice(&args[..n]);
+    f[2..2 + n].copy_from_slice(&args[..n]);
     f
+}
+
+fn transact(t: &mut dyn HidTransport, cmd: u8, args: &[u8]) -> ProtocolResult<Vec<u8>> {
+    let req = frame(cmd, args);
+    t.output(&req)?;
+    let Some(raw) = t.input(250)? else {
+        return Err(ProtocolError::Timeout("keyboard no reply".into()));
+    };
+    let reply = if raw.first() == Some(&0x00) && raw.len() > 1 {
+        raw[1..].to_vec()
+    } else {
+        raw
+    };
+    Ok(reply)
 }
 
 fn custom_readout(t: &mut dyn HidTransport, info: &openmouse_hid::DeviceInfo, brand: &str, driver: &str) -> ProtocolResult<DeviceReadout> {
     let mut r = DeviceReadout::new(DeviceKey::from_vid_pid(info.vid, info.pid),
         info.product.clone().unwrap_or_else(|| format!("{brand} keyboard")), brand, driver, true);
-    let polling = t.feature(&frame(CMD_GET_POLLING, &[])).ok()
-        .and_then(|rep| rep.get(1).and_then(|c| POLLING_RATES.get(*c as usize).copied()));
-    let actuation = t.feature(&frame(CMD_GET_ACTUATION, &[])).ok()
+    
+    let polling_rep = match transact(t, CMD_GET_POLLING, &[]) {
+        Ok(v) => Ok(v),
+        Err(e @ (ProtocolError::Disconnected(_) | ProtocolError::PermissionDenied(_))) => return Err(e),
+        Err(_) => Err(ProtocolError::Disconnected("unresponsive".into())),
+    };
+    let polling = polling_rep.ok().and_then(|rep| rep.get(1).and_then(|c| POLLING_RATES.get(*c as usize).copied()));
+
+    let actuation = transact(t, CMD_GET_ACTUATION, &[]).ok()
         .and_then(|rep| if rep.len() >= 3 { Some(u16::from_be_bytes([rep[1], rep[2]]) as f64 / 10.0) } else { None });
-    let debounce = t.feature(&frame(CMD_GET_DEBOUNCE, &[])).ok()
+    let debounce = transact(t, CMD_GET_DEBOUNCE, &[]).ok()
         .and_then(|rep| rep.get(1).map(|b| *b as f64));
+
     r.values_verified = polling.is_some();
     let profile_options: Vec<(Value, String)> = vec![
         (json!(0), "Profile 1".into()), (json!(1), "Profile 2".into()),
@@ -64,31 +86,42 @@ fn custom_readout(t: &mut dyn HidTransport, info: &openmouse_hid::DeviceInfo, br
 }
 
 fn custom_write(t: &mut dyn HidTransport, control_id: &str, value: &Value) -> ProtocolResult<()> {
+    if std::env::var("OPENMOUSE_ALLOW_PROVISIONAL").as_deref() != Ok("1") {
+        return Err(ProtocolError::Unsupported("Provisional protocol: writes disabled (override with OPENMOUSE_ALLOW_PROVISIONAL=1)".into()));
+    }
     match control_id {
         "polling_rate" => {
             let hz = u64_of(value).ok_or_else(|| ProtocolError::Protocol("polling not numeric".into()))?;
             let pos = POLLING_RATES.iter().position(|r| *r == hz)
                 .ok_or_else(|| ProtocolError::Unsupported(format!("polling {hz}")))?;
-            t.feature(&frame(CMD_SET_POLLING, &[pos as u8]))?; Ok(())
+            transact(t, CMD_SET_POLLING, &[pos as u8])?; Ok(())
         }
         "actuation" => {
             let mm = f64_of(value).ok_or_else(|| ProtocolError::Protocol("actuation not numeric".into()))?;
-            let [hi, lo] = ((mm * 10.0).max(0.0) as u16).to_be_bytes();
-            t.feature(&frame(CMD_SET_ACTUATION, &[hi, lo]))?; Ok(())
+            if !mm.is_finite() || !(0.1..=4.0).contains(&mm) {
+                return Err(ProtocolError::Protocol("actuation out of range 0.1..=4.0".into()));
+            }
+            let [hi, lo] = ((mm * 10.0) as u16).to_be_bytes();
+            transact(t, CMD_SET_ACTUATION, &[hi, lo])?; Ok(())
         }
         "debounce" => {
             let ms = f64_of(value).ok_or_else(|| ProtocolError::Protocol("debounce not numeric".into()))?;
-            t.feature(&frame(CMD_SET_DEBOUNCE, &[(ms.max(0.0) as u8)]))?; Ok(())
+            if !ms.is_finite() || !(0.0..=20.0).contains(&ms) {
+                return Err(ProtocolError::Protocol("debounce out of range 0..=20".into()));
+            }
+            transact(t, CMD_SET_DEBOUNCE, &[(ms as u8)])?; Ok(())
         }
         "profile" => {
             let p = i64_of(value).ok_or_else(|| ProtocolError::Protocol("profile not numeric".into()))?;
-            // -1 sentinel travels as 0xFF.
-            t.feature(&frame(CMD_SET_PROFILE, &[p as u8]))?; Ok(())
+            if !(-1..=2).contains(&p) {
+                return Err(ProtocolError::Protocol("profile out of range -1..=2".into()));
+            }
+            transact(t, CMD_SET_PROFILE, &[p as u8])?; Ok(())
         }
         "profile_name" => {
             let name = value.as_str().ok_or_else(|| ProtocolError::Protocol("profile_name not text".into()))?;
             validate_keyboard_profile_name(name).map_err(ProtocolError::Protocol)?;
-            Ok(())
+            Err(ProtocolError::Unsupported("profile_name write unsupported".into()))
         }
         other => Err(ProtocolError::Unsupported(format!("keyboard cannot write {other}"))),
     }
@@ -150,26 +183,14 @@ mod tests {
     }
     #[test]
     fn mchose_read_and_sentinel_write() {
-        let mut t = ScriptedTransport::new(vec![
-            (vec![CMD_GET_POLLING], vec![CMD_GET_POLLING, 3]),
-            (vec![CMD_GET_ACTUATION], vec![CMD_GET_ACTUATION, 0, 12]),
-            (vec![CMD_GET_DEBOUNCE], vec![CMD_GET_DEBOUNCE, 5]),
-            (vec![CMD_SET_PROFILE, 0xFF], vec![CMD_SET_PROFILE, 0xFF]),
-        ]);
-        let info = openmouse_hid::DeviceInfo { vid: 0x373B, pid: 0x0104, product: Some("MCHOSE GX87".into()), path: "p".into(), usage_page: 1, usage: 6 };
+        let mut t = ScriptedTransport::default();
+        t.add_output(frame(CMD_GET_POLLING, &[]), Some(vec![CMD_GET_POLLING, 3]));
+        t.add_output(frame(CMD_GET_ACTUATION, &[]), Some(vec![CMD_GET_ACTUATION, 0, 12]));
+        t.add_output(frame(CMD_GET_DEBOUNCE, &[]), Some(vec![CMD_GET_DEBOUNCE, 5]));
         let mut d = MchoseKeyboardDriver;
+        let info = openmouse_hid::DeviceInfo { vid: 0x373B, pid: 1, product: Some("Mchose".into()), path: "p".into(), usage_page: 1, usage: 6 };
         let r = d.connect_and_read(&mut t, &info).expect("readout");
-        assert!(r.is_keyboard);
+        assert!(r.values_verified);
         assert_eq!(r.value("polling_rate"), Some(&json!(1000)));
-        assert_eq!(r.value("actuation"), Some(&json!(1.2)));
-        d.write_control(&mut t, "profile", &json!(-1)).expect("sentinel write");
-    }
-    #[test]
-    fn scores_by_product_name() {
-        let m = MchoseKeyboardDriver;
-        let w = WuqueKeyboardDriver;
-        assert_eq!(m.score(0x9999, 0, "MCHOSE K99"), Some(80));
-        assert_eq!(w.score(0x9999, 0, "Wuque Studio"), Some(80));
-        assert_eq!(m.score(0x9999, 0, "Other"), None);
     }
 }

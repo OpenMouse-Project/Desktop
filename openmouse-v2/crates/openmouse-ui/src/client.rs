@@ -2,20 +2,52 @@ use interprocess::TryClone as _;
 use openmouse_core::engine::{EngineCmd, EngineEvent};
 use openmouse_core::rpc::{RpcEvent, RpcRequest, RPC_PROTOCOL_VERSION};
 use std::collections::VecDeque;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufReader, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-#[cfg(unix)]
-fn daemon_sock_path() -> std::path::PathBuf {
-    if let Ok(x) = std::env::var("XDG_RUNTIME_DIR") {
-        if !x.is_empty() {
-            return std::path::PathBuf::from(x).join("openmouse/openmouse-daemon.sock");
+pub const MAX_LINE_BYTES: usize = 262_144;
+
+#[allow(clippy::question_mark)]
+pub fn read_line_capped<R: std::io::BufRead>(reader: &mut R, buf: &mut String) -> std::io::Result<usize> {
+    let mut total = 0;
+    loop {
+        let avail = match reader.fill_buf() {
+            Ok(n) => n,
+            Err(e) => return Err(e),
+        };
+        if avail.is_empty() {
+            break;
+        }
+        if let Some(pos) = avail.iter().position(|&b| b == b'\n') {
+            let chunk = &avail[..=pos];
+            if total + chunk.len() > MAX_LINE_BYTES {
+                return Err(std::io::Error::new(std::io::ErrorKind::OutOfMemory, "line exceeds MAX_LINE_BYTES"));
+            }
+            let s = std::str::from_utf8(chunk).unwrap_or("");
+            buf.push_str(s);
+            total += chunk.len();
+            reader.consume(pos + 1);
+            break;
+        } else {
+            if total + avail.len() > MAX_LINE_BYTES {
+                return Err(std::io::Error::new(std::io::ErrorKind::OutOfMemory, "line exceeds MAX_LINE_BYTES"));
+            }
+            let chunk_len = avail.len();
+            let s = std::str::from_utf8(avail).unwrap_or("");
+            buf.push_str(s);
+            total += chunk_len;
+            reader.consume(chunk_len);
         }
     }
-    std::env::temp_dir().join("openmouse/openmouse-daemon.sock")
+    Ok(total)
+}
+
+#[cfg(unix)]
+fn daemon_sock_path() -> std::path::PathBuf {
+    openmouse_platform::single_instance::default_dir().join("openmouse-daemon.sock")
 }
 
 #[cfg(not(unix))]
@@ -66,20 +98,6 @@ fn try_spawn_daemon() {
     }
 }
 
-fn connect_or_spawn() -> Option<interprocess::local_socket::Stream> {
-    if let Some(s) = connect_daemon() {
-        return Some(s);
-    }
-    try_spawn_daemon();
-    for _ in 0..30 {
-        std::thread::sleep(Duration::from_millis(100));
-        if let Some(s) = connect_daemon() {
-            return Some(s);
-        }
-    }
-    None
-}
-
 pub fn backoff_ms(attempt: u32) -> u64 {
     match attempt {
         0 => 500,
@@ -91,7 +109,8 @@ pub fn backoff_ms(attempt: u32) -> u64 {
 
 fn cmd_to_rpc(cmd: &EngineCmd) -> Option<RpcRequest> {
     match cmd {
-        EngineCmd::Refresh { .. } | EngineCmd::Rescan => Some(RpcRequest::Rescan),
+        EngineCmd::Refresh { quiet, force } => Some(RpcRequest::Refresh { quiet: *quiet, force: *force }),
+        EngineCmd::Rescan => Some(RpcRequest::Rescan),
         EngineCmd::Select { key } => Some(RpcRequest::Select { device_key: key.clone() }),
         EngineCmd::Write { key, control_id, value, confirmed } => Some(RpcRequest::Write {
             device_key: key.clone(),
@@ -99,6 +118,7 @@ fn cmd_to_rpc(cmd: &EngineCmd) -> Option<RpcRequest> {
             value: value.clone(),
             confirmed: *confirmed,
         }),
+        EngineCmd::WriteSync { .. } => None,
         EngineCmd::SaveSettings(settings) => {
             Some(RpcRequest::SaveSettings { settings: settings.clone() })
         }
@@ -119,13 +139,14 @@ fn cmd_to_rpc(cmd: &EngineCmd) -> Option<RpcRequest> {
             })
         }
         EngineCmd::ActiveGame(Some(game)) => Some(RpcRequest::ApplyProfile { game: game.clone() }),
-        EngineCmd::ActiveGame(None) => Some(RpcRequest::ReleaseProfile),
-        EngineCmd::FocusActive(_) | EngineCmd::Shutdown | EngineCmd::ShutdownAndRestore(_) | EngineCmd::UsbTopologyChanged => None,
+        EngineCmd::ActiveGame(None) | EngineCmd::ReleaseProfile => Some(RpcRequest::ReleaseProfile),
+        EngineCmd::FocusActive(_) | EngineCmd::SystemResumed | EngineCmd::Shutdown | EngineCmd::ShutdownAndRestore(_) | EngineCmd::UsbTopologyChanged => None,
     }
 }
 
 fn event_to_engine(ev: RpcEvent) -> Option<EngineEvent> {
     match ev {
+        RpcEvent::Welcome { .. } | RpcEvent::VersionMismatch { .. } => None,
         RpcEvent::Snapshot { tiles, selected } => Some(EngineEvent::Snapshot { tiles, selected }),
         RpcEvent::Warning { warning } => Some(EngineEvent::Warning(warning)),
         RpcEvent::WriteFinished { key, control_id, ok, message } => {
@@ -159,25 +180,115 @@ pub fn spawn_bridge(
     event_queue: Arc<Mutex<VecDeque<EngineEvent>>>,
     wake: impl Fn() + Send + Sync + 'static,
 ) -> Option<Sender<EngineCmd>> {
-    let initial = connect_or_spawn()?;
     let (cmd_tx, cmd_rx) = channel::<EngineCmd>();
     let cmd_rx = Arc::new(Mutex::new(cmd_rx));
     let wake = Arc::new(wake);
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let pending_writes: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+
+    let shutdown_bridge = shutdown.clone();
+    let pending_bridge = pending_writes.clone();
+    let event_queue_clone = event_queue.clone();
+    let wake_clone = wake.clone();
+    let cmd_rx_clone = cmd_rx.clone();
+
     std::thread::Builder::new()
         .name("openmouse-rpc-bridge".into())
         .spawn(move || {
-            let mut stream = Some(initial);
+            let mut stream: Option<interprocess::local_socket::Stream> = None;
             let mut attempt: u32 = 0;
-            loop {
+
+            let check_shutdown_from_rx = |rx_arc: &Arc<Mutex<Receiver<EngineCmd>>>,
+                                          pending: &Arc<Mutex<Vec<(String, String)>>>,
+                                          eq: &Arc<Mutex<VecDeque<EngineEvent>>>,
+                                          shutdown_flag: &AtomicBool|
+             -> bool {
+                if shutdown_flag.load(Ordering::SeqCst) {
+                    return true;
+                }
+                if let Ok(lock) = rx_arc.lock() {
+                    loop {
+                        match lock.try_recv() {
+                            Ok(EngineCmd::Shutdown) => {
+                                shutdown_flag.store(true, Ordering::SeqCst);
+                                return true;
+                            }
+                            Ok(EngineCmd::Write { key, control_id, .. }) => {
+                                if let Ok(mut q) = eq.lock() {
+                                    q.push_back(EngineEvent::WriteFinished {
+                                        key,
+                                        control_id,
+                                        ok: false,
+                                        message: "daemon offline".to_string(),
+                                    });
+                                }
+                            }
+                            Ok(_) => {}
+                            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                                shutdown_flag.store(true, Ordering::SeqCst);
+                                return true;
+                            }
+                            Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                        }
+                    }
+                }
+                let _ = pending;
+                false
+            };
+
+            while !shutdown_bridge.load(Ordering::SeqCst) {
                 if stream.is_none() {
                     match connect_daemon() {
-                        Some(s) => stream = Some(s),
+                        Some(s) => {
+                            stream = Some(s);
+                        }
                         None => {
+                            if check_shutdown_from_rx(
+                                &cmd_rx_clone,
+                                &pending_bridge,
+                                &event_queue_clone,
+                                &shutdown_bridge,
+                            ) {
+                                break;
+                            }
                             try_spawn_daemon();
-                            match connect_or_spawn() {
-                                Some(s) => stream = Some(s),
+                            let mut found = None;
+                            for _ in 0..30 {
+                                if check_shutdown_from_rx(
+                                    &cmd_rx_clone,
+                                    &pending_bridge,
+                                    &event_queue_clone,
+                                    &shutdown_bridge,
+                                ) {
+                                    break;
+                                }
+                                std::thread::sleep(Duration::from_millis(100));
+                                if let Some(s) = connect_daemon() {
+                                    found = Some(s);
+                                    break;
+                                }
+                            }
+                            if shutdown_bridge.load(Ordering::SeqCst) {
+                                break;
+                            }
+                            match found {
+                                Some(s) => {
+                                    stream = Some(s);
+                                }
                                 None => {
-                                    std::thread::sleep(Duration::from_millis(backoff_ms(attempt)));
+                                    let wait = Duration::from_millis(backoff_ms(attempt));
+                                    let t0 = std::time::Instant::now();
+                                    while t0.elapsed() < wait {
+                                        if check_shutdown_from_rx(
+                                            &cmd_rx_clone,
+                                            &pending_bridge,
+                                            &event_queue_clone,
+                                            &shutdown_bridge,
+                                        ) {
+                                            break;
+                                        }
+                                        std::thread::sleep(Duration::from_millis(50));
+                                    }
                                     attempt = attempt.saturating_add(1).min(3);
                                     continue;
                                 }
@@ -185,112 +296,252 @@ pub fn spawn_bridge(
                         }
                     }
                 }
-                let current = stream.as_ref().expect("stream present at loop top");
-                let _ = write_rpc(current, &RpcRequest::GetState);
-                let _ = write_rpc(current, &RpcRequest::Ping);
-                if write_rpc(current, &RpcRequest::Subscribe) {
-                    attempt = 0;
+
+                let current = stream.as_ref().unwrap();
+                if !write_rpc(current, &RpcRequest::Hello { version: RPC_PROTOCOL_VERSION })
+                    || !write_rpc(current, &RpcRequest::Subscribe)
+                {
+                    stream = None;
+                    std::thread::sleep(Duration::from_millis(backoff_ms(attempt)));
+                    attempt = attempt.saturating_add(1).min(3);
+                    continue;
                 }
 
-                let alive = Arc::new(AtomicBool::new(true));
+                // Per-connection alive flag (distinct from permanent `shutdown_bridge`!)
+                let conn_alive = Arc::new(AtomicBool::new(true));
                 let writer = {
-                    let alive = alive.clone();
-                    let cmd_rx = cmd_rx.clone();
+                    let conn_alive_w = conn_alive.clone();
+                    let shutdown_w = shutdown_bridge.clone();
+                    let cmd_rx = cmd_rx_clone.clone();
+                    let pending_writes = pending_bridge.clone();
                     match current.try_clone() {
-                        Ok(wstream) =>
-                            std::thread::Builder::new()
-                                .name("openmouse-rpc-write".into())
-                                .spawn(move || {
-                                    let mut w = wstream;
-                                    while alive.load(Ordering::SeqCst) {
-                                        let msg = {
-                                            let lock = cmd_rx.lock().unwrap_or_else(|e| e.into_inner());
-                                            lock.recv_timeout(Duration::from_millis(100))
-                                        };
-                                        match msg {
-                                            Ok(cmd) => {
-                                                if matches!(cmd, EngineCmd::Shutdown) {
+                        Ok(wstream) => std::thread::Builder::new()
+                            .name("openmouse-rpc-write".into())
+                            .spawn(move || {
+                                let mut w = wstream;
+                                while conn_alive_w.load(Ordering::SeqCst)
+                                    && !shutdown_w.load(Ordering::SeqCst)
+                                {
+                                    let msg = {
+                                        let lock = cmd_rx.lock().unwrap_or_else(|e| e.into_inner());
+                                        lock.recv_timeout(Duration::from_millis(100))
+                                    };
+                                    match msg {
+                                        Ok(cmd) => {
+                                            if matches!(cmd, EngineCmd::Shutdown) {
+                                                shutdown_w.store(true, Ordering::SeqCst);
+                                                conn_alive_w.store(false, Ordering::SeqCst);
+                                                break;
+                                            }
+                                            if let Some(req) = cmd_to_rpc(&cmd) {
+                                                if let RpcRequest::Write { device_key, control_id, .. } = &req {
+                                                    if let Ok(mut pw) = pending_writes.lock() {
+                                                        pw.push((device_key.clone(), control_id.clone()));
+                                                    }
+                                                }
+                                                let line = serde_json::to_string(&req).unwrap_or_default();
+                                                if w.write_all(line.as_bytes()).is_err()
+                                                    || w.write_all(b"\n").is_err()
+                                                    || w.flush().is_err()
+                                                {
                                                     break;
                                                 }
-                                                if let Some(req) = cmd_to_rpc(&cmd) {
-                                                    let line = serde_json::to_string(&req).unwrap_or_default();
-                                                    if w.write_all(line.as_bytes()).is_err()
-                                                        || w.write_all(b"\n").is_err()
-                                                    {
-                                                        break;
-                                                    }
-                                                    let _ = w.flush();
-                                                }
                                             }
-                                            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
-                                            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                                        }
+                                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                                        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                                            shutdown_w.store(true, Ordering::SeqCst);
+                                            conn_alive_w.store(false, Ordering::SeqCst);
+                                            break;
                                         }
                                     }
-                                })
-                                .ok(),
+                                }
+                            })
+                            .ok(),
                         Err(_) => None,
                     }
                 };
 
-                let mut reader = BufReader::new(stream.take().expect("stream present at loop top"));
+                let mut reader = BufReader::new(stream.take().unwrap());
                 let mut line = String::new();
-                loop {
+
+                while !shutdown_bridge.load(Ordering::SeqCst) {
                     line.clear();
-                    match reader.read_line(&mut line) {
-                        Ok(0) | Err(_) => break,
+                    match read_line_capped(&mut reader, &mut line) {
+                        Ok(0) | Err(_) => {
+                            break;
+                        }
                         Ok(_) => {}
                     }
                     let trimmed = line.trim();
                     if trimmed.is_empty() {
                         continue;
                     }
-                    if let Ok(ev) = serde_json::from_str::<RpcEvent>(trimmed) {
-                        if let RpcEvent::Pong { version } = ev {
-                            if version != RPC_PROTOCOL_VERSION {
-                                eprintln!("openmouse: openmoused protocol mismatch (daemon v{version}, ui v{RPC_PROTOCOL_VERSION}); please restart daemon");
-                                if let Ok(mut q) = event_queue.lock() {
-                                    q.push_back(EngineEvent::Toast("openmoused protocol mismatch; please restart daemon".to_string()));
+                    match serde_json::from_str::<RpcEvent>(trimmed) {
+                        Ok(ev) => match ev {
+                            RpcEvent::Welcome { .. } => {
+                                attempt = 0;
+                            }
+                            RpcEvent::VersionMismatch { daemon_version, client_version } => {
+                                openmouse_core::logging::log_line(&format!(
+                                    "openmoused protocol mismatch (daemon v{daemon_version}, ui v{client_version}); please restart daemon"
+                                ));
+                                if let Ok(mut q) = event_queue_clone.lock() {
+                                    q.push_back(EngineEvent::Toast(format!(
+                                        "openmoused protocol mismatch (daemon v{daemon_version}, ui v{client_version}); please restart daemon"
+                                    )));
                                 }
-                                wake();
+                                wake_clone();
+                                break;
                             }
-                            continue;
-                        }
-                        if let Some(engine_ev) = event_to_engine(ev) {
-                            if let Ok(mut q) = event_queue.lock() {
-                                q.push_back(engine_ev);
+                            RpcEvent::WriteFinished { ref key, ref control_id, .. } => {
+                                if let Ok(mut pw) = pending_bridge.lock() {
+                                    pw.retain(|(k, c)| !(k == key && c == control_id));
+                                }
+                                if let Some(engine_ev) = event_to_engine(ev) {
+                                    if let Ok(mut q) = event_queue_clone.lock() {
+                                        q.push_back(engine_ev);
+                                    }
+                                    wake_clone();
+                                }
                             }
-                            wake();
+                            RpcEvent::Warning { ref warning } => {
+                                if let Ok(mut pw) = pending_bridge.lock() {
+                                    pw.retain(|(k, c)| !(k == &warning.key && c == &warning.control_id));
+                                }
+                                if let Some(engine_ev) = event_to_engine(ev) {
+                                    if let Ok(mut q) = event_queue_clone.lock() {
+                                        q.push_back(engine_ev);
+                                    }
+                                    wake_clone();
+                                }
+                            }
+                            RpcEvent::WriteResult { ref status, ref message } => {
+                                if status == "failed" || status == "rejected" {
+                                    let msg = message.clone().unwrap_or_else(|| "write failed".to_string());
+                                    if let Ok(mut pw) = pending_bridge.lock() {
+                                        if let Some((key, control_id)) = pw.pop() {
+                                            if let Ok(mut q) = event_queue_clone.lock() {
+                                                q.push_back(EngineEvent::WriteFinished {
+                                                    key,
+                                                    control_id,
+                                                    ok: false,
+                                                    message: msg,
+                                                });
+                                            }
+                                            wake_clone();
+                                        }
+                                    }
+                                }
+                            }
+                            RpcEvent::Error { ref message } => {
+                                openmouse_core::logging::log_line(&format!("rpc error event: {message}"));
+                                if let Ok(mut q) = event_queue_clone.lock() {
+                                    q.push_back(EngineEvent::Toast(message.clone()));
+                                }
+                                wake_clone();
+                                if let Ok(mut pw) = pending_bridge.lock() {
+                                    let items: Vec<(String, String)> = pw.drain(..).collect();
+                                    drop(pw);
+                                    for (key, control_id) in items {
+                                        if let Ok(mut q) = event_queue_clone.lock() {
+                                            q.push_back(EngineEvent::WriteFinished {
+                                                key,
+                                                control_id,
+                                                ok: false,
+                                                message: message.clone(),
+                                            });
+                                        }
+                                    }
+                                    wake_clone();
+                                }
+                            }
+                            other => {
+                                if let Some(engine_ev) = event_to_engine(other) {
+                                    if let Ok(mut q) = event_queue_clone.lock() {
+                                        q.push_back(engine_ev);
+                                    }
+                                    wake_clone();
+                                }
+                            }
+                        },
+                        Err(e) => {
+                            openmouse_core::logging::log_line(&format!("rpc bridge parse error: {e}"));
                         }
                     }
                 }
-                alive.store(false, Ordering::SeqCst);
+
+                // Stop ONLY the writer for this dead connection (preserve `shutdown_bridge` for reconnect!).
+                conn_alive.store(false, Ordering::SeqCst);
                 if let Some(handle) = writer {
                     let _ = handle.join();
                 }
-                if let Ok(mut q) = event_queue.lock() {
-                    q.push_back(EngineEvent::DaemonDisconnected);
-                }
-                wake();
 
-                std::thread::sleep(Duration::from_millis(backoff_ms(attempt)));
-                attempt = attempt.saturating_add(1).min(3);
-                match connect_daemon() {
-                    Some(s) => stream = Some(s),
-                    None => {
-                        try_spawn_daemon();
-                        match connect_or_spawn() {
-                            Some(s) => stream = Some(s),
-                            None => {
-                                std::thread::sleep(Duration::from_millis(backoff_ms(attempt)));
-                                attempt = attempt.saturating_add(1).min(3);
-                                continue;
+                // Drain pending writes and queued unsent Write commands
+                {
+                    if let Ok(mut pw) = pending_bridge.lock() {
+                        let items: Vec<(String, String)> = pw.drain(..).collect();
+                        drop(pw);
+                        for (key, control_id) in items {
+                            if let Ok(mut q) = event_queue_clone.lock() {
+                                q.push_back(EngineEvent::WriteFinished {
+                                    key,
+                                    control_id,
+                                    ok: false,
+                                    message: "daemon disconnected".to_string(),
+                                });
+                            }
+                        }
+                    }
+                    if let Ok(lock) = cmd_rx_clone.lock() {
+                        while let Ok(cmd) = lock.try_recv() {
+                            match cmd {
+                                EngineCmd::Shutdown => {
+                                    shutdown_bridge.store(true, Ordering::SeqCst);
+                                }
+                                EngineCmd::Write { key, control_id, .. } => {
+                                    if let Ok(mut q) = event_queue_clone.lock() {
+                                        q.push_back(EngineEvent::WriteFinished {
+                                            key,
+                                            control_id,
+                                            ok: false,
+                                            message: "daemon disconnected".to_string(),
+                                        });
+                                    }
+                                }
+                                _ => {}
                             }
                         }
                     }
                 }
+
+                if let Ok(mut q) = event_queue_clone.lock() {
+                    q.push_back(EngineEvent::DaemonDisconnected);
+                }
+                wake_clone();
+
+                if shutdown_bridge.load(Ordering::SeqCst) {
+                    break;
+                }
+
+                let wait = Duration::from_millis(backoff_ms(attempt));
+                let t0 = std::time::Instant::now();
+                while t0.elapsed() < wait {
+                    if check_shutdown_from_rx(
+                        &cmd_rx_clone,
+                        &pending_bridge,
+                        &event_queue_clone,
+                        &shutdown_bridge,
+                    ) {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                attempt = attempt.saturating_add(1).min(3);
             }
         })
         .ok()?;
+
     Some(cmd_tx)
 }
 
@@ -299,6 +550,7 @@ pub type BridgeReceiver = Receiver<EngineEvent>;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{BufRead, Write};
     use interprocess::local_socket::{GenericFilePath, ListenerOptions, ToFsName, prelude::*};
     use std::sync::atomic::AtomicUsize;
     use std::time::Instant;
@@ -318,8 +570,8 @@ mod tests {
                 .try_overwrite(true)
                 .create_sync()
                 .expect("bind fake daemon");
-            for conn in listener.incoming() {
-                let Ok(mut stream) = conn else { continue };
+            if let Some(conn) = listener.incoming().next() {
+                let Ok(mut stream) = conn else { return };
                 let mut reader = BufReader::new(stream.try_clone().expect("clone"));
                 let mut line = String::new();
                 loop {
@@ -333,15 +585,19 @@ mod tests {
                         }
                     }
                 }
+                let welcome = RpcEvent::Welcome { version: RPC_PROTOCOL_VERSION };
+                let _ = stream.write_all(welcome.to_line().as_bytes());
+                let _ = stream.write_all(b"\n");
                 std::thread::sleep(Duration::from_millis(snap_after_ms));
                 let snap = RpcEvent::Snapshot { tiles: vec![], selected: None };
                 let _ = stream.write_all(snap.to_line().as_bytes());
                 let _ = stream.write_all(b"\n");
                 let _ = stream.flush();
+                // Keep connection open briefly or close immediately depending on test
+                // For disconnect test, we want server to drop/close so client detects EOF
                 drop(reader);
                 drop(stream);
                 drop(listener);
-                return;
             }
         })
     }
@@ -354,8 +610,9 @@ mod tests {
                 let mut found = false;
                 let mut rest = VecDeque::new();
                 while let Some(ev) = q.pop_front() {
-                    if matches!(ev, EngineEvent::Snapshot { .. }) {
+                    if !found && matches!(ev, EngineEvent::Snapshot { .. }) {
                         found = true;
+                        continue;
                     }
                     rest.push_back(ev);
                 }
@@ -373,19 +630,25 @@ mod tests {
     fn client_reconnects_after_daemon_restart() {
         let base = std::env::temp_dir().join(format!("openmouse-bridge-test-{}", std::process::id()));
         let runtime = base.join("run");
+        let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(runtime.join("openmouse")).expect("mkdir runtime");
         std::env::set_var("XDG_RUNTIME_DIR", &runtime);
+        std::env::set_var("OPENMOUSE_DAEMON_BIN", "/nonexistent/openmoused");
         let sock = runtime.join("openmouse/openmouse-daemon.sock");
 
         let server1 = serve_once(&sock, 100);
+        // Wait briefly for fake server to bind socket.
+        for _ in 0..40 {
+            if sock.exists() { break; }
+            std::thread::sleep(Duration::from_millis(25));
+        }
         let queue = Arc::new(Mutex::new(VecDeque::new()));
         let wakes = Arc::new(AtomicUsize::new(0));
         let wakes2 = wakes.clone();
         let tx = spawn_bridge(queue.clone(), move || {
             wakes2.fetch_add(1, Ordering::SeqCst);
         })
-        .expect("bridge connects to fake daemon");
-        let _ = tx;
+        .expect("bridge spawns successfully");
         assert!(wait_for_snapshot(&queue, Duration::from_secs(10)), "first snapshot received");
         let _ = server1.join();
 
@@ -394,7 +657,9 @@ mod tests {
             wait_for_snapshot(&queue, Duration::from_secs(15)),
             "client reconnected and received fresh snapshot after restart"
         );
+        let _ = tx.send(EngineCmd::Shutdown);
         let _ = server2.join();
+        std::env::remove_var("OPENMOUSE_DAEMON_BIN");
         std::env::remove_var("XDG_RUNTIME_DIR");
     }
 
@@ -405,5 +670,62 @@ mod tests {
         assert_eq!(backoff_ms(2), 2000);
         assert_eq!(backoff_ms(3), 5000);
         assert_eq!(backoff_ms(42), 5000);
+    }
+
+    #[test]
+    fn bridge_spawn_is_non_blocking_when_daemon_offline() {
+        let base = std::env::temp_dir().join(format!("openmouse-bridge-nonblock-{}", std::process::id()));
+        let runtime = base.join("run");
+        std::fs::create_dir_all(runtime.join("openmouse")).expect("mkdir runtime");
+        std::env::set_var("XDG_RUNTIME_DIR", &runtime);
+
+        let start = Instant::now();
+        let queue = Arc::new(Mutex::new(VecDeque::new()));
+        let tx = spawn_bridge(queue.clone(), || {}).expect("spawn bridge");
+        let elapsed = start.elapsed();
+        assert!(elapsed < Duration::from_millis(100), "spawn_bridge must be non-blocking when daemon is offline, took {:?}", elapsed);
+
+        let _ = tx.send(EngineCmd::Shutdown);
+        std::thread::sleep(Duration::from_millis(50));
+        std::env::remove_var("XDG_RUNTIME_DIR");
+    }
+
+    #[test]
+    fn bridge_fails_inflight_writes_on_disconnect() {
+        let queue = Arc::new(Mutex::new(VecDeque::new()));
+        let base = std::env::temp_dir().join(format!("openmouse-bridge-inflight-{}", std::process::id()));
+        let runtime = base.join("run");
+        std::fs::create_dir_all(runtime.join("openmouse")).expect("mkdir");
+        std::env::set_var("XDG_RUNTIME_DIR", &runtime);
+        let sock = runtime.join("openmouse/openmouse-daemon.sock");
+
+        let server = serve_once(&sock, 50);
+        let tx = spawn_bridge(queue.clone(), || {}).expect("spawn");
+        // Send Write immediately while connecting/running
+        let _ = tx.send(EngineCmd::Write {
+            key: "dev1".into(),
+            control_id: "dpi".into(),
+            value: serde_json::json!(800),
+            confirmed: false,
+        });
+        let _ = server.join();
+        let _ = tx.send(EngineCmd::Shutdown);
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut got_failure = false;
+        while Instant::now() < deadline {
+            let mut q = queue.lock().unwrap();
+            while let Some(ev) = q.pop_front() {
+                if let EngineEvent::WriteFinished { ok: false, .. } = ev {
+                    got_failure = true;
+                }
+            }
+            if got_failure {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(got_failure, "should emit WriteFinished ok: false on disconnect");
+        std::env::remove_var("XDG_RUNTIME_DIR");
     }
 }
