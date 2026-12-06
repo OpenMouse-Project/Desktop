@@ -57,23 +57,11 @@ const OPEN_TIMEOUT_MS = 3000;
 // connect attempt, not tuned to either one alone.
 const READ_STATUS_TIMEOUT_MS = 120000;
 
-// The Attack Shark X11 family's DPI units: the 2.4 GHz receiver (0xfa60, model
-// id 0x55 behind it) and the wired form (0xfa55) - exactly the product ids the
-// protocol driver's `x11DpiSupported` admits. The family's third pid, 0xfa61
-// (R1), drives a different DPI table and stays out of the X11 DPI path.
+// X11 wired (0xfa55) and receiver (0xfa60); the R1 (0xfa61) uses another DPI table.
 const ATTACK_SHARK_VENDOR_ID = 0x1d57;
 const X11_DPI_PRODUCT_IDS = new Set([0xfa55, 0xfa60]);
 
-/**
- * Whether this candidate is the driver's `1d57-x11` family - the one family
- * whose `readStatus` accepts the configuration flag below. The driver
- * classifies the family itself from the report descriptor (`detectFamily` in
- * the protocol's attackshark driver), so its own verdict wins when it exposes
- * one; the constructor name (preserved by js/build.mjs's `keepNames`) is the
- * fallback for a build that renames the field. Vendor/product alone are not
- * enough: the same receiver pid can be a GearHub (`25a7`) or R1 (`1d57`) unit,
- * and those must never be handed the X11 pass.
- */
+/** The receiver pid is shared with GearHub and R1 units, so the driver's own family decides. */
 function readsX11Configuration(info: HidInterfaceInfo, client: SupportedClient): boolean {
   if (info.vendorId !== ATTACK_SHARK_VENDOR_ID || !X11_DPI_PRODUCT_IDS.has(info.productId)) {
     return false;
@@ -168,31 +156,9 @@ export async function connectToInterface(info: HidInterfaceInfo): Promise<Connec
 }
 
 /**
- * The status read for one opened candidate.
- *
- * Attack Shark X11 units (see `readsX11Configuration`) keep their DPI table
- * behind a separate configuration pass that `readStatus()` only runs when
- * asked - without it a confirmed X11 reports DPI 0 and no stages, which is
- * what hid the Sensitivity card and DPI Stages section entirely. The pass is
- * asked for here, once, and awaited before the status is published, so the
- * returned status is the loaded one. Inside the driver the pass is gated on
- * the receiver having named the mouse (model id 0x55) - it waits for that
- * packet itself before deciding - so other mice behind the same receiver pid
- * (X3, M600 Pro, ...) return their ordinary status and never pay the pass's
- * spaced receiver queries. No other family is asked: every other driver's
- * `readStatus` ignores the flag, and the receiver scan gap it costs must
- * never land on an unrelated device.
- *
- * A failed pass must not lose the device, and must never surface as a DPI of
- * zero with editable controls: `writeX11Dpi` rewrites the whole table, so
- * stages built on factory defaults would overwrite the mouse's real ones.
- * The driver already suppresses DPI/stages until its table is read back, so
- * on failure this falls back to the plain read (assembly only - the flag-off
- * read runs no configuration queries for this family, so there is no second
- * pass and no duplicate reads). The status note then matches what came back:
- * verified stages (DPI read before a later block failed) stay shown with an
- * incomplete-configuration note, unconfirmed stages are called out as
- * defaults, and otherwise DPI editing stays hidden and the note says why.
+ * A confirmed X11 shows no DPI stages until its configuration is read, so
+ * ask for that pass once on connect. If it fails, fall back to the plain read
+ * and say in the status note what could not be loaded.
  */
 async function readInitialStatus(
   info: HidInterfaceInfo,
@@ -220,12 +186,7 @@ async function readInitialStatus(
       const fallbackMessage = fallbackError instanceof Error ? fallbackError.message : String(fallbackError);
       throw new Error(`${message}; status read without the X11 configuration pass also failed: ${fallbackMessage}`);
     }
-    // The pass reads DPI first, so a failure in a later block can still leave
-    // verified stages in the fallback status. The note must match what the
-    // controls show: only claim DPI editing is unavailable when no stages
-    // came back, and only call shown stages a read-back when the driver's
-    // confirmed-X11 flag (`x11ConfigurationAvailable`) backed them - without
-    // it the driver presents its factory table instead.
+    // DPI is read first, so stages can survive a later failure.
     const hasStages = Array.isArray(status.dpiStages) && status.dpiStages.length > 0;
     const verifiedStages = hasStages && status.ui?.x11ConfigurationAvailable === true;
     const note = verifiedStages
