@@ -3,12 +3,12 @@
 //! Extracted from `device.rs` (400-line guardrail); behavior unchanged.
 
 use crate::state::AppState;
-use crate::theme::{HERO, META, MONO_META, TITLE};
+use crate::theme::{META, MONO_META};
 use crate::view::control::render_control;
 use crate::view::micro;
 use openmouse_protocol::DeviceReadout;
 use rune::{El, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, Kit, RollingText};
+use rune_kit::Kit;
 
 /// One row of the PollingLayers strip (label, value text, owns-the-rate flag).
 #[derive(Debug, Clone, PartialEq)]
@@ -126,14 +126,16 @@ fn quick_controls(s: &AppState, kit: &Kit, layer: &mut Vec<El>, ro: &DeviceReado
     card.child(battery_row(kit, ro))
 }
 
-/// Screen 1 bento (spec §3): DPI stage card + mouse silhouette on top,
-/// PollingLayers strip + sensor/power quick-controls below.
+/// Screen 1 layout (S-Class §3): full-width DPI stage hero on top, Sensor & Power
+/// quick-controls below. The BUTTON MAP card and the always-on Polling Layers card
+/// were removed — buttons live on the Buttons tab, and layer pills would only
+/// duplicate the polling selector with dead placeholders. An Active Layer strip
+/// renders inside Sensor & Power only when an override layer is configured/active.
 pub fn bento_view(s: &AppState, kit: &Kit, layer: &mut Vec<El>, ro: &DeviceReadout) -> El {
     let dpi_spec = ro.control("dpi").expect("bento requires a DPI stages control").clone();
     let dpi_card = crate::view::surface_card(kit)
         .key("om/bento/dpi_card")
-        .grow(1.22)
-        .min_w(0.0)
+        .w_full()
         .child(
             col()
                 .key("om/bento/dpi_inner")
@@ -142,108 +144,36 @@ pub fn bento_view(s: &AppState, kit: &Kit, layer: &mut Vec<El>, ro: &DeviceReado
                 .child(micro(kit, "DPI stages"))
                 .child(crate::view::dpi_curve::view(s, kit, ro, &dpi_spec)),
         );
-    let zone_caption = s
-        .mouse_hover
-        .as_ref()
-        .or(s.mouse_zone.as_ref())
-        .map(|id| crate::view::mouse_map::zone_label(id))
-        .unwrap_or_else(|| "Hover a zone".to_string());
-    let mouse_card = crate::view::surface_card(kit)
-        .key("om/bento/mouse_card")
-        .grow(1.0)
-        .min_w(0.0)
-        .child(
-            col()
-                .key("om/bento/mouse_inner")
-                .w_full()
-                .items_center()
-                .gap(8.0)
-                .child(
-                    row()
-                        .w_full()
-                        .items_center()
-                        .child(micro(kit, "Button map"))
-                        .child(el().grow(1.0))
-                        .child(
-                            Button::new("Open Buttons")
-                                .variant(ButtonVariant::Ghost)
-                                .on_press(|st: &mut AppState| st.active_tab = "Buttons".into())
-                                .build(kit)
-                                .key("om/bento/open_buttons"),
-                        ),
-                )
-                .child(crate::view::mouse_map::mouse_stack(s, kit, ro, 0.78))
-                .child(text(zone_caption).font(META).color(kit.c.text_muted).key("om/bento/zone_caption")),
-        );
-    let top_row = row()
-        .key("om/bento/top_row")
+    let (_hz, pills) = polling_layers(s, ro);
+    let override_configured = pills.iter().any(|p| p.label != "Baseline" && p.value != "\u{2014}");
+    let mut quick_inner = col()
+        .key("om/bento/quick_wrap")
         .w_full()
-        .gap(12.0)
-        .child(dpi_card)
-        .child(mouse_card);
-
-    let (hz, pills) = polling_layers(s, ro);
-    // Keyed by owner: when the owning layer changes the strip blur-replaces.
-    let owner_label = pills.iter().find(|p| p.owner).map(|p| p.label.to_lowercase()).unwrap_or_else(|| "baseline".into());
-    let mut pill_row = row()
-        .key(format!("om/bento/layers_{owner_label}"))
-        .transition(rune::Transition::blur_replace())
-        .w_full()
-        .gap(6.0)
-        .flex_wrap();
-    for pill in &pills {
-        pill_row = pill_row.child(layer_pill(kit, pill));
+        .gap(8.0)
+        .child(micro(kit, "Sensor & power"))
+        .child(quick_controls(s, kit, layer, ro));
+    if override_configured {
+        if let Some(owner) = pills.iter().find(|p| p.owner) {
+            quick_inner = quick_inner.child(
+                row()
+                    .key(format!("om/bento/active_{}", owner.label.to_lowercase()))
+                    .transition(rune::Transition::blur_replace())
+                    .w_full()
+                    .items_center()
+                    .gap(8.0)
+                    .child(text("Active layer").font(META).color(kit.c.text_muted))
+                    .child(layer_pill(kit, owner)),
+            );
+        }
     }
-    let layers_card = crate::view::surface_card(kit)
-        .key("om/bento/layers_card")
-        .grow(1.0)
-        .min_w(0.0)
-        .child(
-            col()
-                .key("om/bento/layers_inner")
-                .w_full()
-                .gap(8.0)
-                .child(micro(kit, "Polling layers"))
-                .child(
-                    row()
-                        .key("om/bento/polling_hero")
-                        .items_end()
-                        .gap(8.0)
-                        .child(
-                            RollingText::new("om/bento/polling_num", format!("{hz:.0}"))
-                                .font(HERO)
-                                .color(kit.c.text_base)
-                                .trailing()
-                                .build(kit),
-                        )
-                        .child(text("Hz").font(TITLE).color(kit.c.text_muted).pb(4.0)),
-                )
-                .child(pill_row),
-        );
     let quick_card = crate::view::surface_card(kit)
         .key("om/bento/quick_card")
-        .grow(1.0)
-        .min_w(0.0)
-        .child(
-            col()
-                .key("om/bento/quick_wrap")
-                .w_full()
-                .gap(8.0)
-                .child(micro(kit, "Sensor & power"))
-                .child(quick_controls(s, kit, layer, ro)),
-        );
-    let bottom_row = row()
-        .key("om/bento/bottom_row")
         .w_full()
-        .gap(12.0)
-        .child(layers_card)
-        .child(quick_card);
-
+        .child(quick_inner);
     col()
         .key("om/bento")
         .w_full()
         .gap(12.0)
-        .child(top_row)
-        .child(bottom_row)
+        .child(dpi_card)
+        .child(quick_card)
 }
-

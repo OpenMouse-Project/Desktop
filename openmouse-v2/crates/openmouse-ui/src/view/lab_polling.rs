@@ -124,39 +124,12 @@ pub fn view(s: &AppState, kit: &Kit) -> El {
         );
     }
 
-    // Provenance pill: LIVE (green) for the daemon HID feed, MOCK (amber) otherwise.
-    let (live_label, live_color) = if crate::state::lab_mode() == "LIVE" {
-        ("LIVE", kit.c.success.fg)
-    } else {
-        ("MOCK", kit.c.warning.fg)
-    };
-    let live_pill = row()
-        .key("om/lab/live_pill")
-        .w_full()
-        .justify_end()
-        .child(
-            el()
-                // Keyed by provenance: LIVE↔MOCK swaps blur-replace instead of popping.
-                .key(format!("om/lab/live_pill_{live_label}"))
-                .transition(rune::Transition::blur_replace())
-                .radius(4.0)
-                .border(1.0, live_color.alpha(0.40))
-                .px(6.0)
-                .py(2.0)
-                .child(
-                    row()
-                        .gap(6.0)
-                        .items_center()
-                        .child(crate::view::dot(live_color))
-                        .child(text(live_label).font(META).color(live_color)),
-                ),
-        );
-
+    // No provenance pill here (S-Class patch Task 5): the Lab header's single
+    // Mock/Live Signal badge is the one source of truth for the whole view.
     col()
         .key("om/lab/polling")
         .min_w(0.0)
         .gap(0.0)
-        .child(live_pill)
         .child(with_specular(kit, wrap))
         .child(
             row()

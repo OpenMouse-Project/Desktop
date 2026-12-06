@@ -30,13 +30,7 @@ fn header(s: &AppState, kit: &Kit) -> El {
                 .grow(1.0)
                 .min_w(0.0)
                 .gap(2.0)
-                .child(text("USB Routing").font(TITLE).color(kit.c.text_base))
-                .child(
-                    text("Plug mice directly into CPU direct ports for the lowest latency and cleanest 4K/8KHz polling.")
-                        .font(MONO_META)
-                        .color(kit.c.text_muted)
-                        .wrap(),
-                ),
+                .child(text("USB Routing").font(TITLE).color(kit.c.text_base)),
         )
         .child(text("Active ports").font(META).color(kit.c.text_muted))
         .child(
@@ -96,8 +90,11 @@ fn health_card(s: &AppState, kit: &Kit, groups: &[CtrlGroup], best: Option<&str>
                 continue;
             }
             any = true;
-            let poll = polling_for(s, dev).map(|hz| format!("{hz:.0} Hz")).unwrap_or_else(|| "\u{2014} Hz".into());
-            let path = format!("{} \u{00B7} Root Port {} \u{00B7} {} \u{00B7} {} Mb/s", g.label, p.port_no, poll, dev.speed_mbps);
+            let mut path = format!("{} \u{00B7} Root Port {}", g.label, p.port_no);
+            if let Some(hz) = polling_for(s, dev) {
+                path.push_str(&format!(" \u{00B7} {hz:.0} Hz"));
+            }
+            path.push_str(&format!(" \u{00B7} {} Mb/s", dev.speed_mbps));
             let rec = if g.cpu_direct {
                 "Already on CPU Direct \u{2014} leave it here.".to_string()
             } else if let Some(b) = best {

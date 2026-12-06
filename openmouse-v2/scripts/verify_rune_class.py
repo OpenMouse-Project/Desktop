@@ -6,7 +6,7 @@ Capture first (isolated HOME/XDG_RUNTIME_DIR, mock devices), e.g. from repo root
   export HOME=/tmp/om-verify/home XDG_CONFIG_HOME=$HOME/.config \
     XDG_STATE_HOME=$HOME/.local/state XDG_RUNTIME_DIR=/tmp/om-verify/xdg \
     OPENMOUSE_MOCK='slx,kb!'
-  BIN=./target/debug/openmouse-ui
+  BIN=./target/release/openmouse-ui
   $BIN --snap /tmp/opencode/om-verified/01-device.png --tree /tmp/opencode/om-verified/01-device.json --scale 2 --settle --at 1.0
   $BIN --snap .../03-lab.png --tree .../03-lab.json --scale 2 --settle --at 1.0 --scene lab
   ... scenes: profiles-locked, mouse-map, settings, staged, palette, confirm, omarchy-light, reduce-motion

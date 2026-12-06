@@ -152,19 +152,8 @@ fn nav_row(kit: &Kit, icon: El, label: &str, shortcut: &str, selected: bool, key
 }
 
 fn automation_line(s: &AppState, kit: &Kit) -> Option<El> {
-    if let Some(game) = s.active_game.clone() {
-        let locked = s.selected_key.as_ref().map(|dk| s.profiles.overrides.contains(&format!("{game}|{dk}"))).unwrap_or(false);
-        if locked {
-            return Some(
-                row()
-                    .key("om/sidebar/footer_auto")
-                    .gap(8.0)
-                    .items_center()
-                    .child(dot(kit.c.bg_accent))
-                    .child(text(format!("{game} locked")).font(META).color(kit.c.text_muted)),
-            );
-        }
-    }
+    // Locked state is shown once, in the Profiles inspector header (S-Class Task 4) —
+    // no duplicate sidebar-footer line here.
     if s.settings.battery_saver_polling {
         if let Some(ro) = s.selected_readout() {
             let low = ro.battery_pct.map(|b| (b as i32) <= s.settings.battery_saver_threshold as i32).unwrap_or(false);
@@ -181,9 +170,7 @@ fn automation_line(s: &AppState, kit: &Kit) -> Option<El> {
         }
     }
     None
-}
-
-fn rail(s: &AppState, kit: &Kit) -> El {
+}fn rail(s: &AppState, kit: &Kit) -> El {
     let connected = s.tiles.iter().any(|(_, t)| matches!(t, TileState::Connected(_)));
     let mut devices = col().key("om/sidebar/devices").w_full().gap(4.0).px(12.0).child(micro(kit, "Devices"));
     for (key, tile) in &s.tiles {
@@ -293,7 +280,8 @@ fn ribbon(s: &AppState, kit: &Kit) -> Option<El> {
     let (label, active) = if let Some(g) = &s.active_game {
         let locked = s.selected_key.as_ref().map(|dk| s.profiles.overrides.contains(&format!("{g}|{dk}"))).unwrap_or(false);
         if locked {
-            (format!("{g} \u{00B7} Focus Active \u{00B7} {hz} Hz"), true)
+            // Locked is badged once in the inspector header; no top ribbon duplicate (Task 4).
+            return None;
         } else {
             (format!("{g} \u{00B7} Active \u{00B7} {hz} Hz"), true)
         }

@@ -22,8 +22,18 @@ impl CtrlGroup {
     pub fn active_count(&self) -> usize {
         self.buses.iter().map(|b| b.devices.len()).sum()
     }
+    /// Physical root ports: companion USB2/USB3 buses share port numbers, so the
+    /// count is the max across buses (and connected root ports), never the sum.
     pub fn port_count(&self) -> u32 {
-        self.buses.iter().map(|b| b.root_port_count).sum()
+        self.buses
+            .iter()
+            .map(|b| {
+                b.root_port_count.max(
+                    b.devices.iter().filter_map(|d| root_port_no(&d.port_label)).max().unwrap_or(0),
+                )
+            })
+            .max()
+            .unwrap_or(0)
     }
     pub fn power_ma(&self) -> u32 {
         self.buses.iter().flat_map(|b| b.devices.iter()).map(|d| d.max_power_ma).sum()
@@ -87,7 +97,11 @@ pub struct PortCard {
 }
 
 pub fn group_ports(group: &CtrlGroup) -> Vec<PortCard> {
-    let mut out: Vec<PortCard> = Vec::new();
+    // Companion USB2/USB3 root hubs of one xHCI function expose the same physical
+    // ports under different bus numbers: dedupe by physical port number so a
+    // controller never shows two identical `P1 Empty` cards (S-Class Task 2).
+    let first_bus = group.buses.first().map(|b| b.bus).unwrap_or(0);
+    let mut by_no: std::collections::BTreeMap<u32, Option<UsbDeviceInfo>> = std::collections::BTreeMap::new();
     for ctrl in &group.buses {
         let root_max = ctrl
             .devices
@@ -97,16 +111,24 @@ pub fn group_ports(group: &CtrlGroup) -> Vec<PortCard> {
             .unwrap_or(0)
             .max(ctrl.root_port_count);
         for n in 1..=root_max {
-            let dev = ctrl.devices.iter().find(|d| root_port_no(&d.port_label) == Some(n));
-            out.push(PortCard {
-                key: format!("{}-{}", ctrl.bus, n),
-                title: format!("P{n}"),
-                device: dev.cloned(),
-                bus: ctrl.bus,
-                port_no: n,
-            });
+            let entry = by_no.entry(n).or_insert(None);
+            if entry.is_none() {
+                *entry = ctrl.devices.iter().find(|d| root_port_no(&d.port_label) == Some(n)).cloned();
+            }
         }
-        // Nested (hub-attached) devices ride along after the root ports of their bus.
+    }
+    let mut out: Vec<PortCard> = by_no
+        .into_iter()
+        .map(|(n, device)| PortCard {
+            key: format!("{first_bus}-{n}"),
+            title: format!("P{n}"),
+            device,
+            bus: first_bus,
+            port_no: n,
+        })
+        .collect();
+    // Nested (hub-attached) devices ride along after the root ports.
+    for ctrl in &group.buses {
         for d in ctrl.devices.iter().filter(|d| root_port_no(&d.port_label).is_none()) {
             out.push(PortCard {
                 key: d.port_label.clone(),
@@ -264,9 +286,12 @@ mod tests {
         ]);
         assert_eq!(groups.len(), 2, "usb1+usb2 merge into one CPU-direct group");
         assert!(groups[0].cpu_direct, "CPU-direct sorts first");
-        assert_eq!(best_open(&groups).as_deref(), Some("1-1"));
+        // Companion USB2/USB3 buses dedupe by physical port: P1 is the bus-2 device, P2 is Best Open.
+        assert_eq!(best_open(&groups).as_deref(), Some("1-2"));
         let ports = group_ports(&groups[0]);
-        assert_eq!(ports.len(), 4, "1-1,1-2,2-1,2-2: {:?}", ports.iter().map(|p| p.key.clone()).collect::<Vec<_>>());
+        assert_eq!(ports.len(), 2, "deduped physical ports 1-1,1-2: {:?}", ports.iter().map(|p| p.key.clone()).collect::<Vec<_>>());
+        assert!(ports[0].device.is_some(), "P1 carries the bus-2 device");
+        assert_eq!(groups[0].port_count(), 2);
         assert_eq!(root_port_no("3-6"), Some(6));
         assert_eq!(root_port_no("3-6.1"), None);
         let (label, pill) = port_pill(Some(&dev("3-1", true)), false, false);

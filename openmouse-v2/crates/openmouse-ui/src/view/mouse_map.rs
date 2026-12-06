@@ -40,9 +40,12 @@ fn mouse_shape(kit: &Kit) -> Shape {
     // `view_box` stretches the 220×320 authoring space to the canvas element size,
     // so the same shape serves the full map (f=1) and the compact bento card.
     let path = "M110 22 C 146 22 174 56 176 116 L174 230 C172 276 144 298 110 298 C76 298 46 276 44 230 L42 150 C40 132 40 128 44 116 C46 56 74 22 110 22 Z";
+    // Neutral silhouette fill (S-Class §3.4): orange is reserved for zone
+    // hover/selected strokes — never a tinted body fill (muddy peach in light mode).
+    let fill = if kit.dark { crate::theme::hex_color("#18181b") } else { crate::theme::hex_color("#e5e7eb") };
     let mut shape = Shape::new()
-        .fill_svg(path, kit.c.bg_accent.alpha(0.12))
-        .stroke_svg(path, 1.5, rune::LineCap::Round, kit.c.text_muted);
+        .fill_svg(path, fill)
+        .stroke_svg(path, 1.0, rune::LineCap::Round, kit.c.text_muted);
     shape.view_box = Some([W, H]);
     shape
 }
@@ -126,7 +129,7 @@ fn zone_el(kit: &Kit, s: &AppState, z: &Zone, f: f32, device_key: &str, bound: b
                 if selected { [1.5, 0.0, 1.5, 1.5] } else { [1.0, 0.0, 1.0, 1.0] },
                 if selected { kit.c.bg_accent } else { kit.c.border_base },
             )
-            .child(text(z.short.to_string()).font(label_style).color(kit.c.text_muted)),
+            .child(row().w_full().px(6.0 * f).justify_start().child(text(z.short.to_string()).font(label_style).color(kit.c.text_muted))),
         "rmb" => base
             .radius(8.0)
             .fill(if selected { kit.c.bg_accent.alpha(0.15) } else { rune::Color::TRANSPARENT })
@@ -134,7 +137,7 @@ fn zone_el(kit: &Kit, s: &AppState, z: &Zone, f: f32, device_key: &str, bound: b
                 if selected { [1.5, 1.5, 1.5, 0.0] } else { [1.0, 1.0, 1.0, 0.0] },
                 if selected { kit.c.bg_accent } else { kit.c.border_base },
             )
-            .child(text(z.short.to_string()).font(label_style).color(kit.c.text_muted)),
+            .child(row().w_full().px(6.0 * f).justify_end().child(text(z.short.to_string()).font(label_style).color(kit.c.text_muted))),
         // Sculpted thumb capsules on the left contour. The M4/M5 label lives
         // OUTSIDE the outline as a callout with a 1px leader line (see `mouse_stack`).
         _ => base

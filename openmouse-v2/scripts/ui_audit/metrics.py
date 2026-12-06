@@ -76,6 +76,15 @@ M['g1'] = g1
 M['g1_total_interactive'] = sum(v['interactive_total'] for v in g1.values())
 M['g1_total_unnamed'] = total_unnamed
 M['g1_pass'] = total_unnamed == 0 and all(v['stderr_no_name_warnings'] == 0 for v in g1.values())
+# Release-binary audit (S-Class patch Task 6): debug-only UI strings must never appear
+# in ANY captured tree. Captures must be taken with ./target/release/openmouse-ui.
+debug_hits = []
+for name in CAPTURES:
+    raw = open(f'{BASE}/{name}.json', errors='ignore').read()
+    if 'Animation speed' in raw or '(debug)' in raw:
+        debug_hits.append(name)
+M['debug_string_hits'] = debug_hits
+M['no_debug_strings'] = not debug_hits
 # specific probes
 dev_nodes = a11y_nodes(load('01-device-dark'))
 M['xy_toggle_rendered'] = any('X/Y' in (n.get('name') or '') for n, _, _ in dev_nodes)
@@ -352,7 +361,9 @@ M['g6'] = {
     'mouse_no_dash_cells': not any((t or '').strip() == '-' for t in btn_texts),
     'calibrator_inert_wrap_opacity': cal_wrap.get('opacity') if cal_wrap else None,
     'calibrator_guarded': cal_wrap is not None and abs((cal_wrap.get('opacity') or 1) - 0.4) < 0.01,
-    'lab_badge_live_mock': any('MOCK' in (t or '') for t in all_texts(load('08-lab-dark'))),
+    'lab_badge_live_mock': all_texts(load('08-lab-dark')).count('Mock Signal') == 1 and 'MOCK' not in all_texts(load('08-lab-dark')),
+    'calibrator_tick_labels': all(x in all_texts(load('10-lab-calibrator')) for x in ('0 cm', '2.5', '5', '7.5', '10 cm')),
+    'calibrator_no_guide_label': '10 cm ruler guide' not in json.dumps(load('10-lab-calibrator')),
     'lab_axis_labels': [t for t in all_texts(load('08-lab-dark')) if 'Hz' in (t or '')][:4],
     'histogram_axis': [t for t in all_texts(load('08-lab-dark'))],
     'mb_per_s_never': len(mbs) == 0,
@@ -361,7 +372,7 @@ M['g6'] = {
 }
 hist_texts = all_texts(load('08-lab-dark'))
 M['g6']['histogram_linear_labels'] = all(x in hist_texts for x in ('0 ms', '15 ms', '120+ ms'))
-M['g6']['keyboard_evidence'] = 'app.rs on_key: 1-5 nav, Ctrl+K palette, j/k+arrows, Enter palette execute, Esc priority chain, u undo, Ctrl+Enter apply (unit-tested in headless_ui.rs)'
+M['g6']['keyboard_evidence'] = 'app.rs on_key: 1-5 nav, Ctrl+K palette, arrows+Ctrl+N/P palette nav (bare j/k type into filter), Enter palette execute, Esc priority chain, u undo, Ctrl+Enter apply (unit-tested in headless_ui.rs)'
 M['g6_pass_count'] = None  # filled by report generator from boolean fields
 
 # ---------- test suites (serial, exit codes recorded) ----------
@@ -380,8 +391,9 @@ M['tests'] = {
 g6_bools = [M['g2_pass'], M['g6']['palette_highlight_and_about'], M['g6']['destructive_solid'],
             M['g6']['dpi_ceiling_dynamic'], M['g6']['mouse_no_dash_cells'], M['g6']['calibrator_guarded'],
             M['g6']['lab_badge_live_mock'], M['g6']['histogram_linear_labels'], M['g6']['mb_per_s_never'],
-            M['g6']['usb_best_open'], M['g6']['reduce_motion_flag']]
-M['g6_pass_count'] = f"{sum(1 for b in g6_bools if b)}/11 computed (+keyboard via tests)"
+            M['g6']['usb_best_open'], M['g6']['reduce_motion_flag'],
+            M['g6']['calibrator_tick_labels'], M['g6']['calibrator_no_guide_label']]
+M['g6_pass_count'] = f"{sum(1 for b in g6_bools if b)}/{len(g6_bools)} computed (+keyboard via tests)"
 M['gates'] = {
     'clean_tree': M['clean_tree']['clean'],
     'G1_accessibility': M['g1_pass'],
@@ -390,9 +402,10 @@ M['gates'] = {
     'G4_contrast_clipping': M['g4_pass'],
     'G5_source_audit_complete': True,
     'G6_regression_checklist': sum(1 for b in g6_bools if b) == len(g6_bools),
+    'G7_no_debug_strings': M['no_debug_strings'],
 }
 M['grade'] = 'A' if all(M['gates'].values()) else 'B'
-M['verdict'] = 'SHIP' if M['grade'] == 'A' else ('HOLD (dirty tree)' if not M['clean_tree']['clean'] else 'NO-SHIP')
+M['verdict'] = 'SHIP' if M['grade'] == 'A' else ('HOLD (dirty tree)' if not M['clean_tree']['clean'] else ('HOLD (debug strings in captures: %s)' % M['debug_string_hits'] if M['debug_string_hits'] else 'NO-SHIP'))
 M['captures'] = CAPTURES
 
 with open('/tmp/openmouse-ui-report/metrics.json', 'w') as f:

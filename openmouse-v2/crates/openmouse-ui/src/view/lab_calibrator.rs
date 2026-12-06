@@ -42,11 +42,12 @@ fn kpi(kit: &Kit, label: &str, value: String) -> El {
         .child(text(label.to_uppercase()).font(crate::theme::MICRO).color(kit.c.text_muted))
 }
 
-/// Ruler tick marks at 0 / 2.5 / 5 / 7.5 / 10 cm along the track (S-Class §3.2).
+/// Ruler tick marks at 0 / 2.5 / 5 / 7.5 / 10 cm along the track (S-Class §3.2, patch Task 5):
+/// 10pt tall, 1.5pt stroke in muted text colour so all five are visible at rest.
 fn cal_ticks(kit: &Kit) -> El {
-    let mut ticks = row().key("om/lab/cal_ticks").w_full().h(10.0).px(14.0).pb(4.0).justify_between();
+    let mut ticks = row().key("om/lab/cal_ticks").w_full().h(14.0).px(14.0).pb(4.0).justify_between();
     for i in 0..5 {
-        ticks = ticks.child(el().key(format!("om/lab/cal_tick_{i}")).w(1.0).h(8.0).fill(kit.c.border_strong));
+        ticks = ticks.child(el().key(format!("om/lab/cal_tick_{i}")).w(1.5).h(10.0).fill(kit.c.text_muted));
     }
     ticks
 }
@@ -155,10 +156,14 @@ pub fn view(s: &AppState, kit: &Kit) -> El {
                 )
                 .child(
                     row()
+                        .key("om/lab/cal_labels")
                         .w_full()
+                        .px(14.0)
                         .justify_between()
                         .child(text("0 cm").font(META).color(kit.c.text_muted))
-                        .child(text("10 cm ruler guide").font(META).color(kit.c.text_muted))
+                        .child(text("2.5").font(META).color(kit.c.text_muted))
+                        .child(text("5").font(META).color(kit.c.text_muted))
+                        .child(text("7.5").font(META).color(kit.c.text_muted))
                         .child(text(if overflow { "10 cm +" } else { "10 cm" }).font(META).color(if overflow { kit.c.warning.fg } else { kit.c.text_muted })),
                 ),
         )

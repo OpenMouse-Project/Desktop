@@ -81,7 +81,11 @@ pub fn ctrl_card(kit: &Kit, g: &CtrlGroup) -> El {
                 .color(kit.c.text_muted),
         )
         .child(
-            text(format!("{} active \u{00B7} {} ports \u{00B7} {} mA \u{00B7} max {} Mb/s", g.active_count(), g.port_count(), g.power_ma(), g.max_speed()))
+            text(if g.active_count() == 0 {
+                format!("0 active \u{00B7} {} ports", g.port_count())
+            } else {
+                format!("{} active \u{00B7} {} ports \u{00B7} {} mA \u{00B7} max {} Mb/s", g.active_count(), g.port_count(), g.power_ma(), g.max_speed())
+            })
                 .font(META)
                 .wrap()
                 .color(kit.c.text_muted),

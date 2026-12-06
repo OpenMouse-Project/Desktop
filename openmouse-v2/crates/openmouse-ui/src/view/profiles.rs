@@ -53,7 +53,7 @@ fn profile_row(s: &AppState, kit: &Kit, entry: &Entry, selected: bool) -> El {
     row()
         .key(format!("profiles/row/{}_{}", sanitize(&entry.game), sanitize(&entry.device_key)))
         .role("button")
-        .label(format!("{}{}", entry.game, if running { ", running" } else { "" }))
+        .label(format!("{}{}", entry.game, match (running, locked) { (true, true) => ", running, locked", (true, false) => ", running", (false, true) => ", locked", (false, false) => "" }))
         .focusable(true)
         .focus_selected(selected)
         .h(48.0)
@@ -88,11 +88,8 @@ fn profile_row(s: &AppState, kit: &Kit, entry: &Entry, selected: bool) -> El {
                 )
                 .child(text(summary(&entry.profile)).font(META).color(kit.c.text_muted).truncate()),
         )
-        .child(if locked {
-            text("Locked").font(META).color(kit.c.warning.fg)
-        } else {
-            text("").font(META)
-        })
+        // Subtle dot only (S-Class Task 4): the one clear Locked badge lives in the inspector header.
+        .child(if locked { dot(kit.c.warning.fg) } else { dot(rune::Color::TRANSPARENT) })
 }
 
 fn value_row(kit: &Kit, label: &str, value: String, key: &str) -> El {
@@ -167,11 +164,28 @@ fn inspector(s: &AppState, kit: &Kit, entry: &Entry) -> El {
         .build(kit)
         .key(format!("profiles/export/{}_{}", sanitize(&entry.game), sanitize(&entry.device_key)));
 
+    let mut header_row = row()
+        .key("om/profiles/inspector_header")
+        .w_full()
+        .items_center()
+        .gap(8.0)
+        .child(text(entry.game.clone()).font(TITLE).color(kit.c.text_base));
+    if locked {
+        header_row = header_row.child(
+            el()
+                .key("om/profiles/inspector_locked")
+                .radius(4.0)
+                .border(1.0, kit.c.warning.fg.alpha(0.40))
+                .px(6.0)
+                .py(2.0)
+                .child(text("Locked").font(META).color(kit.c.warning.fg)),
+        );
+    }
     let mut body = col()
         .key("om/profiles/inspector")
         .w_full()
         .gap(0.0)
-        .child(text(entry.game.clone()).font(TITLE).color(kit.c.text_base))
+        .child(header_row)
         .child(
             text(format!("Device: {}", if entry.device_key == "*" { "All devices (*)".to_string() } else { entry.device_key.clone() }))
                 .font(MONO_META)
@@ -184,9 +198,6 @@ fn inspector(s: &AppState, kit: &Kit, entry: &Entry) -> El {
             .child(dot(c))
             .child(text(label.to_string()).font(META).color(kit.c.text_muted))
     };
-    if locked {
-        body = body.child(notice("om/profiles/inspector_locked", kit.c.warning.fg, "Locked \u{2014} edits apply to this profile, not hardware"));
-    }
     if running {
         body = body.child(notice("om/profiles/inspector_running", kit.c.success.fg, "Running"));
     }
@@ -199,8 +210,9 @@ fn inspector(s: &AppState, kit: &Kit, entry: &Entry) -> El {
     }
     let exe_key = format!("profiles/executable/{}_{}", sanitize(&entry.game), sanitize(&entry.device_key));
     body = body.child(crate::view::executable_input_row(s, kit, &entry.game, &entry.device_key, &exe_key));
+    // Hug content (S-Class Task 4): no grow spacer void between Executable and Auto-apply.
     body = body
-        .child(el().grow(1.0))
+        .child(el().h(12.0))
         .child(
             row()
                 .key("om/profiles/inspector_actions")

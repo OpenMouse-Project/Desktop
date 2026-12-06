@@ -297,11 +297,13 @@ fn ui_context_ribbon_and_omarchy() {
     let env = Env { system_dark: true, scale: 2.0 };
     let mut rt = Runtime::new(state, view, (920.0, 620.0), env);
     rt.frame(0.0);
-    let ribbon = rt.presented("om/ribbon").expect("context ribbon mounted");
-    assert!(ribbon.0[3] > 0.0, "ribbon rect: {ribbon:?}");
-    let tree = rt.accessibility_json().to_string();
-    assert!(tree.contains("VALORANT"), "ribbon shows active game: {tree}");
-    assert!(tree.contains("Focus Active"), "ribbon shows focus state: {tree}");
+    // Locked (S-Class Task 4): no top ribbon and no sidebar-footer duplicate —
+    // the single Locked badge lives in the Profiles inspector header.
+    assert!(rt.presented("om/ribbon").is_none(), "locked active game renders no ribbon duplicate");
+    assert!(rt.presented("om/sidebar/footer_auto").is_none(), "locked renders no sidebar footer duplicate");
+    rt.state.active_nav = Nav::Profiles;
+    rt.frame(0.5);
+    assert!(rt.presented("om/profiles/inspector_locked").is_some(), "inspector header Locked badge mounted");
     rt.state.omarchy_theme = None;
     rt.state.settings.sync_omarchy_theme = true;
     let dark = build_kit(&rt.state, true);
@@ -417,6 +419,39 @@ fn ui_palette_autoscroll_keeps_selection_visible() {
         ry >= view_rect.0[1] - 0.5 && ry + rh <= view_rect.0[1] + view_rect.0[3] + 0.5,
         "selected row {sel_key} rect y={ry} h={rh} inside palette viewport {view_rect:?} (scrolled)"
     );
+}
+
+#[test]
+fn ui_palette_jk_type_into_filter_arrows_and_ctrl_n_navigate() {
+    let mut state = AppState::with_readouts(mock_readouts(&parse_mock_env("slx,kb!")));
+    let env = Env { system_dark: true, scale: 2.0 };
+    let mut rt = Runtime::new(state, view, (1080.0, 700.0), env);
+    rt.on_key = Some(openmouse_ui::on_key);
+    rt.frame(0.0);
+    key(&mut rt, KeyEvent { key: Key::Command('k'), mods: Mods::default() });
+    assert!(rt.state.palette_open);
+    // Bare k/j must type into the filter, not navigate (S-Class Task 1).
+    for ch in ["k", "e", "y"] {
+        key(&mut rt, text_key(ch));
+    }
+    assert_eq!(rt.state.palette_query.text, "key", "j/k/letters append to the filter query");
+    assert_eq!(rt.state.palette_sel, 0, "typing j/k must not move selection");
+    let items = rt.state.palette_items();
+    assert!(
+        items.first().map(|i| i.label.contains("VIA Keyboard")).unwrap_or(false),
+        "top match for \"key\" is VIA Keyboard: {:?}",
+        items.iter().map(|i| i.label.clone()).collect::<Vec<_>>()
+    );
+    // Clear the query, then ArrowDown and Ctrl+N both move selection.
+    for _ in 0..3 {
+        key(&mut rt, KeyEvent { key: Key::Backspace, mods: Mods::default() });
+    }
+    assert_eq!(rt.state.palette_query.text, "");
+    assert_eq!(rt.state.palette_sel, 0);
+    key(&mut rt, KeyEvent { key: Key::Down, mods: Mods::default() });
+    assert_eq!(rt.state.palette_sel, 1, "ArrowDown moves selection");
+    key(&mut rt, KeyEvent { key: Key::Command('n'), mods: Mods { ctrl: true, cmd: true, ..Default::default() } });
+    assert_eq!(rt.state.palette_sel, 2, "Ctrl+N moves selection");
 }
 
 #[test]
@@ -579,6 +614,8 @@ fn ui_usb_routing_page_map_inspect_and_copy() {
     assert!(tree.contains("Best Open"), "empty CPU-direct port flagged Best Open: {tree}");
     assert!(tree.contains("Suboptimal"), "chipset mouse flagged Suboptimal: {tree}");
     assert!(tree.contains("480") || tree.contains("12 Mb/s") || tree.contains("Mb/s"), "speeds in Mb/s: {tree}");
+    assert!(!tree.contains("max 0 Mb/s"), "no max 0 Mb/s noise for empty controllers: {tree}");
+    assert!(!tree.contains("\u{00B7} - Hz"), "no dash-Hz noise when polling unknown: {tree}");
     assert!(!tree.contains("Quick Guide"), "quick guide hidden by default: {tree}");
     click(&mut rt, "usb/guide_btn");
     assert!(rt.presented("usb/guide_popover").is_some(), "quick guide popover opens from ? button");
@@ -608,4 +645,13 @@ fn ui_lab_shows_mock_badge_under_mock_env() {
     click(&mut rt, "om/sidebar/nav_lab");
     assert!(rt.find("om/lab/mock_badge").is_some(), "Mock Signal badge under OPENMOUSE_MOCK");
     assert!(rt.accessibility_json().to_string().contains("Mock Signal"));
+    assert!(rt.find("om/lab/live_pill").is_none(), "no duplicate MOCK pill inside the oscilloscope card (Task 5)");
+    // Calibrator ruler labels (Task 5): all five tick labels present, guide label gone.
+    rt.state.lab_tab = 2;
+    click(&mut rt, "om/sidebar/nav_lab");
+    let tree = rt.accessibility_json().to_string();
+    for label in ["0 cm", "2.5", "7.5", "10 cm"] {
+        assert!(tree.contains(label), "calibrator label {label:?} present: {tree}");
+    }
+    assert!(!tree.contains("10 cm ruler guide"), "redundant ruler-guide label removed: {tree}");
 }

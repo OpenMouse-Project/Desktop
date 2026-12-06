@@ -51,6 +51,7 @@ fn switch_row(
     label: &str,
     desc: Option<String>,
     checked: bool,
+    disabled: bool,
     apply: fn(&mut AppSettings),
 ) -> El {
     let mut left = col()
@@ -76,6 +77,7 @@ fn switch_row(
         .child(left)
         .child(
             Switch::new(checked)
+                .disabled(disabled)
                 .label(label.to_string())
                 .hide_label()
                 .on_toggle(move |s: &mut AppState| s.mutate_settings(apply))
@@ -115,7 +117,7 @@ fn section_card(kit: &Kit, key: &str, title: &str, rows: Vec<El>) -> El {
 }
 
 fn theme_source_row(s: &AppState, kit: &Kit) -> El {
-    let selected = if s.settings.sync_omarchy_theme {
+    let selected = if s.settings.sync_omarchy_theme && s.omarchy_theme.is_some() {
         Some(0)
     } else {
         s.settings.theme_force_dark.map(|dark| if dark { 1 } else { 2 })
@@ -230,7 +232,6 @@ fn anim_speed_row(s: &AppState, kit: &Kit) -> El {
                         .font(rune::TextStyle::new(13.0, 400.0).lh(16.0))
                         .color(kit.c.text_base),
                 )
-                .child(text("Slows every spring for inspection").font(META).color(kit.c.text_muted)),
         )
         .child(slider)
         .child(text(format!("{pct:.0}%")).font(MONO_META).color(kit.c.text_base).w(44.0))
@@ -246,9 +247,12 @@ fn daemon_status() -> String {
 
 pub fn view(s: &AppState, kit: &Kit) -> El {
     let st = s.settings.clone();
+    // Undetected Omarchy: switch renders OFF + disabled (never a bright ON for a missing theme).
+    let omarchy_detected = s.omarchy_theme.is_some();
     let theme_status = match &s.omarchy_theme {
         Some(seed) if st.sync_omarchy_theme => format!("Omarchy: {} \u{00B7} live", seed.theme_name),
-        _ => "Not detected \u{2014} using fallback".to_string(),
+        Some(seed) => format!("Omarchy: {}", seed.theme_name),
+        None => "Not detected".to_string(),
     };
 
     let check_updates = Button::new("Check for Updates")
@@ -290,9 +294,9 @@ pub fn view(s: &AppState, kit: &Kit) -> El {
     #[allow(unused_mut)]
     let mut appearance_rows = vec![
         theme_source_row(s, kit),
-        switch_row(kit, "om/settings/sync_omarchy", "Sync with Omarchy theme", Some(theme_status), st.sync_omarchy_theme, |x| x.sync_omarchy_theme = !x.sync_omarchy_theme),
-        switch_row(kit, "om/settings/compact_density", "Compact density", None, st.compact_density, |x| x.compact_density = !x.compact_density),
-        switch_row(kit, "om/settings/reduce_motion", "Reduce motion", Some("Snap all animations instantly (no springs)".to_string()), st.reduce_motion, |x| x.reduce_motion = !x.reduce_motion),
+        switch_row(kit, "om/settings/sync_omarchy", "Sync with Omarchy theme", Some(theme_status), omarchy_detected && st.sync_omarchy_theme, !omarchy_detected, |x| x.sync_omarchy_theme = !x.sync_omarchy_theme),
+        switch_row(kit, "om/settings/compact_density", "Compact density", None, st.compact_density, false, |x| x.compact_density = !x.compact_density),
+        switch_row(kit, "om/settings/reduce_motion", "Reduce motion", None, st.reduce_motion, false, |x| x.reduce_motion = !x.reduce_motion),
         font_smoothing_row(s, kit),
         slider_row(kit, "opacity", "Opacity", st.opacity as f32, 40.0, 100.0, |x, v| x.opacity = (v.round() as i32).clamp(40, 100) as u8),
         slider_row(kit, "blur", "Blur", st.blur as f32, 0.0, 80.0, |x, v| x.blur = (v.round() as i32).clamp(0, 80) as u8),
@@ -302,12 +306,12 @@ pub fn view(s: &AppState, kit: &Kit) -> El {
     let appearance = section_card(kit, "appearance", "Appearance", appearance_rows);
     let system = section_card(kit, "system", "System", vec![
         slider_row(kit, "low_battery", "Low-battery threshold", st.low_battery_threshold as f32, 5.0, 50.0, |x, v| x.low_battery_threshold = (v.round() as i32).clamp(5, 50) as u8),
-        switch_row(kit, "om/settings/battery_saver", "Battery-adaptive polling", None, st.battery_saver_polling, |x| x.battery_saver_polling = !x.battery_saver_polling),
+        switch_row(kit, "om/settings/battery_saver", "Battery-adaptive polling", None, st.battery_saver_polling, false, |x| x.battery_saver_polling = !x.battery_saver_polling),
         slider_row(kit, "battery_saver_threshold", "Battery saver below (%)", st.battery_saver_threshold as f32, 10.0, 50.0, |x, v| x.battery_saver_threshold = (v.round() as i32).clamp(10, 50) as u8),
-        switch_row(kit, "settings/autostart", "Launch at login", None, st.autostart, |x| x.autostart = !x.autostart),
-        switch_row(kit, "om/settings/conflict_alerts", "Conflict app alerts", None, st.always_alert_conflicts, |x| x.always_alert_conflicts = !x.always_alert_conflicts),
-        switch_row(kit, "om/settings/apply_instantly", "Apply changes instantly", None, st.apply_instantly, |x| x.apply_instantly = !x.apply_instantly),
-        switch_row(kit, "om/settings/focus_switching", "Focus-aware profile switching", None, st.focus_switching, |x| x.focus_switching = !x.focus_switching),
+        switch_row(kit, "settings/autostart", "Launch at login", None, st.autostart, false, |x| x.autostart = !x.autostart),
+        switch_row(kit, "om/settings/conflict_alerts", "Conflict app alerts", None, st.always_alert_conflicts, false, |x| x.always_alert_conflicts = !x.always_alert_conflicts),
+        switch_row(kit, "om/settings/apply_instantly", "Apply changes instantly", None, st.apply_instantly, false, |x| x.apply_instantly = !x.apply_instantly),
+        switch_row(kit, "om/settings/focus_switching", "Focus-aware profile switching", None, st.focus_switching, false, |x| x.focus_switching = !x.focus_switching),
         value_row(kit, "om/settings/rescue_hotkey", "Rescue hotkey", "Ctrl+Alt+Shift+L \u{00B7} not registered".into()),
     ]);
     let about = section_card(kit, "about", "About", vec![

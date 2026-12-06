@@ -32,6 +32,14 @@ pub fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
         s.inspector_open = !s.inspector_open;
         return true;
     }
+    if s.palette_open && ev.is_command('n') {
+        s.palette_navigate(true, tx);
+        return true;
+    }
+    if s.palette_open && ev.is_command('p') {
+        s.palette_navigate(false, tx);
+        return true;
+    }
     // Ctrl+Enter applies all staged changes (pre-flight may raise the confirm modal).
     // With the palette open, Enter (with or without Ctrl) executes the selected row.
     let primary_enter = ev.key == Key::Enter && (ev.mods.ctrl || ev.mods.cmd || ev.mods.logo);

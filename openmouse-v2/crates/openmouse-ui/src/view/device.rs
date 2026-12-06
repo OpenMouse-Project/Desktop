@@ -1,48 +1,18 @@
 use crate::state::AppState;
-use crate::theme::{HERO, MONO_META, TITLE};
+use crate::theme::{MONO_META, TITLE};
 use crate::view::{dot, empty_state, micro, spec_strip, underline_tabs};
 use openmouse_protocol::{ControlKind, DeviceReadout};
 use rune::{El, ScrollSpec, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, Kit, RollingText, ScrollBar};
+use rune_kit::{Button, ButtonVariant, Kit, ScrollBar};
 
 pub fn scroll_spec() -> ScrollSpec {
     ScrollSpec { stick_bottom: false }
 }
 
 
-fn kpi_column(kit: &Kit, label: &str, value: &str, key: &str) -> El {
-    col()
-        .key(key.to_string())
-        .min_w(0.0)
-        .items_end()
-        .gap(2.0)
-        .child(
-            RollingText::new(format!("{key}/num"), value.to_string())
-                .font(HERO)
-                .color(kit.c.text_base)
-                .trailing()
-                .build(kit)
-                .ride_trailing(),
-        )
-        .child(text(label.to_uppercase()).font(MICRO_FIX).color(kit.c.text_muted))
-}
-
-// 10pt uppercase KPI caption (micro headers are 10.5pt; KPIs sit at 10pt per blueprint).
-const MICRO_FIX: rune::TextStyle = rune::TextStyle::new(10.0, 600.0).lh(13.0).tracking(0.9);
-
 fn hero(kit: &Kit, ro: &DeviceReadout) -> El {
     let (vid, pid) = openmouse_protocol::DeviceKey::parse(ro.key.as_str()).unwrap_or((0, 0));
     let write_label = if ro.values_verified { "Verified" } else { "Write-only" };
-    let dpi = ro
-        .control("dpi")
-        .and_then(|c| match &c.kind {
-            ControlKind::DpiStages { stages, active, .. } => stages.get(*active).map(|s| s.dpi.to_string()),
-            _ => None,
-        })
-        .or_else(|| ro.value("dpi").and_then(|v| v.as_f64()).map(|d| format!("{d:.0}")));
-    let dpi = dpi.unwrap_or_else(|| "-".to_string());
-    let hz = ro.value("polling_rate").and_then(|v| v.as_f64()).map(|h| format!("{h:.0} Hz")).unwrap_or_else(|| "-".to_string());
-    let batt = ro.battery_pct.map(|b| format!("{b}%")).unwrap_or_else(|| "Wired".to_string());
     row()
         .key("om/header")
         .w_full()
@@ -61,9 +31,6 @@ fn hero(kit: &Kit, ro: &DeviceReadout) -> El {
                         .color(kit.c.text_muted),
                 ),
         )
-        .child(kpi_column(kit, "DPI", &dpi, "om/kpi/dpi"))
-        .child(kpi_column(kit, "Polling", &hz, "om/kpi/polling"))
-        .child(kpi_column(kit, "Battery", &batt, "om/kpi/battery"))
 }
 
 fn override_banner(s: &AppState, kit: &Kit, device_key: &str) -> Option<El> {

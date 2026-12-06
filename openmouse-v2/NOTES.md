@@ -160,3 +160,35 @@ Executed strictly Phase 1 -> 5, each task verified before moving on:
 - 5.3 Sign-off on a clean tree (commits d0ea6d5 + fe7be9f): git status empty,
   workspace tests 206 passed serial, release workspace build OK (0 debug strings),
   repo metrics exit 0 — grade A / SHIP, destructive min 5.59:1, overall min 4.85:1.
+
+## Session 6 — Ruthless S-Class simplification & bugfix patch
+
+- 1. Palette: bare `j`/`k` type into the filter again; navigation is ArrowUp/Down
+  + Ctrl+N/P (preview handler when focused, `app.rs` otherwise). Regression test
+  types "key" and asserts VIA Keyboard is top match.
+- 2. USB: companion USB2/USB3 root hubs deduped by physical port number
+  (`group_ports` BTreeMap, `port_count` = max across buses); `0 active` controllers
+  omit `0 mA · max 0 Mb/s`; Mouse Health omits the Hz segment when polling is
+  unknown (no `- Hz`); page subtitle deleted.
+- 3. Sensor: BUTTON MAP card and always-on Polling Layers card removed from the
+  Sensor tab (DPI curve is the full-width hero; an Active Layer strip renders in
+  Sensor & Power only when an override is configured). Device header KPI block
+  removed (values live in sidebar + controls). Mouse silhouette fill is neutral
+  `#E5E7EB`/`#18181B` with a 1pt border; orange only on hover/selected zones.
+- 4. Profiles: inspector hugs content (grow spacer void removed, 12pt gap above
+  the Auto-apply divider). Locked state consolidated to one header badge + a
+  subtle list-row dot; locked ribbon banner and sidebar-footer line removed.
+- 5. Calibrator: five 1.5pt×10pt muted ticks at 0/25/50/75/100% with labels
+  `0 cm, 2.5, 5, 7.5, 10 cm` (guide label removed). Oscilloscope MOCK pill
+  removed; the Lab header Mock/Live badge is the single indicator.
+- 6. Settings: Omarchy sync switch renders OFF + `disabled` with `Not detected`
+  when undetected (segmented control likewise unselected); self-explanatory
+  subtitles removed. Captures now always use `./target/release/openmouse-ui`
+  (`scripts/ui_audit/capture.sh`, `verify_rune_class.py`); `metrics.py` Gate 7
+  HOLDs if `Animation speed`/`(debug)` appears in any captured tree.
+
+Verification: workspace tests serial, release build, 23 release captures,
+metrics Grade A / SHIP on a clean tree (see sign-off rerun). Release captures
+required enabling Rune's `tooling` feature (workspace `Cargo.toml`): without
+it a release binary ignores `--snap` entirely (debug builds always have
+tooling), and captures silently went to the GUI/single-instance path.

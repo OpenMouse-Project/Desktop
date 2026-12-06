@@ -99,11 +99,12 @@ fn palette_dialog(s: &AppState, kit: &Kit, layer: &mut Vec<El>) {
                     st.palette_navigate(false, tx);
                     true
                 }
-                rune::Key::Text(t) if t == "j" => {
+                // Bare j/k type into the filter (S-Class patch Task 1); Ctrl+N/P navigate.
+                rune::Key::Command('n') => {
                     st.palette_navigate(true, tx);
                     true
                 }
-                rune::Key::Text(t) if t == "k" => {
+                rune::Key::Command('p') => {
                     st.palette_navigate(false, tx);
                     true
                 }
