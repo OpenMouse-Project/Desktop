@@ -145,6 +145,8 @@ const DEVICE_IMAGES: ReadonlyMap<string, string> = new Map([
   ["03f0:0f8f", "hyperx-pulsefire-haste.png"],
   ["03f0:048e", "hyperx-pulsefire-haste.png"],
   ["03f0:028e", "hyperx-pulsefire-haste.png"],
+  ["03f0:0d97", "hyperx-pulsefire-haste-2-wireless.png"],
+  ["03f0:0f98", "hyperx-pulsefire-haste-2-wireless.png"],
 ]);
 
 /**
@@ -161,6 +163,7 @@ const DEVICE_IMAGE_BASE_URL = "https://img.openmouse.app/";
  * entry (and its file under `public/devices/`) once its upload lands.
  */
 const LOCAL_OVERRIDES: Readonly<Record<string, string>> = {
+  "hyperx-pulsefire-haste-2-wireless.png": "/devices/hyperx-pulsefire-haste-2-wireless.png",
   "attackshark-x11.png": "/devices/attackshark-x11.png",
   "keychron-nape-pro.png": "/devices/keychron-nape-pro.png",
   "logitech-mx-master-4.png": "/devices/logitech-mx-master-4.png",
@@ -216,6 +219,7 @@ const ART_MAX_EXTENT = 50;
  * equivalent) - same INK_ALPHA cutoff `measureInk` used to use (24).
  */
 const ART_BOUNDS: Readonly<Record<string, ArtBounds>> = {
+  "hyperx-pulsefire-haste-2-wireless.png": { x: 0.3086, y: 0.1459, w: 0.3820, h: 0.7073, aspect: 1 },
   "atk-f1-v2-ultra-max.png": { x: 0.2534, y: 0.0339, w: 0.4932, h: 0.9322, aspect: 1 },
   "attackshark-r5-ultra.png": { x: 0.034, y: 0.02, w: 0.934, h: 0.9567, aspect: 0.5222 },
   "attackshark-x11.png": { x: 0.2637, y: 0.0137, w: 0.5078, h: 0.9688, aspect: 1 },

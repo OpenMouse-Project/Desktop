@@ -73,8 +73,8 @@ use serde::Serialize;
 
 mod hid_descriptor;
 
-pub use hid_descriptor::CollectionInfo;
-use hid_descriptor::{parse_report_descriptor, ReportLayout};
+pub use hid_descriptor::{parse_report_descriptor, CollectionInfo, ReportInfo};
+use hid_descriptor::ReportLayout;
 
 /// Diagnostics hook. The host app points this at its own log (Tauri: `applog`).
 /// Unset, lines go to stderr.
@@ -274,6 +274,7 @@ mod windows_hid_enumerate {
 
 /// Razer's USB vendor id.
 const RAZER_VENDOR_ID: u16 = 0x1532;
+const LOGITECH_VENDOR_ID: u16 = 0x046d;
 
 /// Devices whose feature reports must go *only* to interfaces whose descriptor
 /// declares the report, never to non-declaring siblings, for writes and reads
@@ -1322,6 +1323,7 @@ fn spawn_reader(
     disconnected: Arc<AtomicBool>,
 ) -> JoinHandle<()> {
     thread::spawn(move || {
+        let log_hidpp = key.starts_with("046d:");
         let mut buffer = [0u8; 64];
         let mut read_errors: u32 = 0;
         while !split.stop.load(Ordering::Relaxed) {
@@ -1448,7 +1450,7 @@ fn spawn_reader(
                     // rate it drowns the handful of request/reply lines that
                     // actually matter for debugging a connect in thousands of
                     // irrelevant ones.
-                    if REQUEST_REPLY_REPORT_IDS.contains(&report_id) {
+                    if log_hidpp && REQUEST_REPLY_REPORT_IDS.contains(&report_id) {
                         applog!(
                             "[hid] reader {key}: got {length} bytes, reportId=0x{report_id:02x} data={data:02x?}"
                         );
@@ -1521,9 +1523,13 @@ pub fn hid_send_report(
     report_id: u8,
     data: Vec<u8>,
 ) -> Result<(), String> {
+    let description = if vendor_id == LOGITECH_VENDOR_ID {
+        describe_hidpp_request(&data)
+    } else {
+        format!("{} payload bytes", data.len())
+    };
     applog!(
-        "[hid] hid_send_report {vendor_id:04x}:{product_id:04x} reportId=0x{report_id:02x} {}",
-        describe_hidpp_request(&data),
+        "[hid] hid_send_report {vendor_id:04x}:{product_id:04x} reportId=0x{report_id:02x} {description}",
     );
     let result = with_open_group(registry, vendor_id, product_id, |group| {
         let mut frame = Vec::with_capacity(data.len() + 1);
