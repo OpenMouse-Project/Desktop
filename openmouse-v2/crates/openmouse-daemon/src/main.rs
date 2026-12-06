@@ -532,6 +532,7 @@ fn main() {
                         // Conflict detection lives in the embedded UI watcher;
                         // the daemon engine never emits this.
                         EngineEvent::ConflictsChanged(_) => None,
+                        EngineEvent::UsbTopologyChanged => Some(RpcEvent::UsbTopologyChanged),
                     };
                     if let Some(event) = rpc {
                         hub2.broadcast(&format!("{}\n", event.to_line()));
@@ -611,6 +612,14 @@ fn main() {
                 }
             })
             .ok();
+    }
+
+    {
+        // Event-driven USB topology: udev kernel events -> debounced EngineCmd (S-Class §4.1).
+        let cmd_tx = worker.cmd_tx.clone();
+        let _ = openmouse_platform::usb_hotplug::spawn_usb_watcher(move || {
+            let _ = cmd_tx.send(EngineCmd::UsbTopologyChanged);
+        });
     }
 
     {

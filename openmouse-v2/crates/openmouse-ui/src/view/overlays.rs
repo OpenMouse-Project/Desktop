@@ -1,10 +1,9 @@
-use crate::state::{AppState, Nav};
+use crate::state::AppState;
 use crate::theme::MONO_META;
 use crate::theme::specular_top;
 use crate::view::{RAIL_W, with_specular};
-use openmouse_core::engine::{EngineCmd, TileState};
 use rune::{El, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, Dialog, Kit, TextInput};
+use rune_kit::{Button, ButtonVariant, Dialog, Kit, ScrollBar, TextInput};
 
 fn confirm_dialog(s: &AppState, kit: &Kit, layer: &mut Vec<El>) {
     let Some(warning) = &s.pending_warning else { return };
@@ -37,95 +36,96 @@ fn confirm_dialog(s: &AppState, kit: &Kit, layer: &mut Vec<El>) {
         .build(kit, layer);
 }
 
-fn palette_row(kit: &Kit, parent: El, label: String, key: String, selected: bool, action: Box<dyn Fn(&mut AppState) + Send + Sync>) -> El {
-    let r = el()
+fn palette_row(kit: &Kit, parent: El, item: &crate::state::PaletteItem, selected: bool) -> El {
+    let cmd = item.cmd.clone();
+    let mut r = el()
         .h(36.0)
         .w_full()
         .radius(6.0)
         .px(12.0)
-        .fill(if selected { kit.c.layer_02 } else { rune::Color::TRANSPARENT })
-        .on_press_tx(move |st: &mut AppState, _tx: &mut rune::Tx| action(st))
-        .child(row().h_full().items_center().child(text(label).font(rune::TextStyle::new(13.0, 400.0).lh(16.0)).color(kit.c.text_base)));
-    parent.child(kit.interactive(r).key(key))
+        .role("option")
+        .label(item.label.clone())
+        .focusable(true)
+        .focus_selected(selected)
+        // Selected row: `bg.selected` + left 2px accent bar (spec §4).
+        .fill(if selected { crate::theme::selected_fill(kit) } else { rune::Color::TRANSPARENT })
+        .border_sides([0.0, 0.0, 0.0, 2.0], if selected { kit.c.bg_accent } else { rune::Color::TRANSPARENT })
+        .on_press_tx(move |st: &mut AppState, tx: &mut rune::Tx| st.run_palette_cmd(&cmd, tx));
+    let mut inner = row()
+        .h_full()
+        .w_full()
+        .items_center()
+        .child(text(item.label.clone()).font(rune::TextStyle::new(13.0, 400.0).lh(16.0)).color(kit.c.text_base))
+        .child(el().grow(1.0));
+    if selected {
+        inner = inner.child(text("\u{21B5}").font(crate::theme::META).color(kit.c.text_muted));
+    }
+    r = r.child(inner);
+    parent.child(kit.interactive(r).key(item.key.clone()))
 }
 
 fn palette_dialog(s: &AppState, kit: &Kit, layer: &mut Vec<El>) {
     if !s.palette_open {
         return;
     }
-    let query = s.palette_query.text.to_lowercase();
-    let mut items = col().key("om/palette/items").gap(2.0).w_full();
-    let mut first_row = true;
-    let mut take_first = |items: El, label: String, key: String, action: Box<dyn Fn(&mut AppState) + Send + Sync>| {
-        let selected = first_row;
-        first_row = false;
-        palette_row(kit, items, label, key, selected, action)
-    };
-    for (device_key, tile) in &s.tiles {
-        let TileState::Connected(ro) = tile else { continue };
-        let label = format!("Device: {}", ro.name);
-        if !query.is_empty() && !label.to_lowercase().contains(&query) {
-            continue;
-        }
-        let dk = device_key.clone();
-        items = take_first(
-            items,
-            label,
-            format!("om/palette/device_{}", crate::view::device_list_key(device_key)),
-            Box::new(move |st: &mut AppState| {
-                st.selected_key = Some(dk.clone());
-                st.send(EngineCmd::Select { key: dk.clone() });
-                if let Some(ro) = st.selected_readout() {
-                    st.active_tab = ro.tabs.first().cloned().unwrap_or_default();
-                }
-                st.palette_open = false;
-            }),
-        );
+    let items = s.palette_items();
+    let sel = if items.is_empty() { 0 } else { s.palette_sel.min(items.len() - 1) };
+    // Filter results land instantly (no layout-spring lag while typing); the dialog
+    // container itself keeps its animated entrance/exit.
+    let mut list = col().key("om/palette/items").gap(4.0).w_full().instant_changes();
+    for (i, item) in items.iter().enumerate() {
+        list = palette_row(kit, list, item, i == sel);
     }
-    for (page, label) in [
-        (Nav::Devices, "Go to Devices"),
-        (Nav::Profiles, "Go to Game Profiles"),
-        (Nav::Lab, "Go to Hardware Lab"),
-        (Nav::Settings, "Go to Settings"),
-    ] {
-        if !query.is_empty() && !label.to_lowercase().contains(&query) {
-            continue;
-        }
-        items = take_first(items, label.to_string(), format!("om/palette/page_{page:?}"), Box::new(move |st: &mut AppState| {
-            st.active_nav = page;
-            st.palette_open = false;
-        }));
-    }
-    if query.is_empty() || "rescan devices".contains(&query) {
-        items = take_first(items, "Rescan Devices".to_string(), "om/palette/rescan".to_string(), Box::new(|st: &mut AppState| {
-            st.send(EngineCmd::Rescan);
-            st.palette_open = false;
-        }));
-    }
-    if query.is_empty() || "toggle omarchy theme sync".contains(&query) {
-        items = take_first(items, "Toggle Omarchy Theme Sync".to_string(), "om/palette/toggle_sync".to_string(), Box::new(|st: &mut AppState| {
-            st.mutate_settings(|settings| settings.sync_omarchy_theme = !settings.sync_omarchy_theme);
-            st.palette_open = false;
-        }));
-    }
-    if query.is_empty() || format!("about openmouse {}", env!("CARGO_PKG_VERSION")).contains(&query) {
-        items = take_first(items, format!("About OpenMouse v{}", env!("CARGO_PKG_VERSION")), "om/palette/about".to_string(), Box::new(|st: &mut AppState| {
-            st.toasts.push(format!("OpenMouse v{} \u{00B7} settings \u{2192} System for details", env!("CARGO_PKG_VERSION")));
-            st.palette_open = false;
-        }));
+    if items.is_empty() {
+        list = list.child(text("No matching commands").font(crate::theme::META).color(kit.c.text_muted));
     }
     let input = TextInput::new(&s.palette_query)
         .label("Command palette")
         .placeholder("Type a command\u{2026}")
         .autofocus()
-        .width(Some(400.0))
+        .width(Some(480.0))
         .on_edit(|st: &mut AppState| &mut st.palette_query)
         .build(kit)
-        .key("om/palette/input");
-    let body = col().key("om/palette/body").gap(12.0).w_full().px(20.0).child(input).child(items);
+        .key("om/palette/input")
+        // The focused input would otherwise consume arrows/Enter for caret movement;
+        // preview intercepts them for palette selection + execution.
+        .on_key_preview(|st: &mut AppState, ev: &rune::KeyEvent, tx: &mut rune::Tx| {
+            match &ev.key {
+                rune::Key::Down => {
+                    st.palette_navigate(true, tx);
+                    true
+                }
+                rune::Key::Up => {
+                    st.palette_navigate(false, tx);
+                    true
+                }
+                rune::Key::Text(t) if t == "j" => {
+                    st.palette_navigate(true, tx);
+                    true
+                }
+                rune::Key::Text(t) if t == "k" => {
+                    st.palette_navigate(false, tx);
+                    true
+                }
+                rune::Key::Enter => st.execute_palette_selected(tx),
+                _ => false,
+            }
+        });
+    // Bounded scroll viewport so the full command list never overflows the window;
+    // soft edge fade instead of a hard clip.
+    let list_view = col()
+        .child(list)
+        .key("om/palette/scroll")
+        .w_full()
+        .h(360.0)
+        .min_h(0.0)
+        .scroll(crate::view::device::scroll_spec())
+        .scroll_bar(kit)
+        .clip_fade(0.0, 12.0, 0.0, 12.0);
+    let body = col().key("om/palette/body").gap(12.0).w_full().px(20.0).child(input).child(list_view);
     Dialog::new("om/palette", "Command Palette")
         .open(true)
-        .width(440.0)
+        .width(520.0)
         .fit()
         .on_close(|st: &mut AppState| st.palette_open = false)
         .child(el().key("om/palette/specular").h(1.0).w_full().fill(specular_top(kit)))
@@ -157,40 +157,47 @@ fn staged_bar(s: &AppState, kit: &Kit, layer: &mut Vec<El>) {
     if s.staged_writes.is_empty() {
         return;
     }
-    let n = s.staged_writes.len();
-    let label = if n == 1 {
-        "1 unsaved change".to_string()
-    } else {
-        format!("{n} unsaved changes")
-    };
-    let discard = Button::new("Discard")
+    let discard = Button::new("Discard (Esc)")
         .variant(ButtonVariant::Ghost)
         .on_press(|st: &mut AppState| st.discard_staged())
         .build(kit)
         .key("om/staged-bar/discard");
-    let apply = Button::new("Apply")
+    let apply = Button::new("Apply (Ctrl+Enter)")
         .variant(ButtonVariant::Submit)
         .on_press(|st: &mut AppState| st.apply_staged())
         .build(kit)
         .key("om/staged-bar/apply");
-    let pill = el()
+    // Sticky footer (spec Screen 1): full-width elevated bar with the exact staged
+    // diff, docked to the bottom of the main canvas (offset by the rail width).
+    // Presence transition: the footer blur-fades in/out instead of popping.
+    let bar = el()
         .key("om/staged-bar/pill")
-        .radius(22.0)
+        .transition(rune::Transition::blur_replace())
+        .w_full()
+        .h(56.0)
         .fill(kit.c.layer_03)
-        .border(1.0, kit.c.border_base)
+        .border_sides([1.0, 0.0, 0.0, 0.0], kit.c.border_base)
         .child(
             row()
-                .h(44.0)
-                .px(14.0)
-                .gap(8.0)
+                .h_full()
+                .w_full()
+                .px(16.0)
+                .gap(12.0)
                 .items_center()
-                .child(text(label).font(crate::theme::META).color(kit.c.text_base))
+                .child(
+                    text(s.staged_diff_summary())
+                        .font(crate::theme::META)
+                        .color(kit.c.text_base)
+                        .truncate()
+                        .key("om/staged-bar/summary")
+                        .role("label")
+                        .label(s.staged_diff_summary()),
+                )
+                .child(el().grow(1.0))
                 .child(discard)
                 .child(apply),
         );
-    let pill = with_specular(kit, pill);
-    // Offset the full-window layer by the rail width so the dock centers in the main canvas,
-    // with a full-width column so items_center actually centers (content-width was the old bug).
+    let bar = with_specular(kit, bar);
     layer.push(
         el()
             .key("om/staged-bar")
@@ -204,9 +211,7 @@ fn staged_bar(s: &AppState, kit: &Kit, layer: &mut Vec<El>) {
                     .w_full()
                     .h_full()
                     .justify_end()
-                    .items_center()
-                    .pb(16.0)
-                    .child(pill),
+                    .child(bar),
             ),
     );
 }
@@ -287,6 +292,8 @@ fn conflict_banner(s: &AppState, kit: &Kit, layer: &mut Vec<El>) {
 }
 
 pub fn mount(s: &AppState, kit: &Kit, layer: &mut Vec<El>) {
+    crate::view::usb_cards::usb_inspector(s, kit, layer);
+    crate::view::usb_cards::usb_guide_popover(s, kit, layer);
     conflict_banner(s, kit, layer);
     confirm_dialog(s, kit, layer);
     staged_bar(s, kit, layer);

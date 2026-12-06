@@ -3,6 +3,12 @@ use openmouse_core::engine::EngineCmd;
 use rune::{Cx, El, Key, KeyEvent, Tx};
 
 pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
+    // Reduce Motion (Settings): every spring in this commit snaps to target.
+    cx.reduced_motion(s.settings.reduce_motion);
+    // Debug animation-speed (Settings): slow the whole animation clock for spring inspection.
+    if (s.anim_speed - 1.0).abs() > 0.001 {
+        cx.time_scale(s.anim_speed);
+    }
     let kit = crate::theme::build_kit(s, cx.system_dark());
     let mut layer: Vec<El> = Vec::new();
     let body = crate::view::shell::view(s, &kit, &mut layer);
@@ -13,6 +19,9 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
 pub fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.is_command('k') {
         s.palette_open = !s.palette_open;
+        if s.palette_open {
+            s.palette_sel = 0;
+        }
         return true;
     }
     if ev.is_command('r') {
@@ -22,6 +31,16 @@ pub fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.is_command('i') || (ev.key == Key::Tab && ev.mods.ctrl) {
         s.inspector_open = !s.inspector_open;
         return true;
+    }
+    // Ctrl+Enter applies all staged changes (pre-flight may raise the confirm modal).
+    // With the palette open, Enter (with or without Ctrl) executes the selected row.
+    let primary_enter = ev.key == Key::Enter && (ev.mods.ctrl || ev.mods.cmd || ev.mods.logo);
+    if primary_enter && !s.palette_open {
+        if !s.staged_writes.is_empty() {
+            s.apply_staged();
+            return true;
+        }
+        return false;
     }
     match &ev.key {
         Key::Escape => {
@@ -33,9 +52,21 @@ pub fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 s.pending_warning = None;
                 return true;
             }
+            if s.inspector_open {
+                s.inspector_open = false;
+                return true;
+            }
+            if !s.staged_writes.is_empty() {
+                s.discard_staged();
+                return true;
+            }
             false
         }
         Key::Down => {
+            if s.palette_open {
+                s.palette_navigate(true, tx);
+                return true;
+            }
             if tx.focused().is_none() {
                 s.cycle_device(1);
                 true
@@ -44,12 +75,22 @@ pub fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             }
         }
         Key::Up => {
+            if s.palette_open {
+                s.palette_navigate(false, tx);
+                return true;
+            }
             if tx.focused().is_none() {
                 s.cycle_device(-1);
                 true
             } else {
                 false
             }
+        }
+        Key::Enter => {
+            if s.palette_open {
+                return s.execute_palette_selected(tx);
+            }
+            false
         }
         Key::Text(t) => {
             if tx.focused().is_some() {
@@ -72,6 +113,18 @@ pub fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
                     s.active_nav = crate::state::Nav::Settings;
                     true
                 }
+                "5" => {
+                    s.active_nav = crate::state::Nav::UsbRouting;
+                    true
+                }
+                "r" => {
+                    if s.active_nav == crate::state::Nav::UsbRouting {
+                        s.rescan_usb();
+                        true
+                    } else {
+                        false
+                    }
+                }
                 "j" => {
                     s.cycle_device(1);
                     true
@@ -80,6 +133,7 @@ pub fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
                     s.cycle_device(-1);
                     true
                 }
+                "u" => s.undo_staged(),
                 "[" => {
                     s.cycle_tab(-1);
                     true

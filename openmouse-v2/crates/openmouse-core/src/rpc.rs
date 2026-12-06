@@ -69,6 +69,7 @@ pub enum RpcEvent {
     Error { message: String },
     PacketDiff { device_key: String, lines: Vec<String> },
     LabSample { interval_ms: f64, switch_intervals: Vec<f64>, motion_counts: u32 },
+    UsbTopologyChanged,
 }
 
 impl RpcEvent {

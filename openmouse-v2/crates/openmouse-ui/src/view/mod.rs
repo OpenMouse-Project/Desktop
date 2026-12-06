@@ -1,3 +1,5 @@
+pub mod bento;
+pub mod control;
 pub mod device;
 pub mod dpi_curve;
 pub mod icons;
@@ -7,13 +9,19 @@ pub mod overlays;
 pub mod profiles;
 pub mod settings;
 pub mod shell;
+pub mod usb_cards;
+pub mod usb_model;
+pub mod usb_wires;
+pub mod usb_routing;
 
 use crate::state::AppState;
 use crate::theme::{META, MICRO, MONO_META, hex_color};
 use openmouse_core::engine::EngineCmd;
 use rune::{Color, El, col, el, row, text};
 use openmouse_protocol::DeviceReadout;
+use openmouse_core::GameProfile;
 use rune_kit::{Button, Kit};
+use serde_json::Value;
 
 /// One underline-tab action (see `underline_tabs`).
 pub type TabAction = Box<dyn Fn(&mut AppState) + Send + Sync>;
@@ -43,22 +51,34 @@ pub fn dot(color: Color) -> El {
     el().size(6.0, 6.0).radius(3.0).fill(color)
 }
 
-/// Apply the 1pt top-edge specular highlight (inset shadow) to a floating/recessed surface.
-/// Solid destructive button: danger surface fill (ButtonVariant::Danger is
-/// red ink on a neutral surface, which reads as a text button).
+/// Card surface (`bg.surface`): 8pt radius, 16px padding, 1px `border.subtle`.
+/// Hierarchy comes from the surface step + hairline, never shadows.
+pub fn surface_card(kit: &Kit) -> El {
+    el()
+        .radius(8.0)
+        .fill(kit.c.layer_01)
+        .border(1.0, kit.c.border_weak)
+        .px(16.0)
+        .py(12.0)
+}
+
+/// Solid destructive button (`danger.solid` #C42B3B, white text — never a red-text
+/// ghost button). Disabled state is measurably dimmed and leaves the tab order.
 pub fn danger_button<F>(kit: &rune_kit::Kit, label: &str, key: &str, disabled: bool, action: F) -> El
 where
     F: Fn(&mut AppState) + Send + Sync + 'static,
 {
     let mut skin = rune_kit::ButtonSkin::for_variant(kit, rune_kit::ButtonVariant::Danger);
-    skin.fill = kit.c.danger.bg;
-    skin.ink = kit.c.text_base;
-    skin.icon = kit.c.text_base;
+    skin.fill = crate::theme::hex_color(crate::theme::DANGER_SOLID_HEX);
+    skin.hover = crate::theme::hex_color(crate::theme::DANGER_HOVER_HEX);
+    skin.pressed = crate::theme::hex_color("#8e1b27");
+    skin.ink = Color::WHITE;
+    skin.icon = Color::WHITE;
     skin.ring = Some((1.0, kit.c.danger.border));
     let mut base = el()
         .h(28.0)
-        .px(11.0)
-        .radius(8.0)
+        .px(12.0)
+        .radius(6.0)
         .items_center()
         .justify_center()
         .child(text(label.to_string()).font(rune::TextStyle::new(13.0, 500.0).lh(16.0)).color(skin.ink));
@@ -66,7 +86,13 @@ where
         base = base.on_press(action);
     }
     let state = if disabled { rune_kit::State::Disabled } else { rune_kit::State::Rest };
-    skin.paint(kit, base, state, !disabled).key(key.to_string())
+    let painted = skin.paint(kit, base, state, !disabled);
+    let painted = if disabled { painted.opacity(0.45) } else { painted };
+    painted
+        .role("button")
+        .label(label.to_string())
+        .focusable(!disabled)
+        .key(key.to_string())
 }
 
 pub fn with_specular(kit: &Kit, el: El) -> El {
@@ -103,6 +129,10 @@ pub fn underline_tabs(
         let active = i == selected;
         let tab = col()
             .key(format!("{key_prefix}/tab_{i}"))
+            .role("tab")
+            .label(label.clone())
+            .focusable(true)
+            .focus_selected(active)
             .h(30.0)
             .justify_end()
             .gap(5.0)
@@ -202,4 +232,121 @@ pub fn empty_state(kit: &Kit) -> El {
                 .build(kit)
                 .key("om/empty/rescan"),
         )
+}
+
+pub fn profile_human_label(id: &str) -> String {
+    match id {
+        "dpi" => "DPI".into(),
+        "dpi_y" => "DPI Y".into(),
+        "polling" | "polling_rate" => "Polling".into(),
+        "lod" => "LOD".into(),
+        "surface" => "Surface".into(),
+        "led" => "LED".into(),
+        other => crate::state::staged_control_label(other),
+    }
+}
+
+/// Serialize one profile to TOML for export (`[profile]` + `[overrides]`).
+pub fn profile_export_toml(game: &str, device_key: &str, profile: &GameProfile) -> String {
+    let mut out = format!("# OpenMouse profile: {game}\n# device: {device_key}\n\n[profile]\nauto_apply = {}\n\n[overrides]\n", profile.auto_apply);
+    for (k, v) in &profile.values {
+        match v {
+            Value::Null => {}
+            Value::String(s) => out.push_str(&format!("{k} = {}\n", serde_json::to_string(s).unwrap_or_else(|_| "\"\"".into()))),
+            Value::Bool(b) => out.push_str(&format!("{k} = {b}\n")),
+            Value::Number(n) => out.push_str(&format!("{k} = {n}\n")),
+            other => out.push_str(&format!("{k} = {}\n", serde_json::to_string(&other.to_string()).unwrap_or_else(|_| "\"\"".into()))),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::profile_export_toml;
+    use openmouse_core::GameProfile;
+    use serde_json::json;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn export_toml_serializes_overrides() {
+        let p = GameProfile { values: BTreeMap::from([("dpi".into(), json!(1600)), ("polling_rate".into(), json!(1000))]), auto_apply: true };
+        let out = profile_export_toml("VALORANT", "046d:c547", &p);
+        assert!(out.contains("[profile]"), "{out}");
+        assert!(out.contains("auto_apply = true"), "{out}");
+        assert!(out.contains("dpi = 1600"), "{out}");
+        assert!(out.contains("polling_rate = 1000"), "{out}");
+    }
+}
+
+/// Persist the inspector executable-path edit into the profile via the engine.
+pub fn save_profile_executable(st: &mut crate::state::AppState, game: &str, device_key: &str, edit_key: &str) {
+    let text = st.text_edits.get(edit_key).map(|e| e.text.trim().to_string()).unwrap_or_default();
+    let Some(cur) = st.profiles.get(game, device_key).cloned() else { return };
+    let mut next = cur.clone();
+    if text.is_empty() {
+        next.values.remove("executable");
+    } else {
+        next.values.insert("executable".into(), serde_json::json!(text));
+    }
+    st.send(openmouse_core::engine::EngineCmd::SetProfile {
+        game: game.to_string(),
+        device_key: device_key.to_string(),
+        profile: next,
+    });
+}
+
+/// Inspector executable-path input row (S-Class §2.3): seeded draft, saves on change/blur.
+pub fn executable_input_row(
+    s: &crate::state::AppState,
+    kit: &rune_kit::Kit,
+    game: &str,
+    device_key: &str,
+    edit_key: &str,
+) -> El {
+    let blank = rune::TextEdit::new("");
+    let edit = s.text_edits.get(edit_key).unwrap_or(&blank);
+    let g1 = game.to_string();
+    let d1 = device_key.to_string();
+    let k1 = edit_key.to_string();
+    let g2 = game.to_string();
+    let d2 = device_key.to_string();
+    let k2 = edit_key.to_string();
+    let k3 = edit_key.to_string();
+    let input = rune_kit::TextInput::new(edit)
+        .label("Executable")
+        .placeholder("Not recorded \u{2014} e.g. /usr/bin/valorant")
+        .width(Some(280.0))
+        .on_edit(move |st: &mut crate::state::AppState| {
+            st.text_edits.entry(k1.clone()).or_insert_with(|| rune::TextEdit::new(""))
+        })
+        .on_change(move |st: &mut crate::state::AppState, _tx: &mut rune::Tx| {
+            save_profile_executable(st, &g1, &d1, &k2);
+        })
+        .on_blur(move |st: &mut crate::state::AppState, _tx: &mut rune::Tx| {
+            save_profile_executable(st, &g2, &d2, &k3);
+        })
+        .build(kit)
+        .key("om/profiles/executable_input");
+    row()
+        .key("om/profiles/executable")
+        .h(48.0)
+        .w_full()
+        .items_center()
+        .gap(16.0)
+        .px(2.0)
+        .border_sides([0.0, 0.0, 1.0, 0.0], kit.c.border_weak)
+        .child(text("Executable").font(rune::TextStyle::new(13.0, 400.0).lh(16.0)).color(kit.c.text_base).grow(1.0))
+        .child(input)
+}
+
+/// Write one profile's TOML export to disk and toast the outcome (inspector button + row right-click).
+pub fn export_profile_toml_file(st: &mut crate::state::AppState, game: &str, device_key: &str, profile: &GameProfile) {
+    let toml = profile_export_toml(game, device_key, profile);
+    let dir = openmouse_core::settings::config_base_dir().join("openmouse/profiles-export");
+    let file = format!("{}.toml", device_list_key(game));
+    match std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(dir.join(&file), toml)) {
+        Ok(()) => st.toasts.push(format!("Exported {game} profile to {}/profiles-export/{file}", std::env::var("XDG_CONFIG_HOME").unwrap_or_else(|_| "~/.config".into()))),
+        Err(e) => st.toasts.push(format!("Export failed: {e}")),
+    }
 }

@@ -5,7 +5,7 @@ use rune::{El, Shape, col, el, row, text};
 use rune_kit::Kit;
 
 const GUTTER: f32 = 48.0;
-const PLOT_H: f32 = 220.0;
+const PLOT_H: f32 = 176.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PollStats {
@@ -37,9 +37,10 @@ pub fn stats(samples: &[f64]) -> PollStats {
 fn kpi(kit: &Kit, label: &str, value: String) -> El {
     col()
         .grow(1.0)
+        .min_w(0.0)
         .gap(2.0)
-        .child(text(value).font(TITLE).color(kit.c.text_base))
-        .child(text(label.to_uppercase()).font(crate::theme::MICRO).color(kit.c.text_muted))
+        .child(text(value).font(TITLE).color(kit.c.text_base).truncate())
+        .child(text(label.to_uppercase()).font(crate::theme::MICRO).color(kit.c.text_muted).truncate())
 }
 
 /// Interval (ms) -> chart Y for a plot of height `h` (domain 0.5x..2x of nominal).
@@ -123,9 +124,39 @@ pub fn view(s: &AppState, kit: &Kit) -> El {
         );
     }
 
+    // Provenance pill: LIVE (green) for the daemon HID feed, MOCK (amber) otherwise.
+    let (live_label, live_color) = if crate::state::lab_mode() == "LIVE" {
+        ("LIVE", kit.c.success.fg)
+    } else {
+        ("MOCK", kit.c.warning.fg)
+    };
+    let live_pill = row()
+        .key("om/lab/live_pill")
+        .w_full()
+        .justify_end()
+        .child(
+            el()
+                // Keyed by provenance: LIVE↔MOCK swaps blur-replace instead of popping.
+                .key(format!("om/lab/live_pill_{live_label}"))
+                .transition(rune::Transition::blur_replace())
+                .radius(4.0)
+                .border(1.0, live_color.alpha(0.40))
+                .px(6.0)
+                .py(2.0)
+                .child(
+                    row()
+                        .gap(6.0)
+                        .items_center()
+                        .child(crate::view::dot(live_color))
+                        .child(text(live_label).font(META).color(live_color)),
+                ),
+        );
+
     col()
         .key("om/lab/polling")
+        .min_w(0.0)
         .gap(0.0)
+        .child(live_pill)
         .child(with_specular(kit, wrap))
         .child(
             row()
@@ -140,19 +171,15 @@ pub fn view(s: &AppState, kit: &Kit) -> El {
                 .child(kpi(kit, "p99 jitter", format!("{:.2} ms", st.p99_jitter_ms)))
                 .child(kpi(kit, "Drops", format!("{}", st.drops))),
         )
-        .child(
-            text(if samples.is_empty() {
-                "Move mouse to sample\u{2026}"
-            } else if crate::state::lab_mode() == "LIVE" {
-                "Live HID interval waveform. Dashed line = nominal interval."
-            } else {
-                "Interval waveform (simulated feed). Dashed line = nominal interval."
-            })
-            .font(META)
-            .color(kit.c.text_muted)
-            .wrap()
-            .w_full(),
-        )
+        .child(if samples.is_empty() {
+            text("Move mouse to sample\u{2026}")
+                .font(META)
+                .color(kit.c.text_muted)
+                .wrap()
+                .w_full()
+        } else {
+            el()
+        })
 }
 
 #[cfg(test)]

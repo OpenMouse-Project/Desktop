@@ -19,13 +19,19 @@ pub fn deviation_pct(counts: u32, nominal_dpi: f64) -> f64 {
 }
 
 pub fn compensated_dpi(counts: u32, nominal_dpi: f64) -> u32 {
+    compensated_dpi_capped(counts, nominal_dpi, 25600.0)
+}
+
+/// Compensated DPI clamped to the active device's own ceiling (`device.max_dpi`
+/// from its DPI-stages control), never a hardcoded maximum.
+pub fn compensated_dpi_capped(counts: u32, nominal_dpi: f64, max_dpi: f64) -> u32 {
     if counts == 0 {
         return nominal_dpi as u32;
     }
     let expected_counts = nominal_dpi * (SWIPE_CM / 2.54);
     let raw = nominal_dpi * expected_counts / counts as f64;
     let snapped = (raw / 50.0).round() * 50.0;
-    snapped.clamp(50.0, 25600.0) as u32
+    snapped.clamp(50.0, max_dpi.max(50.0)) as u32
 }
 
 fn kpi(kit: &Kit, label: &str, value: String) -> El {
@@ -36,18 +42,36 @@ fn kpi(kit: &Kit, label: &str, value: String) -> El {
         .child(text(label.to_uppercase()).font(crate::theme::MICRO).color(kit.c.text_muted))
 }
 
+/// Ruler tick marks at 0 / 2.5 / 5 / 7.5 / 10 cm along the track (S-Class §3.2).
+fn cal_ticks(kit: &Kit) -> El {
+    let mut ticks = row().key("om/lab/cal_ticks").w_full().h(10.0).px(14.0).pb(4.0).justify_between();
+    for i in 0..5 {
+        ticks = ticks.child(el().key(format!("om/lab/cal_tick_{i}")).w(1.0).h(8.0).fill(kit.c.border_strong));
+    }
+    ticks
+}
+
 pub fn view(s: &AppState, kit: &Kit) -> El {
     let nominal = s
         .selected_readout()
         .and_then(|ro| ro.value("dpi").and_then(|v| v.as_f64()))
         .unwrap_or(1600.0);
+    // Device DPI ceiling from the stages control (fallback: nominal).
+    let max_dpi = s
+        .selected_readout()
+        .and_then(|ro| ro.control("dpi"))
+        .and_then(|c| match &c.kind {
+            openmouse_protocol::ControlKind::DpiStages { max, .. } => Some(*max as f64),
+            _ => None,
+        })
+        .unwrap_or(25600.0);
     let counts = s.cal_counts;
     let measured = measured_dpi(counts);
     let deviation = deviation_pct(counts, nominal);
-    let compensated = compensated_dpi(counts, nominal);
+    let compensated = compensated_dpi_capped(counts, nominal, max_dpi);
     let expected = nominal * (SWIPE_CM / 2.54);
     let frac = if expected > 0.0 { (counts as f64 / expected).clamp(0.0, 1.0) as f32 } else { 0.0 };
-    const BAR_W: f32 = 560.0;
+    let overflow = expected > 0.0 && counts as f64 > expected;
 
     let toggle = Button::new(if s.cal_running { "Stop (release)" } else { "Start 10 cm swipe" })
         .on_press(|st: &mut AppState| {
@@ -62,7 +86,7 @@ pub fn view(s: &AppState, kit: &Kit) -> El {
         .key("om/lab/cal_toggle");
 
     let device_key = s.selected_key.clone().unwrap_or_default();
-    let apply = Button::new(format!("Apply Compensated DPI ({compensated})"))
+    let apply_btn = Button::new(format!("Apply Compensated DPI ({compensated})"))
         .variant(ButtonVariant::Submit)
         .disabled(counts == 0)
         .on_press(move |st: &mut AppState| {
@@ -73,60 +97,69 @@ pub fn view(s: &AppState, kit: &Kit) -> El {
         })
         .build(kit)
         .key("om/lab/cal_apply");
+    // Until a swipe is measured the button is inert + dimmed (clicks pass through).
+    let apply = if counts == 0 {
+        el().key("om/lab/cal_apply_wrap").inert().opacity(0.4).child(apply_btn)
+    } else {
+        apply_btn
+    };
 
     col()
         .key("om/lab/calibrator")
         .w_full()
-        .max_w(640.0)
-        .self_center()
+        .min_w(0.0)
         .items_center()
-        .gap(14.0)
-        .pt(12.0)
+        .gap(12.0)
         .child(
-            text("DPI Deviation Calibrator")
-                .font(rune::TextStyle::new(16.0, 600.0).lh(20.0))
-                .color(kit.c.text_base),
-        )
-        .child(
-            text("Hold Start, swipe the mouse exactly 10 cm, then Stop. Measured DPI compares raw counts against true distance.")
+            text("Swipe 10 cm while holding Start to measure true DPI.")
                 .font(META)
                 .color(kit.c.text_muted)
                 .wrap()
-                .w(560.0),
+                .w_full(),
         )
         .child(
             col()
-                .gap(6.0)
+                .w_full()
+                .gap(4.0)
                 .child(
                     el()
                         .key("om/lab/cal_bar")
-                        .w(BAR_W)
+                        .cursor(rune::Cursor::Crosshair)
+                        .w_full()
                         .h(54.0)
                         .radius(8.0)
                         .fill(plot_bg(kit))
                         .border(1.0, kit.c.border_base)
                         .child(
-                            row()
+                            col()
+                                .key("om/lab/cal_bar_inner")
                                 .h_full()
                                 .w_full()
-                                .px(14.0)
-                                .items_center()
                                 .child(
-                                    el()
-                                        .h(6.0)
-                                        .w((BAR_W - 28.0) * frac)
-                                        .radius(3.0)
-                                        .fill(kit.c.bg_accent),
+                                    row()
+                                        .grow(1.0)
+                                        .w_full()
+                                        .px(14.0)
+                                        .items_center()
+                                        .child(
+                                            el()
+                                                .h(6.0)
+                                                .grow((frac * 1000.0).max(0.001))
+                                                .radius(3.0)
+                                                .fill(kit.c.bg_accent),
+                                        )
+                                        .child(el().grow(((1.0 - frac) * 1000.0).max(0.001)).h(6.0).radius(3.0).fill(kit.c.border_weak)),
                                 )
-                                .child(el().grow(1.0).h(6.0).radius(3.0).fill(kit.c.border_weak)),
+                                .child(cal_ticks(kit)),
                         ),
                 )
                 .child(
                     row()
-                        .w(BAR_W)
+                        .w_full()
                         .justify_between()
                         .child(text("0 cm").font(META).color(kit.c.text_muted))
-                        .child(text("10 cm").font(META).color(kit.c.text_muted)),
+                        .child(text("10 cm ruler guide").font(META).color(kit.c.text_muted))
+                        .child(text(if overflow { "10 cm +" } else { "10 cm" }).font(META).color(if overflow { kit.c.warning.fg } else { kit.c.text_muted })),
                 ),
         )
         .child(row().key("om/lab/cal_row").gap(8.0).justify_center().child(toggle).child(apply))

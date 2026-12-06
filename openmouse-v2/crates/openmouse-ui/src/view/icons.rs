@@ -105,6 +105,18 @@ pub fn icon_settings(color: Color) -> El {
     wrap(shape)
 }
 
+/// USB Routing: trident — stem, ring at top, two forked branches with arrow tips.
+pub fn icon_usb(color: Color) -> El {
+    wrap(
+        Shape::new()
+            .stroke_with(circle_pts(7.0, 3.0, 1.6), true, W, LineCap::Round, color)
+            .line([7.0, 4.6], [7.0, 12.0], W, LineCap::Round, color)
+            .stroke(vec![[7.0, 8.0], [4.4, 10.2], [4.4, 12.0]], W, color)
+            .stroke(vec![[7.0, 10.4], [9.8, 11.2], [10.6, 8.6]], W, color)
+            .line([3.4, 11.6], [5.4, 11.6], W, LineCap::Round, color),
+    )
+}
+
 /// Rescan: 270-degree refresh arc with an arrowhead at the top.
 pub fn icon_refresh(color: Color) -> El {
     let tip = [7.0f32, 1.75];

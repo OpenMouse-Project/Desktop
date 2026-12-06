@@ -53,8 +53,25 @@ pub fn app_spec() -> rune::AppSpec<AppState> {
             }),
             ("lab", |s: &mut AppState| s.active_nav = Nav::Lab),
             ("lab-usb", |s: &mut AppState| {
-                s.active_nav = Nav::Lab;
-                s.lab_tab = 3;
+                // Legacy alias: USB topology now lives on the USB Routing page.
+                s.active_nav = Nav::UsbRouting;
+            }),
+            ("usb-routing", |s: &mut AppState| {
+                s.active_nav = Nav::UsbRouting;
+            }),
+            ("usb-routing-inspect", |s: &mut AppState| {
+                s.active_nav = Nav::UsbRouting;
+                s.usb_controllers = openmouse_platform::usb_topology::scan();
+                s.usb_inspect = s
+                    .usb_controllers
+                    .iter()
+                    .flat_map(|c| c.devices.iter())
+                    .find(|d| d.is_mouse_like)
+                    .map(|d| d.port_label.clone());
+            }),
+            ("usb-routing-reduce", |s: &mut AppState| {
+                s.active_nav = Nav::UsbRouting;
+                s.settings.reduce_motion = true;
             }),
             ("lab-switches", |s: &mut AppState| {
                 s.active_nav = Nav::Lab;
@@ -76,6 +93,51 @@ pub fn app_spec() -> rune::AppSpec<AppState> {
                 s.active_nav = Nav::Devices;
                 s.active_tab = "Buttons".into();
                 s.mouse_zone = Some("lmb".into());
+            }),
+            ("profiles-locked", |s: &mut AppState| {
+                s.active_nav = Nav::Profiles;
+                if let Some(key) = s.selected_key.clone() {
+                    let mut p = openmouse_core::GameProfile::new(std::collections::BTreeMap::from([
+                        ("dpi".into(), serde_json::json!(1600)),
+                        ("polling_rate".into(), serde_json::json!(1000)),
+                    ]));
+                    p.auto_apply = true;
+                    s.profiles.set("VALORANT", &key, p);
+                    s.profiles.mark_override("VALORANT", &key);
+                    s.active_game = Some("VALORANT".into());
+                }
+            }),
+            ("anim-speed", |s: &mut AppState| {
+                s.anim_speed = 0.2;
+            }),
+            ("reduce-motion", |s: &mut AppState| {
+                s.settings.reduce_motion = true;
+            }),
+            ("compact-off", |s: &mut AppState| {
+                s.settings.compact_density = false;
+            }),
+            ("palette-row2", |s: &mut AppState| {
+                s.palette_open = true;
+                s.palette_sel = 1;
+            }),
+            ("usb-routing-active", |s: &mut AppState| {
+                s.active_nav = Nav::UsbRouting;
+                s.usb_active_only = true;
+            }),
+            ("profiles-armed", |s: &mut AppState| {
+                // Unlocked profile with Delete armed (first click done, awaiting confirm).
+                s.active_nav = Nav::Profiles;
+                if let Some(key) = s.selected_key.clone() {
+                    let mut p = openmouse_core::GameProfile::new(std::collections::BTreeMap::from([
+                        ("dpi".into(), serde_json::json!(1600)),
+                        ("polling_rate".into(), serde_json::json!(1000)),
+                    ]));
+                    p.auto_apply = true;
+                    s.profiles.set("VALORANT", &key, p);
+                    let id = format!("VALORANT|{key}");
+                    s.profile_sel = Some(id.clone());
+                    s.profile_delete_arm = Some(id);
+                }
             }),
         ],
         ..rune::AppSpec::new("OpenMouse", (1080.0, 700.0), AppState::new, view)

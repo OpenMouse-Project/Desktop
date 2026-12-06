@@ -21,6 +21,14 @@ pub struct AppSettings {
     pub last_device_id: Option<String>,
     #[serde(default = "default_true")]
     pub sync_omarchy_theme: bool,
+    /// Theme source override: `Some(true)` forces dark, `Some(false)` forces light,
+    /// `None` follows the system. Only consulted when no Omarchy seed is active.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub theme_force_dark: Option<bool>,
+    /// Text rasterisation mode (`windfoil` / `windfoil-chromium` / `windfoil-rgb`),
+    /// applied at launch and live via `Tx::set_font_smoothing`.
+    #[serde(default = "default_font_smoothing")]
+    pub font_smoothing: String,
     #[serde(default = "default_true")]
     pub compact_density: bool,
     #[serde(default, alias = "instant_apply")]
@@ -39,7 +47,7 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self { opacity: 100, blur: 20, low_battery_threshold: 20,
                autostart: false, always_alert_conflicts: true, marketplace_session: None, last_device_id: None,
-               sync_omarchy_theme: true, compact_density: true,
+               sync_omarchy_theme: true, theme_force_dark: None, font_smoothing: default_font_smoothing(), compact_density: true,
                apply_instantly: false, focus_switching: true,
                reduce_motion: false,
                battery_saver_polling: true, battery_saver_threshold: 25 }
@@ -56,6 +64,7 @@ impl AppSettings {
 }
 
 fn default_true() -> bool { true }
+fn default_font_smoothing() -> String { "windfoil".into() }
 fn default_opacity() -> u8 { 100 }
 fn default_blur() -> u8 { 20 }
 fn default_20() -> u8 { 20 }

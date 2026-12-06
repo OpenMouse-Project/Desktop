@@ -37,34 +37,76 @@ const ACTIONS: [&str; 5] = ["Left click", "Right click", "Middle click", "DPI cy
 
 fn mouse_shape(kit: &Kit) -> Shape {
     // Sculpted shell: fuller dome, slight thumb bulge on the left flank (x40-42 at y128-150).
+    // `view_box` stretches the 220×320 authoring space to the canvas element size,
+    // so the same shape serves the full map (f=1) and the compact bento card.
     let path = "M110 22 C 146 22 174 56 176 116 L174 230 C172 276 144 298 110 298 C76 298 46 276 44 230 L42 150 C40 132 40 128 44 116 C46 56 74 22 110 22 Z";
-    Shape::new()
+    let mut shape = Shape::new()
         .fill_svg(path, kit.c.bg_accent.alpha(0.12))
-        .stroke_svg(path, 1.5, rune::LineCap::Round, kit.c.text_muted)
+        .stroke_svg(path, 1.5, rune::LineCap::Round, kit.c.text_muted);
+    shape.view_box = Some([W, H]);
+    shape
 }
 
 fn fmt_val(v: &Value) -> String {
     match v {
         Value::String(s) => s.clone(),
-        Value::Null => "Unassigned".into(),
+        Value::Null => "Unbound".into(),
         other => other.to_string(),
     }
 }
 
-fn zone_el(kit: &Kit, s: &AppState, z: &Zone) -> El {
+/// Factory-default action a zone resets to on secondary click (spec §5A).
+fn zone_default(id: &str) -> Option<&'static str> {
+    match id {
+        "lmb" => Some("Left click"),
+        "rmb" => Some("Right click"),
+        "mmb" => Some("Middle click"),
+        "side4" | "side5" => Some("Disabled"),
+        _ => None,
+    }
+}
+
+fn zone_el(kit: &Kit, s: &AppState, z: &Zone, f: f32, device_key: &str, bound: bool) -> El {
+    // Selected (click-focused) zone is view state; hover is a GPU-owned target style
+    // (`hover_fill` retargets without re-running view). `mouse_hover` in state exists
+    // only because the binding-table row must react to zone hover (spec §5A exception).
     let selected = s.mouse_zone.as_deref() == Some(z.id);
     let zone_id = z.id.to_string();
+    let hover_id = z.id.to_string();
+    let sec_id = z.id.to_string();
+    let sec_key = device_key.to_string();
+    let sec_control = z.control.to_string();
     let label_style = rune::TextStyle::new(8.0, 600.0).lh(10.0);
     let base = col()
-        .size(z.w, z.h)
-        .absolute(z.x, z.y)
+        .size(z.w * f, z.h * f)
+        .absolute(z.x * f, z.y * f)
         .items_center()
         .justify_center()
         .key(format!("om/mouse_map/zone_{}", z.id))
-        .hover(kit.c.hover)
+        .role("button")
+        .label(format!("{} ({}) — remap, right-click resets", z.label, z.short))
+        .focusable(true)
+        .focus_selected(selected)
+        .cursor(rune::Cursor::Pointer)
+        .hover_fill(kit.c.bg_accent.alpha(0.20))
+        .on_hover_change(move |st: &mut AppState, inside: bool, _tx: &mut rune::Tx| {
+            if inside {
+                st.mouse_hover = Some(hover_id.clone());
+            } else if st.mouse_hover.as_deref() == Some(hover_id.as_str()) {
+                st.mouse_hover = None;
+            }
+        })
+        .on_secondary_press_local(move |st: &mut AppState, _p, _tx: &mut rune::Tx| {
+            if let Some(def) = zone_default(&sec_id) {
+                st.mouse_zone = Some(sec_id.clone());
+                st.send_write(&sec_key, &sec_control, json!(def), false);
+            }
+        })
         .on_press_tx(move |st: &mut AppState, _tx: &mut rune::Tx| {
             st.mouse_zone = Some(zone_id.clone());
         });
+    // Unbound zones get a dashed ring (analytic KIND_DASHED, no extra pass).
+    let base = if bound { base } else { base.border_dash(4.0, 3.0) };
     match z.id {
         // Scroll wheel: a filled capsule centered in the channel; label sits above it.
         "mmb" => base
@@ -93,13 +135,88 @@ fn zone_el(kit: &Kit, s: &AppState, z: &Zone) -> El {
                 if selected { kit.c.bg_accent } else { kit.c.border_base },
             )
             .child(text(z.short.to_string()).font(label_style).color(kit.c.text_muted)),
-        // Sculpted thumb capsules on the left contour.
+        // Sculpted thumb capsules on the left contour. The M4/M5 label lives
+        // OUTSIDE the outline as a callout with a 1px leader line (see `mouse_stack`).
         _ => base
-            .radius(10.0)
+            .radius(10.0 * f)
             .fill(if selected { kit.c.bg_accent.alpha(0.15) } else { rune::Color::TRANSPARENT })
-            .border(if selected { 1.5 } else { 1.0 }, if selected { kit.c.bg_accent } else { kit.c.border_base })
-            .child(text(z.short.to_string()).font(label_style).color(kit.c.text_muted)),
+            .border(if selected { 1.5 } else { 1.0 }, if selected { kit.c.bg_accent } else { kit.c.border_base }),
     }
+}
+
+/// Mouse silhouette + exposed zones at scale `f` (1.0 full map, ~0.78 bento card).
+/// Only zones the active driver exposes are rendered.
+pub fn mouse_stack(s: &AppState, kit: &Kit, readout: &DeviceReadout, f: f32) -> El {
+    let shape = mouse_shape(kit);
+    // Radial accent glow behind the silhouette; brightens while any zone is hovered.
+    let glow_alpha = if s.mouse_hover.is_some() { 0.16 } else { 0.06 };
+    let mut stack = el()
+        .key("om/mouse_map")
+        .size(W * f, H * f)
+        .radial_gradient(
+            [0.5, 0.35],
+            [110.0 * f, 140.0 * f],
+            [(0.0, kit.c.bg_accent.alpha(glow_alpha)), (1.0, rune::Color::TRANSPARENT)],
+        )
+        .child(
+            // Inert base layer: draws the shell but passes clicks/hovers to the zones above.
+            rune::canvas_with(move |_size, _scale| shape.clone())
+                .size(W * f, H * f)
+                .inert()
+                .key("om/mouse_map/shape"),
+        );
+    for z in &ZONES {
+        if zone_present(readout, z) {
+            let bound = if z.control == "dpi_active" {
+                readout.control("dpi").is_some()
+            } else {
+                readout.value(z.control).map(|v| !v.is_null()).unwrap_or(false)
+            };
+            stack = stack.child(zone_el(kit, s, z, f, readout.key.as_str(), bound));
+            if z.id == "side4" || z.id == "side5" {
+                // Callout label outside the vector outline + 1px leader to the capsule.
+                let label_w = 24.0 * f;
+                let line_w = 12.0 * f;
+                stack = stack.child(
+                    el()
+                        .key(format!("om/mouse_map/callout_{}", z.id))
+                        .absolute(z.x * f - label_w - line_w - 2.0, (z.y + z.h / 2.0) * f - 5.0)
+                        .child(
+                            row()
+                                .items_center()
+                                .gap(2.0)
+                                .child(
+                                    text(z.short.to_string())
+                                        .font(rune::TextStyle::new(9.0, 600.0).lh(11.0).mono())
+                                        .color(kit.c.text_muted)
+                                        .w(label_w),
+                                )
+                                .child(el().w(line_w).h(1.0).fill(kit.c.border_strong)),
+                        ),
+                );
+            }
+        }
+    }
+    // MMB caption above the wheel (inside the dome, clear of every zone rect).
+    if zone_present(readout, &ZONES[2]) {
+        stack = stack.child(
+            el()
+                .key("om/mouse_map/zone_mmb_label")
+                .absolute(95.0 * f, 42.0 * f)
+                .child(
+                    row()
+                        .w(30.0 * f)
+                        .justify_center()
+                        .child(text("MMB").font(rune::TextStyle::new(8.0, 600.0).lh(10.0)).color(kit.c.text_muted)),
+                ),
+        );
+    }
+    stack
+}
+
+/// Human label for a zone id (bento caption reads the selected/hovered zone through this).
+pub fn zone_label(id: &str) -> String {
+    ZONES.iter().find(|z| z.id == id).map(|z| z.label.to_string()).unwrap_or_else(|| id.to_string())
 }
 
 /// A zone exists only when the device actually exposes its control.
@@ -108,31 +225,28 @@ fn zone_present(readout: &DeviceReadout, z: &Zone) -> bool {
     readout.control(cid).is_some()
 }
 
+fn unsupported_row(kit: &Kit, z: &Zone) -> El {
+    row()
+        .key(format!("om/mouse_map/bind_{}", z.id))
+        .h(72.0)
+        .w_full()
+        .items_center()
+        .gap(16.0)
+        .px(2.0)
+        .border_sides([0.0, 0.0, 1.0, 0.0], kit.c.border_weak)
+        .child(
+            col()
+                .w(130.0)
+                .gap(2.0)
+                .child(text(z.label.to_string()).font(rune::TextStyle::new(13.0, 500.0).lh(16.0)).color(kit.c.text_base))
+                .child(text(z.control.to_string()).font(META).color(kit.c.text_muted)),
+        )
+        .child(text("Unsupported").font(META).color(kit.c.text_faint))
+}
+
 pub fn view(s: &AppState, kit: &Kit, layer: &mut Vec<El>, readout: &DeviceReadout) -> El {
     let device_key = readout.key.as_str().to_string();
-    let mut stack = el()
-        .key("om/mouse_map")
-        .size(W, H)
-        .child(rune::canvas(mouse_shape(kit)).size(W, H).key("om/mouse_map/shape"));
-    for z in &ZONES {
-        if zone_present(readout, z) {
-            stack = stack.child(zone_el(kit, s, z));
-        }
-    }
-    // MMB caption above the wheel (inside the dome, clear of every zone rect).
-    if zone_present(readout, &ZONES[2]) {
-        stack = stack.child(
-        el()
-            .key("om/mouse_map/zone_mmb_label")
-            .absolute(95.0, 42.0)
-            .child(
-                row()
-                    .w(30.0)
-                    .justify_center()
-                    .child(text("MMB").font(rune::TextStyle::new(8.0, 600.0).lh(10.0)).color(kit.c.text_muted)),
-            ),
-    );
-    }
+    let stack = mouse_stack(s, kit, readout, 1.55);
 
     // Hairline binding table: zone | current action | inline remap Select.
     let mut side = col()
@@ -146,32 +260,18 @@ pub fn view(s: &AppState, kit: &Kit, layer: &mut Vec<El>, readout: &DeviceReadou
                 .color(kit.c.text_muted)
                 .pb(10.0),
         );
-    for z in &ZONES {
-        if !zone_present(readout, z) {
-            side = side.child(
-                row()
-                    .key(format!("om/mouse_map/bind_{}", z.id))
-                    .h(48.0)
-                    .w_full()
-                    .items_center()
-                    .gap(16.0)
-                    .px(2.0)
-                    .border_sides([0.0, 0.0, 1.0, 0.0], kit.c.border_weak)
-                    .child(
-                        col()
-                            .w(130.0)
-                            .gap(2.0)
-                            .child(text(z.label.to_string()).font(rune::TextStyle::new(13.0, 500.0).lh(16.0)).color(kit.c.text_base))
-                            .child(text(z.control.to_string()).font(META).color(kit.c.text_muted)),
-                    )
-                    .child(text("Unsupported").font(META).color(kit.c.text_faint)),
-            );
-            continue;
-        }
-        let selected = s.mouse_zone.as_deref() == Some(z.id);
+    // Supported remappable zones first (S-Class §1.4); unsupported hardware collapses below.
+    for z in ZONES.iter().filter(|z| zone_present(readout, z)) {
+        let selected = s.mouse_zone.as_deref() == Some(z.id) || s.mouse_hover.as_deref() == Some(z.id);
         let current = readout.value(z.control).cloned().unwrap_or(Value::Null);
         let current_label = if z.control == "dpi_active" {
-            current.as_u64().map(|i| format!("S{}", i + 1)).unwrap_or_else(|| "Unassigned".to_string())
+            // Fall back to the active stage when no explicit dpi_active value is reported.
+            current.as_u64().map(|i| format!("S{}", i + 1)).or_else(|| {
+                readout.control("dpi").and_then(|c| match &c.kind {
+                    openmouse_protocol::ControlKind::DpiStages { active, .. } => Some(format!("S{}", active + 1)),
+                    _ => None,
+                })
+            }).unwrap_or_else(|| "Unbound".to_string())
         } else {
             fmt_val(&current)
         };
@@ -195,6 +295,7 @@ pub fn view(s: &AppState, kit: &Kit, layer: &mut Vec<El>, readout: &DeviceReadou
             let cid = z.control.to_string();
             let stages2 = stages.clone();
             Select::new(format!("om/mouse_map/select_{}", z.id), &labels)
+                .label(z.label.to_string())
                 .current_label(cur)
                 .width(170.0)
                 .on_choose(move |st: &mut AppState, chosen: &str, _tx: &mut rune::Tx| {
@@ -208,6 +309,7 @@ pub fn view(s: &AppState, kit: &Kit, layer: &mut Vec<El>, readout: &DeviceReadou
             let dk = device_key.clone();
             let cid = z.control.to_string();
             Select::new(format!("om/mouse_map/select_{}", z.id), &labels)
+                .label(z.label.to_string())
                 .current_label(Some(current_label.clone()))
                 .width(170.0)
                 .on_choose(move |st: &mut AppState, chosen: &str, _tx: &mut rune::Tx| {
@@ -218,13 +320,13 @@ pub fn view(s: &AppState, kit: &Kit, layer: &mut Vec<El>, readout: &DeviceReadou
         side = side.child(
             row()
                 .key(format!("om/mouse_map/bind_{}", z.id))
-                .h(48.0)
+                .h(72.0)
                 .w_full()
                 .items_center()
                 .gap(16.0)
                 .px(2.0)
                 .radius(6.0)
-                .fill(if selected { kit.c.layer_01 } else { rune::Color::TRANSPARENT })
+                .fill(if selected { crate::theme::selected_fill(kit) } else { rune::Color::TRANSPARENT })
                 .border_sides([0.0, 0.0, 1.0, 0.0], kit.c.border_weak)
                 .child(
                     col()
@@ -242,6 +344,35 @@ pub fn view(s: &AppState, kit: &Kit, layer: &mut Vec<El>, readout: &DeviceReadou
                 .child(el().grow(1.0))
                 .child(sel_el),
         );
+    }
+
+    let unsupported: Vec<&Zone> = ZONES.iter().filter(|z| !zone_present(readout, z)).collect();
+    if !unsupported.is_empty() {
+        let n = unsupported.len();
+        let open = s.mouse_show_unsupported;
+        side = side.child(
+            row()
+                .key("om/mouse_map/unsupported_toggle")
+                .role("button")
+                .label(format!("Unsupported buttons ({n})"))
+                .focusable(true)
+                .cursor(rune::Cursor::Pointer)
+                .h(48.0)
+                .w_full()
+                .items_center()
+                .gap(8.0)
+                .px(2.0)
+                .on_press_tx(|st: &mut AppState, _tx: &mut rune::Tx| {
+                    st.mouse_show_unsupported = !st.mouse_show_unsupported;
+                })
+                .child(text(if open { "\u{25BE}" } else { "\u{25B8}" }).font(META).color(kit.c.text_muted))
+                .child(text(format!("Unsupported buttons ({n})")).font(META).color(kit.c.text_muted)),
+        );
+        if open {
+            for z in unsupported {
+                side = side.child(unsupported_row(kit, z));
+            }
+        }
     }
 
     row()

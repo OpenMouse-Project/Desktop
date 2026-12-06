@@ -14,6 +14,7 @@ pub enum Nav {
     Profiles,
     Settings,
     Lab,
+    UsbRouting,
 }
 
 pub struct WorkerParts {
@@ -48,6 +49,77 @@ pub fn attach_worker(parts: WorkerParts) {
     let _ = WORKER.set(parts);
 }
 
+/// Human label for a control id in staged-diff text.
+pub fn staged_control_label(control_id: &str) -> String {
+    match control_id {
+        "polling_rate" | "polling" => "Polling".into(),
+        "dpi" => "DPI".into(),
+        "dpi_active" => "Active DPI stage".into(),
+        "button.0" => "Left click".into(),
+        "button.1" => "Right click".into(),
+        "button.2" => "Middle click".into(),
+        "button.3" => "Side button 4".into(),
+        "button.4" => "Side button 5".into(),
+        other => {
+            if let Some(stage) = other.strip_prefix("dpi_stage.") {
+                return format!("DPI stage {}", stage.parse::<u32>().map(|i| i + 1).unwrap_or(0));
+            }
+            let cleaned: String = other.chars().map(|c| if c == '_' { ' ' } else { c }).collect();
+            let mut chars = cleaned.chars();
+            match chars.next() {
+                Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+                None => other.to_string(),
+            }
+        }
+    }
+}
+
+/// Compact value formatting for staged-diff text (`1000`, `Right click`, `true`).
+pub fn fmt_staged_value(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        Value::Bool(b) => b.to_string(),
+        Value::Null => "Unbound".into(),
+        Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                i.to_string()
+            } else if let Some(u) = n.as_u64() {
+                u.to_string()
+            } else if let Some(f) = n.as_f64() {
+                if f.fract() == 0.0 { format!("{f:.0}") } else { format!("{f:.4}").trim_end_matches('0').trim_end_matches('.').to_string() }
+            } else {
+                n.to_string()
+            }
+        }
+        other => other.to_string(),
+    }
+}
+
+/// One Command Palette row: display label, stable element key, and the data-only
+/// command it runs (rendering and keyboard execution share this list).
+#[derive(Debug, Clone)]
+pub struct PaletteItem {
+    pub label: String,
+    pub key: String,
+    pub cmd: PaletteCmd,
+}
+
+#[derive(Debug, Clone)]
+pub enum PaletteCmd {
+    SwitchDevice(String),
+    GoTo(Nav),
+    Rescan,
+    ToggleOmarchySync,
+    ToggleCompact,
+    ToggleReduceMotion,
+    /// Activate DPI stage index on the selected device (`dpi_active` write).
+    SetDpiStage(u32),
+    /// Generic control write on the selected device (polling rates).
+    WriteControl(String, Value),
+    About,
+    Quit,
+}
+
 pub struct AppState {
     pub tiles: Vec<(String, TileState)>,
     pub selected_key: Option<String>,
@@ -62,6 +134,19 @@ pub struct AppState {
     pub omarchy_theme: Option<openmouse_core::engine::OmarchyThemeSeed>,
     pub palette_open: bool,
     pub palette_query: rune::TextEdit,
+    /// Keyboard-selected Command Palette row (index into the filtered item list).
+    pub palette_sel: usize,
+    /// Mouse-map zone currently hovered (binding row highlights alongside the zone).
+    pub mouse_hover: Option<String>,
+    /// Buttons tab: unsupported-zone disclosure expanded?
+    pub mouse_show_unsupported: bool,
+    /// Selected profile in the Profiles master-detail inspector (`game` key).
+    pub profile_sel: Option<String>,
+    /// Armed profile delete (`game|device_key`): first click arms, second confirms.
+    pub profile_delete_arm: Option<String>,
+    /// Debug animation-clock scale (1.0 = normal; Settings → Animation speed).
+    /// Applied per-commit via `Cx::time_scale`; not persisted.
+    pub anim_speed: f32,
     pub theme_changed_pending: bool,
     pub active_game: Option<String>,
     pub staged_writes: Vec<(String, String, Value)>,
@@ -80,6 +165,20 @@ pub struct AppState {
     pub cal_counts: u32,
     pub usb_controllers: Vec<openmouse_platform::usb_topology::UsbController>,
     pub usb_scanned_at: f64,
+    /// USB Routing page: hide unused ports (Best Open stays visible).
+    pub usb_active_only: bool,
+    /// Port currently open in the inspector popover (sysfs port label).
+    pub usb_inspect: Option<String>,
+    /// Tick at which the report was copied (0 = not copied); cleared after ~3 s of ticks.
+    pub usb_copied_at: u64,
+    /// Quick Guide strip collapsed?
+    pub usb_guide_open: bool,
+    /// Mouse port hovered in the Health card (highlights map wires/cards).
+    pub usb_hover_mouse: Option<String>,
+    /// CPU model name for the Live Port Map (read once at startup).
+    pub usb_cpu_name: String,
+    /// Anchor rects learned via `on_layout` for USB map wires (keyed like the cards).
+    pub usb_rects: std::collections::HashMap<String, [f32; 4]>,
     pub sample_tick: u64,
     pub waker: Option<rune::Waker>,
     pub settings: AppSettings,
@@ -112,6 +211,12 @@ impl AppState {
             }),
             palette_open: false,
             palette_query: rune::TextEdit::new(""),
+            palette_sel: 0,
+            mouse_hover: None,
+            mouse_show_unsupported: false,
+            profile_sel: None,
+            profile_delete_arm: None,
+            anim_speed: 1.0,
             theme_changed_pending: false,
             active_game: None,
             staged_writes: Vec::new(),
@@ -128,6 +233,13 @@ impl AppState {
             cal_counts: 0,
             usb_controllers: Vec::new(),
             usb_scanned_at: 0.0,
+            usb_active_only: false,
+            usb_inspect: None,
+            usb_copied_at: 0,
+            usb_guide_open: false,
+            usb_hover_mouse: None,
+            usb_cpu_name: openmouse_platform::usb_topology::cpu_name(),
+            usb_rects: std::collections::HashMap::new(),
             sample_tick: 0,
             waker: None,
             settings: openmouse_core::settings::load_settings(),
@@ -244,6 +356,178 @@ impl AppState {
         self.staged_inflight.clear();
     }
 
+    /// Undo the last staged change (`u`): drops the most recently staged edit.
+    pub fn undo_staged(&mut self) -> bool {
+        self.staged_writes.pop().is_some()
+    }
+
+    /// Exact staged diff for the sticky footer, e.g.
+    /// `2 staged changes: Polling 1000 Hz → 500 Hz, DPI 1600 → 3200`.
+    pub fn staged_diff_summary(&self) -> String {
+        let n = self.staged_writes.len();
+        let head = if n == 1 {
+            "1 staged change".to_string()
+        } else {
+            format!("{n} staged changes")
+        };
+        if n == 0 {
+            return head;
+        }
+        let parts: Vec<String> = self.staged_writes.iter().map(|(k, c, v)| {
+            let cur = self
+                .tiles
+                .iter()
+                .find(|(tk, _)| tk == k)
+                .and_then(|(_, t)| t.readout())
+                .and_then(|ro| ro.value(c))
+                .map(|cv| fmt_staged_value(cv))
+                .unwrap_or_else(|| "—".to_string());
+            format!("{} {} \u{2192} {}", staged_control_label(c), cur, fmt_staged_value(v))
+        }).collect();
+        format!("{head}: {}", parts.join(", "))
+    }
+
+    /// Filtered Command Palette items for the current query (spec §4 command set).
+    pub fn palette_items(&self) -> Vec<PaletteItem> {
+        let query = self.palette_query.text.to_lowercase();
+        let mut out: Vec<PaletteItem> = Vec::new();
+        let push = |label: String, key: String, cmd: PaletteCmd, out: &mut Vec<PaletteItem>| {
+            if query.is_empty() || label.to_lowercase().contains(&query) {
+                out.push(PaletteItem { label, key, cmd });
+            }
+        };
+        for (device_key, tile) in &self.tiles {
+            let TileState::Connected(ro) = tile else { continue };
+            push(
+                format!("Switch to {}", ro.name),
+                format!("om/palette/device_{}", crate::view::device_list_key(device_key)),
+                PaletteCmd::SwitchDevice(device_key.clone()),
+                &mut out,
+            );
+        }
+        if let Some(ro) = self.selected_readout() {
+            if let Some(ctrl) = ro.control("dpi") {
+                if let openmouse_protocol::ControlKind::DpiStages { stages, .. } = &ctrl.kind {
+                    for (i, stage) in stages.iter().enumerate() {
+                        push(
+                            format!("Set DPI {}", stage.dpi),
+                            format!("om/palette/dpi_{i}"),
+                            PaletteCmd::SetDpiStage(i as u32),
+                            &mut out,
+                        );
+                    }
+                }
+            }
+            if let Some(ctrl) = ro.control("polling_rate") {
+                for opt in &ctrl.options {
+                    push(
+                        format!("Set Polling Rate {}", opt.label),
+                        format!("om/palette/polling_{}", fmt_staged_value(&opt.value)),
+                        PaletteCmd::WriteControl("polling_rate".into(), opt.value.clone()),
+                        &mut out,
+                    );
+                }
+            }
+        }
+        for (page, label) in [
+            (Nav::Devices, "Go to Devices"),
+            (Nav::Profiles, "Go to Game Profiles"),
+            (Nav::Lab, "Go to Hardware Lab"),
+            (Nav::Settings, "Go to Settings"),
+        ] {
+            push(label.to_string(), format!("om/palette/page_{page:?}"), PaletteCmd::GoTo(page), &mut out);
+        }
+        push("Rescan Devices".into(), "om/palette/rescan".into(), PaletteCmd::Rescan, &mut out);
+        push("Toggle Omarchy Theme Sync".into(), "om/palette/toggle_sync".into(), PaletteCmd::ToggleOmarchySync, &mut out);
+        push("Toggle Compact Mode".into(), "om/palette/toggle_compact".into(), PaletteCmd::ToggleCompact, &mut out);
+        push("Toggle Reduce Motion".into(), "om/palette/toggle_reduce_motion".into(), PaletteCmd::ToggleReduceMotion, &mut out);
+        push(
+            format!("About OpenMouse v{}", env!("CARGO_PKG_VERSION")),
+            "om/palette/about".into(),
+            PaletteCmd::About,
+            &mut out,
+        );
+        push("Quit OpenMouse".into(), "om/palette/quit".into(), PaletteCmd::Quit, &mut out);
+        out
+    }
+
+    /// Execute a palette command (shared by mouse click and keyboard Enter).
+    pub fn run_palette_cmd(&mut self, cmd: &PaletteCmd, tx: &mut rune::Tx) {
+        match cmd {
+            PaletteCmd::SwitchDevice(dk) => {
+                self.selected_key = Some(dk.clone());
+                self.send(EngineCmd::Select { key: dk.clone() });
+                if let Some(ro) = self.selected_readout().cloned() {
+                    self.active_tab = ro.tabs.first().cloned().unwrap_or_default();
+                }
+                self.palette_open = false;
+            }
+            PaletteCmd::GoTo(page) => {
+                self.active_nav = *page;
+                self.palette_open = false;
+            }
+            PaletteCmd::Rescan => {
+                self.send(EngineCmd::Rescan);
+                self.palette_open = false;
+            }
+            PaletteCmd::ToggleOmarchySync => {
+                self.mutate_settings(|s| s.sync_omarchy_theme = !s.sync_omarchy_theme);
+                self.palette_open = false;
+            }
+            PaletteCmd::ToggleCompact => {
+                self.mutate_settings(|s| s.compact_density = !s.compact_density);
+                self.palette_open = false;
+            }
+            PaletteCmd::ToggleReduceMotion => {
+                self.mutate_settings(|s| s.reduce_motion = !s.reduce_motion);
+                self.palette_open = false;
+            }
+            PaletteCmd::SetDpiStage(i) => {
+                if let Some(dk) = self.selected_key.clone() {
+                    self.send_write(&dk, "dpi_active", Value::from(*i), false);
+                }
+                self.palette_open = false;
+            }
+            PaletteCmd::WriteControl(control_id, value) => {
+                if let Some(dk) = self.selected_key.clone() {
+                    self.send_write(&dk, control_id, value.clone(), false);
+                }
+                self.palette_open = false;
+            }
+            PaletteCmd::About => {
+                self.toasts.push(format!("OpenMouse v{} \u{00B7} settings \u{2192} About for details", env!("CARGO_PKG_VERSION")));
+                self.palette_open = false;
+            }
+            PaletteCmd::Quit => tx.quit(),
+        }
+    }
+
+    /// Move the palette selection and scroll the selected row into view (S-Class §3.1).
+    pub fn palette_navigate(&mut self, down: bool, tx: &mut rune::Tx) {
+        let items = self.palette_items();
+        if items.is_empty() {
+            return;
+        }
+        self.palette_sel = if down {
+            (self.palette_sel + 1).min(items.len() - 1)
+        } else {
+            self.palette_sel.saturating_sub(1)
+        };
+        tx.scroll_into_view(items[self.palette_sel].key.clone());
+    }
+
+    /// Execute the keyboard-selected palette row, if any.
+    pub fn execute_palette_selected(&mut self, tx: &mut rune::Tx) -> bool {
+        let items = self.palette_items();
+        if items.is_empty() {
+            return false;
+        }
+        let idx = self.palette_sel.min(items.len() - 1);
+        let cmd = items[idx].cmd.clone();
+        self.run_palette_cmd(&cmd, tx);
+        true
+    }
+
     pub fn confirm_pending(&mut self) {
         let Some(w) = self.pending_warning.take() else { return };
         let _ = w;
@@ -255,8 +539,13 @@ impl AppState {
     }
     pub fn mutate_settings(&mut self, f: impl FnOnce(&mut AppSettings)) {
         let autostart_before = self.settings.autostart;
+        let theme_before = (self.settings.sync_omarchy_theme, self.settings.theme_force_dark);
         f(&mut self.settings);
         self.settings.clamp_on_load();
+        // Theme-source changes tween colors in OKLab (CALM) on the next poll instead of snapping.
+        if (self.settings.sync_omarchy_theme, self.settings.theme_force_dark) != theme_before {
+            self.theme_changed_pending = true;
+        }
         if self.settings.autostart != autostart_before {
             let result = if self.settings.autostart {
                 openmouse_platform::autostart::enable(&openmouse_platform::autostart::current_exe())
@@ -273,6 +562,7 @@ impl AppState {
 
     pub fn ensure_text_edits(&mut self) {
         self.text_edits.entry("profiles/new_game".to_string()).or_insert_with(|| rune::TextEdit::new(""));
+        self.text_edits.entry("profiles/search".to_string()).or_insert_with(|| rune::TextEdit::new(""));
         let texts: Vec<(String, String)> = match self.selected_readout() {
             Some(ro) => ro.controls.iter()
                 .filter(|c| c.kind == openmouse_protocol::ControlKind::Text)
@@ -284,10 +574,35 @@ impl AppState {
             let init2 = init.clone();
             self.text_edits.entry(id).or_insert_with(|| rune::TextEdit::new(init2));
         }
+        // Inspector executable-path drafts, seeded from stored profile values.
+        let san = |t: &str| t.chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).collect::<String>();
+        for (game, devices) in &self.profiles.store {
+            for (dk, profile) in devices {
+                let init = profile
+                    .values
+                    .get("executable")
+                    .or_else(|| profile.values.get("exe_path"))
+                    .or_else(|| profile.values.get("path"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let key = format!("profiles/executable/{}_{}", san(game), san(dk));
+                self.text_edits.entry(key).or_insert_with(|| rune::TextEdit::new(init));
+            }
+        }
+    }
+
+    /// Immediate USB topology rescan (USB Routing Rescan button / `r` shortcut).
+    pub fn rescan_usb(&mut self) {
+        self.usb_controllers = openmouse_platform::usb_topology::scan();
+        self.usb_scanned_at = -1.0e9;
     }
 
     pub fn fill_lab_samples(&mut self, t: f64) {
         self.sample_tick += 1;
+        if self.usb_copied_at > 0 && self.sample_tick.saturating_sub(self.usb_copied_at) > 180 {
+            self.usb_copied_at = 0;
+        }
         let tick = self.sample_tick as f64;
         let (hz, dpi) = match self.selected_readout() {
             Some(ro) => (
@@ -297,7 +612,7 @@ impl AppState {
             None => (1000.0, 1600.0),
         };
         if !mock_active() {
-            if t - self.usb_scanned_at > 2.0 || self.usb_controllers.is_empty() {
+            if self.usb_controllers.is_empty() {
                 self.usb_controllers = openmouse_platform::usb_topology::scan();
                 self.usb_scanned_at = t;
             }
@@ -315,7 +630,7 @@ impl AppState {
         if self.cal_running {
             self.cal_counts += (dpi / 60.0) as u32;
         }
-        if t - self.usb_scanned_at > 2.0 || self.usb_controllers.is_empty() {
+        if self.usb_controllers.is_empty() {
             self.usb_controllers = openmouse_platform::usb_topology::scan();
             self.usb_scanned_at = t;
         }
@@ -388,6 +703,11 @@ impl AppState {
                         self.toasts.push(format!("{control_id}: {message}"));
                     }
                     EngineEvent::Toast(t) => self.toasts.push(t),
+                    EngineEvent::UsbTopologyChanged => {
+                        // Field-wise (queue lock held): refresh topology now, no timer poll.
+                        self.usb_controllers = openmouse_platform::usb_topology::scan();
+                        self.usb_scanned_at = -1.0e9;
+                    }
                     EngineEvent::ConflictsChanged(list) => {
                         if list != self.conflicting_apps {
                             self.conflicting_apps = list;

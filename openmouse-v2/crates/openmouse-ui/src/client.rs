@@ -120,7 +120,7 @@ fn cmd_to_rpc(cmd: &EngineCmd) -> Option<RpcRequest> {
         }
         EngineCmd::ActiveGame(Some(game)) => Some(RpcRequest::ApplyProfile { game: game.clone() }),
         EngineCmd::ActiveGame(None) => Some(RpcRequest::ReleaseProfile),
-        EngineCmd::FocusActive(_) | EngineCmd::Shutdown | EngineCmd::ShutdownAndRestore(_) => None,
+        EngineCmd::FocusActive(_) | EngineCmd::Shutdown | EngineCmd::ShutdownAndRestore(_) | EngineCmd::UsbTopologyChanged => None,
     }
 }
 
@@ -141,6 +141,7 @@ fn event_to_engine(ev: RpcEvent) -> Option<EngineEvent> {
         RpcEvent::LabSample { interval_ms, switch_intervals, motion_counts } => {
             Some(EngineEvent::LabSample { interval_ms, switch_intervals, motion_counts })
         }
+        RpcEvent::UsbTopologyChanged => Some(EngineEvent::UsbTopologyChanged),
         RpcEvent::Error { message } => Some(EngineEvent::Toast(message)),
         RpcEvent::Pong | RpcEvent::Ok | RpcEvent::WriteResult { .. } | RpcEvent::Devices { .. } | RpcEvent::State { .. } => None,
     }

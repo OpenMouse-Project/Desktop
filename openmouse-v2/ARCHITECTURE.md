@@ -82,7 +82,7 @@ Events: `pong`, `ok`, `devices{devices[]}`, `state{snapshot}`,
 `snapshot{tiles}`, `warning{warning}`, `write_finished{key,control_id,ok,message}`,
 `toast{message}`, `profiles_changed{profiles}`, `omarchy_theme_changed{seed}`,
 `active_game_changed{game}`, `error{message}`, `packet_diff{device_key,lines[]}`,
-`lab_sample{interval_ms,switch_intervals[],motion_counts}`.
+`lab_sample{interval_ms,switch_intervals[],motion_counts}`, `usb_topology_changed{}` (daemon/embedded udev watcher, debounced).
 
 Daemon bounds (constants in `openmouse-daemon/src/main.rs`):
 `MAX_LINE_BYTES = 8192` — request lines are read with a capped reader; an

@@ -1,22 +1,24 @@
 use crate::state::AppState;
-use crate::theme::{META, chart_area_fill, chart_grid};
+use crate::theme::{META, chart_grid};
 use crate::view::{plot_bg, with_specular};
 use openmouse_protocol::{ControlSpec, DeviceReadout, DpiStage};
 use rune::{El, Shape, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Kit, Switch};
 use serde_json::json;
 
-const H: f32 = 190.0;
+const H: f32 = 232.0;
 const GUTTER: f32 = 48.0;
 const PAD_L: f32 = GUTTER + 16.0;
 const PAD_R: f32 = 16.0;
 const PAD_TOP: f32 = 18.0;
 const PAD_BOT: f32 = 16.0;
 
+/// True log2 scale between device min/max DPI (S-Class §2.4): equal ratios
+/// occupy equal vertical distance, and gridlines sit at their labels' exact positions.
 fn y_of(dpi: u32, min: u32, max: u32) -> f32 {
-    let lo = (min.max(1) as f32).ln();
-    let hi = (max.max(min + 1) as f32).ln();
-    let v = (dpi.max(1) as f32).ln();
+    let lo = (min.max(1) as f32).log2();
+    let hi = (max.max(min + 1) as f32).log2();
+    let v = (dpi.max(1) as f32).log2();
     let t = ((v - lo) / (hi - lo).max(0.001)).clamp(0.0, 1.0);
     H - PAD_BOT - t * (H - PAD_TOP - PAD_BOT)
 }
@@ -55,7 +57,7 @@ fn smooth(pts: &[[f32; 2]]) -> Vec<[f32; 2]> {
     out
 }
 
-fn build_shape(size: [f32; 2], stages: &[DpiStage], min: u32, max: u32, grid: rune::Color, accent: rune::Color, area: rune::Color) -> Shape {
+fn build_shape(size: [f32; 2], stages: &[DpiStage], min: u32, max: u32, grid: rune::Color, accent: rune::Color) -> Shape {
     let (w, h) = (size[0].max(10.0), size[1].max(10.0));
     let sy = h / H;
     let pts: Vec<[f32; 2]> = stages
@@ -68,12 +70,18 @@ fn build_shape(size: [f32; 2], stages: &[DpiStage], min: u32, max: u32, grid: ru
         .collect();
     let curve = smooth(&pts);
     let mut shape = Shape::new();
-    // Translucent area fill under the curve, down to the plot floor.
+    // Gradient area fill under the curve (vertical accent fade), down to the plot floor.
     if curve.len() >= 2 {
         let mut poly = curve.clone();
         poly.push([curve[curve.len() - 1][0], h - 6.0]);
         poly.push([curve[0][0], h - 6.0]);
-        shape = shape.fill(poly, area);
+        shape = shape.fill_gradient(
+            poly,
+            rune::ShapeGradient::linear_angle(
+                std::f32::consts::PI,
+                [(0.0, accent.alpha(0.22)), (1.0, accent.alpha(0.02))],
+            ),
+        );
     }
     for gv in [400u32, 800, 1600, 3200, 6400, 12800, 25600] {
         if gv < min || gv > max {
@@ -99,7 +107,6 @@ pub fn view(s: &AppState, kit: &Kit, readout: &DeviceReadout, spec: &ControlSpec
     let plot_w = s.dpi_plot_w.max(200.0);
     let stages_c = stages.clone();
     let grid_c = chart_grid(kit);
-    let area_c = chart_area_fill(kit);
     let mut wrap = el()
         .key("om/dpi/canvas_wrap")
         .w_full()
@@ -113,7 +120,7 @@ pub fn view(s: &AppState, kit: &Kit, readout: &DeviceReadout, spec: &ControlSpec
             }
         })
         .child(
-            rune::canvas_with(move |size, _scale| build_shape(size, &stages_c, min, max, grid_c, accent, area_c))
+            rune::canvas_with(move |size, _scale| build_shape(size, &stages_c, min, max, grid_c, accent))
                 .w_full()
                 .h_full()
                 .key("om/dpi/canvas"),
@@ -157,11 +164,16 @@ pub fn view(s: &AppState, kit: &Kit, readout: &DeviceReadout, spec: &ControlSpec
         let p = node_xy(i, stages.len(), stage.dpi, min, max, plot_w);
         let start_dpi = stage.dpi as f32;
         let dk = device_key.clone();
+        let dk_sec = device_key.clone();
         let is_active = i == active;
         let inner_fill = if is_active { accent } else { kit.c.layer_02 };
         wrap = wrap.child(
             col()
                 .key(format!("om/dpi/node_{i}"))
+                .role("slider")
+                .label(format!("DPI stage {} of {}, {} DPI — drag to adjust, right-click activates", i + 1, stages.len(), stage.dpi))
+                .focusable(true)
+                .cursor(rune::Cursor::Grab)
                 .size(26.0, 26.0)
                 .radius(13.0)
                 .absolute(p[0] - 13.0, p[1] - 13.0)
@@ -169,6 +181,10 @@ pub fn view(s: &AppState, kit: &Kit, readout: &DeviceReadout, spec: &ControlSpec
                 .items_center()
                 .justify_center()
                 .child(el().size(14.0, 14.0).radius(7.0).fill(inner_fill).border(2.0, if is_active { bg } else { kit.c.border_strong }))
+                // Right-click activates this stage (no driver write path deletes stages).
+                .on_secondary_press_local(move |st: &mut AppState, _p, _tx: &mut rune::Tx| {
+                    st.send_write(&dk_sec, "dpi_active", json!(i as u32), false);
+                })
                 .on_drag(move |st: &mut AppState, drag: &mut rune::Drag, tx: &mut rune::Tx| {
                     tx.instant();
                     let factor = (-drag.dy / 90.0f32).exp2();
@@ -207,18 +223,22 @@ pub fn view(s: &AppState, kit: &Kit, readout: &DeviceReadout, spec: &ControlSpec
     }
     let wrap = with_specular(kit, wrap);
 
-    let mut strip = row().key("om/dpi/pills").gap(6.0).items_center().w_full();
-    strip = strip.child(text(format!("Stage {} of {}", active + 1, stages.len())).font(META).color(kit.c.text_muted));
+    // Pills wrap inside narrow cards (bento) instead of forcing min-content overflow.
+    // The active stage is already shown by the callout + selected pill, so no count text.
+    let mut strip = row().key("om/dpi/pills").gap(6.0).items_center().w_full().flex_wrap();
     for (i, stage) in stages.iter().enumerate() {
         let dk = device_key.clone();
         strip = strip.child(
             Button::new(format!("S{} {}", i + 1, stage.dpi))
                 .variant(if i == active { ButtonVariant::Submit } else { ButtonVariant::Neutral })
-                .on_press(move |st: &mut AppState| {
+                .on_press_tx(move |st: &mut AppState, tx: &mut rune::Tx| {
+                    // Fly the pill's text into the hero DPI numeral as the stage changes.
+                    tx.fly_text(format!("om/dpi/stage_{i}/label"), "om/kpi/dpi/num");
                     st.send_write(&dk, "dpi_active", json!(i as u32), false);
                 })
                 .build(kit)
-                .key(format!("om/dpi/stage_{i}")),
+                .key(format!("om/dpi/stage_{i}"))
+                .width_leads(),
         );
     }
     // No "+" add-stage: no driver write path creates stages (writing
@@ -238,4 +258,25 @@ pub fn view(s: &AppState, kit: &Kit, readout: &DeviceReadout, spec: &ControlSpec
             );
     }
     col().key("om/dpi").gap(10.0).w_full().child(wrap).child(strip)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn y_axis_is_true_log2_between_min_and_max() {
+        let (min, max) = (50u32, 22000u32);
+        // Endpoints map to plot floor/ceiling.
+        assert!((y_of(min, min, max) - (H - PAD_BOT)).abs() < 0.01);
+        assert!((y_of(max, min, max) - PAD_TOP).abs() < 0.01);
+        // Equal ratios occupy equal distance: doubling DPI moves the same vertical step.
+        let step1 = y_of(400, min, max) - y_of(800, min, max);
+        let step2 = y_of(800, min, max) - y_of(1600, min, max);
+        let step3 = y_of(6400, min, max) - y_of(12800, min, max);
+        assert!((step1 - step2).abs() < 0.01, "{step1} vs {step2}");
+        assert!((step1 - step3).abs() < 0.01, "{step1} vs {step3}");
+        // Monotonic decreasing (higher DPI = higher on plot = smaller y).
+        assert!(y_of(22000, min, max) < y_of(12800, min, max));
+    }
 }

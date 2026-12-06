@@ -26,9 +26,10 @@ pub fn histogram(samples: &[f64]) -> Vec<u32> {
 fn kpi(kit: &Kit, label: &str, value: String) -> El {
     col()
         .grow(1.0)
+        .min_w(0.0)
         .gap(2.0)
-        .child(text(value).font(TITLE).color(kit.c.text_base))
-        .child(text(label.to_uppercase()).font(crate::theme::MICRO).color(kit.c.text_muted))
+        .child(text(value).font(TITLE).color(kit.c.text_base).truncate())
+        .child(text(label.to_uppercase()).font(crate::theme::MICRO).color(kit.c.text_muted).truncate())
 }
 
 pub fn view(s: &AppState, kit: &Kit) -> El {
@@ -84,12 +85,13 @@ pub fn view(s: &AppState, kit: &Kit) -> El {
     let tick = |label: &'static str| text(label.to_string()).font(META).color(kit.c.text_muted);
     col()
         .key("om/lab/switches")
+        .min_w(0.0)
         .child(with_specular(
             kit,
             el()
                 .key("om/lab/switches_wrap")
                 .w_full()
-                .h(220.0)
+                .h(176.0)
                 .radius(8.0)
                 .fill(plot_bg(kit))
                 .border(1.0, kit.c.border_base)
@@ -121,20 +123,18 @@ pub fn view(s: &AppState, kit: &Kit) -> El {
                 .pb(10.0)
                 .border_sides([1.0, 0.0, 0.0, 0.0], kit.c.border_weak)
                 .child(kpi(kit, "Bounces <15ms", format!("{bounces}")))
-                .child(kpi(kit, "Recommended debounce", format!("{rec} ms")))
+                .child(kpi(kit, "Safe debounce", format!("{rec} ms")))
                 .child(kpi(kit, "Samples", format!("{}", samples.len()))),
         )
-        .child(
-            text(if samples.is_empty() {
-                "Click to measure\u{2026}"
-            } else {
-                "Click-interval histogram (4 ms buckets, 0-120+ ms); red zone (<15 ms) suggests mechanical double-click bounce."
-            })
-            .font(META)
-            .color(kit.c.text_muted)
-            .wrap()
-            .w_full(),
-        )
+        .child(if samples.is_empty() {
+            text("Click to measure\u{2026}")
+                .font(META)
+                .color(kit.c.text_muted)
+                .wrap()
+                .w_full()
+        } else {
+            el()
+        })
 }
 
 #[cfg(test)]

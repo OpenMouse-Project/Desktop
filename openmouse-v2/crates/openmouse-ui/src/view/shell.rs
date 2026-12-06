@@ -1,6 +1,6 @@
 use crate::state::{AppState, Nav};
 use crate::theme::META;
-use crate::view::icons::{icon_activity, icon_keyboard, icon_layers, icon_mouse, icon_refresh, icon_settings, icon_sliders};
+use crate::view::icons::{icon_activity, icon_keyboard, icon_layers, icon_mouse, icon_refresh, icon_settings, icon_sliders, icon_usb};
 use crate::view::{RAIL_W, device_list_key, dot, hairline, micro};
 use openmouse_core::engine::{EngineCmd, TileState};
 use rune::{Color, El, Transition, col, el, row, text};
@@ -61,10 +61,14 @@ fn device_row(s: &AppState, kit: &Kit, key: &str, tile: &TileState) -> El {
     let k2 = key.to_string();
     row()
         .key(format!("om/sidebar/device_{}", device_list_key(key)))
+        .role("button")
+        .label(format!("{name} {} {detail}", device_subtitle(tile)))
+        .focusable(true)
+        .focus_selected(selected)
         .h(54.0)
         .w_full()
         .radius(8.0)
-        .fill(if selected { kit.c.layer_01 } else { Color::TRANSPARENT })
+        .fill(if selected { crate::theme::selected_fill(kit) } else { Color::TRANSPARENT })
         .border_sides([0.0, 0.0, 0.0, 2.0], if selected { kit.c.bg_accent } else { Color::TRANSPARENT })
         .on_press_tx(move |st: &mut AppState, _tx: &mut rune::Tx| {
             st.selected_key = Some(k2.clone());
@@ -123,10 +127,14 @@ fn device_row(s: &AppState, kit: &Kit, key: &str, tile: &TileState) -> El {
 fn nav_row(kit: &Kit, icon: El, label: &str, shortcut: &str, selected: bool, key: &str, action: Box<dyn Fn(&mut AppState) + Send + Sync>) -> El {
     row()
         .key(key.to_string())
+        .role("button")
+        .label(format!("{label}, shortcut {shortcut}"))
+        .focusable(true)
+        .focus_selected(selected)
         .h(34.0)
         .w_full()
         .radius(6.0)
-        .fill(if selected { kit.c.layer_01 } else { Color::TRANSPARENT })
+        .fill(if selected { crate::theme::selected_fill(kit) } else { Color::TRANSPARENT })
         .border_sides([0.0, 0.0, 0.0, 2.0], if selected { kit.c.bg_accent } else { Color::TRANSPARENT })
         .items_center()
         .gap(8.0)
@@ -204,6 +212,9 @@ fn rail(s: &AppState, kit: &Kit) -> El {
                     .child(
                         el()
                             .key("om/sidebar/rescan")
+                            .role("button")
+                            .label("Rescan devices")
+                            .focusable(true)
                             .h(24.0)
                             .radius(6.0)
                             .px(6.0)
@@ -269,7 +280,8 @@ fn rail(s: &AppState, kit: &Kit) -> El {
                 .child(nav_row(kit, icon_sliders(if s.active_nav == Nav::Devices { kit.c.text_base } else { kit.c.text_muted }), "Devices", "1", s.active_nav == Nav::Devices, "om/sidebar/nav_devices", Box::new(|st: &mut AppState| st.active_nav = Nav::Devices)))
                 .child(nav_row(kit, icon_layers(if s.active_nav == Nav::Profiles { kit.c.text_base } else { kit.c.text_muted }), "Profiles", "2", s.active_nav == Nav::Profiles, "om/sidebar/nav_profiles", Box::new(|st: &mut AppState| st.active_nav = Nav::Profiles)))
                 .child(nav_row(kit, icon_activity(if s.active_nav == Nav::Lab { kit.c.text_base } else { kit.c.text_muted }), "Hardware Lab", "3", s.active_nav == Nav::Lab, "om/sidebar/nav_lab", Box::new(|st: &mut AppState| st.active_nav = Nav::Lab)))
-                .child(nav_row(kit, icon_settings(if s.active_nav == Nav::Settings { kit.c.text_base } else { kit.c.text_muted }), "Settings", "4", s.active_nav == Nav::Settings, "om/sidebar/nav_settings", Box::new(|st: &mut AppState| st.active_nav = Nav::Settings))),
+                .child(nav_row(kit, icon_settings(if s.active_nav == Nav::Settings { kit.c.text_base } else { kit.c.text_muted }), "Settings", "4", s.active_nav == Nav::Settings, "om/sidebar/nav_settings", Box::new(|st: &mut AppState| st.active_nav = Nav::Settings)))
+                .child(nav_row(kit, icon_usb(if s.active_nav == Nav::UsbRouting { kit.c.text_base } else { kit.c.text_muted }), "USB Routing", "5", s.active_nav == Nav::UsbRouting, "om/sidebar/nav_usb_routing", Box::new(|st: &mut AppState| st.active_nav = Nav::UsbRouting))),
         )
         .child(el().key("om/sidebar/spacer").grow(1.0))
         .child(footer)
@@ -301,6 +313,9 @@ fn ribbon(s: &AppState, kit: &Kit) -> Option<El> {
     Some(
         row()
             .key("om/ribbon")
+            .role("button")
+            .label(format!("{label}. Open Game Profiles"))
+            .focusable(true)
             .h(28.0)
             .w_full()
             .items_center()
@@ -317,10 +332,12 @@ pub fn view(s: &AppState, kit: &Kit, layer: &mut Vec<El>) -> El {
         Nav::Profiles => crate::view::profiles::view(s, kit),
         Nav::Settings => crate::view::settings::view(s, kit),
         Nav::Lab => crate::view::lab::view(s, kit),
+        Nav::UsbRouting => crate::view::usb_routing::view(s, kit),
     };
     let mut main = col()
         .key("om/main")
         .grow(1.0)
+        .min_w(0.0)
         .min_h(0.0)
         .h_full()
         .fill(kit.c.page)
@@ -334,6 +351,7 @@ pub fn view(s: &AppState, kit: &Kit, layer: &mut Vec<El>) -> El {
         col()
             .key("om/main_content")
             .grow(1.0)
+            .min_w(0.0)
             .min_h(0.0)
             .w_full()
             .transition(Transition::blur_replace())

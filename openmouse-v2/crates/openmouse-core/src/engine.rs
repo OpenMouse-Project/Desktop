@@ -88,6 +88,8 @@ pub enum EngineCmd {
     DeleteProfile { game: String, device_key: String },
     SetProfileOverride { game: String, device_key: String, overridden: bool },
     Shutdown,
+    /// USB topology changed (sysfs enumeration may differ; emitted by the daemon/UI hotplug watcher).
+    UsbTopologyChanged,
 }
 
 #[derive(Debug, Clone)]
@@ -101,6 +103,7 @@ pub enum EngineEvent {
     ActiveGameChanged(Option<String>),
     PacketDiff { device_key: String, lines: Vec<String> },
     ConflictsChanged(Vec<String>),
+    UsbTopologyChanged,
     DaemonDisconnected,
     LabSample { interval_ms: f64, switch_intervals: Vec<f64>, motion_counts: u32 },
 }
@@ -293,6 +296,9 @@ impl DeviceWorker {
                     let cmd = if matches!(cmd, EngineCmd::Rescan) { EngineCmd::Refresh { quiet: false } } else { cmd };
                     match cmd {
                         EngineCmd::Rescan => {}
+                        EngineCmd::UsbTopologyChanged => {
+                            let _ = ev_tx.send(EngineEvent::UsbTopologyChanged);
+                        }
                         EngineCmd::Shutdown => break,
                         EngineCmd::ActiveGame(game) => {
                             let _ = restore_active_profile(&mut engine, &mut sessions, &mock_readouts, &ev_tx);

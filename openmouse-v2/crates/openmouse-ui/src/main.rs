@@ -204,6 +204,14 @@ fn main() {
     });
 
     if embedded {
+        // Event-driven USB topology for the embedded worker (daemon mode gets it over RPC).
+        {
+            let cmd_tx_u = cmd_tx.clone();
+            let _ = openmouse_platform::usb_hotplug::spawn_usb_watcher(move || {
+                let _ = cmd_tx_u.send(EngineCmd::UsbTopologyChanged);
+            });
+        }
+
         let cmd_tx_h = cmd_tx.clone();
         std::thread::Builder::new().name("openmouse-hotplug".into()).spawn(move || {
             let mut monitor = HotplugMonitor::new();
@@ -273,10 +281,14 @@ fn main() {
         .map_err(|e| logging::log_line(&format!("tray unavailable: {e}")))
         .ok()
     };
-    rune::run_windows(|_displays| {
+    // Launch with the persisted font-smoothing mode (Settings can switch it live after).
+    let startup_smoothing = openmouse_ui::theme::font_smoothing_mode(
+        &openmouse_core::settings::load_settings().font_smoothing,
+    );
+    rune::run_windows(move |_displays| {
         vec![rune::WindowSpec::from_app("openmouse", app)
             .app_id("openmouse")
-            .font_smoothing(rune::FontSmoothing::Windfoil)]
+            .font_smoothing(startup_smoothing)]
     });
 }
 

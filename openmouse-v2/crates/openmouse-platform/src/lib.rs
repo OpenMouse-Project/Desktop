@@ -8,5 +8,6 @@ pub mod packaging;
 pub mod install_scan;
 pub mod single_instance;
 pub mod tray;
+pub mod usb_hotplug;
 pub mod usb_topology;
 pub mod updater;

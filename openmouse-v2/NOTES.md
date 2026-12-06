@@ -1,0 +1,130 @@
+# Session notes — Rune-Class UI upgrade (Grade B → A)
+
+Goal: implement `RUNE-CLASS-UI-SPEC.md` (tokens, bento Device screen, 2×2 Lab,
+master-detail Profiles, settings cards, palette keyboard nav, AccessKit
+completeness, Reduce Motion, staged footer diff) and pass its §6 gates headlessly.
+
+## Verification status
+
+- `cargo test -p openmouse-ui --test headless_ui -- --test-threads=1` → 18 passed.
+  (Parallel runs flake on a pre-existing env race between
+  `ui_lab_empty_state_no_panic` and `ui_lab_shows_mock_badge_under_mock_env`;
+  verified identical/worse on the unmodified tree via stash.)
+- Headless gates: `python3 scripts/verify_rune_class.py` → OVERALL PASS
+  (a11y nameless=0 + zero rune warnings; hover diffs 89–97%; dead-canvas
+  coverage device 92%, lab/profiles/settings ~100%, buttons 87%;
+  bounds clean; contrast ≥4.5:1 dark+light except spec-mandated exemptions:
+  `danger.solid` white-on-#D94452 and disabled controls).
+- `bash scripts/guardrails.sh` → OK (view files ≤400 lines; bento/control
+  extracted from device.rs, TOML helpers moved to view/mod.rs).
+
+## Decisions / derivations (data the UI actually has)
+
+- PollingLayers strip is derived in `view/bento.rs::polling_layers` from
+  tile-visible state (core `PollingLayers` is not exposed over the snapshot):
+  Baseline=reported rate, Game=active profile target, Focus=≤1000 Hz cap while
+  a game is active, Battery=saver cap when below threshold. Owner priority
+  Battery > Game > Baseline. Focus ownership is not determinable from UI state.
+- Battery remaining-hours omitted: no discharge-rate source exists; bar + % only.
+- Profiles "Executable" row shows `Not recorded` unless a profile value carries
+  an executable/exe_path/path key (store has no exe-path field).
+- Lab switch histogram has no per-button (M1–M5) sample data in the engine
+  feed, so no filter pills were fabricated; 4 ms buckets + labelled axis kept.
+- Rescue hotkey shown as "not registered" (global hotkey deferred, ARCH §7 #13).
+- Esc discards staged writes only after palette/warning/inspector (footer
+  button is labelled `Discard (Esc)` per spec).
+- Light-theme muted/faint are darkened in `build_kit` until they hold 4.5:1 on
+  accent-selected surfaces (kit only solves against the page).
+
+## Open questions
+
+- Expose core `PollingLayers` + per-button switch intervals + battery discharge
+  rate over the tile/RPC snapshot so the bento strip, M1–M5 pills, and
+  remaining-hours estimate become exact rather than derived/omitted.
+
+## Next step
+
+Review the diff (uncommitted), then commit as one `feat(v2-ui)` change.
+
+## Session 2 — Rune-native craft (`RUNE-NATIVE-UI-CRAFT.md`, plan.md)
+
+Implemented on top of the uncommitted Grade-B→A diff:
+
+- Rule 1: mouse-zone hover is now GPU `hover_fill` (no view re-run); state
+  `mouse_hover` remains only because the binding row must react (documented exception).
+- Mouse silhouette: `.inert()` base canvas, radial-gradient glow that brightens
+  on zone hover, dashed rings on unbound zones (`border_dash`), pointer cursors,
+  right-click (`on_secondary_press_local`) resets zone to factory default.
+- DPI curve area fill is a shape `fill_gradient` (vertical accent fade); nodes get
+  grab cursor + right-click activates stage (no driver delete-stage write path exists);
+  stage pills `fly_text` their label into the hero DPI numeral and `width_leads()`.
+- `instant_changes()` on palette results; `blur_replace` presence on staged footer,
+  LIVE/MOCK pill (keyed by provenance), and PollingLayers strip (keyed by owner);
+  hero numerals `ride_trailing()`; `clip_fade` on palette/lab/profiles scrolls.
+- Theme-source changes set `theme_changed_pending` in `mutate_settings` so colors
+  tween CALM in OKLab (instant under Reduce Motion).
+- Font smoothing: persisted `font_smoothing` setting, applied at launch in
+  `main.rs` and live via `Tx::set_font_smoothing` from Settings segmented control
+  (Windfoil / WindfoilChromium / WindfoilRgb, `.fit()` sizing).
+- Debug animation-speed slider (20–100%, `Cx::time_scale`, not persisted);
+  `--scene anim-speed` captures `time_scale=0.2` in `--tree` for the gate script.
+- Calibrator Apply wrapped in `.inert()` + 0.4 opacity at zero counts; ruler bar
+  uses crosshair cursor. Profile rows right-click export TOML.
+
+Verification: headless_ui 21 passed (serial; parallel env-race flake is
+pre-existing); `verify_rune_class.py` OVERALL PASS incl. new G5 (zero flexbox
+warnings in capture stderrs, anim-speed time_scale); guardrails OK.
+Not done by design: DPI-node stage *delete* (no driver write path — right-click
+activates instead), lab RollingText counters (values change every sample;
+rolling would churn), sidebar sliding indicator (per-row bar/fill design kept).
+
+## Session 3 — USB Routing page (first-class view, sidebar key 5)
+
+- New `Nav::UsbRouting` + `view/usb_routing.rs` (+ `usb_model.rs` data/report,
+  `usb_cards.rs` widgets/inspector, `usb_wires.rs` wire layer; split for the
+  400-line guardrail). Header (Active ports filter, Copy report with
+  blur-replace Copied state, Rescan + `r` shortcut), Live Port Map hero
+  (CPU → xHCI group → port cards, 3-dot legend), Mouse Health card with exact
+  swap instructions + hover highlighting (current port amber / Best Open green),
+  collapsible Quick Guide.
+- Wires are one inert canvas of cubic Béziers under the cards. Anchor rects are
+  learned via `El::on_layout` into `AppState.usb_rects` because
+  `Cx::window_layout`/`layout` return `None` for scroll-content keys at this
+  Rune rev (verified empirically; `on_layout` re-fires on scroll so wires follow).
+  Polling pulses ride mouse wires (phase from sample tick × clamped polling
+  speed); under Reduce Motion a static chevron replaces the dot.
+- Platform scan extended: root-hub PCI address (`0000:00:0d.0` = CPU-direct
+  heuristic, `...14.0` = chipset), `maxchild` root-port counts, zero-device hub
+  buses emitted as controllers (carries empty Best Open ports), per-device
+  version/bMaxPower/first interrupt endpoint (bInterval + type), CPU model name.
+  Bug found via live capture: external hubs also report vid 1d6b and overwrote
+  bus hub info — root hubs now matched by `usbN` entry name only.
+- Lab's USB quadrant removed (2-over-1 layout, calibrator full-width);
+  `lab_usb.rs` deleted; scenes `usb-routing` / `usb-routing-reduce` added
+  (`lab-usb` kept as alias).
+- Deferred (NOTES open question stands): daemon udev-netlink
+  `UsbTopologyChanged` push — UI rescans sysfs every 2 s + on Rescan/`r` meanwhile.
+  Polling Hz on port cards only when vid:pid matches a connected readout.
+
+Verification: headless_ui 22 passed (serial), workspace serial green,
+`verify_rune_class.py` OVERALL PASS incl. new G6 (Best Open present dark+light
+on this machine's real sysfs: usb1 P1 @ 0000:00:0d.0).
+
+## Session 4 — PDF UI Audit & Verification Report (`plan-pdf.md`)
+
+- 23 headless captures (1080×700 @2×) under `/tmp/openmouse-ui-report/captures/`
+  covering every Phase-1 state; new capture scenes: `compact-off`, `palette-row2`,
+  `profiles-armed`, `usb-routing-active`, `usb-routing-inspect`.
+- `metrics.py` computes Gates 1–6 into `metrics.json` (477 interactive nodes,
+  0 unnamed; hover diffs 85–97%; coverage 92.3–99.9%; contrast primary ≥10.4:1,
+  muted ≥5.26:1, Best Open 5.38/6.7:1, destructive 4.29:1 token-mandated;
+  zero Taffy/virtualize stderr). Overall min non-exempt text ratio 4.55:1 after
+  raising the dark `text_faint` floor to hold on card surfaces, and light pill
+  ink darkened in `pill_el` (Best Open was 3.56:1). Also fixed: `+ New Profile`
+  button overflowed its row by 23px (input 150→124pt).
+- Report generated by `gen_report.py` → Typst → `OPENMOUSE-V2-UI-REPORT.pdf`
+  (10 pages, Grade A / SHIP). Self-verified: `pdfinfo` + `pdftoppm` every page
+  inspected; literal-`text()` Typst rendering bugs and an orphan final page
+  found and fixed; text-layer scan shows no TBD/TODO/literal artifacts.
+- Deliverable copied to `/home/marvin/codes/Desktop/OPENMOUSE-V2-UI-REPORT.pdf`;
+  generator/metrics/artifacts remain in `/tmp/openmouse-ui-report/`.

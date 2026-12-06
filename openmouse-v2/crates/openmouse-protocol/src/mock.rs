@@ -45,7 +45,13 @@ pub fn mock_readouts(spec: &MockSpec) -> Vec<DeviceReadout> {
                 r.battery_pct = Some(82); r.is_charging = Some(false); r.values_verified = true;
                 r.controls = vec![
                     ControlSpec::dpi_stages(
-                        [400u32, 800, 1600, 3200, 6400, 22000].iter().map(|d| crate::types::DpiStage { dpi: *d, x: None, y: None, lod: None }).collect(),
+                        // X/Y split exposed on stages from S3 up so the X/Y toggle renders (S-Class §5.1).
+                        [400u32, 800, 1600, 3200, 6400, 22000].iter().enumerate().map(|(i, d)| crate::types::DpiStage {
+                            dpi: *d,
+                            x: (i >= 2).then_some(*d),
+                            y: (i >= 2).then(|| (*d as f32 * 0.94) as u32),
+                            lod: None,
+                        }).collect(),
                         2, 50, 22000, 50,
                     ),
                     polling_choice(1000),
