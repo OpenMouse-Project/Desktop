@@ -49,6 +49,7 @@ mod status_icons;
 mod supported_page;
 mod text_controls;
 mod theme_studio;
+mod mouse_twins;
 mod travel_panel;
 mod updates;
 mod usb_map_page;
@@ -174,6 +175,7 @@ pub struct AppView {
     curve_editor: Option<CurveEditor>,
     receiver: ReceiverPanel,
     travel: LiveTravel,
+    twins: mouse_twins::MouseTwins,
     keyboard: keyboard_panel::KeyboardPanel,
     macros: macro_panel::MacroEditor,
     text_controls: text_controls::TextControls,
@@ -336,6 +338,7 @@ impl AppView {
             curve_editor: None,
             receiver: Default::default(),
             travel: Default::default(),
+            twins: Default::default(),
             keyboard: Default::default(),
             macros: Default::default(),
             text_controls: Default::default(),
@@ -550,6 +553,7 @@ impl Default for AppView {
             curve_editor: None,
             receiver: Default::default(),
             travel: Default::default(),
+            twins: Default::default(),
             keyboard: Default::default(),
             macros: Default::default(),
             text_controls: Default::default(),
@@ -979,6 +983,7 @@ impl Render for AppView {
         self.ensure_keyboard_colour(window, cx);
         self.ensure_key_paint_picker(window, cx);
         self.ensure_travel(window, cx);
+        self.watch_twins(cx);
         // Kit's Root paints the translucent semantic background once.
         // Keep the app shell clear so overlapping layers do not compound alpha.
         let clear = Hsla {
