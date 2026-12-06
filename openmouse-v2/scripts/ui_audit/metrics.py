@@ -344,7 +344,7 @@ M['g6'] = {
     ),
     'palette_row2_fill': row2_el.get('fill') if row2_el else None,
     'palette_row1_fill_resting': row1_el.get('fill') if row1_el else None,
-    'destructive_solid': confirm_fill == '#d94452ff',
+    'destructive_solid': confirm_fill == '#c42b3bff',
     'confirm_fill': confirm_fill,
     'dpi_ceiling_dynamic': dpi_max_label == 22000,
     'dpi_axis_max_label': dpi_max_label,

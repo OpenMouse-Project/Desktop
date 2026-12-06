@@ -128,3 +128,35 @@ on this machine's real sysfs: usb1 P1 @ 0000:00:0d.0).
   found and fixed; text-layer scan shows no TBD/TODO/literal artifacts.
 - Deliverable copied to `/home/marvin/codes/Desktop/OPENMOUSE-V2-UI-REPORT.pdf`;
   generator/metrics/artifacts remain in `/tmp/openmouse-ui-report/`.
+
+## Session 5 — S-Class upgrade plan (`openmouse_v2_s_class_upgrade_plan.md`)
+
+Executed strictly Phase 1 -> 5, each task verified before moving on:
+
+- 1.1 Animation-speed slider now `#[cfg(debug_assertions)]`-only (release binary
+  contains zero "Animation speed (debug)" strings; debug binary has it).
+- 1.2 Quick Guide is a `?`-button popover, hidden by default; map reclaims the space.
+- 1.3 Explainer paragraphs removed (chart help moved to title tooltips, USB footer
+  hint deleted, calibrator copy shortened to the specified sentence).
+- 1.4 Buttons tab: supported zones first; unsupported collapsed into one
+  `Unsupported buttons (N)` disclosure (default collapsed).
+- 2.1 Destructive token `#C42B3B` (5.59:1 with white), hover `#A82230`, pressed `#8E1B27`.
+- 2.2 Fallback accent is Signal Orange (`#F97316` dark / `#EA580C` light) with
+  contrast-picked submit ink; synced Omarchy themes still supply their own accent.
+- 2.3 Profiles inspector: functional Executable text input (persists via SetProfile),
+  Auto-apply/actions remain in the hairline-anchored bottom footer.
+- 2.4 DPI Y-axis is literal log2 between device min/max (+ unit test).
+- 3.1 Palette auto-scroll via `Tx::scroll_into_view` (+ j/k); Down×10 visibility test.
+- 3.2 Calibrator ruler ticks at 0/2.5/5/7.5/10 cm + `10 cm +` overflow indicator.
+- 4.1 Event-driven USB hotplug: `udevadm monitor` watcher (150 ms debounce, safe
+  subprocess — no unsafe/netlink) in daemon + embedded UI -> `EngineCmd`/`EngineEvent`
+  `UsbTopologyChanged` -> RPC -> UI rescan. UI 2 s sysfs poll removed (initial scan +
+  events + manual Rescan only). ARCHITECTURE.md updated.
+- 4.2 `classify_cpu_direct(pci, parent)`: Intel 0d.x = CPU, Intel 14.0 = chipset,
+  AMD directly under host bridge = CPU, behind chipset bridges = chipset (+ tests).
+- 5.1 Mock SLX stages expose X/Y from S3 up; `xy_toggle` now renders and is captured.
+- 5.2 `metrics.py` moved to `scripts/ui_audit/metrics.py` with clean-tree gate
+  (verdict HOLD on dirty tree) and Gate 4 now requiring destructive >= 4.5:1.
+- 5.3 Sign-off on a clean tree (commits d0ea6d5 + fe7be9f): git status empty,
+  workspace tests 206 passed serial, release workspace build OK (0 debug strings),
+  repo metrics exit 0 — grade A / SHIP, destructive min 5.59:1, overall min 4.85:1.
