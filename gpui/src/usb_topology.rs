@@ -452,6 +452,7 @@ pub fn analyze(topo: &UsbTopology) -> TopologyAdvice {
                 ctrl,
                 hub,
                 &[],
+                false,
                 has_open_cpu_port,
                 best_port,
                 &mut mice,
@@ -569,9 +570,9 @@ fn build_swap_plans(
                     ),
                 ],
                 why: if mouse.hub_depth > 0 && *is_isoch {
-                    "Eliminates the external USB hub hop AND removes isochronous bandwidth reservation from your CPU mouse controller.".to_string()
+                    "Eliminates the USB hub hop AND removes isochronous bandwidth reservation from your CPU mouse controller.".to_string()
                 } else if mouse.hub_depth > 0 {
-                    "Eliminates the external USB hub hop so your mouse talks directly to the CPU's integrated xHCI controller.".to_string()
+                    "Eliminates the USB hub hop so your mouse talks directly to the CPU's integrated xHCI controller.".to_string()
                 } else {
                     "Bypasses the motherboard chipset uplink so mouse interrupts go straight to the CPU.".to_string()
                 },
@@ -624,10 +625,10 @@ fn build_routing_reasoning(
     items.push(RoutingGuideItem {
         heading: "2. Chipset (PCH) Root Port".to_string(),
         badge: "Good".to_string(),
-        summary: "Goes through the motherboard chipset uplink (PCIe/DMI) shared with NVMe, LAN, and other chipset USB ports. Great for keyboards, audio, webcams, and 1KHz mice, and still cleaner than an external hub.".to_string(),
+        summary: "Goes through the motherboard chipset uplink (PCIe/DMI) shared with NVMe, LAN, and other chipset USB ports. Great for keyboards, audio, webcams, and 1KHz mice, and still cleaner than a USB hub.".to_string(),
     });
     items.push(RoutingGuideItem {
-        heading: "3. External USB Hubs".to_string(),
+        heading: "3. USB Hubs (External or Onboard Motherboard)".to_string(),
         badge: "Avoid for mice".to_string(),
         summary: if has_8k {
             "Adds a hub packet-scheduling / Transaction Translator hop and splits upstream bandwidth. Avoid for 4K/8KHz mice and wireless dongles whenever a direct rear port is available.".to_string()
@@ -846,6 +847,7 @@ fn collect_mouse_advice(
     ctrl: &HostController,
     hub: &UsbHub,
     parent_ports: &[u32],
+    onboard_hub: bool,
     has_open_cpu_port: bool,
     best_port: Option<&RecommendedPort>,
     out: &mut Vec<MousePlacementAdvice>,
@@ -861,11 +863,17 @@ fn collect_mouse_advice(
             let mut grade = PlacementGrade::Optimal;
 
             if hub_depth > 0 {
-                issues.push(format!(
-                    "Connected through {} external USB hub{} (adds hop latency & shares hub bandwidth)",
-                    hub_depth,
-                    if hub_depth == 1 { "" } else { "s" }
-                ));
+                if hub_depth == 1 && onboard_hub {
+                    issues.push(
+                        "Connected through an onboard motherboard USB hub (adds hop latency & shares hub bandwidth with sibling ports)".to_string(),
+                    );
+                } else {
+                    issues.push(format!(
+                        "Connected through {} USB hub{} (external or onboard motherboard hub; adds hop latency & shares hub bandwidth)",
+                        hub_depth,
+                        if hub_depth == 1 { "" } else { "s" }
+                    ));
+                }
                 grade = PlacementGrade::Warning;
             }
 
@@ -938,10 +946,16 @@ fn collect_mouse_advice(
                             best.label,
                             best.routing.label(),
                             best.controller_name,
-                            if hub_depth > 0 { "the external hub" } else { "the chipset uplink" }
+                            if hub_depth == 1 && onboard_hub {
+                                "the onboard motherboard USB hub"
+                            } else if hub_depth > 0 {
+                                "the USB hub"
+                            } else {
+                                "the chipset uplink"
+                            }
                         )
                     } else if hub_depth > 0 {
-                        "Plug directly into a motherboard rear USB port instead of an external hub.".to_string()
+                        "Try a different rear I/O port cluster wired directly to a root hub instead of an external or onboard motherboard hub.".to_string()
                     } else {
                         "Consider moving to a direct CPU USB port if one becomes free.".to_string()
                     }
@@ -979,7 +993,8 @@ fn collect_mouse_advice(
         }
 
         if let Some(sub) = &dev.hub {
-            collect_mouse_advice(ctrl, sub, &path_ports, has_open_cpu_port, best_port, out);
+            let sub_onboard = onboard_hub || (parent_ports.is_empty() && port.user_connectable == Some(false));
+            collect_mouse_advice(ctrl, sub, &path_ports, sub_onboard, has_open_cpu_port, best_port, out);
         }
     }
 }
