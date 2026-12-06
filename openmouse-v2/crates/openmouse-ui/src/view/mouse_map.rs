@@ -21,16 +21,17 @@ struct Zone {
 
 /// Clean ergonomic geometry: LMB (x57..107) and RMB (x113..163) are separated by a 6pt
 /// center channel (107..113) with NO inner border strokes, so the MMB wheel (x103..117)
-/// sits in the channel without colliding with any stroke. The DPI pill sits directly
-/// below the wheel; M4/M5 capsules protrude from the left thumb contour (shell edge
-/// down there is x~44, capsules span x34..54).
+/// sits in the channel without colliding with any stroke. The DPI pill sits centered on
+/// the spine at y156 — below the LMB/RMB boxes (bottom y148) with 8pt clearance, so its
+/// bbox never overlaps theirs. M4/M5 capsules protrude from the left thumb contour
+/// (shell edge down there is x~44, capsules span x34..54).
 const ZONES: [Zone; 6] = [
     Zone { id: "lmb", short: "LMB", label: "Left click", control: "button.0", x: 57.0, y: 68.0, w: 50.0, h: 80.0 },
     Zone { id: "rmb", short: "RMB", label: "Right click", control: "button.1", x: 113.0, y: 68.0, w: 50.0, h: 80.0 },
     Zone { id: "mmb", short: "MMB", label: "Middle click", control: "button.2", x: 103.0, y: 56.0, w: 14.0, h: 40.0 },
     Zone { id: "side4", short: "M4", label: "Side 4", control: "button.3", x: 40.0, y: 150.0, w: 20.0, h: 38.0 },
     Zone { id: "side5", short: "M5", label: "Side 5", control: "button.4", x: 40.0, y: 202.0, w: 20.0, h: 38.0 },
-    Zone { id: "dpi", short: "DPI", label: "DPI button", control: "dpi_active", x: 95.0, y: 104.0, w: 30.0, h: 14.0 },
+    Zone { id: "dpi", short: "DPI", label: "DPI button", control: "dpi_active", x: 95.0, y: 156.0, w: 30.0, h: 14.0 },
 ];
 
 const ACTIONS: [&str; 5] = ["Left click", "Right click", "Middle click", "DPI cycle", "Disabled"];
@@ -115,7 +116,7 @@ fn zone_el(kit: &Kit, s: &AppState, z: &Zone, f: f32, device_key: &str, bound: b
         "mmb" => base
             .radius(7.0)
             .fill(if selected { kit.c.bg_accent.alpha(0.35) } else { kit.c.text_muted.alpha(0.45) }),
-        // DPI pill below the wheel.
+        // DPI pill on the spine, below the LMB/RMB boxes (zero bbox overlap).
         "dpi" => base
             .radius(7.0)
             .fill(if selected { kit.c.bg_accent.alpha(0.15) } else { kit.c.layer_03 })

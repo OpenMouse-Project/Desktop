@@ -30,7 +30,7 @@ pub fn cpu_card(s: &AppState, kit: &Kit, groups: &[CtrlGroup]) -> El {
         })
         .role("group")
         .label(format!("CPU {}", s.usb_cpu_name))
-        .w(190.0)
+        .w(178.0)
         .radius(8.0)
         .fill(kit.c.layer_02)
         .border(1.0, kit.c.border_weak)
@@ -101,7 +101,7 @@ pub fn ctrl_card(kit: &Kit, g: &CtrlGroup) -> El {
         })
         .role("group")
         .label(format!("{} {}", g.label, g.pci))
-        .w(230.0)
+        .w(218.0)
         .radius(8.0)
         .fill(kit.c.layer_02)
         .border(1.0, kit.c.border_weak)
@@ -131,7 +131,8 @@ pub fn port_card(
     let (name, sub) = match &p.device {
         Some(d) => {
             let poll = polling_for(s, d).map(|hz| format!(" \u{00B7} {hz:.0} Hz")).unwrap_or_default();
-            (d.name.clone(), format!("{} Mb/s \u{00B7} {} mA{poll}", d.speed_mbps, d.max_power_ma))
+            let power = if d.max_power_ma == 0 { String::new() } else { format!(" \u{00B7} {} mA", d.max_power_ma) };
+            (d.name.clone(), format!("{} Mb/s{power}{poll}", d.speed_mbps))
         }
         None => ("Empty".to_string(), "No device".to_string()),
     };

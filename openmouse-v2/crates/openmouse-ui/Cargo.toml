@@ -4,6 +4,11 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+# Headless audit tooling (--snap/--tree) in release builds; only the capture
+# script enables it — production builds ship without rune/tooling.
+ui-audit = ["rune/tooling"]
+
 [dependencies]
 openmouse-core = { path = "../openmouse-core" }
 openmouse-platform = { path = "../openmouse-platform" }

@@ -189,6 +189,26 @@ Executed strictly Phase 1 -> 5, each task verified before moving on:
 
 Verification: workspace tests serial, release build, 23 release captures,
 metrics Grade A / SHIP on a clean tree (see sign-off rerun). Release captures
-required enabling Rune's `tooling` feature (workspace `Cargo.toml`): without
+required enabling Rune's `tooling` feature: without
 it a release binary ignores `--snap` entirely (debug builds always have
 tooling), and captures silently went to the GUI/single-instance path.
+
+## Session 7 — Final S-Class polish pass (6 surgical fixes)
+
+- 1. Settings Theme source: undetected-Omarchy now highlights the rendering
+  fallback (Dark in dark, Light in light) — never zero selections.
+- 2. DPI zone moved to spine y156 (below LMB/RMB bottom y148, 8pt clearance);
+  `zone_lmb`/`zone_dpi` bbox overlap = 0 in 07/23 trees.
+- 3. USB: CPU 190→178pt, controllers 230→218pt, gaps 48→40pt (ports +40pt);
+  `· 0 mA` omitted at 0 mA; mouse pills compacted to `Optimal`/`Suboptimal`;
+  PCI subheader + speeds render untruncated (11/13 verified visually).
+- 4. Profiles right card: `h_full()` removed + `self_start()` — card hugs
+  content (342pt vs 614pt body), no internal void.
+- 5. Lab: `Polling|Switches|Calibrator` tab bar removed; single `Hardware Lab`
+  title header + Mock/Live Signal status. All instruments were always visible.
+- 6. `rune/tooling` feature-gated behind `openmouse-ui`'s `ui-audit` feature;
+  `capture.sh` builds `--features ui-audit`; plain release build ships without
+  tooling (verified: `WITHOUT_TOOLING` string present, build exit 0).
+
+Verification: workspace tests 207 serial exit 0, plain release build exit 0,
+23 `ui-audit` captures exit 0, metrics Grade A / SHIP on clean tree.

@@ -4,6 +4,10 @@
 # debug-only animation-speed slider, which metrics.py now HOLDs on.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
+# Build the audit binary first: release --snap needs Rune's `tooling` feature,
+# gated behind openmouse-ui's `ui-audit` feature (Task 6) so production builds
+# ship without it.
+cargo build --release -p openmouse-ui --features ui-audit
 BIN="${BIN:-./target/release/openmouse-ui}"
 OUT="${OM_CAPTURE_DIR:-/tmp/openmouse-ui-report/captures}"
 ENVDIR="${OM_CAPTURE_ENV:-/tmp/openmouse-ui-report/env}"
@@ -12,8 +16,7 @@ export HOME="$ENVDIR/home"
 export XDG_CONFIG_HOME="$ENVDIR/home/.config"
 export XDG_STATE_HOME="$ENVDIR/home/.local/state"
 export XDG_RUNTIME_DIR="$ENVDIR/xdg"
-# Isolated runtime dir: single-instance lock + Wayland-free headless snap
-# (release binary needs Rune's `tooling` feature for --snap, see workspace Cargo.toml).
+# Isolated runtime dir: single-instance lock + Wayland-free headless snap.
 export OPENMOUSE_MOCK='slx,kb!'
 SCRATCH="$(mktemp -d)"
 trap 'rm -rf "$SCRATCH"' EXIT

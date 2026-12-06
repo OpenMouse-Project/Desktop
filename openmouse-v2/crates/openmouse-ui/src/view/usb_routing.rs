@@ -160,7 +160,7 @@ pub fn view(s: &AppState, kit: &Kit) -> El {
     let best = best_open(&groups);
     let wire_shape = crate::view::usb_wires::build_wire_shape(s, kit, &groups, best.as_deref());
 
-    let mut ctrls_col = col().key("usb/ctrls_col").w(230.0).h_full().justify_center().gap(12.0);
+    let mut ctrls_col = col().key("usb/ctrls_col").w(218.0).h_full().justify_center().gap(12.0);
     for g in &groups {
         ctrls_col = ctrls_col.child(crate::view::usb_cards::ctrl_card(kit, g));
     }
@@ -217,9 +217,9 @@ pub fn view(s: &AppState, kit: &Kit) -> El {
                 .key("usb/map_row")
                 .w_full()
                 .h_full()
-                .gap(48.0)
+                .gap(40.0)
                 .px(8.0)
-                .child(col().key("usb/cpu_col").w(190.0).h_full().justify_center().child(crate::view::usb_cards::cpu_card(s, kit, &groups)))
+                .child(col().key("usb/cpu_col").w(178.0).h_full().justify_center().child(crate::view::usb_cards::cpu_card(s, kit, &groups)))
                 .child(ctrls_col)
                 .child(ports_scroll),
         );

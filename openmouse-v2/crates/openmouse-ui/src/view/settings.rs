@@ -117,11 +117,17 @@ fn section_card(kit: &Kit, key: &str, title: &str, rows: Vec<El>) -> El {
 }
 
 fn theme_source_row(s: &AppState, kit: &Kit) -> El {
-    let selected = if s.settings.sync_omarchy_theme && s.omarchy_theme.is_some() {
-        Some(0)
+    // Never zero selections: Omarchy-sync configured but undetected highlights the
+    // fallback actually rendering (`kit.dark`), not an empty control.
+    let selected = Some(if s.settings.sync_omarchy_theme && s.omarchy_theme.is_some() {
+        0
+    } else if let Some(dark) = s.settings.theme_force_dark {
+        if dark { 1 } else { 2 }
+    } else if kit.dark {
+        1
     } else {
-        s.settings.theme_force_dark.map(|dark| if dark { 1 } else { 2 })
-    };
+        2
+    });
     let control = SegmentedControl::new(&["Omarchy", "Dark", "Light"], selected)
         .fit()
         .on_pick(|st: &mut AppState, idx: usize, _tx: &mut rune::Tx| {

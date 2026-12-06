@@ -645,6 +645,8 @@ fn ui_lab_shows_mock_badge_under_mock_env() {
     click(&mut rt, "om/sidebar/nav_lab");
     assert!(rt.find("om/lab/mock_badge").is_some(), "Mock Signal badge under OPENMOUSE_MOCK");
     assert!(rt.accessibility_json().to_string().contains("Mock Signal"));
+    assert!(rt.find("om/lab/tabs").is_none(), "redundant Lab tab bar removed (Task 5)");
+    assert!(rt.accessibility_json().to_string().contains("Hardware Lab"), "single-row Lab header title");
     assert!(rt.find("om/lab/live_pill").is_none(), "no duplicate MOCK pill inside the oscilloscope card (Task 5)");
     // Calibrator ruler labels (Task 5): all five tick labels present, guide label gone.
     rt.state.lab_tab = 2;

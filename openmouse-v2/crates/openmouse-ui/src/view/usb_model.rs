@@ -170,8 +170,8 @@ pub fn port_pill(dev: Option<&UsbDeviceInfo>, cpu_direct: bool, is_best: bool) -
     }
     match dev {
         None => ("Empty".into(), PortPill::Empty),
-        Some(d) if d.is_mouse_like && cpu_direct => ("Mouse \u{00B7} Optimal".into(), PortPill::Optimal),
-        Some(d) if d.is_mouse_like => ("Mouse \u{00B7} Suboptimal".into(), PortPill::Suboptimal),
+        Some(d) if d.is_mouse_like && cpu_direct => ("Optimal".into(), PortPill::Optimal),
+        Some(d) if d.is_mouse_like => ("Suboptimal".into(), PortPill::Suboptimal),
         Some(d) if d.is_high_bandwidth => ("Audio / Stream".into(), PortPill::Audio),
         Some(_) => ("Connected".into(), PortPill::Connected),
     }
@@ -295,7 +295,7 @@ mod tests {
         assert_eq!(root_port_no("3-6"), Some(6));
         assert_eq!(root_port_no("3-6.1"), None);
         let (label, pill) = port_pill(Some(&dev("3-1", true)), false, false);
-        assert_eq!((label.as_str(), pill), ("Mouse \u{00B7} Suboptimal", PortPill::Suboptimal));
+        assert_eq!((label.as_str(), pill), ("Suboptimal", PortPill::Suboptimal));
         let (_, pill) = port_pill(Some(&dev("1-1", true)), true, false);
         assert_eq!(pill, PortPill::Optimal);
     }

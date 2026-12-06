@@ -6,12 +6,10 @@ pub mod polling;
 pub mod switches;
 
 use crate::state::AppState;
-use crate::theme::META;
+use crate::theme::{META, TITLE};
 use crate::view::{dot, micro};
 use rune::{El, col, row, text};
 use rune_kit::{Kit, ScrollBar};
-
-pub const TABS: [&str; 3] = ["Polling", "Switches", "Calibrator"];
 
 fn grid_cell(kit: &Kit, key: &str, title: &str, help: &str, content: El) -> El {
     let mut title_el = micro(kit, title);
@@ -34,37 +32,28 @@ fn grid_cell(kit: &Kit, key: &str, title: &str, help: &str, content: El) -> El {
 }
 
 pub fn view(s: &AppState, kit: &Kit) -> El {
-    let selected = s.lab_tab.min(2);
-    let labels: Vec<String> = TABS.iter().map(|t| t.to_string()).collect();
-    let actions: Vec<crate::view::TabAction> = (0..3)
-        .map(|i| Box::new(move |st: &mut AppState| st.lab_tab = i) as crate::view::TabAction)
-        .collect();
-    let mut header_row = row()
-        .key("om/lab/header")
-        .w_full()
-        .items_end()
-        .gap(16.0)
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .child(crate::view::underline_tabs(kit, &labels, selected, "om/lab/tabs", actions)),
-        );
+    // Single-row header (final polish Task 5): all three instruments are always
+    // visible in the 2-over-1 grid below, so the old tab bar was dead chrome.
     let (mode_label, mode_color) = match crate::state::lab_mode() {
         "MOCK" => ("Mock Signal", kit.c.bg_accent),
         "EMBEDDED" => ("Embedded (simulated feed)", kit.c.warning.fg),
-        _ => ("Live", kit.c.success.fg),
+        _ => ("Live Signal", kit.c.success.fg),
     };
-    header_row = header_row.child(
-        row()
-            .key("om/lab/mock_badge")
-            .h(30.0)
-            .gap(8.0)
-            .items_center()
-            .pb(6.0)
-            .child(dot(mode_color))
-            .child(text(mode_label).font(META).color(kit.c.text_muted)),
-    );
+    let header_row = row()
+        .key("om/lab/header")
+        .w_full()
+        .items_center()
+        .gap(16.0)
+        .child(text("Hardware Lab").font(TITLE).color(kit.c.text_base))
+        .child(rune::el().grow(1.0))
+        .child(
+            row()
+                .key("om/lab/mock_badge")
+                .gap(8.0)
+                .items_center()
+                .child(dot(mode_color))
+                .child(text(mode_label).font(META).color(kit.c.text_muted)),
+        );
     // 2-over-1 grid: oscilloscope + histogram on top, calibrator full-width below.
     // (USB topology moved to the dedicated USB Routing page, sidebar key 5.)
     let grid = col()

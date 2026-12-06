@@ -351,9 +351,9 @@ pub fn view(s: &AppState, kit: &Kit) -> El {
         None => col()
             .key("om/profiles/inspector_empty")
             .w_full()
-            .h_full()
             .items_center()
             .justify_center()
+            .py(16.0)
             .gap(8.0)
             .child(text("No profile selected").font(TITLE).color(kit.c.text_base))
             .child(
@@ -364,11 +364,13 @@ pub fn view(s: &AppState, kit: &Kit) -> El {
                     .w(320.0),
             ),
     };
+    // Hug content (final polish Task 4): no h_full stretch — the card wraps tightly
+    // below the action buttons instead of leaving a void to the viewport bottom.
     let right = crate::view::surface_card(kit)
         .key("om/profiles/right")
         .grow(1.0)
         .min_w(0.0)
-        .h_full()
+        .self_start()
         .child(right_body);
 
     col()
