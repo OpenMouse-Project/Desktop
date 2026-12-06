@@ -188,6 +188,7 @@ pub(super) struct DeviceReadout {
     pub(super) dpi: Option<f64>,
     pub(super) polling_hz: Option<f64>,
     pub(super) connection: Option<String>,
+    pub(super) unit_id: Option<String>,
     pub(super) firmware: Vec<String>,
     /// `ui.settingsReady` reported by the protocol driver (`true` when absent).
     pub(super) settings_ready: bool,
@@ -272,6 +273,7 @@ impl DeviceReadout {
             dpi: num("dpi"),
             polling_hz: num("pollingRateHz"),
             connection: s.get("connectionType").and_then(|v| v.as_str()).map(str::to_string),
+            unit_id: s.get("unitId").and_then(|v| v.as_str()).filter(|v| !v.is_empty()).map(str::to_string),
             firmware: s
                 .get("firmware")
                 .and_then(|v| v.as_array())

@@ -99,6 +99,7 @@ impl AppView {
                     .collect();
                 v.reselect(keep);
                 v.devices.scanning = false;
+                v.follow_wired_twin(cx);
                 v.close_unplugged_page(&old, cx);
                 cx.notify();
                 if std::mem::take(&mut v.devices.rescan) {
@@ -388,6 +389,7 @@ impl AppView {
             self.flush_stages(cx);
         }
         self.remember_device(key);
+        self.twins.clear_pair_unless(key);
         self.devices.open = Some(key.to_string());
         self.devices.selected = index;
         self.devices.staged = Staged::default();

@@ -188,6 +188,9 @@ impl AppView {
             let card_w = CARD_W.min(avail);
             let mut grid = div().flex().flex_row().flex_wrap().gap_4().w_full();
             for (i, t) in devices.tiles.iter().enumerate() {
+                if self.hidden_twin(i) {
+                    continue;
+                }
                 let key = t.key.clone();
                 let active = i == devices.selected;
                 let (status_line, status_color) = match &t.status {
