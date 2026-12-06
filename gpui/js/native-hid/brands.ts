@@ -21,7 +21,8 @@ import { TauriHidDevice, type HidInterfaceInfo } from "./tauri-hid-device";
 export interface SupportedClient {
   open(onReport?: (report: unknown) => void): Promise<void>;
   close(): Promise<void>;
-  readStatus(): Promise<MouseStatus>;
+  /** Only the Attack Shark X11 driver reads the flag; others ignore it. */
+  readStatus(readX11Configuration?: boolean): Promise<MouseStatus>;
 }
 
 export interface BrandedCandidate {

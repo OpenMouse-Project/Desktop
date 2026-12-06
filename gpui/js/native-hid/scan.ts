@@ -16,7 +16,7 @@
 // apply.mjs uses.
 
 import type { MouseStatus } from "@openmouse/protocol/drivers/mouse-types";
-import { allKnownVendorIds, candidatesForDevice } from "./brands";
+import { allKnownVendorIds, candidatesForDevice, type SupportedClient } from "./brands";
 import { listHidInterfaces, TauriHidDevice, type HidInterfaceInfo } from "./tauri-hid-device";
 import { withHidOpenLock } from "./hid-open-lock";
 
@@ -56,6 +56,20 @@ const OPEN_TIMEOUT_MS = 3000;
 // 45000ms). Sized generously enough to cover both costs landing in the same
 // connect attempt, not tuned to either one alone.
 const READ_STATUS_TIMEOUT_MS = 120000;
+
+// X11 wired (0xfa55) and receiver (0xfa60); the R1 (0xfa61) uses another DPI table.
+const ATTACK_SHARK_VENDOR_ID = 0x1d57;
+const X11_DPI_PRODUCT_IDS = new Set([0xfa55, 0xfa60]);
+
+/** The receiver pid is shared with GearHub and R1 units, so the driver's own family decides. */
+function readsX11Configuration(info: HidInterfaceInfo, client: SupportedClient): boolean {
+  if (info.vendorId !== ATTACK_SHARK_VENDOR_ID || !X11_DPI_PRODUCT_IDS.has(info.productId)) {
+    return false;
+  }
+  const family = (client as unknown as { family?: unknown }).family;
+  if (typeof family === "string") return family === "1d57-x11";
+  return client.constructor.name === "AttackSharkHidClient";
+}
 
 export interface CandidateInterface {
   info: HidInterfaceInfo;
@@ -141,6 +155,54 @@ export async function connectToInterface(info: HidInterfaceInfo): Promise<Connec
   return withHidOpenLock(info.key, () => connectToInterfaceLocked(info));
 }
 
+/**
+ * A confirmed X11 shows no DPI stages until its configuration is read, so
+ * ask for that pass once on connect. If it fails, fall back to the plain read
+ * and say in the status note what could not be loaded.
+ */
+async function readInitialStatus(
+  info: HidInterfaceInfo,
+  client: SupportedClient,
+  name: string,
+): Promise<MouseStatus> {
+  if (!readsX11Configuration(info, client)) {
+    return withTimeout(client.readStatus(), READ_STATUS_TIMEOUT_MS, `${name}.readStatus()`);
+  }
+  try {
+    return await withTimeout(
+      client.readStatus(true),
+      READ_STATUS_TIMEOUT_MS,
+      `${name}.readStatus(true)`,
+    );
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    console.warn(
+      `[device] ${info.key} (${name}) X11 configuration read-back failed: ${message} - continuing with the plain status read`,
+    );
+    let status: MouseStatus;
+    try {
+      status = await withTimeout(client.readStatus(), READ_STATUS_TIMEOUT_MS, `${name}.readStatus()`);
+    } catch (fallbackError) {
+      const fallbackMessage = fallbackError instanceof Error ? fallbackError.message : String(fallbackError);
+      throw new Error(`${message}; status read without the X11 configuration pass also failed: ${fallbackMessage}`);
+    }
+    // DPI is read first, so stages can survive a later failure.
+    const hasStages = Array.isArray(status.dpiStages) && status.dpiStages.length > 0;
+    const verifiedStages = hasStages && status.ui?.x11ConfigurationAvailable === true;
+    const note = verifiedStages
+      ? "The mouse's full configuration could not be read. Wake it and refresh to load the remaining settings; " +
+        "the DPI stages shown were read back from the mouse."
+      : hasStages
+        ? "The mouse's full configuration could not be read. Wake it and refresh to load the remaining settings; " +
+          "the DPI values shown are defaults, not settings read back from the mouse."
+        : "DPI settings could not be read from the mouse. Wake it and refresh to load its DPI stages; " +
+          "DPI editing stays unavailable until they are read back.";
+    const existing = status.ui?.statusNote;
+    status.ui = { ...status.ui, statusNote: existing ? `${existing} ${note}` : note };
+    return status;
+  }
+}
+
 async function connectToInterfaceLocked(info: HidInterfaceInfo): Promise<ConnectedDevice> {
   const attempts: string[] = [];
   const candidates = candidatesForDevice(info);
@@ -154,7 +216,7 @@ async function connectToInterfaceLocked(info: HidInterfaceInfo): Promise<Connect
     const name = client.constructor.name || candidate.brand;
     try {
       await withTimeout(client.open(), OPEN_TIMEOUT_MS, `${name}.open()`);
-      const status = await withTimeout(client.readStatus(), READ_STATUS_TIMEOUT_MS, `${name}.readStatus()`);
+      const status = await readInitialStatus(info, client, name);
       await client.close().catch(() => undefined);
       return { key: info.key, brand: candidate.brand, status, driver: name };
     } catch (error) {
