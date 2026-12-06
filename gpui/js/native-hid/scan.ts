@@ -16,7 +16,7 @@
 // apply.mjs uses.
 
 import type { MouseStatus } from "@openmouse/protocol/drivers/mouse-types";
-import { allKnownVendorIds, candidatesForDevice } from "./brands";
+import { allKnownVendorIds, candidatesForDevice, type SupportedClient } from "./brands";
 import { listHidInterfaces, TauriHidDevice, type HidInterfaceInfo } from "./tauri-hid-device";
 import { withHidOpenLock } from "./hid-open-lock";
 
@@ -56,6 +56,32 @@ const OPEN_TIMEOUT_MS = 3000;
 // 45000ms). Sized generously enough to cover both costs landing in the same
 // connect attempt, not tuned to either one alone.
 const READ_STATUS_TIMEOUT_MS = 120000;
+
+// The Attack Shark X11 family's DPI units: the 2.4 GHz receiver (0xfa60, model
+// id 0x55 behind it) and the wired form (0xfa55) - exactly the product ids the
+// protocol driver's `x11DpiSupported` admits. The family's third pid, 0xfa61
+// (R1), drives a different DPI table and stays out of the X11 DPI path.
+const ATTACK_SHARK_VENDOR_ID = 0x1d57;
+const X11_DPI_PRODUCT_IDS = new Set([0xfa55, 0xfa60]);
+
+/**
+ * Whether this candidate is the driver's `1d57-x11` family - the one family
+ * whose `readStatus` accepts the configuration flag below. The driver
+ * classifies the family itself from the report descriptor (`detectFamily` in
+ * the protocol's attackshark driver), so its own verdict wins when it exposes
+ * one; the constructor name (preserved by js/build.mjs's `keepNames`) is the
+ * fallback for a build that renames the field. Vendor/product alone are not
+ * enough: the same receiver pid can be a GearHub (`25a7`) or R1 (`1d57`) unit,
+ * and those must never be handed the X11 pass.
+ */
+function readsX11Configuration(info: HidInterfaceInfo, client: SupportedClient): boolean {
+  if (info.vendorId !== ATTACK_SHARK_VENDOR_ID || !X11_DPI_PRODUCT_IDS.has(info.productId)) {
+    return false;
+  }
+  const family = (client as unknown as { family?: unknown }).family;
+  if (typeof family === "string") return family === "1d57-x11";
+  return client.constructor.name === "AttackSharkHidClient";
+}
 
 export interface CandidateInterface {
   info: HidInterfaceInfo;
@@ -141,6 +167,66 @@ export async function connectToInterface(info: HidInterfaceInfo): Promise<Connec
   return withHidOpenLock(info.key, () => connectToInterfaceLocked(info));
 }
 
+/**
+ * The status read for one opened candidate.
+ *
+ * Attack Shark X11 units (see `readsX11Configuration`) keep their DPI table
+ * behind a separate configuration pass that `readStatus()` only runs when
+ * asked - without it a confirmed X11 reports DPI 0 and no stages, which is
+ * what hid the Sensitivity card and DPI Stages section entirely. The pass is
+ * asked for here, once, and awaited before the status is published, so the
+ * returned status is the loaded one. Inside the driver the pass is gated on
+ * the receiver having named the mouse (model id 0x55) - it waits for that
+ * packet itself before deciding - so other mice behind the same receiver pid
+ * (X3, M600 Pro, ...) return their ordinary status and never pay the pass's
+ * spaced receiver queries. No other family is asked: every other driver's
+ * `readStatus` ignores the flag, and the receiver scan gap it costs must
+ * never land on an unrelated device.
+ *
+ * A failed pass must not lose the device, and must never surface as a DPI of
+ * zero with editable controls: `writeX11Dpi` rewrites the whole table, so
+ * stages built on factory defaults would overwrite the mouse's real ones.
+ * The driver already suppresses DPI/stages until its table is read back, so
+ * on failure this falls back to the plain read (assembly only - the flag-off
+ * read runs no configuration queries for this family, so there is no second
+ * pass and no duplicate reads), keeps DPI editing hidden, and says why in
+ * the status note the UI shows as a banner.
+ */
+async function readInitialStatus(
+  info: HidInterfaceInfo,
+  client: SupportedClient,
+  name: string,
+): Promise<MouseStatus> {
+  if (!readsX11Configuration(info, client)) {
+    return withTimeout(client.readStatus(), READ_STATUS_TIMEOUT_MS, `${name}.readStatus()`);
+  }
+  try {
+    return await withTimeout(
+      client.readStatus(true),
+      READ_STATUS_TIMEOUT_MS,
+      `${name}.readStatus(true)`,
+    );
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    console.warn(
+      `[device] ${info.key} (${name}) X11 configuration read-back failed: ${message} - continuing without DPI stages`,
+    );
+    let status: MouseStatus;
+    try {
+      status = await withTimeout(client.readStatus(), READ_STATUS_TIMEOUT_MS, `${name}.readStatus()`);
+    } catch (fallbackError) {
+      const fallbackMessage = fallbackError instanceof Error ? fallbackError.message : String(fallbackError);
+      throw new Error(`${message}; status read without the X11 configuration pass also failed: ${fallbackMessage}`);
+    }
+    const note =
+      "DPI settings could not be read from the mouse. Wake it and refresh to load its DPI stages; " +
+      "DPI editing stays unavailable until they are read back.";
+    const existing = status.ui?.statusNote;
+    status.ui = { ...status.ui, statusNote: existing ? `${existing} ${note}` : note };
+    return status;
+  }
+}
+
 async function connectToInterfaceLocked(info: HidInterfaceInfo): Promise<ConnectedDevice> {
   const attempts: string[] = [];
   const candidates = candidatesForDevice(info);
@@ -154,7 +240,7 @@ async function connectToInterfaceLocked(info: HidInterfaceInfo): Promise<Connect
     const name = client.constructor.name || candidate.brand;
     try {
       await withTimeout(client.open(), OPEN_TIMEOUT_MS, `${name}.open()`);
-      const status = await withTimeout(client.readStatus(), READ_STATUS_TIMEOUT_MS, `${name}.readStatus()`);
+      const status = await readInitialStatus(info, client, name);
       await client.close().catch(() => undefined);
       return { key: info.key, brand: candidate.brand, status, driver: name };
     } catch (error) {

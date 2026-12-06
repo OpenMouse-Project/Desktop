@@ -21,7 +21,13 @@ import { TauriHidDevice, type HidInterfaceInfo } from "./tauri-hid-device";
 export interface SupportedClient {
   open(onReport?: (report: unknown) => void): Promise<void>;
   close(): Promise<void>;
-  readStatus(): Promise<MouseStatus>;
+  /**
+   * `readX11Configuration` is read only by AttackSharkHidClient's X11 family
+   * (its one optional parameter); every other driver ignores it. Declared here
+   * so scan.ts can request the X11 configuration read-back by name instead of
+   * casting at the call site.
+   */
+  readStatus(readX11Configuration?: boolean): Promise<MouseStatus>;
 }
 
 export interface BrandedCandidate {
