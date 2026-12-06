@@ -19,6 +19,58 @@ pub const DPI_STAGE_COUNT: usize = 6;
 pub const DPI_MIN: u32 = 50;
 pub const DPI_MAX: u32 = 22000;
 
+/// Receiver pacing (measured upstream): writes closer than ~0.4-0.5 s apart
+/// froze the 2.4 GHz link until replug; 1 s is the shortest safe gap.
+pub const RECEIVER_MIN_WRITE_GAP: Duration = Duration::from_millis(1000);
+/// Minimum gap between full settings scans on a receiver.
+pub const RECEIVER_MIN_SCAN_GAP: Duration = Duration::from_millis(2000);
+
+#[derive(Default)]
+struct ReceiverPacing {
+    last_write: Option<Instant>,
+    last_scan: Option<Instant>,
+}
+
+fn receiver_pacing() -> &'static std::sync::Mutex<std::collections::HashMap<(u16, u16), ReceiverPacing>> {
+    static PACING: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<(u16, u16), ReceiverPacing>>> = std::sync::OnceLock::new();
+    PACING.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+fn remaining_gap(last: Option<Instant>, now: Instant, gap: Duration) -> Duration {
+    match last {
+        None => Duration::ZERO,
+        Some(t) => gap.checked_sub(now.duration_since(t)).unwrap_or(Duration::ZERO),
+    }
+}
+
+fn pace_receiver(vid: u16, pid: u16, gap: Duration, is_write: bool) {
+    let remaining = {
+        let map = receiver_pacing().lock().unwrap_or_else(|e| e.into_inner());
+        let entry = map.get(&(vid, pid));
+        let last = entry.and_then(|p| if is_write { p.last_write } else { p.last_scan });
+        remaining_gap(last, Instant::now(), gap)
+    };
+    // Never hold the registry lock across the sleep.
+    if !cfg!(test) && !remaining.is_zero() {
+        std::thread::sleep(remaining);
+    }
+    let mut map = receiver_pacing().lock().unwrap_or_else(|e| e.into_inner());
+    let entry = map.entry((vid, pid)).or_default();
+    if is_write {
+        entry.last_write = Some(Instant::now());
+    } else {
+        entry.last_scan = Some(Instant::now());
+    }
+}
+
+pub fn pace_receiver_write(vid: u16, pid: u16) {
+    pace_receiver(vid, pid, RECEIVER_MIN_WRITE_GAP, true);
+}
+
+pub fn pace_receiver_scan(vid: u16, pid: u16) {
+    pace_receiver(vid, pid, RECEIVER_MIN_SCAN_GAP, false);
+}
+
 const POLLING_CODES: [(u8, u32); 4] = [(0x08, 125), (0x04, 250), (0x02, 500), (0x01, 1000)];
 const TENTHS_BATTERY_MODELS: [u8; 2] = [0x10, 0x85];
 const KNOWN_RECEIVER_MODELS: [u8; 17] =
@@ -456,6 +508,13 @@ impl CompxEngine {
         self.wait(self.settle_ms);
     }
 
+    fn pace_write(&self) {
+        if self.wireless() {
+            let vid = self.active_spec.as_ref().map(|s| s.vid).unwrap_or(0x1D57);
+            pace_receiver_write(vid, self.active_pid);
+        }
+    }
+
     fn query_wait(&self) -> u64 {
         if self.query_wait_ms == 0 {
             0
@@ -472,6 +531,7 @@ impl CompxEngine {
         // 8 attempts: staging answers only once movement wakes the mouse.
         let attempts = if self.wireless() { 8 } else { 3 };
         for _ in 0..attempts {
+            self.pace_write();
             t.set_feature(&request).ok()?;
             self.wait(self.query_wait());
             let ready = t.get_feature(QUERY_REPORT_ID, 8).ok()?;
@@ -558,6 +618,7 @@ impl CompxEngine {
 
     fn write_dpi(&mut self, t: &mut dyn HidTransport, conf: &DpiConf) -> ProtocolResult<()> {
         let report = build_dpi_report(conf, self.short_report());
+        self.pace_write();
         t.set_feature(&report)?;
         self.dpi_cache = Some(conf.clone());
         self.settle();
@@ -567,6 +628,7 @@ impl CompxEngine {
     fn write_power(&mut self, t: &mut dyn HidTransport, debounce_ms: Option<u32>, deep_sleep_min: Option<u32>, sleep_seconds: Option<u32>) -> ProtocolResult<()> {
         let conf = self.power_for_edit(t)?;
         let report = build_power_report(&conf, debounce_ms, deep_sleep_min, sleep_seconds, self.short_report())?;
+        self.pace_write();
         t.set_feature(&report)?;
         let mut updated = conf.clone();
         if let Some(ms) = debounce_ms {
@@ -606,6 +668,9 @@ impl DeviceDriver for CompxEngine {
             .ok_or_else(|| ProtocolError::Unsupported("no compx spec for device".into()))?;
         self.active_spec = Some(spec.clone());
         self.active_pid = info.pid;
+        if self.wireless() {
+            pace_receiver_scan(info.vid, info.pid);
+        }
         let dpi = self.read_dpi(t).ok_or_else(|| {
             ProtocolError::Protocol("compx DPI report unreadable (mouse asleep or out of range)".into())
         })?;
@@ -684,6 +749,67 @@ impl DeviceDriver for CompxEngine {
         }
         Ok(r.finish())
     }
+    fn read_control_back(
+        &mut self,
+        t: &mut dyn HidTransport,
+        control_id: &str,
+        base: &DeviceReadout,
+    ) -> Result<DeviceReadout, ProtocolError> {
+        fn fallback_info(base: &DeviceReadout, vid: u16, pid: u16) -> openmouse_hid::DeviceInfo {
+            openmouse_hid::DeviceInfo { vid, pid, product: Some(base.name.clone()), path: String::new(), usage_page: 1, usage: 2 }
+        }
+        let (vid, pid) = DeviceKey::parse(base.key.as_str()).unwrap_or((0, 0));
+        if self.active_pid == 0 {
+            self.active_pid = pid;
+            if let Some(spec) = self.spec_for(vid, pid).cloned() {
+                self.active_spec = Some(spec);
+            }
+        }
+        if !self.wireless() {
+            return self.connect_and_read(t, &fallback_info(base, vid, pid));
+        }
+        let mut out = base.clone();
+        let set_val = |r: &mut DeviceReadout, id: &str, v: Value| {
+            if let Some(c) = r.controls.iter_mut().find(|c| c.id == id) {
+                c.current = v.clone();
+            }
+            r.values.insert(id.to_string(), v);
+        };
+        match control_id {
+            "polling_rate" => {
+                let hz = self.read_polling(t).ok_or_else(|| ProtocolError::Protocol("compx polling readback unreadable".into()))?;
+                set_val(&mut out, "polling_rate", json!(hz));
+            }
+            "debounce" | "sleep_seconds" | "x.shark.deep_sleep" => {
+                let p = self.read_power(t).ok_or_else(|| ProtocolError::Protocol("compx power readback unreadable".into()))?;
+                set_val(&mut out, "debounce", json!(f64::from(p.debounce_ms)));
+                set_val(&mut out, "sleep_seconds", json!(f64::from(p.sleep_seconds)));
+                set_val(&mut out, "x.shark.deep_sleep", json!(f64::from(p.deep_sleep_min)));
+            }
+            _ if control_id == "dpi" || control_id == "dpi_active" || control_id == "angle_snap" || control_id == "ripple_control" || control_id.starts_with("dpi_stage.") => {
+                let Some(spec) = self.active_spec.clone() else {
+                    return self.connect_and_read(t, &fallback_info(base, vid, pid));
+                };
+                let conf = self.read_dpi(t).ok_or_else(|| ProtocolError::Protocol("compx DPI readback unreadable".into()))?;
+                let enabled = conf.enabled_stages();
+                let listed: Vec<DpiStage> = enabled
+                    .iter()
+                    .map(|&hw| DpiStage { dpi: conf.stages[hw], x: None, y: None, lod: None })
+                    .collect();
+                let active_listed = enabled.iter().position(|&hw| hw == conf.active_hw).unwrap_or(0);
+                let active_dpi = listed.get(active_listed).map(|s| s.dpi).unwrap_or(0);
+                if let Some(slot) = out.controls.iter_mut().find(|c| c.id == "dpi") {
+                    *slot = ControlSpec::dpi_stages(listed, active_listed, spec.dpi_min, spec.dpi_max, spec.dpi_step);
+                }
+                set_val(&mut out, "dpi", json!(active_dpi));
+                set_val(&mut out, "angle_snap", json!(conf.angle_snap));
+                set_val(&mut out, "ripple_control", json!(conf.ripple));
+            }
+            _ => return self.connect_and_read(t, &fallback_info(base, vid, pid)),
+        }
+        out.values_verified = true;
+        Ok(out.finish())
+    }
     fn write_control(
         &mut self,
         t: &mut dyn HidTransport,
@@ -709,6 +835,7 @@ impl DeviceDriver for CompxEngine {
                 let report = build_polling_report(hz).ok_or_else(|| {
                     ProtocolError::Unsupported(format!("compx polling {hz} Hz unsupported"))
                 })?;
+                self.pace_write();
                 t.set_feature(&report)?;
                 self.settle();
                 Ok(())
@@ -930,6 +1057,42 @@ mod tests {
         assert_eq!(t.features[0][0], QUERY_REPORT_ID);
         assert_eq!(t.features[0][1], DPI_REPORT_ID);
         assert_eq!(t.features[0][2], 0x38);
+    }
+
+    #[test]
+    fn receiver_pacing_gap_calculation() {
+        let now = Instant::now();
+        let gap = Duration::from_millis(1000);
+        assert_eq!(remaining_gap(None, now, gap), Duration::ZERO);
+        assert_eq!(remaining_gap(Some(now), now, gap), gap);
+        assert_eq!(remaining_gap(Some(now - Duration::from_millis(400)), now, gap), Duration::from_millis(600));
+        assert_eq!(remaining_gap(Some(now - Duration::from_secs(2)), now, gap), Duration::ZERO);
+    }
+
+    #[test]
+    fn pace_receiver_write_does_not_sleep_in_tests() {
+        let start = Instant::now();
+        pace_receiver_write(0x1D57, 0xFA60);
+        pace_receiver_write(0x1D57, 0xFA60);
+        assert!(start.elapsed() < Duration::from_millis(500));
+    }
+
+    #[test]
+    fn read_control_back_polling_only_queries_polling() {
+        let mut responders = Vec::new();
+        responders.extend(script_query(DPI_REPORT_ID, build_dpi_report(&DpiConf::factory(), false)));
+        responders.extend(script_query(POLLING_REPORT_ID, build_polling_report(1000).expect("report")));
+        responders.extend(script_query(POWER_REPORT_ID, power_bytes()));
+        responders.extend(script_query(VERSION_REPORT_ID, vec![0x0B, 0x08, 0x01, 0x07]));
+        let mut t = ScriptedTransport::new(responders);
+        let mut d = fast_engine();
+        let base = d.connect_and_read(&mut t, &info()).expect("base readout");
+        assert_eq!(base.value("polling_rate"), Some(&json!(1000)));
+        let mut t2 = ScriptedTransport::new(script_query(POLLING_REPORT_ID, build_polling_report(500).expect("report")));
+        let out = d.read_control_back(&mut t2, "polling_rate", &base).expect("targeted readback");
+        assert_eq!(out.value("polling_rate"), Some(&json!(500)));
+        assert!(out.values_verified);
+        assert_eq!(out.value("debounce"), base.value("debounce"));
     }
 
     #[test]

@@ -3,7 +3,7 @@ use crate::write_queue::{QueuedEdit, WriteQueue, is_busy_retryable, is_mismatch}
 use crate::write_safety::{self, PendingWarning};
 use openmouse_protocol::{DeviceDriver, DeviceKey, DeviceReadout, GroupTransport};
 use serde_json::Value;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::sync::{Arc, Condvar, Mutex as StdMutex, mpsc::{self, Receiver, Sender}};
 use std::time::Duration;
 
@@ -76,7 +76,7 @@ impl TileState {
 
 #[derive(Debug, Clone)]
 pub enum EngineCmd {
-    Refresh { quiet: bool },
+    Refresh { quiet: bool, force: bool },
     Select { key: String },
     Write { key: String, control_id: String, value: Value, confirmed: bool },
     SaveSettings(crate::AppSettings),
@@ -261,6 +261,16 @@ impl Default for Engine { fn default() -> Self { Self::new() } }
 struct DeviceSession {
     driver: Box<dyn DeviceDriver>,
     transport: Option<GroupTransport>,
+    /// HID paths enumerated when this session was established (cache key).
+    paths: Vec<String>,
+}
+
+fn same_paths(a: &[String], b: &[String]) -> bool {
+    let mut x = a.to_vec();
+    x.sort();
+    let mut y = b.to_vec();
+    y.sort();
+    x == y
 }
 
 pub struct DeviceWorker {
@@ -268,6 +278,22 @@ pub struct DeviceWorker {
     pub event_rx: std::sync::Arc<std::sync::Mutex<Receiver<EngineEvent>>>,
     pub status: SharedStatus,
     handle: Option<std::thread::JoinHandle<()>>,
+}
+
+/// Collapse queued Refresh/Rescan commands behind `cmd` into it
+/// (quiet = AND, force = OR); all other commands keep FIFO order in `pending`.
+fn coalesce_pending_refresh(rx: &Receiver<EngineCmd>, cmd: &mut EngineCmd, pending: &mut VecDeque<EngineCmd>) {
+    let EngineCmd::Refresh { quiet, force } = cmd else { return };
+    while let Ok(next) = rx.try_recv() {
+        match next {
+            EngineCmd::Refresh { quiet: q, force: f } => {
+                *quiet = *quiet && q;
+                *force = *force || f;
+            }
+            EngineCmd::Rescan => *force = true,
+            other => pending.push_back(other),
+        }
+    }
 }
 
 impl DeviceWorker {
@@ -292,8 +318,14 @@ impl DeviceWorker {
                 let _ = ev_tx.send(EngineEvent::ProfilesChanged(engine.profiles.clone()));
                 let mut sessions: BTreeMap<String, DeviceSession> = BTreeMap::new();
                 publish_status(&shared_status_thread, StatusSnapshot::default());
-                while let Ok(cmd) = cmd_rx.recv() {
-                    let cmd = if matches!(cmd, EngineCmd::Rescan) { EngineCmd::Refresh { quiet: false } } else { cmd };
+                let mut pending_cmds: VecDeque<EngineCmd> = VecDeque::new();
+                loop {
+                    let mut cmd = match pending_cmds.pop_front() {
+                        Some(c) => c,
+                        None => match cmd_rx.recv() { Ok(c) => c, Err(_) => break },
+                    };
+                    if matches!(cmd, EngineCmd::Rescan) { cmd = EngineCmd::Refresh { quiet: false, force: true }; }
+                    coalesce_pending_refresh(&cmd_rx, &mut cmd, &mut pending_cmds);
                     match cmd {
                         EngineCmd::Rescan => {}
                         EngineCmd::UsbTopologyChanged => {
@@ -374,8 +406,8 @@ impl DeviceWorker {
 
                             publish_status(&shared_status_thread, compute_status(&engine, None));
                         }
-                        EngineCmd::Refresh { quiet } => {
-                            let found = collect_readouts(&mock_readouts, suppress_real, use_real, &mut sessions);
+                        EngineCmd::Refresh { quiet, force } => {
+                            let found = collect_readouts(&mock_readouts, suppress_real, use_real, &mut sessions, &engine.tiles, force);
                             let keys: Vec<String> = found.iter().map(|r| r.key.as_str().to_string()).collect();
                             if engine.profiles.adopt_all_legacy(&found) {
                                 persist_profiles(&engine.profiles);
@@ -456,15 +488,31 @@ fn collect_readouts(
     suppress_real: bool,
     use_real: bool,
     sessions: &mut BTreeMap<String, DeviceSession>,
+    tiles: &BTreeMap<String, TileState>,
+    force: bool,
 ) -> Vec<DeviceReadout> {
     if !mock_readouts.is_empty() || suppress_real {
         return mock_readouts.to_vec();
     }
     if !use_real { return Vec::new(); }
     let mut out = Vec::new();
+    let mut enumerated_keys: Vec<String> = Vec::new();
     let mut by_key: BTreeMap<(u16, u16), Vec<openmouse_hid::DeviceInfo>> = BTreeMap::new();
     for d in openmouse_hid::enumerate_devices() { by_key.entry((d.vid, d.pid)).or_default().push(d); }
     for ((vid, pid), infos) in by_key {
+        let key = DeviceKey::from_vid_pid(vid, pid).as_str().to_string();
+        enumerated_keys.push(key.clone());
+        let paths: Vec<String> = infos.iter().map(|i| i.path.clone()).collect();
+        if !force {
+            if let Some(TileState::Connected(cached)) = tiles.get(&key) {
+                if let Some(sess) = sessions.get(&key) {
+                    if sess.transport.is_some() && same_paths(&sess.paths, &paths) {
+                        out.push(cached.clone());
+                        continue;
+                    }
+                }
+            }
+        }
         let Some(info) = infos.first() else { continue };
         let product = info.product.clone().unwrap_or_default();
         let Some(mut driver) = fresh_driver_for(vid, pid, &product) else { continue };
@@ -479,13 +527,23 @@ fn collect_readouts(
         match driver.connect_and_read(&mut transport, info) {
             Ok(readout) => {
                 let key = readout.key.as_str().to_string();
-                sessions.insert(key, DeviceSession { driver, transport: Some(transport) });
+                sessions.insert(key, DeviceSession { driver, transport: Some(transport), paths });
                 out.push(readout);
             }
             Err(e) => {
                 crate::logging::log_line(&format!("connect_and_read {vid:04x}:{pid:04x}: {e}"));
                 continue;
             }
+        }
+    }
+    // Devices no longer enumerated: drop their sessions, closing the HID
+    // group when no remaining session shares the same VID:PID.
+    let stale: Vec<String> = sessions.keys().filter(|k| !enumerated_keys.contains(*k)).cloned().collect();
+    for k in stale {
+        sessions.remove(&k);
+        if let Some(vp) = DeviceKey::parse(&k) {
+            let shared = sessions.keys().any(|other| DeviceKey::parse(other) == Some(vp));
+            if !shared { openmouse_hid::hid_close(&k); }
         }
     }
     out
@@ -717,7 +775,12 @@ fn execute_next_write(
     }
     std::thread::sleep(Duration::from_millis(crate::write_queue::SETTLE_MS));
     if let Some(info) = tile_device_info(engine, &edit.key) {
-        match check_readback(session.driver.connect_and_read(transport, &info), &edit.control_id, &edit.value) {
+        let base_ro = engine.tiles.get(&edit.key).and_then(|t| t.readout()).cloned();
+        let readback_result = match &base_ro {
+            Some(base) => session.driver.read_control_back(transport, &edit.control_id, base),
+            None => session.driver.connect_and_read(transport, &info),
+        };
+        match check_readback(readback_result, &edit.control_id, &edit.value) {
             Ok(readback) => {
                 engine.tiles.insert(edit.key.clone(), TileState::Connected(readback));
             }
@@ -888,7 +951,7 @@ mod tests {
     #[test]
     fn worker_mock_roundtrip() {
         let worker = DeviceWorker::spawn_with_mocks(vec![readout("046d:c547", 800.0)]);
-        worker.cmd_tx.send(EngineCmd::Refresh { quiet: false }).expect("send refresh");
+        worker.cmd_tx.send(EngineCmd::Refresh { quiet: false, force: true }).expect("send refresh");
         let rx = worker.event_rx.lock().expect("rx lock");
         let mut ev = rx.recv_timeout(Duration::from_secs(5)).expect("first event");
         if matches!(ev, EngineEvent::ProfilesChanged(_)) {
@@ -903,5 +966,32 @@ mod tests {
         }
         drop(rx);
         worker.shutdown();
+    }
+    #[test]
+    fn coalesce_collapses_refreshes_and_preserves_write_fifo() {
+        let (tx, rx) = mpsc::channel::<EngineCmd>();
+        for _ in 0..10 {
+            tx.send(EngineCmd::Refresh { quiet: true, force: false }).unwrap();
+        }
+        tx.send(EngineCmd::Write { key: "k".into(), control_id: "dpi".into(), value: json!(1600), confirmed: false }).unwrap();
+        tx.send(EngineCmd::Refresh { quiet: false, force: true }).unwrap();
+        let mut cmd = EngineCmd::Refresh { quiet: true, force: false };
+        let mut pending: VecDeque<EngineCmd> = VecDeque::new();
+        coalesce_pending_refresh(&rx, &mut cmd, &mut pending);
+        match cmd {
+            EngineCmd::Refresh { quiet, force } => {
+                assert!(!quiet, "a non-quiet refresh collapses quiet to false");
+                assert!(force, "a forced refresh collapses force to true");
+            }
+            other => panic!("unexpected cmd {other:?}"),
+        }
+        assert_eq!(pending.len(), 1, "only the Write stays queued");
+        assert!(matches!(pending.front(), Some(EngineCmd::Write { .. })));
+    }
+    #[test]
+    fn same_paths_is_order_insensitive() {
+        assert!(same_paths(&["b".into(), "a".into()], &["a".into(), "b".into()]));
+        assert!(!same_paths(&["a".into()], &["a".into(), "b".into()]));
+        assert!(same_paths(&[], &[]));
     }
 }

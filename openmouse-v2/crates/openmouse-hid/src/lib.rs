@@ -2,14 +2,48 @@ pub mod descriptor;
 pub mod routing;
 
 use parking_lot::Mutex;
-use routing::{group_key, is_declaring_only, rank_splits, SplitInfo};
+use routing::{group_key, rank_splits, SplitInfo};
 use std::collections::HashMap;
 use std::ffi::CString;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock, mpsc};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, OnceLock};
 
 pub const BUSY_ERROR: &str = "This device is already busy with another request. Try again in a moment.";
+
+/// FIDO security-key usage page: never opened, like the browser WebHID blocklist.
+pub const FIDO_USAGE_PAGE: u16 = 0xF1D0;
+
+/// Interface-selection guardrail for `hid_open`: always drop FIDO splits;
+/// drop standard (`< 0xFF00`) splits only when at least one vendor-defined
+/// (`>= 0xFF00`) split exists, so a device with no vendor interface still opens.
+fn select_open_candidates(found: Vec<DeviceInfo>, key: &str) -> Vec<DeviceInfo> {
+    let found: Vec<DeviceInfo> = found.into_iter().filter(|d| d.usage_page != FIDO_USAGE_PAGE).collect();
+    let has_vendor = found.iter().any(|d| d.usage_page >= 0xFF00);
+    if !has_vendor {
+        eprintln!("[hid] {key}: no vendor-defined interface; opening all non-FIDO splits");
+    }
+    found.into_iter().filter(|d| !has_vendor || d.usage_page >= 0xFF00).collect()
+}
+
+/// Declaring-split preference: applied for every VID:PID whenever at least
+/// one split declares a feature report. When nothing declares (descriptor
+/// parsing failed everywhere), fall back to trying all splits.
+fn should_skip_non_declaring(any_declaring: bool, split_declaring: bool) -> bool {
+    any_declaring && !split_declaring
+}
+
+/// A feature reply that is the exact echo of what was sent, or all zeros,
+/// carries no device data (matches `routing::record_reply`'s silent rules).
+fn reply_is_echo_or_zero(reply: &[u8], sent: &[u8]) -> bool {
+    (!reply.is_empty() && reply.iter().all(|b| *b == 0)) || (!sent.is_empty() && reply == sent)
+}
+
+/// Zero-pad a feature payload up to its descriptor-declared length
+/// (some platforms refuse feature reports of any other length).
+fn pad_to_declared(payload: &[u8], declared_len: usize) -> Vec<u8> {
+    let mut out = payload.to_vec();
+    out.resize(declared_len.max(payload.len()), 0);
+    out
+}
 
 pub use descriptor::{ReportDesc, ReportKind};
 pub use routing::RouteState;
@@ -20,9 +54,6 @@ pub struct DeviceInfo {
     pub product: Option<String>, pub path: String,
     pub usage_page: u16, pub usage: u16,
 }
-
-#[derive(Debug, Clone)]
-pub struct Report { pub split: String, pub data: Vec<u8> }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum WireDirection { In, Out, FeatureIn, FeatureOut }
@@ -101,19 +132,13 @@ pub fn enumerate_devices() -> Vec<DeviceInfo> {
 
 struct SplitDev { info: SplitInfo, device: Mutex<hidapi::HidDevice> }
 
-type LastReport = Option<(String, Vec<u8>, Instant)>;
-
 pub struct Group {
     pub key: String, pub vid: u16, pub pid: u16,
     splits: Vec<Arc<SplitDev>>,
-    stop: Arc<AtomicBool>,
-    readers: Mutex<Vec<std::thread::Thread>>,
     route: Arc<Mutex<routing::RouteState>>,
-    last: Arc<Mutex<LastReport>>,
-    report_rx: Mutex<Option<mpsc::Receiver<Report>>>,
 }
 
-/// Blocking is safe: readers hold the lock only across a 10 ms read_timeout.
+/// Blocking is safe: callers hold the lock only across one HID transfer.
 fn lock_dev(dev: &SplitDev) -> Option<parking_lot::MutexGuard<'_, hidapi::HidDevice>> {
     Some(dev.device.lock())
 }
@@ -122,27 +147,24 @@ impl Group {
 
     fn empty(vid: u16, pid: u16) -> Self {
         Self { key: group_key(vid, pid), vid, pid, splits: Vec::new(),
-               stop: Arc::new(AtomicBool::new(false)), readers: Mutex::new(Vec::new()),
-               route: Arc::new(Mutex::new(routing::RouteState::default())),
-               last: Arc::new(Mutex::new(None)), report_rx: Mutex::new(None) }
+               route: Arc::new(Mutex::new(routing::RouteState::default())) }
     }
 
     pub fn send_feature(&self, payload: &[u8]) -> Result<Vec<u8>, String> {
         if payload.is_empty() { return Err("empty feature payload".into()); }
         emit_wire(&self.key, WireDirection::FeatureOut, payload);
         let report_id = payload[0];
-        let declaring_only = is_declaring_only(self.vid, self.pid);
         let infos = self.split_infos();
         let any_declaring = infos.iter().any(|s| !s.feature_lens.is_empty());
         let hinted = { let r = self.route.lock(); r.cached(report_id, payload.len()).cloned() };
         let attempts = self.route.lock().order_attempts(&infos, report_id, payload.len(), hinted.as_deref());
         let mut last_err: Option<String> = None;
         for info in attempts {
-            if declaring_only && any_declaring && info.feature_lens.is_empty() { continue; }
+            if should_skip_non_declaring(any_declaring, !info.feature_lens.is_empty()) { continue; }
             let Some(dev) = self.splits.iter().find(|s| s.info.id == info.id) else { continue };
             let Some(device) = lock_dev(dev) else { last_err = Some(BUSY_ERROR.into()); continue };
             if let Err(e) = device.send_feature_report(payload) { last_err = Some(e.to_string()); continue; }
-            let len = info.feature_lens.iter().max().copied().unwrap_or_else(|| payload.len().max(64));
+            let len = info.feature_lens.iter().map(|(_, l)| *l).max().unwrap_or_else(|| payload.len().max(64));
             let mut buf = vec![0u8; len.max(1)];
             buf[0] = report_id;
             match device.get_feature_report(&mut buf) {
@@ -150,6 +172,11 @@ impl Group {
                 Ok(n) => {
                     let reply = buf[..n.min(buf.len())].to_vec();
                     emit_wire(&self.key, WireDirection::FeatureIn, &reply);
+                    if reply_is_echo_or_zero(&reply, payload) {
+                        self.route.lock().record_reply(&info.id, report_id, payload, &reply);
+                        last_err = Some("echo/zero feature reply".into());
+                        continue;
+                    }
                     self.route.lock().record_reply(&info.id, report_id, payload, &reply);
                     return Ok(reply);
                 }
@@ -161,17 +188,16 @@ impl Group {
 
     /// buf[0] must carry the report id for hidapi.
     pub fn get_feature(&self, report_id: u8, len: usize) -> Result<Vec<u8>, String> {
-        let declaring_only = is_declaring_only(self.vid, self.pid);
         let infos = self.split_infos();
         let any_declaring = infos.iter().any(|s| !s.feature_lens.is_empty());
         let hinted = { let r = self.route.lock(); r.cached(report_id, len.max(1)).cloned() };
         let attempts = self.route.lock().order_attempts(&infos, report_id, len.max(1), hinted.as_deref());
         let mut last_err: Option<String> = None;
         for info in attempts {
-            if declaring_only && any_declaring && info.feature_lens.is_empty() { continue; }
+            if should_skip_non_declaring(any_declaring, !info.feature_lens.is_empty()) { continue; }
             let Some(dev) = self.splits.iter().find(|s| s.info.id == info.id) else { continue };
             let Some(device) = lock_dev(dev) else { last_err = Some(BUSY_ERROR.into()); continue };
-            let declared = info.feature_lens.iter().max().copied().unwrap_or(0);
+            let declared = info.feature_lens.iter().map(|(_, l)| *l).max().unwrap_or(0);
             let mut buf = vec![0u8; len.max(declared).max(1)];
             buf[0] = report_id;
             match device.get_feature_report(&mut buf) {
@@ -179,6 +205,14 @@ impl Group {
                 Ok(n) => {
                     let reply = buf[..n.min(buf.len())].to_vec();
                     emit_wire(&self.key, WireDirection::FeatureIn, &reply);
+                    // An untouched buffer ([id, 0, 0, …]) or all-zero reply carries no data.
+                    let mut sentinel = vec![0u8; reply.len()];
+                    if !sentinel.is_empty() { sentinel[0] = report_id; }
+                    if reply_is_echo_or_zero(&reply, &sentinel) {
+                        self.route.lock().record_reply(&info.id, report_id, &reply, &reply);
+                        last_err = Some("echo/zero feature reply".into());
+                        continue;
+                    }
                     self.route.lock().record_reply(&info.id, report_id, &[report_id], &reply);
                     return Ok(reply);
                 }
@@ -192,17 +226,18 @@ impl Group {
         if payload.is_empty() { return Err("empty feature payload".into()); }
         emit_wire(&self.key, WireDirection::FeatureOut, payload);
         let report_id = payload[0];
-        let declaring_only = is_declaring_only(self.vid, self.pid);
         let infos = self.split_infos();
         let any_declaring = infos.iter().any(|s| !s.feature_lens.is_empty());
         let hinted = { let r = self.route.lock(); r.cached(report_id, payload.len()).cloned() };
         let attempts = self.route.lock().order_attempts(&infos, report_id, payload.len(), hinted.as_deref());
         let mut last_err: Option<String> = None;
         for info in attempts {
-            if declaring_only && any_declaring && info.feature_lens.is_empty() { continue; }
+            if should_skip_non_declaring(any_declaring, !info.feature_lens.is_empty()) { continue; }
             let Some(dev) = self.splits.iter().find(|s| s.info.id == info.id) else { continue };
             let Some(device) = lock_dev(dev) else { last_err = Some(BUSY_ERROR.into()); continue };
-            match device.send_feature_report(payload) {
+            let declared_len = info.feature_lens.iter().find(|(id, _)| *id == report_id).map(|(_, l)| *l).unwrap_or(payload.len());
+            let padded = pad_to_declared(payload, declared_len);
+            match device.send_feature_report(&padded) {
                 Ok(()) => {
                     self.route.lock().record_send(&info.id, report_id, payload.len());
                     return Ok(());
@@ -236,14 +271,9 @@ impl Group {
         Err(last_err)
     }
 
-    pub fn try_recv_report(&self) -> Option<Report> {
-        let rx = self.report_rx.lock();
-        rx.as_ref().and_then(|r| r.try_recv().ok())
-    }
-
     fn shutdown(&self) {
-        self.stop.store(true, Ordering::SeqCst);
-        for t in self.readers.lock().iter() { t.unpark(); }
+        // No background threads to stop: OS handles are released when the
+        // last Arc<Group> drops after registry removal in hid_close.
     }
 }
 
@@ -264,6 +294,7 @@ pub fn hid_open(vid: u16, pid: u16) -> Result<Arc<Group>, String> {
     let key = group_key(vid, pid);
     if let Some(g) = registry().lock().get(&key).cloned() { return Ok(g); }
     let found: Vec<DeviceInfo> = enumerate_devices().into_iter().filter(|d| d.vid == vid && d.pid == pid).collect();
+    let found = select_open_candidates(found, &key);
     if found.is_empty() { return Err(format!("no HID device {key}")); }
     let raw: Vec<SplitInfo> = found.iter().map(|d| SplitInfo {
         id: d.path.clone(), usage_page: d.usage_page, usage: d.usage, feature_lens: Vec::new(),
@@ -274,9 +305,7 @@ pub fn hid_open(vid: u16, pid: u16) -> Result<Arc<Group>, String> {
         infos.retain(|s| seen.insert(s.id.clone()));
     }
     let handle = HidApiHandle::new()?;
-    let (tx, rx) = mpsc::channel::<Report>();
     let mut group = Group::empty(vid, pid);
-    group.report_rx = Mutex::new(Some(rx));
     for mut info in infos {
         let Ok(cpath) = CString::new(info.id.as_str()) else { continue };
         let device = match handle.with(|api| api.open_path(&cpath).map_err(|e| e.to_string())) { Ok(d) => d, Err(_) => continue };
@@ -285,7 +314,7 @@ pub fn hid_open(vid: u16, pid: u16) -> Result<Arc<Group>, String> {
         if let Ok(n) = device.get_report_descriptor(&mut buf) {
             if n > 0 {
                 if let Ok(reports) = descriptor::parse_descriptor(&buf[..n]) {
-                    lens = reports.iter().filter(|r| r.kind == ReportKind::Feature).map(|r| r.buffer_len()).collect();
+                    lens = reports.iter().filter(|r| r.kind == ReportKind::Feature).map(|r| (r.report_id, r.buffer_len())).collect();
                 }
             }
         }
@@ -294,56 +323,6 @@ pub fn hid_open(vid: u16, pid: u16) -> Result<Arc<Group>, String> {
     }
     if group.splits.is_empty() { return Err(format!("could not open any split for {key}")); }
     let group = Arc::new(group);
-    {
-        let mut readers = group.readers.lock();
-        for dev in &group.splits {
-            let dev = dev.clone();
-            let stop = group.stop.clone();
-            let last = group.last.clone();
-            let tx = tx.clone();
-            let split_id = dev.info.id.clone();
-            let group_key = group.key.clone();
-            let spawned = std::thread::Builder::new().name(format!("hid-reader-{split_id}")).spawn(move || {
-                let mut buf = [0u8; 64];
-                let mut consecutive_errors: u32 = 0;
-                let mut last_ok = Instant::now();
-                while !stop.load(Ordering::SeqCst) {
-                    if last_ok.elapsed() >= Duration::from_secs(2) {
-                        std::thread::park_timeout(Duration::from_millis(100));
-                        continue;
-                    }
-                    let Some(device) = dev.device.try_lock() else { std::thread::sleep(Duration::from_millis(2)); continue };
-                    match device.read_timeout(&mut buf, 10) {
-                        Ok(n) if n > 0 => {
-                            consecutive_errors = 0;
-                            last_ok = Instant::now();
-                            let data = buf[..n].to_vec();
-                            drop(device);
-                            std::thread::sleep(Duration::from_millis(5));
-                            let now = Instant::now();
-                            let dup = {
-                                let mut guard = last.lock();
-                                let d = routing::is_duplicate(&guard, &split_id, &data, now);
-                                if !d { *guard = Some((split_id.clone(), data.clone(), now)); }
-                                d
-                            };
-                            if !dup { emit_wire(&group_key, WireDirection::In, &data); let _ = tx.send(Report { split: split_id.clone(), data }); }
-                        }
-                        Ok(_) => { drop(device); }
-                        Err(e) => {
-                            drop(device);
-                            consecutive_errors += 1;
-                            if consecutive_errors == 1 {
-                                eprintln!("hid reader {split_id}: {e}");
-                            }
-                            std::thread::sleep(Duration::from_millis(backoff_ms(consecutive_errors)));
-                        }
-                    }
-                }
-            });
-            if let Ok(h) = spawned { readers.push(h.thread().clone()); }
-        }
-    }
     registry().lock().insert(key, group.clone());
     Ok(group)
 }
@@ -399,5 +378,44 @@ mod tests {
     #[test]    fn empty_feature_payload_is_error_not_panic() {
         let g = Group::empty(0x046d, 0xc547);
         assert!(g.send_feature(&[]).is_err());
+    }
+    fn dev(usage_page: u16, path: &str) -> DeviceInfo {
+        DeviceInfo { vid: 0x1d57, pid: 0xfa60, product: None, path: path.into(), usage_page, usage: 0 }
+    }
+    #[test]
+    fn fido_splits_always_excluded() {
+        let got = select_open_candidates(vec![dev(FIDO_USAGE_PAGE, "fido"), dev(0xFF00, "vendor")], "1d57:fa60");
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].path, "vendor");
+        assert!(select_open_candidates(vec![dev(FIDO_USAGE_PAGE, "fido")], "1d57:fa60").is_empty());
+    }
+    #[test]
+    fn standard_splits_skipped_only_when_vendor_exists() {
+        let got = select_open_candidates(vec![dev(0x0001, "mouse"), dev(0xFF00, "vendor")], "k");
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].path, "vendor");
+        let got = select_open_candidates(vec![dev(0x0001, "mouse"), dev(0x000C, "consumer")], "k");
+        assert_eq!(got.len(), 2);
+    }
+    #[test]
+    fn non_declaring_skipped_only_when_any_declaring() {
+        assert!(should_skip_non_declaring(true, false));
+        assert!(!should_skip_non_declaring(true, true));
+        assert!(!should_skip_non_declaring(false, false));
+        assert!(!should_skip_non_declaring(false, true));
+    }
+    #[test]
+    fn echo_and_zero_replies_detected() {
+        assert!(reply_is_echo_or_zero(&[1, 2, 3], &[1, 2, 3]));
+        assert!(reply_is_echo_or_zero(&[0, 0, 0], &[1, 2, 3]));
+        assert!(reply_is_echo_or_zero(&[1, 0, 0], &[1, 0, 0]));
+        assert!(!reply_is_echo_or_zero(&[1, 2, 4], &[1, 2, 3]));
+        assert!(!reply_is_echo_or_zero(&[1, 0, 5], &[9, 9, 9]));
+    }
+    #[test]
+    fn pad_to_declared_extends_with_zeros_and_never_shrinks() {
+        assert_eq!(pad_to_declared(&[0x06, 0x09, 0x01], 9), vec![0x06, 0x09, 0x01, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(pad_to_declared(&[1, 2, 3, 4], 2), vec![1, 2, 3, 4]);
+        assert_eq!(pad_to_declared(&[0x04, 0x38], 56).len(), 56);
     }
 }

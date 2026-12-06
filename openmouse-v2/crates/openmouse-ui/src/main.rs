@@ -127,6 +127,7 @@ fn main() {
     let autostart_flag = autostart::is_autostart_arg(&args[1..]);
 
     let mut worker_keepalive: Option<Arc<Mutex<DeviceWorker>>> = None;
+    let mut _hid_owner_lock: Option<openmouse_platform::single_instance::HidOwnerLock> = None;
     let bridge_tx = if !mock_mode {
         openmouse_ui::client::spawn_bridge(
             openmouse_ui::state::ensure_event_queue(),
@@ -153,7 +154,25 @@ fn main() {
                 }
             };
             let _instance = instance;
-            let worker = DeviceWorker::spawn();
+            let worker_opt: Option<DeviceWorker> = if mock_mode {
+                Some(DeviceWorker::spawn())
+            } else {
+                match openmouse_platform::single_instance::HidOwnerLock::try_acquire(&default_dir()) {
+                    Ok(Some(lock)) => {
+                        _hid_owner_lock = Some(lock);
+                        Some(DeviceWorker::spawn())
+                    }
+                    Ok(None) => {
+                        eprintln!("openmouse: another process owns HID devices; starting read-only (no HID access)");
+                        None
+                    }
+                    Err(e) => {
+                        eprintln!("openmouse: HID owner lock failed ({e}); starting read-only (no HID access)");
+                        None
+                    }
+                }
+            };
+            if let Some(worker) = worker_opt {
             let tx = worker.cmd_tx.clone();
             openmouse_ui::state::attach_cmd_tx(tx.clone());
             {
@@ -180,11 +199,20 @@ fn main() {
             }).ok();
             worker_keepalive = Some(Arc::new(Mutex::new(worker)));
             tx
+            } else {
+                // Read-only: a detached channel whose sends fail harmlessly.
+                let (tx, rx) = std::sync::mpsc::channel::<EngineCmd>();
+                drop(rx);
+                openmouse_ui::state::attach_cmd_tx(tx.clone());
+                tx
+            }
         }
     };
     let embedded = worker_keepalive.is_some();
 
-    cmd_tx.send(EngineCmd::Refresh { quiet: false }).ok();
+    if embedded {
+        cmd_tx.send(EngineCmd::Refresh { quiet: false, force: true }).ok();
+    }
 
     #[cfg(target_os = "linux")]
     let _omarchy_watch = openmouse_platform::omarchy::spawn_omarchy_watcher(|seed| {
@@ -219,7 +247,7 @@ fn main() {
                 std::thread::sleep(poll_interval(true));
                 if let Some(ev) = monitor.poll() {
                     logging::log_line(&format!("hotplug: +{:?} -{:?}", ev.added, ev.removed));
-                    if cmd_tx_h.send(EngineCmd::Refresh { quiet: true }).is_err() { break; }
+                    if cmd_tx_h.send(EngineCmd::Refresh { quiet: true, force: false }).is_err() { break; }
                 }
             }
         }).ok();
@@ -260,7 +288,7 @@ fn main() {
                             let _ = cmd_tx_g.send(EngineCmd::ActiveGame(None));
                         }
                     }
-                    if cmd_tx_g.send(EngineCmd::Refresh { quiet: true }).is_err() { return; }
+                    if cmd_tx_g.send(EngineCmd::Refresh { quiet: true, force: false }).is_err() { return; }
                 }
             }
         }).ok();

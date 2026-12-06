@@ -1,6 +1,6 @@
 use interprocess::TryClone as _;
 use openmouse_core::engine::{EngineCmd, EngineEvent};
-use openmouse_core::rpc::{RpcEvent, RpcRequest};
+use openmouse_core::rpc::{RpcEvent, RpcRequest, RPC_PROTOCOL_VERSION};
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -126,7 +126,7 @@ fn cmd_to_rpc(cmd: &EngineCmd) -> Option<RpcRequest> {
 
 fn event_to_engine(ev: RpcEvent) -> Option<EngineEvent> {
     match ev {
-        RpcEvent::Snapshot { tiles } => Some(EngineEvent::Snapshot { tiles, selected: None }),
+        RpcEvent::Snapshot { tiles, selected } => Some(EngineEvent::Snapshot { tiles, selected }),
         RpcEvent::Warning { warning } => Some(EngineEvent::Warning(warning)),
         RpcEvent::WriteFinished { key, control_id, ok, message } => {
             Some(EngineEvent::WriteFinished { key, control_id, ok, message })
@@ -143,7 +143,7 @@ fn event_to_engine(ev: RpcEvent) -> Option<EngineEvent> {
         }
         RpcEvent::UsbTopologyChanged => Some(EngineEvent::UsbTopologyChanged),
         RpcEvent::Error { message } => Some(EngineEvent::Toast(message)),
-        RpcEvent::Pong | RpcEvent::Ok | RpcEvent::WriteResult { .. } | RpcEvent::Devices { .. } | RpcEvent::State { .. } => None,
+        RpcEvent::Pong { .. } | RpcEvent::Ok | RpcEvent::WriteResult { .. } | RpcEvent::Devices { .. } | RpcEvent::State { .. } => None,
     }
 }
 
@@ -169,8 +169,25 @@ pub fn spawn_bridge(
             let mut stream = Some(initial);
             let mut attempt: u32 = 0;
             loop {
+                if stream.is_none() {
+                    match connect_daemon() {
+                        Some(s) => stream = Some(s),
+                        None => {
+                            try_spawn_daemon();
+                            match connect_or_spawn() {
+                                Some(s) => stream = Some(s),
+                                None => {
+                                    std::thread::sleep(Duration::from_millis(backoff_ms(attempt)));
+                                    attempt = attempt.saturating_add(1).min(3);
+                                    continue;
+                                }
+                            }
+                        }
+                    }
+                }
                 let current = stream.as_ref().expect("stream present at loop top");
                 let _ = write_rpc(current, &RpcRequest::GetState);
+                let _ = write_rpc(current, &RpcRequest::Ping);
                 if write_rpc(current, &RpcRequest::Subscribe) {
                     attempt = 0;
                 }
@@ -228,6 +245,16 @@ pub fn spawn_bridge(
                         continue;
                     }
                     if let Ok(ev) = serde_json::from_str::<RpcEvent>(trimmed) {
+                        if let RpcEvent::Pong { version } = ev {
+                            if version != RPC_PROTOCOL_VERSION {
+                                eprintln!("openmouse: openmoused protocol mismatch (daemon v{version}, ui v{RPC_PROTOCOL_VERSION}); please restart daemon");
+                                if let Ok(mut q) = event_queue.lock() {
+                                    q.push_back(EngineEvent::Toast("openmoused protocol mismatch; please restart daemon".to_string()));
+                                }
+                                wake();
+                            }
+                            continue;
+                        }
                         if let Some(engine_ev) = event_to_engine(ev) {
                             if let Ok(mut q) = event_queue.lock() {
                                 q.push_back(engine_ev);
@@ -307,7 +334,7 @@ mod tests {
                     }
                 }
                 std::thread::sleep(Duration::from_millis(snap_after_ms));
-                let snap = RpcEvent::Snapshot { tiles: vec![] };
+                let snap = RpcEvent::Snapshot { tiles: vec![], selected: None };
                 let _ = stream.write_all(snap.to_line().as_bytes());
                 let _ = stream.write_all(b"\n");
                 let _ = stream.flush();

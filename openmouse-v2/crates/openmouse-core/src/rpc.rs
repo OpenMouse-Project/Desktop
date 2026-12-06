@@ -3,6 +3,9 @@ use crate::profiles::Profiles;
 use crate::write_safety::PendingWarning;
 use serde::{Deserialize, Serialize};
 
+/// Wire protocol version exchanged via `Ping`/`Pong` on (re)connect.
+pub const RPC_PROTOCOL_VERSION: u32 = 2;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum RpcRequest {
@@ -54,11 +57,15 @@ impl DeviceSummary {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum RpcEvent {
-    Pong,
+    Pong { #[serde(default)] version: u32 },
     Ok,
     Devices { devices: Vec<DeviceSummary> },
     State { snapshot: StatusSnapshot },
-    Snapshot { tiles: Vec<(String, TileState)> },
+    Snapshot {
+        tiles: Vec<(String, TileState)>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        selected: Option<String>,
+    },
     Warning { warning: PendingWarning },
     WriteResult { status: String, #[serde(default, skip_serializing_if = "Option::is_none")] message: Option<String> },
     WriteFinished { key: String, control_id: String, ok: bool, message: String },

@@ -7,7 +7,7 @@ use interprocess::local_socket::{GenericNamespaced, ToNsName};
 use openmouse_core::engine::{DeviceWorker, EngineCmd, EngineEvent, SharedStatus, TileState};
 use openmouse_core::logging;
 use openmouse_core::profiles::Profiles;
-use openmouse_core::rpc::{DeviceSummary, RpcEvent, RpcRequest};
+use openmouse_core::rpc::{DeviceSummary, RpcEvent, RpcRequest, RPC_PROTOCOL_VERSION};
 use openmouse_core::write_safety::PendingWarning;
 use openmouse_platform::single_instance::{
     InstanceRole, acquire, default_dir, set_status_provider,
@@ -29,6 +29,7 @@ struct Hub {
     legacy_subscribers: Mutex<Vec<SyncSender<String>>>,
     sniff_clients: Mutex<Vec<(String, SyncSender<String>)>>,
     tiles: Mutex<Vec<(String, TileState)>>,
+    selected: Mutex<Option<String>>,
     profiles: Mutex<Profiles>,
 }
 
@@ -196,7 +197,7 @@ fn handle_rpc(
 ) {
     match req {
         RpcRequest::Ping => {
-            write_line(writer, &RpcEvent::Pong.to_line());
+            write_line(writer, &RpcEvent::Pong { version: RPC_PROTOCOL_VERSION }.to_line());
         }
         RpcRequest::ListDevices => {
             let tiles = hub.tiles.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -331,6 +332,11 @@ fn handle_rpc(
             }
             let snap = shared.0.lock().unwrap_or_else(|e| e.into_inner()).clone();
             write_line(writer, &RpcEvent::State { snapshot: snap }.to_line());
+            let tiles = hub.tiles.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let selected = hub.selected.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            write_line(writer, &RpcEvent::Snapshot { tiles, selected }.to_line());
+            let profiles = hub.profiles.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            write_line(writer, &RpcEvent::ProfilesChanged { profiles }.to_line());
         }
         RpcRequest::Sniff { device_key } => {
             if let Ok(clone) = reader_stream.try_clone() {
@@ -397,12 +403,6 @@ fn handle_client(
 
 fn main() {
     logging::init();
-    let worker = DeviceWorker::spawn();
-    let shared = worker.status.clone();
-    {
-        let shared2 = shared.clone();
-        set_status_provider(Arc::new(move || snapshot_json(&shared2)));
-    }
     let _primary = match acquire(&default_dir(), false) {
         Ok(InstanceRole::Primary(p)) => p,
         Ok(InstanceRole::Secondary { .. }) => return,
@@ -411,6 +411,23 @@ fn main() {
             return;
         }
     };
+    let _hid_owner_lock = match openmouse_platform::single_instance::HidOwnerLock::try_acquire(&default_dir()) {
+        Ok(Some(lock)) => lock,
+        Ok(None) => {
+            eprintln!("openmoused: another process owns HID devices (hid-owner.lock held); exiting");
+            return;
+        }
+        Err(e) => {
+            eprintln!("openmoused: failed to acquire HID owner lock: {e}");
+            return;
+        }
+    };
+    let worker = DeviceWorker::spawn();
+    let shared = worker.status.clone();
+    {
+        let shared2 = shared.clone();
+        set_status_provider(Arc::new(move || snapshot_json(&shared2)));
+    }
 
     let hub = Arc::new(Hub::default());
     {
@@ -494,12 +511,13 @@ fn main() {
                 let mut last_legacy = String::new();
                 while let Ok(ev) = lock.recv() {
                     let rpc: Option<RpcEvent> = match &ev {
-                        EngineEvent::Snapshot { tiles, .. } => {
+                        EngineEvent::Snapshot { tiles, selected } => {
                             hub2.tiles
                                 .lock()
                                 .unwrap_or_else(|e| e.into_inner())
                                 .clone_from(tiles);
-                            Some(RpcEvent::Snapshot { tiles: tiles.clone() })
+                            *hub2.selected.lock().unwrap_or_else(|e| e.into_inner()) = selected.clone();
+                            Some(RpcEvent::Snapshot { tiles: tiles.clone(), selected: selected.clone() })
                         }
                         EngineEvent::Warning(w) => Some(RpcEvent::Warning { warning: w.clone() }),
                         EngineEvent::WriteFinished { key, control_id, ok, message } => {
@@ -547,7 +565,7 @@ fn main() {
             .ok();
     }
 
-    worker.cmd_tx.send(EngineCmd::Refresh { quiet: false }).ok();
+    worker.cmd_tx.send(EngineCmd::Refresh { quiet: false, force: false }).ok();
 
     let games_shared: Arc<Mutex<Vec<openmouse_platform::install_scan::InstalledGame>>> =
         Arc::new(Mutex::new(Vec::new()));
@@ -576,7 +594,7 @@ fn main() {
                                 let _ = cmd_tx.send(EngineCmd::ActiveGame(None));
                             }
                         }
-                        if cmd_tx.send(EngineCmd::Refresh { quiet: true }).is_err() { return; }
+                        if cmd_tx.send(EngineCmd::Refresh { quiet: true, force: false }).is_err() { return; }
                     }
                 }
             })
@@ -608,7 +626,7 @@ fn main() {
                 let mut monitor = openmouse_platform::hotplug::HotplugMonitor::new();
                 loop {
                     std::thread::sleep(openmouse_platform::hotplug::poll_interval(true));
-                    if monitor.poll().is_some() && cmd_tx.send(EngineCmd::Refresh { quiet: true }).is_err() { break; }
+                    if monitor.poll().is_some() && cmd_tx.send(EngineCmd::Refresh { quiet: true, force: false }).is_err() { break; }
                 }
             })
             .ok();

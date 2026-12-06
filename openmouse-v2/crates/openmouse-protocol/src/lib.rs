@@ -40,7 +40,7 @@ impl HidTransport for GroupTransport {
         self.0.write_output(payload).map_err(map_err)
     }
     fn input(&mut self, timeout_ms: u32) -> Result<Option<Vec<u8>>, ProtocolError> {
-        let mut buf = vec![0u8; 64];
+        let mut buf = vec![0u8; 256];
         match self.0.read_report(&mut buf, timeout_ms as i32) {
             Ok(n) => { buf.truncate(n); Ok(Some(buf)) }
             Err(e) if e.contains("0-byte") || e.contains("no split") => Ok(None),
@@ -55,5 +55,12 @@ pub trait DeviceDriver: Send {
     fn is_keyboard(&self) -> bool { false }
     fn score(&self, vid: u16, pid: u16, product: &str) -> Option<u32>;
     fn connect_and_read(&mut self, transport: &mut dyn HidTransport, info: &openmouse_hid::DeviceInfo) -> Result<DeviceReadout, ProtocolError>;
+    /// Targeted post-write verification for one control. Default: full read.
+    fn read_control_back(&mut self, transport: &mut dyn HidTransport, control_id: &str, base: &DeviceReadout) -> Result<DeviceReadout, ProtocolError> {
+        let _ = control_id;
+        let (vid, pid) = DeviceKey::parse(base.key.as_str()).unwrap_or((0, 0));
+        let info = openmouse_hid::DeviceInfo { vid, pid, product: Some(base.name.clone()), path: String::new(), usage_page: 1, usage: 2 };
+        self.connect_and_read(transport, &info)
+    }
     fn write_control(&mut self, transport: &mut dyn HidTransport, control_id: &str, value: &Value) -> Result<(), ProtocolError>;
 }

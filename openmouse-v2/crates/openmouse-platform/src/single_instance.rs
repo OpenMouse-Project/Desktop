@@ -55,6 +55,25 @@ impl PrimaryInstance {
     pub fn dir(&self) -> &Path { &self.dir }
 }
 
+/// Cross-process advisory lock naming the single process allowed to open
+/// HID devices. Held for the owner's lifetime; released on drop/process exit.
+#[allow(dead_code)] // field held only for the advisory-lock side effect
+pub struct HidOwnerLock(File);
+
+impl HidOwnerLock {
+    /// `Ok(Some)` acquired, `Ok(None)` another process holds it,
+    /// `Err` the lock file could not be opened/locked.
+    pub fn try_acquire(dir: &Path) -> std::io::Result<Option<Self>> {
+        fs::create_dir_all(dir)?;
+        let file = OpenOptions::new().create(true).write(true).truncate(false).open(dir.join("hid-owner.lock"))?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(Self(file))),
+            Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+            Err(std::fs::TryLockError::Error(e)) => Err(e),
+        }
+    }
+}
+
 fn read_line_capped_n<R: Read>(reader: &mut R, cap: usize) -> std::io::Result<String> {
     let mut bytes = Vec::new();
     let mut buf = [0u8; 1];
@@ -327,5 +346,17 @@ mod single_instance_tests {
             }
         }
         assert!(got_update, "subscribe pushed updated snapshot");
+    }
+    #[test]
+    fn hid_owner_lock_excludes_second_handle_until_drop() {
+        let dir = std::env::temp_dir().join(format!("openmouse-hidowner-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let first = HidOwnerLock::try_acquire(&dir).expect("first acquire").expect("first lock held");
+        assert!(HidOwnerLock::try_acquire(&dir).expect("second acquire").is_none());
+        drop(first);
+        let third = HidOwnerLock::try_acquire(&dir).expect("third acquire");
+        assert!(third.is_some());
+        drop(third);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

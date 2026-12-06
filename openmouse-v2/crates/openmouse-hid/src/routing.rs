@@ -12,7 +12,8 @@ pub struct SplitInfo {
     pub id: String,
     pub usage_page: u16,
     pub usage: u16,
-    pub feature_lens: Vec<usize>,
+    /// Declared feature reports as (report_id, buffer_len incl. id byte).
+    pub feature_lens: Vec<(u8, usize)>,
 }
 
 pub fn rank_splits(splits: &[SplitInfo], preferred: Option<(u16, u16)>) -> Vec<SplitInfo> {
@@ -40,7 +41,7 @@ impl RouteState {
     pub fn order_attempts(&self, splits: &[SplitInfo], _report_id: u8, expected_len: usize, hinted: Option<&str>) -> Vec<SplitInfo> {
         let mut v: Vec<&SplitInfo> = splits.iter().collect();
         v.sort_by_key(|s| {
-            let exact_len = s.feature_lens.contains(&expected_len);
+            let exact_len = s.feature_lens.iter().any(|(_, len)| *len == expected_len);
             let is_hinted = hinted == Some(s.id.as_str());
             let declaring = !s.feature_lens.is_empty();
             let silent = self.is_silent(&s.id);
@@ -81,7 +82,7 @@ pub fn is_duplicate(
 mod tests {
     use super::*;
     fn split(id: &str, page: u16, usage: u16, lens: &[usize]) -> SplitInfo {
-        SplitInfo { id: id.into(), usage_page: page, usage, feature_lens: lens.to_vec() }
+        SplitInfo { id: id.into(), usage_page: page, usage, feature_lens: lens.iter().map(|l| (0, *l)).collect() }
     }
     #[test]
     fn ranking_prefers_exact_then_vendor_then_consumer() {
