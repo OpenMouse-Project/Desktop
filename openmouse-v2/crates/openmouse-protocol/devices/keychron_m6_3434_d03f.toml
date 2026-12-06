@@ -1,0 +1,12 @@
+name = "Keychron M6"
+brand = "Keychron"
+vid = 13364
+pids = [53311, 53344]
+family = "telink"
+dpi_min = 100
+dpi_max = 26000
+dpi_step = 50
+max_stages = 6
+polling_rates = [125, 250, 500, 1000]
+has_battery = true
+quirks = []

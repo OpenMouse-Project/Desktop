@@ -1,0 +1,21 @@
+[package]
+name = "openmouse-daemon"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "openmoused"
+path = "src/main.rs"
+
+[dependencies]
+openmouse-core = { path = "../openmouse-core" }
+openmouse-platform = { path = "../openmouse-platform" }
+openmouse-hid = { path = "../openmouse-hid"}
+interprocess = "2"
+serde_json = "1"
+signal-hook = "0.3"
+
+[dev-dependencies]
+interprocess = "2"
+serde_json = "1"

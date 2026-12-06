@@ -1,0 +1,40 @@
+[settings]
+cargo.binstall = true
+cargo.binstall_native = true
+
+[env]
+RUST_BACKTRACE = "1"
+MBX_DISPLAY = "plain"
+
+[tools]
+rust = { version = "stable", mr_boxington = true }
+mr-boxington = "latest"
+cargo-binstall = "latest"
+"cargo:cargo-nextest" = "latest"
+"cargo:cargo-deny" = "latest"
+"cargo:cargo-machete" = "latest"
+
+[tasks.check]
+description = "Type-check the entire workspace via mbx"
+run = "cargo check --workspace --all-targets"
+
+[tasks.test]
+description = "Run all workspace tests with cargo-nextest"
+run = "cargo nextest run --workspace --all-features"
+
+[tasks.lint]
+description = "Run clippy, cargo-deny, and cargo-machete"
+run = [
+  "cargo clippy --workspace --all-targets -- -D warnings",
+  "cargo deny check",
+  "cargo machete",
+  "./scripts/guardrails.sh",
+]
+
+[tasks.cache-stats]
+description = "Explain the last mbx build cache hits/misses"
+run = "mbx explain --last"
+
+[tasks.guardrails]
+description = "Run architecture guardrails (view file sizes, layer rules, Select contract)"
+run = "./scripts/guardrails.sh"

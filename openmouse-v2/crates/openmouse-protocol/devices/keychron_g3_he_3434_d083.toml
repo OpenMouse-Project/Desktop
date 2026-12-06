@@ -1,0 +1,12 @@
+name = "Keychron G3 HE"
+brand = "Keychron"
+vid = 13364
+pids = [53379, 53411]
+family = "telink"
+dpi_min = 50
+dpi_max = 40000
+dpi_step = 50
+max_stages = 6
+polling_rates = [125, 250, 500, 1000, 2000, 4000, 8000]
+has_battery = true
+quirks = []

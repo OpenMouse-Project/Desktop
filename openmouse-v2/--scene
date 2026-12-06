@@ -1,0 +1,3439 @@
+{
+  "accessibility": {
+    "bounds": [
+      0.0,
+      0.0,
+      1100.0,
+      720.0
+    ],
+    "children": [
+      {
+        "bounds": [
+          0.0,
+          0.0,
+          1100.0,
+          720.0
+        ],
+        "children": [
+          {
+            "bounds": [
+              0.0,
+              0.0,
+              1100.0,
+              720.0
+            ],
+            "children": [
+              {
+                "bounds": [
+                  0.0,
+                  0.0,
+                  1100.0,
+                  720.0
+                ],
+                "children": [
+                  {
+                    "bounds": [
+                      0.0,
+                      0.0,
+                      280.0,
+                      720.0
+                    ],
+                    "children": [
+                      {
+                        "bounds": [
+                          0.0,
+                          0.0,
+                          280.0,
+                          720.0
+                        ],
+                        "children": [
+                          {
+                            "bounds": [
+                              0.0,
+                              0.0,
+                              280.0,
+                              48.0
+                            ],
+                            "key": "sidebar-titlebar",
+                            "role": "group"
+                          },
+                          {
+                            "bounds": [
+                              0.0,
+                              48.0,
+                              280.0,
+                              672.0
+                            ],
+                            "children": [
+                              {
+                                "bounds": [
+                                  0.0,
+                                  48.0,
+                                  280.0,
+                                  672.0
+                                ],
+                                "children": [
+                                  {
+                                    "actions": [
+                                      "scroll-up",
+                                      "scroll-down",
+                                      "set-scroll-offset"
+                                    ],
+                                    "bounds": [
+                                      0.0,
+                                      48.0,
+                                      280.0,
+                                      672.0
+                                    ],
+                                    "children": [
+                                      {
+                                        "actions": [
+                                          "scroll-into-view"
+                                        ],
+                                        "bounds": [
+                                          0.0,
+                                          48.0,
+                                          280.0,
+                                          90.8
+                                        ],
+                                        "children": [
+                                          {
+                                            "actions": [
+                                              "scroll-into-view"
+                                            ],
+                                            "bounds": [
+                                              8.0,
+                                              48.0,
+                                              264.0,
+                                              82.8
+                                            ],
+                                            "children": [
+                                              {
+                                                "actions": [
+                                                  "scroll-into-view"
+                                                ],
+                                                "bounds": [
+                                                  8.0,
+                                                  48.0,
+                                                  264.0,
+                                                  28.0
+                                                ],
+                                                "key": "section-header",
+                                                "name": "Navigation",
+                                                "role": "heading"
+                                              },
+                                              {
+                                                "actions": [
+                                                  "click",
+                                                  "scroll-into-view"
+                                                ],
+                                                "bounds": [
+                                                  8.0,
+                                                  78.0,
+                                                  264.0,
+                                                  16.3
+                                                ],
+                                                "children": [
+                                                  {
+                                                    "actions": [
+                                                      "scroll-into-view"
+                                                    ],
+                                                    "bounds": [
+                                                      8.0,
+                                                      78.0,
+                                                      49.0,
+                                                      16.3
+                                                    ],
+                                                    "name": "Devices",
+                                                    "role": "label"
+                                                  },
+                                                  {
+                                                    "actions": [
+                                                      "scroll-into-view"
+                                                    ],
+                                                    "bounds": [
+                                                      63.0,
+                                                      78.0,
+                                                      18.1,
+                                                      16.0
+                                                    ],
+                                                    "name": "●",
+                                                    "role": "status",
+                                                    "states": [
+                                                      "live-polite"
+                                                    ]
+                                                  }
+                                                ],
+                                                "key": "nav/devices",
+                                                "name": "Devices",
+                                                "role": "button"
+                                              },
+                                              {
+                                                "actions": [
+                                                  "click",
+                                                  "scroll-into-view"
+                                                ],
+                                                "bounds": [
+                                                  8.0,
+                                                  96.3,
+                                                  264.0,
+                                                  16.3
+                                                ],
+                                                "children": [
+                                                  {
+                                                    "actions": [
+                                                      "scroll-into-view"
+                                                    ],
+                                                    "bounds": [
+                                                      8.0,
+                                                      96.3,
+                                                      46.3,
+                                                      16.3
+                                                    ],
+                                                    "name": "Profiles",
+                                                    "role": "label"
+                                                  }
+                                                ],
+                                                "key": "nav/profiles",
+                                                "name": "Profiles",
+                                                "role": "button"
+                                              },
+                                              {
+                                                "actions": [
+                                                  "click",
+                                                  "scroll-into-view"
+                                                ],
+                                                "bounds": [
+                                                  8.0,
+                                                  114.5,
+                                                  264.0,
+                                                  16.3
+                                                ],
+                                                "children": [
+                                                  {
+                                                    "actions": [
+                                                      "scroll-into-view"
+                                                    ],
+                                                    "bounds": [
+                                                      8.0,
+                                                      114.5,
+                                                      50.1,
+                                                      16.3
+                                                    ],
+                                                    "name": "Settings",
+                                                    "role": "label"
+                                                  }
+                                                ],
+                                                "key": "nav/settings",
+                                                "name": "Settings",
+                                                "role": "button"
+                                              }
+                                            ],
+                                            "key": "Navigation",
+                                            "name": "Navigation",
+                                            "role": "group"
+                                          }
+                                        ],
+                                        "key": "sidebar-list",
+                                        "name": "OpenMouse",
+                                        "role": "list"
+                                      }
+                                    ],
+                                    "key": "sidebar-scroll",
+                                    "role": "scroll-view",
+                                    "scroll": [
+                                      0.0,
+                                      0.0,
+                                      0.0
+                                    ],
+                                    "states": [
+                                      "clips"
+                                    ]
+                                  }
+                                ],
+                                "key": "sidebar",
+                                "role": "group"
+                              }
+                            ],
+                            "key": "pane-body",
+                            "role": "group"
+                          }
+                        ],
+                        "key": "pane-content",
+                        "role": "group"
+                      },
+                      {
+                        "actions": [
+                          "increment",
+                          "decrement",
+                          "set-value"
+                        ],
+                        "bounds": [
+                          274.0,
+                          0.0,
+                          6.0,
+                          720.0
+                        ],
+                        "key": "sidebar-grip",
+                        "name": "Resize sidebar",
+                        "range": [
+                          280.0,
+                          160.0,
+                          480.0,
+                          8.0
+                        ],
+                        "role": "splitter"
+                      }
+                    ],
+                    "key": "sidebar-pane",
+                    "name": "Sidebar",
+                    "role": "region"
+                  },
+                  {
+                    "bounds": [
+                      280.0,
+                      0.0,
+                      820.0,
+                      720.0
+                    ],
+                    "children": [
+                      {
+                        "bounds": [
+                          280.0,
+                          0.0,
+                          820.0,
+                          48.0
+                        ],
+                        "children": [
+                          {
+                            "bounds": [
+                              292.0,
+                              24.0,
+                              0.0,
+                              0.0
+                            ],
+                            "key": "leading",
+                            "role": "group"
+                          },
+                          {
+                            "bounds": [
+                              1088.0,
+                              24.0,
+                              0.0,
+                              0.0
+                            ],
+                            "key": "trailing",
+                            "role": "group"
+                          }
+                        ],
+                        "key": "toolbar",
+                        "role": "toolbar"
+                      },
+                      {
+                        "bounds": [
+                          280.0,
+                          48.0,
+                          820.0,
+                          672.0
+                        ],
+                        "children": [
+                          {
+                            "bounds": [
+                              280.0,
+                              48.0,
+                              812.0,
+                              664.0
+                            ],
+                            "children": [
+                              {
+                                "bounds": [
+                                  280.0,
+                                  48.0,
+                                  812.0,
+                                  664.0
+                                ],
+                                "children": [
+                                  {
+                                    "bounds": [
+                                      280.0,
+                                      48.0,
+                                      812.0,
+                                      664.0
+                                    ],
+                                    "children": [
+                                      {
+                                        "bounds": [
+                                          280.0,
+                                          48.0,
+                                          812.0,
+                                          664.0
+                                        ],
+                                        "children": [
+                                          {
+                                            "bounds": [
+                                              280.0,
+                                              48.0,
+                                              812.0,
+                                              48.0
+                                            ],
+                                            "children": [
+                                              {
+                                                "bounds": [
+                                                  280.0,
+                                                  48.0,
+                                                  812.0,
+                                                  48.0
+                                                ],
+                                                "children": [
+                                                  {
+                                                    "bounds": [
+                                                      600.3,
+                                                      62.0,
+                                                      171.4,
+                                                      20.0
+                                                    ],
+                                                    "key": "title",
+                                                    "name": "Logitech G Pro X Superlight",
+                                                    "role": "label"
+                                                  }
+                                                ],
+                                                "key": "center",
+                                                "role": "group"
+                                              },
+                                              {
+                                                "bounds": [
+                                                  292.0,
+                                                  72.0,
+                                                  0.0,
+                                                  0.0
+                                                ],
+                                                "key": "leading",
+                                                "role": "group"
+                                              },
+                                              {
+                                                "bounds": [
+                                                  1011.3,
+                                                  63.9,
+                                                  68.7,
+                                                  16.3
+                                                ],
+                                                "children": [
+                                                  {
+                                                    "bounds": [
+                                                      1011.3,
+                                                      63.9,
+                                                      68.7,
+                                                      16.3
+                                                    ],
+                                                    "name": "2 device(s)",
+                                                    "role": "label"
+                                                  }
+                                                ],
+                                                "key": "trailing",
+                                                "role": "group"
+                                              }
+                                            ],
+                                            "key": "toolbar",
+                                            "name": "Logitech G Pro X Superlight",
+                                            "role": "toolbar"
+                                          },
+                                          {
+                                            "bounds": [
+                                              280.0,
+                                              96.0,
+                                              812.0,
+                                              616.0
+                                            ],
+                                            "children": [
+                                              {
+                                                "bounds": [
+                                                  288.0,
+                                                  96.0,
+                                                  796.0,
+                                                  608.0
+                                                ],
+                                                "children": [
+                                                  {
+                                                    "bounds": [
+                                                      288.0,
+                                                      96.0,
+                                                      796.0,
+                                                      608.0
+                                                    ],
+                                                    "children": [
+                                                      {
+                                                        "bounds": [
+                                                          288.0,
+                                                          96.0,
+                                                          300.0,
+                                                          608.0
+                                                        ],
+                                                        "children": [
+                                                          {
+                                                            "bounds": [
+                                                              288.0,
+                                                              96.0,
+                                                              300.0,
+                                                              16.3
+                                                            ],
+                                                            "name": "Devices",
+                                                            "role": "label"
+                                                          },
+                                                          {
+                                                            "actions": [
+                                                              "scroll-up",
+                                                              "scroll-down",
+                                                              "set-scroll-offset"
+                                                            ],
+                                                            "bounds": [
+                                                              288.0,
+                                                              120.3,
+                                                              300.0,
+                                                              583.8
+                                                            ],
+                                                            "children": [
+                                                              {
+                                                                "actions": [
+                                                                  "click",
+                                                                  "scroll-into-view"
+                                                                ],
+                                                                "bounds": [
+                                                                  288.0,
+                                                                  120.3,
+                                                                  300.0,
+                                                                  34.5
+                                                                ],
+                                                                "children": [
+                                                                  {
+                                                                    "actions": [
+                                                                      "scroll-into-view"
+                                                                    ],
+                                                                    "bounds": [
+                                                                      288.0,
+                                                                      120.3,
+                                                                      300.0,
+                                                                      16.3
+                                                                    ],
+                                                                    "name": "Logitech G Pro X Superlight",
+                                                                    "role": "label"
+                                                                  },
+                                                                  {
+                                                                    "actions": [
+                                                                      "scroll-into-view"
+                                                                    ],
+                                                                    "bounds": [
+                                                                      288.0,
+                                                                      138.5,
+                                                                      85.5,
+                                                                      16.3
+                                                                    ],
+                                                                    "name": "Logitech 82%",
+                                                                    "role": "label"
+                                                                  },
+                                                                  {
+                                                                    "actions": [
+                                                                      "scroll-into-view"
+                                                                    ],
+                                                                    "bounds": [
+                                                                      379.5,
+                                                                      138.5,
+                                                                      54.1,
+                                                                      16.0
+                                                                    ],
+                                                                    "name": "Selected",
+                                                                    "role": "status",
+                                                                    "states": [
+                                                                      "live-polite"
+                                                                    ]
+                                                                  }
+                                                                ],
+                                                                "key": "device_list/tile_046d_c547",
+                                                                "name": "Logitech G Pro X Superlight Logitech 82%",
+                                                                "role": "button"
+                                                              },
+                                                              {
+                                                                "actions": [
+                                                                  "click",
+                                                                  "scroll-into-view"
+                                                                ],
+                                                                "bounds": [
+                                                                  288.0,
+                                                                  160.8,
+                                                                  300.0,
+                                                                  34.5
+                                                                ],
+                                                                "children": [
+                                                                  {
+                                                                    "actions": [
+                                                                      "scroll-into-view"
+                                                                    ],
+                                                                    "bounds": [
+                                                                      288.0,
+                                                                      160.8,
+                                                                      300.0,
+                                                                      16.3
+                                                                    ],
+                                                                    "name": "VIA Keyboard",
+                                                                    "role": "label"
+                                                                  },
+                                                                  {
+                                                                    "actions": [
+                                                                      "scroll-into-view"
+                                                                    ],
+                                                                    "bounds": [
+                                                                      288.0,
+                                                                      179.0,
+                                                                      51.8,
+                                                                      16.3
+                                                                    ],
+                                                                    "name": "Generic ",
+                                                                    "role": "label"
+                                                                  }
+                                                                ],
+                                                                "key": "device_list/tile_feed_0001",
+                                                                "name": "VIA Keyboard Generic ",
+                                                                "role": "button"
+                                                              }
+                                                            ],
+                                                            "key": "device_list/scroll",
+                                                            "role": "scroll-view",
+                                                            "scroll": [
+                                                              0.0,
+                                                              0.0,
+                                                              0.0
+                                                            ],
+                                                            "states": [
+                                                              "clips"
+                                                            ]
+                                                          }
+                                                        ],
+                                                        "key": "device_list",
+                                                        "role": "group"
+                                                      },
+                                                      {
+                                                        "bounds": [
+                                                          600.0,
+                                                          96.0,
+                                                          484.0,
+                                                          608.0
+                                                        ],
+                                                        "children": [
+                                                          {
+                                                            "bounds": [
+                                                              600.0,
+                                                              96.0,
+                                                              484.0,
+                                                              16.3
+                                                            ],
+                                                            "name": "Logitech G Pro X Superlight",
+                                                            "role": "label"
+                                                          },
+                                                          {
+                                                            "bounds": [
+                                                              600.0,
+                                                              122.3,
+                                                              484.0,
+                                                              16.3
+                                                            ],
+                                                            "name": "Logitech · logitech Battery 82%",
+                                                            "role": "label"
+                                                          },
+                                                          {
+                                                            "bounds": [
+                                                              600.0,
+                                                              148.5,
+                                                              484.0,
+                                                              24.0
+                                                            ],
+                                                            "children": [
+                                                              {
+                                                                "actions": [
+                                                                  "click",
+                                                                  "focus"
+                                                                ],
+                                                                "bounds": [
+                                                                  600.0,
+                                                                  148.5,
+                                                                  91.8,
+                                                                  24.0
+                                                                ],
+                                                                "children": [
+                                                                  {
+                                                                    "bounds": [
+                                                                      661.8,
+                                                                      152.5,
+                                                                      18.1,
+                                                                      16.0
+                                                                    ],
+                                                                    "name": "●",
+                                                                    "role": "status",
+                                                                    "states": [
+                                                                      "live-polite"
+                                                                    ]
+                                                                  }
+                                                                ],
+                                                                "key": "tabs/Sensor",
+                                                                "name": "Sensor",
+                                                                "role": "button"
+                                                              },
+                                                              {
+                                                                "actions": [
+                                                                  "click",
+                                                                  "focus"
+                                                                ],
+                                                                "bounds": [
+                                                                  697.8,
+                                                                  148.5,
+                                                                  71.7,
+                                                                  24.0
+                                                                ],
+                                                                "key": "tabs/Buttons",
+                                                                "name": "Buttons",
+                                                                "role": "button"
+                                                              },
+                                                              {
+                                                                "actions": [
+                                                                  "click",
+                                                                  "focus"
+                                                                ],
+                                                                "bounds": [
+                                                                  775.5,
+                                                                  148.5,
+                                                                  66.7,
+                                                                  24.0
+                                                                ],
+                                                                "key": "tabs/Device",
+                                                                "name": "Device",
+                                                                "role": "button"
+                                                              }
+                                                            ],
+                                                            "key": "detail/tabs",
+                                                            "role": "group"
+                                                          },
+                                                          {
+                                                            "actions": [
+                                                              "scroll-up",
+                                                              "scroll-down",
+                                                              "set-scroll-offset"
+                                                            ],
+                                                            "bounds": [
+                                                              600.0,
+                                                              182.5,
+                                                              484.0,
+                                                              521.5
+                                                            ],
+                                                            "children": [
+                                                              {
+                                                                "actions": [
+                                                                  "scroll-into-view"
+                                                                ],
+                                                                "bounds": [
+                                                                  600.0,
+                                                                  182.5,
+                                                                  484.0,
+                                                                  82.0
+                                                                ],
+                                                                "children": [
+                                                                  {
+                                                                    "actions": [
+                                                                      "scroll-into-view"
+                                                                    ],
+                                                                    "bounds": [
+                                                                      600.0,
+                                                                      182.5,
+                                                                      484.0,
+                                                                      44.0
+                                                                    ],
+                                                                    "children": [
+                                                                      {
+                                                                        "actions": [
+                                                                          "scroll-into-view"
+                                                                        ],
+                                                                        "bounds": [
+                                                                          600.0,
+                                                                          182.5,
+                                                                          484.0,
+                                                                          44.0
+                                                                        ],
+                                                                        "children": [
+                                                                          {
+                                                                            "actions": [
+                                                                              "scroll-into-view"
+                                                                            ],
+                                                                            "bounds": [
+                                                                              600.0,
+                                                                              182.5,
+                                                                              180.0,
+                                                                              44.0
+                                                                            ],
+                                                                            "children": [
+                                                                              {
+                                                                                "actions": [
+                                                                                  "focus",
+                                                                                  "increment",
+                                                                                  "decrement",
+                                                                                  "set-value",
+                                                                                  "scroll-into-view"
+                                                                                ],
+                                                                                "bounds": [
+                                                                                  600.0,
+                                                                                  202.5,
+                                                                                  180.0,
+                                                                                  24.0
+                                                                                ],
+                                                                                "key": "controls/dpi",
+                                                                                "name": "DPI",
+                                                                                "range": [
+                                                                                  800.0,
+                                                                                  50.0,
+                                                                                  25600.0,
+                                                                                  1277.5
+                                                                                ],
+                                                                                "role": "slider",
+                                                                                "value": "800.0 DPI"
+                                                                              }
+                                                                            ],
+                                                                            "key": "controls/dpi-field",
+                                                                            "role": "group"
+                                                                          },
+                                                                          {
+                                                                            "actions": [
+                                                                              "scroll-into-view"
+                                                                            ],
+                                                                            "bounds": [
+                                                                              788.0,
+                                                                              182.5,
+                                                                              59.9,
+                                                                              16.0
+                                                                            ],
+                                                                            "name": "800.0 DPI",
+                                                                            "role": "status",
+                                                                            "states": [
+                                                                              "live-polite"
+                                                                            ]
+                                                                          }
+                                                                        ],
+                                                                        "key": "controls/dpi/row",
+                                                                        "role": "group"
+                                                                      }
+                                                                    ],
+                                                                    "key": "controls/wrap/dpi",
+                                                                    "role": "group"
+                                                                  },
+                                                                  {
+                                                                    "actions": [
+                                                                      "scroll-into-view"
+                                                                    ],
+                                                                    "bounds": [
+                                                                      600.0,
+                                                                      240.5,
+                                                                      484.0,
+                                                                      24.0
+                                                                    ],
+                                                                    "children": [
+                                                                      {
+                                                                        "actions": [
+                                                                          "focus",
+                                                                          "scroll-into-view"
+                                                                        ],
+                                                                        "bounds": [
+                                                                          600.0,
+                                                                          240.5,
+                                                                          484.0,
+                                                                          24.0
+                                                                        ],
+                                                                        "hasPopup": "listbox",
+                                                                        "key": "controls/polling_rate/select-trigger",
+                                                                        "name": "Polling rate",
+                                                                        "role": "combo-box",
+                                                                        "states": [
+                                                                          "collapsed"
+                                                                        ]
+                                                                      }
+                                                                    ],
+                                                                    "key": "controls/wrap/polling_rate",
+                                                                    "role": "group"
+                                                                  }
+                                                                ],
+                                                                "key": "controls/tab/Sensor",
+                                                                "role": "group"
+                                                              }
+                                                            ],
+                                                            "key": "detail/scroll",
+                                                            "role": "scroll-view",
+                                                            "scroll": [
+                                                              0.0,
+                                                              0.0,
+                                                              0.0
+                                                            ],
+                                                            "states": [
+                                                              "clips"
+                                                            ]
+                                                          }
+                                                        ],
+                                                        "key": "detail",
+                                                        "role": "group"
+                                                      }
+                                                    ],
+                                                    "key": "devices_pane",
+                                                    "role": "group"
+                                                  }
+                                                ],
+                                                "key": "main-pane",
+                                                "role": "main"
+                                              }
+                                            ],
+                                            "key": "main-row",
+                                            "role": "group"
+                                          }
+                                        ],
+                                        "key": "main-column",
+                                        "role": "group"
+                                      }
+                                    ],
+                                    "key": "split",
+                                    "role": "group"
+                                  }
+                                ],
+                                "key": "shell",
+                                "role": "group"
+                              }
+                            ],
+                            "key": "main-pane",
+                            "role": "main"
+                          }
+                        ],
+                        "key": "main-row",
+                        "role": "group"
+                      }
+                    ],
+                    "key": "main-column",
+                    "role": "group"
+                  }
+                ],
+                "key": "split",
+                "role": "group"
+              },
+              {
+                "actions": [
+                  "click",
+                  "focus",
+                  "collapse"
+                ],
+                "bounds": [
+                  12.0,
+                  12.0,
+                  24.0,
+                  24.0
+                ],
+                "description": "Hide sidebar",
+                "key": "sidebar-toggle",
+                "name": "Hide sidebar",
+                "role": "button",
+                "shortcut": "Ctrl+Shift+B",
+                "states": [
+                  "expanded"
+                ]
+              }
+            ],
+            "key": "shell",
+            "role": "group"
+          }
+        ],
+        "key": "kit-root",
+        "role": "group"
+      },
+      {
+        "bounds": [
+          0.0,
+          0.0,
+          1.0,
+          1.0
+        ],
+        "role": "status",
+        "states": [
+          "live-polite"
+        ]
+      }
+    ],
+    "name": "OpenMouse",
+    "role": "window"
+  },
+  "anim_t": 0.0,
+  "animating": false,
+  "dark_system": true,
+  "elements": [
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "kit-root",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root",
+      "radius": 0.0,
+      "rect": [
+        0.0,
+        0.0,
+        1100.0,
+        720.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "fill": "#121314ff",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "shell",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell",
+      "radius": 0.0,
+      "rect": [
+        0.0,
+        0.0,
+        1100.0,
+        720.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "split",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split",
+      "radius": 0.0,
+      "rect": [
+        0.0,
+        0.0,
+        1100.0,
+        720.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "clips": true,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "sidebar-pane",
+      "label": "Sidebar",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split/sidebar-pane",
+      "radius": 0.0,
+      "rect": [
+        0.0,
+        0.0,
+        280.0,
+        720.0
+      ],
+      "role": "region",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "pane-content",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split/sidebar-pane/pane-content",
+      "radius": 0.0,
+      "rect": [
+        0.0,
+        0.0,
+        280.0,
+        720.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "sidebar-titlebar",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split/sidebar-pane/pane-content/sidebar-titlebar",
+      "radius": 0.0,
+      "rect": [
+        0.0,
+        0.0,
+        280.0,
+        48.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "sidebar-titlebar-clear",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split/sidebar-pane/pane-content/sidebar-titlebar/sidebar-titlebar-clear",
+      "radius": 0.0,
+      "rect": [
+        0.0,
+        24.0,
+        44.0,
+        0.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "pane-body",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split/sidebar-pane/pane-content/pane-body",
+      "radius": 0.0,
+      "rect": [
+        0.0,
+        48.0,
+        280.0,
+        672.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "sidebar",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split/sidebar-pane/pane-content/pane-body/sidebar",
+      "radius": 0.0,
+      "rect": [
+        0.0,
+        48.0,
+        280.0,
+        672.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "clips": true,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "sidebar-scroll",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split/sidebar-pane/pane-content/pane-body/sidebar/sidebar-scroll",
+      "radius": 0.0,
+      "rect": [
+        0.0,
+        48.0,
+        280.0,
+        672.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "sidebar-list",
+      "label": "OpenMouse",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split/sidebar-pane/pane-content/pane-body/sidebar/sidebar-scroll/sidebar-list",
+      "radius": 0.0,
+      "rect": [
+        0.0,
+        48.0,
+        280.0,
+        90.75
+      ],
+      "role": "list",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "Navigation",
+      "label": "Navigation",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split/sidebar-pane/pane-content/pane-body/sidebar/sidebar-scroll/sidebar-list/Navigation",
+      "radius": 0.0,
+      "rect": [
+        8.0,
+        48.0,
+        264.0,
+        82.75
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "section-header",
+      "label": "Navigation",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split/sidebar-pane/pane-content/pane-body/sidebar/sidebar-scroll/sidebar-list/Navigation/section-header",
+      "radius": 6.0,
+      "rect": [
+        8.0,
+        48.0,
+        264.0,
+        28.0
+      ],
+      "role": "heading",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "section-title",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split/sidebar-pane/pane-content/pane-body/sidebar/sidebar-scroll/sidebar-list/Navigation/section-header/section-title",
+      "radius": 0.0,
+      "rect": [
+        16.0,
+        55.0,
+        61.45,
+        18.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "color": "#a2a5aaff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split/sidebar-pane/pane-content/pane-body/sidebar/sidebar-scroll/sidebar-list/Navigation/section-header/section-title/#0",
+      "radius": 0.0,
+      "rect": [
+        16.0,
+        55.0,
+        61.45,
+        18.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "Navigation",
+      "textSize": [
+        61.45,
+        18.0
+      ],
+      "textStyle": {
+        "family": "Inter",
+        "italic": false,
+        "lineHeight": 18.0,
+        "size": 12.0,
+        "tracking": 0.0,
+        "weight": 500.0
+      },
+      "truncate": true
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "spacer",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split/sidebar-pane/pane-content/pane-body/sidebar/sidebar-scroll/sidebar-list/Navigation/section-header/spacer",
+      "radius": 0.0,
+      "rect": [
+        77.45,
+        64.0,
+        186.55,
+        0.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "nav/devices",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split/sidebar-pane/pane-content/pane-body/sidebar/sidebar-scroll/sidebar-list/Navigation/#!nav%2Fdevices",
+      "radius": 0.0,
+      "rect": [
+        8.0,
+        78.0,
+        264.0,
+        16.25
+      ],
+      "role": "button",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "color": "#ffffffff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split/sidebar-pane/pane-content/pane-body/sidebar/sidebar-scroll/sidebar-list/Navigation/#!nav%2Fdevices/#0",
+      "radius": 0.0,
+      "rect": [
+        8.0,
+        78.0,
+        49.03,
+        16.25
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "Devices",
+      "textSize": [
+        49.03,
+        16.25
+      ],
+      "textStyle": {
+        "family": "Inter",
+        "italic": false,
+        "lineHeight": 16.25,
+        "size": 13.0,
+        "tracking": 0.0,
+        "weight": 400.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "borderColor": "#ffffff0d",
+      "fill": "#ffffff0d",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "label": "●",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split/sidebar-pane/pane-content/pane-body/sidebar/sidebar-scroll/sidebar-list/Navigation/#!nav%2Fdevices/#1",
+      "radius": 2.0,
+      "rect": [
+        63.03,
+        78.0,
+        18.05,
+        16.0
+      ],
+      "role": "status",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "color": "#a2a5aaff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "label",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split/sidebar-pane/pane-content/pane-body/sidebar/sidebar-scroll/sidebar-list/Navigation/#!nav%2Fdevices/#1/label",
+      "radius": 0.0,
+      "rect": [
+        67.03,
+        80.5,
+        10.05,
+        11.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "●",
+      "textSize": [
+        10.05,
+        11.0
+      ],
+      "textStyle": {
+        "family": "Inter",
+        "italic": false,
+        "lineHeight": 11.0,
+        "size": 11.0,
+        "tracking": 0.0,
+        "weight": 500.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "nav/profiles",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split/sidebar-pane/pane-content/pane-body/sidebar/sidebar-scroll/sidebar-list/Navigation/#!nav%2Fprofiles",
+      "radius": 0.0,
+      "rect": [
+        8.0,
+        96.25,
+        264.0,
+        16.25
+      ],
+      "role": "button",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "color": "#ffffffff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split/sidebar-pane/pane-content/pane-body/sidebar/sidebar-scroll/sidebar-list/Navigation/#!nav%2Fprofiles/#0",
+      "radius": 0.0,
+      "rect": [
+        8.0,
+        96.25,
+        46.33,
+        16.25
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "Profiles",
+      "textSize": [
+        46.33,
+        16.25
+      ],
+      "textStyle": {
+        "family": "Inter",
+        "italic": false,
+        "lineHeight": 16.25,
+        "size": 13.0,
+        "tracking": 0.0,
+        "weight": 400.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "nav/settings",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split/sidebar-pane/pane-content/pane-body/sidebar/sidebar-scroll/sidebar-list/Navigation/#!nav%2Fsettings",
+      "radius": 0.0,
+      "rect": [
+        8.0,
+        114.5,
+        264.0,
+        16.25
+      ],
+      "role": "button",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "color": "#ffffffff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split/sidebar-pane/pane-content/pane-body/sidebar/sidebar-scroll/sidebar-list/Navigation/#!nav%2Fsettings/#0",
+      "radius": 0.0,
+      "rect": [
+        8.0,
+        114.5,
+        50.09,
+        16.25
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "Settings",
+      "textSize": [
+        50.09,
+        16.25
+      ],
+      "textStyle": {
+        "family": "Inter",
+        "italic": false,
+        "lineHeight": 16.25,
+        "size": 13.0,
+        "tracking": 0.0,
+        "weight": 400.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "pane-open-main",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split/sidebar-pane/pane-open-main",
+      "radius": 0.0,
+      "rect": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "pane-open",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split/sidebar-pane/pane-open",
+      "radius": 0.0,
+      "rect": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "sidebar-grip",
+      "label": "Resize sidebar",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 0.019999999552965164,
+      "path": "kit-root/shell/split/sidebar-pane/sidebar-grip",
+      "radius": 0.0,
+      "rect": [
+        274.0,
+        0.0,
+        6.0,
+        720.0
+      ],
+      "role": "separator",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "main-column",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split/main-column",
+      "radius": 0.0,
+      "rect": [
+        280.0,
+        0.0,
+        820.0,
+        720.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "toolbar",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split/main-column/toolbar",
+      "radius": 0.0,
+      "rect": [
+        280.0,
+        0.0,
+        820.0,
+        48.0
+      ],
+      "role": "toolbar",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "leading",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split/main-column/toolbar/leading",
+      "radius": 0.0,
+      "rect": [
+        292.0,
+        24.0,
+        0.0,
+        0.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "spacer",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split/main-column/toolbar/spacer",
+      "radius": 0.0,
+      "rect": [
+        300.0,
+        24.0,
+        780.0,
+        0.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "trailing",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split/main-column/toolbar/trailing",
+      "radius": 0.0,
+      "rect": [
+        1088.0,
+        24.0,
+        0.0,
+        0.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "main-row",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split/main-column/main-row",
+      "radius": 0.0,
+      "rect": [
+        280.0,
+        48.0,
+        820.0,
+        672.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "borderColor": "#ffffff0e",
+      "clips": true,
+      "fill": "#1c1d20ff",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "main-pane",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split/main-column/main-row/main-pane",
+      "radius": 8.0,
+      "rect": [
+        280.0,
+        48.0,
+        812.0,
+        664.0
+      ],
+      "role": "main",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "fill": "#121314ff",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "shell",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split/main-column/main-row/main-pane/shell",
+      "radius": 0.0,
+      "rect": [
+        280.0,
+        48.0,
+        812.0,
+        664.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "split",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split/main-column/main-row/main-pane/shell/split",
+      "radius": 0.0,
+      "rect": [
+        280.0,
+        48.0,
+        812.0,
+        664.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "main-column",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split/main-column/main-row/main-pane/shell/split/main-column",
+      "radius": 0.0,
+      "rect": [
+        280.0,
+        48.0,
+        812.0,
+        664.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "toolbar",
+      "label": "Logitech G Pro X Superlight",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split/main-column/main-row/main-pane/shell/split/main-column/toolbar",
+      "radius": 0.0,
+      "rect": [
+        280.0,
+        48.0,
+        812.0,
+        48.0
+      ],
+      "role": "toolbar",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "center",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split/main-column/main-row/main-pane/shell/split/main-column/toolbar/center",
+      "radius": 0.0,
+      "rect": [
+        280.0,
+        48.0,
+        812.0,
+        48.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "color": "#eff0f2ff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "title",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split/main-column/main-row/main-pane/shell/split/main-column/toolbar/center/title",
+      "radius": 0.0,
+      "rect": [
+        600.29,
+        62.0,
+        171.43,
+        20.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "Logitech G Pro X Superlight",
+      "textSize": [
+        171.43,
+        20.0
+      ],
+      "textStyle": {
+        "family": "Inter",
+        "italic": false,
+        "lineHeight": 20.0,
+        "size": 13.0,
+        "tracking": 0.0,
+        "weight": 500.0
+      },
+      "truncate": true
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "leading",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split/main-column/main-row/main-pane/shell/split/main-column/toolbar/leading",
+      "radius": 0.0,
+      "rect": [
+        292.0,
+        72.0,
+        0.0,
+        0.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "spacer",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split/main-column/main-row/main-pane/shell/split/main-column/toolbar/spacer",
+      "radius": 0.0,
+      "rect": [
+        300.0,
+        72.0,
+        703.32,
+        0.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "trailing",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split/main-column/main-row/main-pane/shell/split/main-column/toolbar/trailing",
+      "radius": 0.0,
+      "rect": [
+        1011.32,
+        63.88,
+        68.68,
+        16.25
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "color": "#ffffffff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split/main-column/main-row/main-pane/shell/split/main-column/toolbar/trailing/#0",
+      "radius": 0.0,
+      "rect": [
+        1011.32,
+        63.88,
+        68.68,
+        16.25
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "2 device(s)",
+      "textSize": [
+        68.68,
+        16.25
+      ],
+      "textStyle": {
+        "family": "Inter",
+        "italic": false,
+        "lineHeight": 16.25,
+        "size": 13.0,
+        "tracking": 0.0,
+        "weight": 400.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "main-row",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split/main-column/main-row/main-pane/shell/split/main-column/main-row",
+      "radius": 0.0,
+      "rect": [
+        280.0,
+        96.0,
+        812.0,
+        616.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "borderColor": "#ffffff0e",
+      "clips": true,
+      "fill": "#1c1d20ff",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "main-pane",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split/main-column/main-row/main-pane/shell/split/main-column/main-row/main-pane",
+      "radius": 8.0,
+      "rect": [
+        288.0,
+        96.0,
+        796.0,
+        608.0
+      ],
+      "role": "main",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "devices_pane",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split/main-column/main-row/main-pane/shell/split/main-column/main-row/main-pane/devices_pane",
+      "radius": 0.0,
+      "rect": [
+        288.0,
+        96.0,
+        796.0,
+        608.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "device_list",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split/main-column/main-row/main-pane/shell/split/main-column/main-row/main-pane/devices_pane/device_list",
+      "radius": 0.0,
+      "rect": [
+        288.0,
+        96.0,
+        300.0,
+        608.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "color": "#ffffffff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split/main-column/main-row/main-pane/shell/split/main-column/main-row/main-pane/devices_pane/device_list/#0",
+      "radius": 0.0,
+      "rect": [
+        288.0,
+        96.0,
+        300.0,
+        16.25
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "Devices",
+      "textSize": [
+        49.03,
+        16.25
+      ],
+      "textStyle": {
+        "family": "Inter",
+        "italic": false,
+        "lineHeight": 16.25,
+        "size": 13.0,
+        "tracking": 0.0,
+        "weight": 400.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "clips": true,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "device_list/scroll",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split/main-column/main-row/main-pane/shell/split/main-column/main-row/main-pane/devices_pane/device_list/#!device_list%2Fscroll",
+      "radius": 0.0,
+      "rect": [
+        288.0,
+        120.25,
+        300.0,
+        583.75
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "device_list/tile_046d_c547",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split/main-column/main-row/main-pane/shell/split/main-column/main-row/main-pane/devices_pane/device_list/#!device_list%2Fscroll/#!device_list%2Ftile_046d_c547",
+      "radius": 0.0,
+      "rect": [
+        288.0,
+        120.25,
+        300.0,
+        34.5
+      ],
+      "role": "button",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "color": "#ffffffff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split/main-column/main-row/main-pane/shell/split/main-column/main-row/main-pane/devices_pane/device_list/#!device_list%2Fscroll/#!device_list%2Ftile_046d_c547/#0",
+      "radius": 0.0,
+      "rect": [
+        288.0,
+        120.25,
+        300.0,
+        16.25
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "Logitech G Pro X Superlight",
+      "textSize": [
+        169.93,
+        16.25
+      ],
+      "textStyle": {
+        "family": "Inter",
+        "italic": false,
+        "lineHeight": 16.25,
+        "size": 13.0,
+        "tracking": 0.0,
+        "weight": 400.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split/main-column/main-row/main-pane/shell/split/main-column/main-row/main-pane/devices_pane/device_list/#!device_list%2Fscroll/#!device_list%2Ftile_046d_c547/#1",
+      "radius": 0.0,
+      "rect": [
+        288.0,
+        138.5,
+        300.0,
+        16.25
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "color": "#ffffffff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split/main-column/main-row/main-pane/shell/split/main-column/main-row/main-pane/devices_pane/device_list/#!device_list%2Fscroll/#!device_list%2Ftile_046d_c547/#1/#0",
+      "radius": 0.0,
+      "rect": [
+        288.0,
+        138.5,
+        85.48,
+        16.25
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "Logitech 82%",
+      "textSize": [
+        85.48,
+        16.25
+      ],
+      "textStyle": {
+        "family": "Inter",
+        "italic": false,
+        "lineHeight": 16.25,
+        "size": 13.0,
+        "tracking": 0.0,
+        "weight": 400.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "borderColor": "#ffffff0d",
+      "fill": "#ffffff0d",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "label": "Selected",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split/main-column/main-row/main-pane/shell/split/main-column/main-row/main-pane/devices_pane/device_list/#!device_list%2Fscroll/#!device_list%2Ftile_046d_c547/#1/#1",
+      "radius": 2.0,
+      "rect": [
+        379.48,
+        138.5,
+        54.05,
+        16.0
+      ],
+      "role": "status",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "color": "#a2a5aaff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "label",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split/main-column/main-row/main-pane/shell/split/main-column/main-row/main-pane/devices_pane/device_list/#!device_list%2Fscroll/#!device_list%2Ftile_046d_c547/#1/#1/label",
+      "radius": 0.0,
+      "rect": [
+        383.48,
+        141.0,
+        46.05,
+        11.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "Selected",
+      "textSize": [
+        46.05,
+        11.0
+      ],
+      "textStyle": {
+        "family": "Inter",
+        "italic": false,
+        "lineHeight": 11.0,
+        "size": 11.0,
+        "tracking": 0.0,
+        "weight": 500.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "device_list/tile_feed_0001",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split/main-column/main-row/main-pane/shell/split/main-column/main-row/main-pane/devices_pane/device_list/#!device_list%2Fscroll/#!device_list%2Ftile_feed_0001",
+      "radius": 0.0,
+      "rect": [
+        288.0,
+        160.75,
+        300.0,
+        34.5
+      ],
+      "role": "button",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "color": "#ffffffff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split/main-column/main-row/main-pane/shell/split/main-column/main-row/main-pane/devices_pane/device_list/#!device_list%2Fscroll/#!device_list%2Ftile_feed_0001/#0",
+      "radius": 0.0,
+      "rect": [
+        288.0,
+        160.75,
+        300.0,
+        16.25
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "VIA Keyboard",
+      "textSize": [
+        83.82,
+        16.25
+      ],
+      "textStyle": {
+        "family": "Inter",
+        "italic": false,
+        "lineHeight": 16.25,
+        "size": 13.0,
+        "tracking": 0.0,
+        "weight": 400.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split/main-column/main-row/main-pane/shell/split/main-column/main-row/main-pane/devices_pane/device_list/#!device_list%2Fscroll/#!device_list%2Ftile_feed_0001/#1",
+      "radius": 0.0,
+      "rect": [
+        288.0,
+        179.0,
+        300.0,
+        16.25
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "color": "#ffffffff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split/main-column/main-row/main-pane/shell/split/main-column/main-row/main-pane/devices_pane/device_list/#!device_list%2Fscroll/#!device_list%2Ftile_feed_0001/#1/#0",
+      "radius": 0.0,
+      "rect": [
+        288.0,
+        179.0,
+        51.8,
+        16.25
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "Generic ",
+      "textSize": [
+        51.8,
+        16.25
+      ],
+      "textStyle": {
+        "family": "Inter",
+        "italic": false,
+        "lineHeight": 16.25,
+        "size": 13.0,
+        "tracking": 0.0,
+        "weight": 400.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "detail",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split/main-column/main-row/main-pane/shell/split/main-column/main-row/main-pane/devices_pane/detail",
+      "radius": 0.0,
+      "rect": [
+        600.0,
+        96.0,
+        484.0,
+        608.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "color": "#ffffffff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split/main-column/main-row/main-pane/shell/split/main-column/main-row/main-pane/devices_pane/detail/#0",
+      "radius": 0.0,
+      "rect": [
+        600.0,
+        96.0,
+        484.0,
+        16.25
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "Logitech G Pro X Superlight",
+      "textSize": [
+        169.93,
+        16.25
+      ],
+      "textStyle": {
+        "family": "Inter",
+        "italic": false,
+        "lineHeight": 16.25,
+        "size": 13.0,
+        "tracking": 0.0,
+        "weight": 400.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "color": "#ffffffff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split/main-column/main-row/main-pane/shell/split/main-column/main-row/main-pane/devices_pane/detail/#1",
+      "radius": 0.0,
+      "rect": [
+        600.0,
+        122.25,
+        484.0,
+        16.25
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "Logitech · logitech Battery 82%",
+      "textSize": [
+        193.24,
+        16.25
+      ],
+      "textStyle": {
+        "family": "Inter",
+        "italic": false,
+        "lineHeight": 16.25,
+        "size": 13.0,
+        "tracking": 0.0,
+        "weight": 400.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "detail/tabs",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split/main-column/main-row/main-pane/shell/split/main-column/main-row/main-pane/devices_pane/detail/#!detail%2Ftabs",
+      "radius": 0.0,
+      "rect": [
+        600.0,
+        148.5,
+        484.0,
+        24.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "fill": "#1c1d20ff",
+      "focusVisible": false,
+      "focusable": true,
+      "focused": false,
+      "inert": false,
+      "key": "tabs/Sensor",
+      "label": "Sensor",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split/main-column/main-row/main-pane/shell/split/main-column/main-row/main-pane/devices_pane/detail/#!detail%2Ftabs/#!tabs%2FSensor",
+      "radius": 6.0,
+      "rect": [
+        600.0,
+        148.5,
+        91.8,
+        24.0
+      ],
+      "role": "button",
+      "scale": 1.0,
+      "shadows": [
+        {
+          "blur": 0.0,
+          "color": "#ffffff0d",
+          "inset": false,
+          "spread": 0.5,
+          "x": 0.0,
+          "y": 0.0
+        },
+        {
+          "blur": 1.5,
+          "color": "#0000006b",
+          "inset": false,
+          "spread": 0.0,
+          "x": 0.0,
+          "y": 1.0
+        }
+      ]
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "color": "#eff0f2ff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "label",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split/main-column/main-row/main-pane/shell/split/main-column/main-row/main-pane/devices_pane/detail/#!detail%2Ftabs/#!tabs%2FSensor/label",
+      "radius": 0.0,
+      "rect": [
+        612.0,
+        150.5,
+        43.74,
+        20.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "Sensor",
+      "textSize": [
+        43.74,
+        20.0
+      ],
+      "textStyle": {
+        "family": "Inter",
+        "italic": false,
+        "lineHeight": 20.0,
+        "size": 13.0,
+        "tracking": 0.0,
+        "weight": 500.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "borderColor": "#ffffff0d",
+      "fill": "#ffffff0d",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "label": "●",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split/main-column/main-row/main-pane/shell/split/main-column/main-row/main-pane/devices_pane/detail/#!detail%2Ftabs/#!tabs%2FSensor/#1",
+      "radius": 2.0,
+      "rect": [
+        661.74,
+        152.5,
+        18.05,
+        16.0
+      ],
+      "role": "status",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "color": "#a2a5aaff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "label",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split/main-column/main-row/main-pane/shell/split/main-column/main-row/main-pane/devices_pane/detail/#!detail%2Ftabs/#!tabs%2FSensor/#1/label",
+      "radius": 0.0,
+      "rect": [
+        665.74,
+        155.0,
+        10.05,
+        11.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "●",
+      "textSize": [
+        10.05,
+        11.0
+      ],
+      "textStyle": {
+        "family": "Inter",
+        "italic": false,
+        "lineHeight": 11.0,
+        "size": 11.0,
+        "tracking": 0.0,
+        "weight": 500.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "fill": "#1c1d20ff",
+      "focusVisible": false,
+      "focusable": true,
+      "focused": false,
+      "inert": false,
+      "key": "tabs/Buttons",
+      "label": "Buttons",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split/main-column/main-row/main-pane/shell/split/main-column/main-row/main-pane/devices_pane/detail/#!detail%2Ftabs/#!tabs%2FButtons",
+      "radius": 6.0,
+      "rect": [
+        697.8,
+        148.5,
+        71.71,
+        24.0
+      ],
+      "role": "button",
+      "scale": 1.0,
+      "shadows": [
+        {
+          "blur": 0.0,
+          "color": "#ffffff0d",
+          "inset": false,
+          "spread": 0.5,
+          "x": 0.0,
+          "y": 0.0
+        },
+        {
+          "blur": 1.5,
+          "color": "#0000006b",
+          "inset": false,
+          "spread": 0.0,
+          "x": 0.0,
+          "y": 1.0
+        }
+      ]
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "color": "#eff0f2ff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "label",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split/main-column/main-row/main-pane/shell/split/main-column/main-row/main-pane/devices_pane/detail/#!detail%2Ftabs/#!tabs%2FButtons/label",
+      "radius": 0.0,
+      "rect": [
+        709.8,
+        150.5,
+        47.71,
+        20.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "Buttons",
+      "textSize": [
+        47.71,
+        20.0
+      ],
+      "textStyle": {
+        "family": "Inter",
+        "italic": false,
+        "lineHeight": 20.0,
+        "size": 13.0,
+        "tracking": 0.0,
+        "weight": 500.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "fill": "#1c1d20ff",
+      "focusVisible": false,
+      "focusable": true,
+      "focused": false,
+      "inert": false,
+      "key": "tabs/Device",
+      "label": "Device",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split/main-column/main-row/main-pane/shell/split/main-column/main-row/main-pane/devices_pane/detail/#!detail%2Ftabs/#!tabs%2FDevice",
+      "radius": 6.0,
+      "rect": [
+        775.51,
+        148.5,
+        66.66,
+        24.0
+      ],
+      "role": "button",
+      "scale": 1.0,
+      "shadows": [
+        {
+          "blur": 0.0,
+          "color": "#ffffff0d",
+          "inset": false,
+          "spread": 0.5,
+          "x": 0.0,
+          "y": 0.0
+        },
+        {
+          "blur": 1.5,
+          "color": "#0000006b",
+          "inset": false,
+          "spread": 0.0,
+          "x": 0.0,
+          "y": 1.0
+        }
+      ]
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "color": "#eff0f2ff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "label",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split/main-column/main-row/main-pane/shell/split/main-column/main-row/main-pane/devices_pane/detail/#!detail%2Ftabs/#!tabs%2FDevice/label",
+      "radius": 0.0,
+      "rect": [
+        787.51,
+        150.5,
+        42.66,
+        20.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "Device",
+      "textSize": [
+        42.66,
+        20.0
+      ],
+      "textStyle": {
+        "family": "Inter",
+        "italic": false,
+        "lineHeight": 20.0,
+        "size": 13.0,
+        "tracking": 0.0,
+        "weight": 500.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "clips": true,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "detail/scroll",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split/main-column/main-row/main-pane/shell/split/main-column/main-row/main-pane/devices_pane/detail/#!detail%2Fscroll",
+      "radius": 0.0,
+      "rect": [
+        600.0,
+        182.5,
+        484.0,
+        521.5
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "controls/tab/Sensor",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split/main-column/main-row/main-pane/shell/split/main-column/main-row/main-pane/devices_pane/detail/#!detail%2Fscroll/#!controls%2Ftab%2FSensor",
+      "radius": 0.0,
+      "rect": [
+        600.0,
+        182.5,
+        484.0,
+        82.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "controls/wrap/dpi",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split/main-column/main-row/main-pane/shell/split/main-column/main-row/main-pane/devices_pane/detail/#!detail%2Fscroll/#!controls%2Ftab%2FSensor/#!controls%2Fwrap%2Fdpi",
+      "radius": 0.0,
+      "rect": [
+        600.0,
+        182.5,
+        484.0,
+        44.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "controls/dpi/row",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split/main-column/main-row/main-pane/shell/split/main-column/main-row/main-pane/devices_pane/detail/#!detail%2Fscroll/#!controls%2Ftab%2FSensor/#!controls%2Fwrap%2Fdpi/#!controls%2Fdpi%2Frow",
+      "radius": 0.0,
+      "rect": [
+        600.0,
+        182.5,
+        484.0,
+        44.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "controls/dpi-field",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split/main-column/main-row/main-pane/shell/split/main-column/main-row/main-pane/devices_pane/detail/#!detail%2Fscroll/#!controls%2Ftab%2FSensor/#!controls%2Fwrap%2Fdpi/#!controls%2Fdpi%2Frow/#!controls%2Fdpi-field",
+      "radius": 0.0,
+      "rect": [
+        600.0,
+        182.5,
+        180.0,
+        44.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "color": "#eff0f2ff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "label",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split/main-column/main-row/main-pane/shell/split/main-column/main-row/main-pane/devices_pane/detail/#!detail%2Fscroll/#!controls%2Ftab%2FSensor/#!controls%2Fwrap%2Fdpi/#!controls%2Fdpi%2Frow/#!controls%2Fdpi-field/label",
+      "radius": 0.0,
+      "rect": [
+        600.0,
+        182.5,
+        17.92,
+        16.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "DPI",
+      "textSize": [
+        17.92,
+        16.0
+      ],
+      "textStyle": {
+        "family": "Inter",
+        "italic": false,
+        "lineHeight": 16.0,
+        "size": 11.0,
+        "tracking": 0.0,
+        "weight": 400.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": true,
+      "focused": false,
+      "inert": false,
+      "key": "controls/dpi",
+      "label": "DPI",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split/main-column/main-row/main-pane/shell/split/main-column/main-row/main-pane/devices_pane/detail/#!detail%2Fscroll/#!controls%2Ftab%2FSensor/#!controls%2Fwrap%2Fdpi/#!controls%2Fdpi%2Frow/#!controls%2Fdpi-field/#!controls%2Fdpi",
+      "radius": 0.0,
+      "rect": [
+        600.0,
+        202.5,
+        180.0,
+        24.0
+      ],
+      "role": "slider",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "fill": "#ffffff16",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "track",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split/main-column/main-row/main-pane/shell/split/main-column/main-row/main-pane/devices_pane/detail/#!detail%2Fscroll/#!controls%2Ftab%2FSensor/#!controls%2Fwrap%2Fdpi/#!controls%2Fdpi%2Frow/#!controls%2Fdpi-field/#!controls%2Fdpi/track",
+      "radius": 2.0,
+      "rect": [
+        600.0,
+        212.5,
+        180.0,
+        4.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "fill": "#4392f7ff",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "fill",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split/main-column/main-row/main-pane/shell/split/main-column/main-row/main-pane/devices_pane/detail/#!detail%2Fscroll/#!controls%2Ftab%2FSensor/#!controls%2Fwrap%2Fdpi/#!controls%2Fdpi%2Frow/#!controls%2Fdpi-field/#!controls%2Fdpi/fill",
+      "radius": 2.0,
+      "rect": [
+        600.0,
+        212.5,
+        13.76,
+        4.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "borderColor": "#ffffff0d",
+      "fill": "#fafafaff",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "knob",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split/main-column/main-row/main-pane/shell/split/main-column/main-row/main-pane/devices_pane/detail/#!detail%2Fscroll/#!controls%2Ftab%2FSensor/#!controls%2Fwrap%2Fdpi/#!controls%2Fdpi%2Frow/#!controls%2Fdpi-field/#!controls%2Fdpi/knob",
+      "radius": 9.0,
+      "rect": [
+        604.76,
+        205.5,
+        18.0,
+        18.0
+      ],
+      "role": "group",
+      "scale": 1.0,
+      "shadows": [
+        {
+          "blur": 3.0,
+          "color": "#0000004d",
+          "inset": false,
+          "spread": 0.0,
+          "x": 0.0,
+          "y": 1.0
+        }
+      ]
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "borderColor": "#ffffff0d",
+      "fill": "#ffffff0d",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "label": "800.0 DPI",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split/main-column/main-row/main-pane/shell/split/main-column/main-row/main-pane/devices_pane/detail/#!detail%2Fscroll/#!controls%2Ftab%2FSensor/#!controls%2Fwrap%2Fdpi/#!controls%2Fdpi%2Frow/#1",
+      "radius": 2.0,
+      "rect": [
+        788.0,
+        182.5,
+        59.9,
+        16.0
+      ],
+      "role": "status",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "color": "#a2a5aaff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "label",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split/main-column/main-row/main-pane/shell/split/main-column/main-row/main-pane/devices_pane/detail/#!detail%2Fscroll/#!controls%2Ftab%2FSensor/#!controls%2Fwrap%2Fdpi/#!controls%2Fdpi%2Frow/#1/label",
+      "radius": 0.0,
+      "rect": [
+        792.0,
+        185.0,
+        51.9,
+        11.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "800.0 DPI",
+      "textSize": [
+        51.9,
+        11.0
+      ],
+      "textStyle": {
+        "family": "Inter",
+        "italic": false,
+        "lineHeight": 11.0,
+        "size": 11.0,
+        "tracking": 0.0,
+        "weight": 500.0
+      }
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "controls/wrap/polling_rate",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split/main-column/main-row/main-pane/shell/split/main-column/main-row/main-pane/devices_pane/detail/#!detail%2Fscroll/#!controls%2Ftab%2FSensor/#!controls%2Fwrap%2Fpolling_rate",
+      "radius": 0.0,
+      "rect": [
+        600.0,
+        240.5,
+        484.0,
+        24.0
+      ],
+      "role": "group",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "expanded": false,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": true,
+      "focused": false,
+      "inert": false,
+      "key": "controls/polling_rate/select-trigger",
+      "label": "Polling rate",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split/main-column/main-row/main-pane/shell/split/main-column/main-row/main-pane/devices_pane/detail/#!detail%2Fscroll/#!controls%2Ftab%2FSensor/#!controls%2Fwrap%2Fpolling_rate/#!controls%2Fpolling_rate%2Fselect-trigger",
+      "radius": 4.0,
+      "rect": [
+        600.0,
+        240.5,
+        484.0,
+        24.0
+      ],
+      "role": "combobox",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "color": "#a2a5aacc",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "value",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split/main-column/main-row/main-pane/shell/split/main-column/main-row/main-pane/devices_pane/detail/#!detail%2Fscroll/#!controls%2Ftab%2FSensor/#!controls%2Fwrap%2Fpolling_rate/#!controls%2Fpolling_rate%2Fselect-trigger/value",
+      "radius": 0.0,
+      "rect": [
+        608.0,
+        244.5,
+        3.47,
+        16.0
+      ],
+      "role": "text",
+      "scale": 1.0,
+      "text": "",
+      "textSize": [
+        0.0,
+        16.0
+      ],
+      "textStyle": {
+        "family": "Inter",
+        "italic": false,
+        "lineHeight": 16.0,
+        "size": 13.0,
+        "tracking": 0.0,
+        "weight": 500.0
+      },
+      "truncate": true
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "color": "#a2a5aaff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "chevron",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/split/main-column/main-row/main-pane/shell/split/main-column/main-row/main-pane/devices_pane/detail/#!detail%2Fscroll/#!controls%2Ftab%2FSensor/#!controls%2Fwrap%2Fpolling_rate/#!controls%2Fpolling_rate%2Fselect-trigger/chevron",
+      "radius": 0.0,
+      "rect": [
+        615.47,
+        244.5,
+        16.0,
+        16.0
+      ],
+      "role": "icon",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "description": "Hide sidebar",
+      "expanded": true,
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": true,
+      "focused": false,
+      "help": "Hide sidebar  Ctrl+Shift+B",
+      "inert": false,
+      "key": "sidebar-toggle",
+      "label": "Hide sidebar",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/sidebar-toggle",
+      "radius": 6.0,
+      "rect": [
+        12.0,
+        12.0,
+        24.0,
+        24.0
+      ],
+      "role": "button",
+      "scale": 1.0
+    },
+    {
+      "backdropBlur": 0.0,
+      "blur": 0.0,
+      "color": "#a2a5aaff",
+      "fill": "#00000000",
+      "focusVisible": false,
+      "focusable": false,
+      "focused": false,
+      "inert": false,
+      "key": "icon",
+      "layerOpacity": 1.0,
+      "loopPhase": null,
+      "opacity": 1.0,
+      "path": "kit-root/shell/sidebar-toggle/icon",
+      "radius": 0.0,
+      "rect": [
+        16.0,
+        16.0,
+        16.0,
+        16.0
+      ],
+      "role": "icon",
+      "scale": 1.0
+    }
+  ],
+  "reduced_motion": false,
+  "scale": 2.0,
+  "t": 0.0,
+  "time_scale": 1.0,
+  "title": "OpenMouse",
+  "viewport": [
+    1100.0,
+    720.0
+  ],
+  "warnings": []
+}

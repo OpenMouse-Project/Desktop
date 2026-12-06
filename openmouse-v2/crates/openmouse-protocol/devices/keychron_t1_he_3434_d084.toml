@@ -1,0 +1,12 @@
+name = "Keychron T1 HE"
+brand = "Keychron"
+vid = 13364
+pids = [53380]
+family = "telink"
+dpi_min = 100
+dpi_max = 2400
+dpi_step = 50
+max_stages = 6
+polling_rates = [125, 250, 500, 1000]
+has_battery = true
+quirks = []

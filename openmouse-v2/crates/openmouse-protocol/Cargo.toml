@@ -1,0 +1,12 @@
+[package]
+name = "openmouse-protocol"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+openmouse-hid = { path = "../openmouse-hid" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+toml = "0.8"

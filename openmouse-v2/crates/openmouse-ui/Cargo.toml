@@ -1,0 +1,21 @@
+[package]
+name = "openmouse-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+openmouse-core = { path = "../openmouse-core" }
+openmouse-platform = { path = "../openmouse-platform" }
+openmouse-protocol = { path = "../openmouse-protocol" }
+rune.workspace = true
+rune-kit.workspace = true
+interprocess = "2"
+serde_json.workspace = true
+
+[dev-dependencies]
+rune.workspace = true
+rune-kit.workspace = true
+openmouse-core = { path = "../openmouse-core" }
+openmouse-protocol = { path = "../openmouse-protocol" }
+serde_json.workspace = true

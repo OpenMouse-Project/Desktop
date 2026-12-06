@@ -1,0 +1,10 @@
+{
+    // Waybar: merge into your ~/.config/waybar/config.jsonc modules-right
+    "custom/openmouse": {
+        "exec": "omctl status --waybar",
+        "return-type": "json",
+        "interval": 15,
+        "on-click": "openmouse",
+        "tooltip": true
+    }
+}

@@ -1,0 +1,76 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: build (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jdx/mise-action@v2
+      # No shared remote cache on release (untrusted) builds.
+      - name: Install toolchain
+        run: mise install
+      - name: Build release binary
+        run: cargo build --release --workspace
+      - name: Stage artifact
+        shell: bash
+        run: |
+          mkdir -p dist
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            cp target/release/openmouse-ui.exe dist/openmouse.exe
+          else
+            cp target/release/openmouse-ui dist/openmouse
+          fi
+          (cd dist && sha256sum openmouse* > SHA256SUMS.txt || shasum -a 256 openmouse* > SHA256SUMS.txt)
+      - name: Upload release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: openmouse-${{ matrix.os }}
+          path: dist/
+
+  publish:
+    name: publish latest.json
+    needs: release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Generate latest.json
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os, glob
+          files = {}
+          for path in sorted(glob.glob("artifacts/**/openmouse*", recursive=True)):
+              if path.endswith("SHA256SUMS.txt"):
+                  continue
+              data = open(path, "rb").read()
+              files[os.path.basename(os.path.dirname(path))] = {
+                  "file": os.path.basename(path),
+                  "sha256": hashlib.sha256(data).hexdigest(),
+                  "size": len(data),
+              }
+          tag = os.environ.get("GITHUB_REF_NAME", "dev")
+          out = {"version": tag.lstrip("v"), "tag": tag, "artifacts": files}
+          json.dump(out, open("latest.json", "w"), indent=2)
+          print(json.dumps(out, indent=2))
+          PY
+      - name: Attach to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            latest.json
+            artifacts/**/openmouse*
+            artifacts/**/SHA256SUMS.txt

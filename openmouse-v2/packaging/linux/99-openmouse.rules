@@ -1,0 +1,21 @@
+# OpenMouse: grant the local user access to hidraw nodes of supported
+# vendors only (no blanket hidraw rule). One line per vendor ID claimed by
+# a driver or bundled device spec. Installed to /etc/udev/rules.d/.
+# Logitech
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="046d", TAG+="uaccess"
+# Razer
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="1532", TAG+="uaccess"
+# Attack Shark (Compx)
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="1d57", TAG+="uaccess"
+# Keychron
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="3434", TAG+="uaccess"
+# Pulsar
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="3710", TAG+="uaccess"
+# MCHOSE keyboards
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="373b", TAG+="uaccess"
+# MCHOSE mice
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="3837", TAG+="uaccess"
+# Wuque
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="4653", TAG+="uaccess"
+# VIA keyboards
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="feed", TAG+="uaccess"

@@ -1,0 +1,12 @@
+name = "Pulsar ZYWOO The Chosen X"
+brand = "Pulsar"
+vid = 14096
+pids = [29697]
+family = "telink"
+dpi_min = 50
+dpi_max = 26000
+dpi_step = 50
+max_stages = 6
+polling_rates = [125, 250, 500, 1000]
+has_battery = true
+quirks = []

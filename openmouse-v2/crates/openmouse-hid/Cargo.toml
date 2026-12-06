@@ -1,0 +1,10 @@
+[package]
+name = "openmouse-hid"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+hidapi.workspace = true
+parking_lot.workspace = true
+serde.workspace = true

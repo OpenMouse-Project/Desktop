@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=OpenMouse
+Comment=Native mouse & keyboard hardware configurator
+Exec=openmouse
+Icon=input-mouse
+Terminal=false
+Categories=Settings;HardwareSettings;Utility;
+StartupWMClass=openmouse

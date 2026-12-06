@@ -1,0 +1,11 @@
+[package]
+name = "openmouse-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+openmouse-hid = { path = "../openmouse-hid" }
+openmouse-protocol = { path = "../openmouse-protocol" }
+serde.workspace = true
+serde_json.workspace = true

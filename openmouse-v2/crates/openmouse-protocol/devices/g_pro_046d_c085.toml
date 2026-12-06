@@ -1,0 +1,12 @@
+name = "G Pro"
+brand = "Logitech"
+vid = 1133
+pids = [49285]
+family = "hidpp"
+dpi_min = 50
+dpi_max = 22000
+dpi_step = 50
+max_stages = 6
+polling_rates = [125, 250, 500, 1000]
+has_battery = true
+quirks = []
