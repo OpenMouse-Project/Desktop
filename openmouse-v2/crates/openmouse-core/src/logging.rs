@@ -245,6 +245,7 @@ static GLOBAL_LOG: OnceLock<std::sync::Mutex<LogWriter>> = OnceLock::new();
 static LOG_DIR: OnceLock<PathBuf> = OnceLock::new();
 
 pub fn init_in(dir: &Path) {
+    let _ = fs::create_dir_all(dir);
     let _ = LOG_DIR.set(dir.to_path_buf());
     let _ = GLOBAL_LOG.set(std::sync::Mutex::new(LogWriter::new(dir.join("app.log"))));
     install_panic_hook();

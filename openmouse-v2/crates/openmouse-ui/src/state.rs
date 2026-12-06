@@ -28,7 +28,9 @@ static MOCK_ACTIVE: OnceLock<bool> = OnceLock::new();
 /// Lab data provenance: MOCK (env fixtures), EMBEDDED (in-process engine,
 /// synthetic feed), or LIVE (daemon bridge, real HID).
 pub fn lab_mode() -> &'static str {
-    if mock_active() {
+    // Read the env fresh (not the cached mock_active) so the badge always
+    // reflects the current process mode.
+    if std::env::var("OPENMOUSE_MOCK").map(|v| !v.is_empty()).unwrap_or(false) {
         "MOCK"
     } else if WORKER.get().is_some() {
         "EMBEDDED"
@@ -338,7 +340,15 @@ impl AppState {
                 match ev {
                     EngineEvent::Snapshot { tiles, selected } => {
                         self.tiles = tiles;
-                        if self.selected_key.is_none() { self.selected_key = selected; }
+                        if self.selected_key.is_none() {
+                            // Fall back to the first connected tile so a fresh
+                            // launch never shows the empty state beside a list.
+                            self.selected_key = selected.or_else(|| {
+                                self.tiles.iter()
+                                    .find(|(_, t)| t.readout().is_some())
+                                    .map(|(k, _)| k.clone())
+                            });
+                        }
                     }
                     EngineEvent::Warning(w) => { self.pending_warning = Some(w); }
                     EngineEvent::OmarchyThemeChanged(seed) => { self.omarchy_theme = seed; self.theme_changed_pending = true; }

@@ -364,6 +364,7 @@ fn ui_lab_empty_state_no_panic() {
 
 #[test]
 fn ui_lab_shows_mock_badge_under_mock_env() {
+    std::env::set_var("OPENMOUSE_MOCK", "slx,kb!");
     let mut rt = runtime();
     rt.frame(0.0);
     click(&mut rt, "om/sidebar/nav_lab");

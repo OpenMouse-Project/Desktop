@@ -174,7 +174,9 @@ fn unverified_error(hub: &Hub, device_key: &str) -> Option<String> {
         return None;
     }
     let tiles = hub.tiles.lock().unwrap_or_else(|e| e.into_inner());
-    let ro = tiles.iter().find(|(k, _)| k == device_key).and_then(|(_, t)| t.readout())?;
+    let Some(ro) = tiles.iter().find(|(k, _)| k == device_key).and_then(|(_, t)| t.readout()) else {
+        return Some(format!("UnverifiedDevice: device {device_key} not connected (override OPENMOUSE_ALLOW_UNVERIFIED=1)"));
+    };
     if ro.values_verified {
         None
     } else {

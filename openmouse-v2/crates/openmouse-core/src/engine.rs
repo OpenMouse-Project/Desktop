@@ -432,6 +432,7 @@ fn send_snapshot(engine: &Engine, ev_tx: &Sender<EngineEvent>) {
 fn fresh_driver_for(vid: u16, pid: u16, product: &str) -> Option<Box<dyn DeviceDriver>> {
     use openmouse_protocol::drivers::{generic::GenericMouseDriver, keyboard::{MchoseKeyboardDriver, WuqueKeyboardDriver}, logitech::LogitechDriver, razer::RazerDriver, via::ViaKeyboardDriver};
     let mut candidates: Vec<(u32, Box<dyn DeviceDriver>)> = vec![
+        (openmouse_protocol::engines::compx::CompxEngine::default().score(vid, pid, product).unwrap_or(0), Box::new(openmouse_protocol::engines::compx::CompxEngine::default()) as Box<dyn DeviceDriver>),
         (LogitechDriver::for_pid(pid).score(vid, pid, product).unwrap_or(0), Box::new(LogitechDriver::for_pid(pid)) as Box<dyn DeviceDriver>),
         (RazerDriver::default().score(vid, pid, product).unwrap_or(0), Box::new(RazerDriver::default())),
         (ViaKeyboardDriver.score(vid, pid, product).unwrap_or(0), Box::new(ViaKeyboardDriver)),
@@ -749,6 +750,14 @@ mod tests {
         assert!(e.restores.is_empty(), "restore cleared on success");
         assert_eq!(e.tiles["046d:c547"].readout().expect("tile").value("dpi"), Some(&json!(800.0)));
     }
+    #[test]
+    fn fresh_driver_picks_compx_for_r1() {
+        let d = fresh_driver_for(0x1D57, 0xFA60, "2.4G Wireless Device").expect("a driver");
+        assert_eq!(d.name(), "compx", "R1 must route to the Compx engine, not generic");
+        let g = fresh_driver_for(0x9999, 0x0001, "Mystery").expect("generic fallback");
+        assert_eq!(g.name(), "generic");
+    }
+
     #[test]
     fn unverified_mock_write_fails_closed() {
         std::env::remove_var("OPENMOUSE_ALLOW_UNVERIFIED");
