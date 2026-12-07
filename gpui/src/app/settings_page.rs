@@ -606,7 +606,6 @@ impl AppView {
             .child(
                 div()
                     .w_full()
-                    .max_w(rems(48.))
                     .p_6()
                     .flex()
                     .flex_col()

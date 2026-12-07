@@ -151,12 +151,15 @@ impl AppView {
                 div()
                     .flex()
                     .flex_col()
+                    .flex_1()
+                    .min_w_0()
                     .gap_1()
                     .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).text_color(fg).child("Supported devices"))
                     .child(div().text_sm().text_color(muted).child(summary)),
             )
             .child(
                 Button::new("supported-site")
+                    .flex_none()
                     .ghost()
                     .small()
                     .icon(IconName::Globe)
@@ -327,7 +330,6 @@ impl AppView {
             .child(
                 div()
                     .w_full()
-                    .max_w(px(860.))
                     .p_6()
                     .flex()
                     .flex_col()

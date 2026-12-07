@@ -478,7 +478,7 @@ impl AppView {
                     None => div().into_any_element(),
                 },
             };
-            div().w_full().px_6().py_1p5().child(div().max_w(px(820.)).child(body)).into_any_element()
+            div().w_full().px_6().py_1p5().child(body).into_any_element()
         })
         .size_full()
         .into_any_element()

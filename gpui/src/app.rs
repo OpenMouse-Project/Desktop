@@ -941,7 +941,7 @@ impl AppView {
             return self.render_about(cx);
         }
         if self.page == Page::Plugins {
-            return self.render_plugins(cx);
+            return self.render_plugins(window.viewport_size().width.into(), cx);
         }
         if self.page == Page::Games {
             if let Some(id) = self.profile_editor.clone() {
@@ -955,7 +955,7 @@ impl AppView {
             return self.render_overview(size.width.into(), size.height.into(), cx);
         }
         if self.page == Page::UsbMap {
-            return self.render_usb_map(cx);
+            return self.render_usb_map(window.viewport_size().width.into(), cx);
         }
         self.render_supported(cx)
     }

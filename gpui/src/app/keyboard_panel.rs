@@ -520,7 +520,7 @@ impl AppView {
 
     pub(super) fn render_keyboard(&self, cx: &mut Context<Self>) -> AnyElement {
         let muted = cx.theme().muted_foreground;
-        let mut col = div().flex().flex_col().gap_3().flex_1().min_w_0().max_w(px(900.));
+        let mut col = div().flex().flex_col().gap_3().flex_1().min_w_0();
         let lighting = self.devices.tab == DeviceTab::Lighting;
         let ready = if lighting { self.keyboard.lights.is_some() } else { self.keyboard.board.is_some() };
         if !ready {

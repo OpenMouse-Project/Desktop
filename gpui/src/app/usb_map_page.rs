@@ -60,18 +60,43 @@ fn port_signature_map(topo: &UsbTopology) -> HashMap<(String, String), Option<(u
 // Visual map layout geometry
 // ---------------------------------------------------------------------------
 
-const COL_CPU_LEFT: f32 = 0.01;
-const COL_CPU_W: f32 = 0.17;
-const COL_CPU_RIGHT: f32 = COL_CPU_LEFT + COL_CPU_W;
+#[derive(Clone, Copy)]
+struct Cols {
+    cpu_left: f32,
+    cpu_w: f32,
+    cpu_right: f32,
+    ctrl_left: f32,
+    ctrl_w: f32,
+    ctrl_right: f32,
+    dev_left: f32,
+    dev_w: f32,
+    hub_child_left: f32,
+    hub_child_w: f32,
+}
 
-const COL_CTRL_LEFT: f32 = 0.25;
-const COL_CTRL_W: f32 = 0.23;
-const COL_CTRL_RIGHT: f32 = COL_CTRL_LEFT + COL_CTRL_W;
-
-const COL_DEV_LEFT: f32 = 0.56;
-const COL_DEV_W: f32 = 0.43;
-const COL_HUB_CHILD_LEFT: f32 = 0.61;
-const COL_HUB_CHILD_W: f32 = 0.38;
+impl Cols {
+    fn new(squeeze: f32) -> Self {
+        let f = squeeze.clamp(0.0, 1.0);
+        let (cpu_left, cpu_w, ctrl_w, dev_w) = (0.01 * f, 0.17 * f, 0.23 * f, 0.43 * f);
+        let gaps = 0.99 - cpu_left - cpu_w - ctrl_w - dev_w;
+        let ctrl_left = cpu_left + cpu_w + gaps * 7.0 / 15.0;
+        let ctrl_right = ctrl_left + ctrl_w;
+        let dev_left = 0.99 - dev_w;
+        let hub_child_left = dev_left + 0.05 * f;
+        Self {
+            cpu_left,
+            cpu_w,
+            cpu_right: cpu_left + cpu_w,
+            ctrl_left,
+            ctrl_w,
+            ctrl_right,
+            dev_left,
+            dev_w,
+            hub_child_left,
+            hub_child_w: 0.99 - hub_child_left,
+        }
+    }
+}
 
 const ROW_H: f32 = 50.0;
 const ROW_GAP: f32 = 10.0;
@@ -127,6 +152,7 @@ struct MapDeviceNode {
 }
 
 struct MapLayout {
+    cols: Cols,
     total_height: f32,
     cpu_y_center: f32,
     controllers: Vec<MapControllerNode>,
@@ -251,7 +277,9 @@ impl AppView {
         advice: &TopologyAdvice,
         accent: Hsla,
         muted: Hsla,
+        squeeze: f32,
     ) -> MapLayout {
+        let cols = Cols::new(squeeze);
         let green = hsla(142.0 / 360.0, 0.72, 0.45, 1.0);
         let amber = hsla(38.0 / 360.0, 0.92, 0.50, 1.0);
         let red = hsla(0.0, 0.80, 0.56, 1.0);
@@ -585,9 +613,9 @@ impl AppView {
                     if let Some(h_idx) = parent_hub_idx {
                         let hub_y = devices[h_idx].y_top + ROW_H * 0.5;
                         wires.push(MapWire {
-                            x0_frac: COL_DEV_LEFT + 0.02,
+                            x0_frac: cols.dev_left + (cols.hub_child_left - cols.dev_left) * 0.4,
                             y0: hub_y + ROW_H * 0.5,
-                            x1_frac: COL_HUB_CHILD_LEFT,
+                            x1_frac: cols.hub_child_left,
                             y1: dev_y,
                             color: dnode.accent_color,
                             width: if dnode.is_mouse { 2.2 } else { 1.4 },
@@ -610,9 +638,9 @@ impl AppView {
                         pulses_for_device(hz, isoch, dnode.is_mouse)
                     };
                     wires.push(MapWire {
-                        x0_frac: COL_CTRL_RIGHT,
+                        x0_frac: cols.ctrl_right,
                         y0: ctrl_y_center,
-                        x1_frac: COL_DEV_LEFT,
+                        x1_frac: cols.dev_left,
                         y1: dev_y,
                         color: wire_color,
                         width: if dnode.is_mouse { 2.4 } else { 1.5 },
@@ -631,9 +659,9 @@ impl AppView {
         for cnode in &controllers {
             let is_cpu = cnode.routing.is_cpu_side();
             wires.push(MapWire {
-                x0_frac: COL_CPU_RIGHT,
+                x0_frac: cols.cpu_right,
                 y0: cpu_y_center,
-                x1_frac: COL_CTRL_LEFT,
+                x1_frac: cols.ctrl_left,
                 y1: cnode.y_center,
                 color: if is_cpu { green } else { blue },
                 width: if is_cpu { 2.8 } else { 2.2 },
@@ -645,6 +673,7 @@ impl AppView {
         }
 
         MapLayout {
+            cols,
             total_height,
             cpu_y_center,
             controllers,
@@ -653,7 +682,9 @@ impl AppView {
         }
     }
 
-    pub(super) fn render_usb_map(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_usb_map(&self, view_width: f32, cx: &mut Context<Self>) -> AnyElement {
+        let sidebar = if self.sidebar_collapsed { SIDEBAR_COLLAPSED_W } else { SIDEBAR_W };
+        let squeeze = 1120.0 / (view_width - sidebar - 2.0 * PAGE_PAD).max(1.0);
         let fg = cx.theme().foreground;
         let muted = cx.theme().muted_foreground;
 
@@ -737,7 +768,6 @@ impl AppView {
             .flex()
             .flex_col()
             .w_full()
-            .max_w(px(1120.))
             .gap_5()
             .pb_8()
             .child(header);
@@ -765,7 +795,7 @@ impl AppView {
         };
 
         // 1. Hero: Animated Interactive Routing Map
-        body = body.child(self.render_visual_map_panel(topo, advice, cx));
+        body = body.child(self.render_visual_map_panel(topo, advice, squeeze, cx));
 
         // 2. Unified Summary: Mouse Health + Swap Plan + Power Saving check
         body = body.child(self.render_summary_panel(topo, advice, cx));
@@ -786,6 +816,7 @@ impl AppView {
         &self,
         topo: &UsbTopology,
         advice: &TopologyAdvice,
+        squeeze: f32,
         cx: &mut Context<Self>,
     ) -> Div {
         let fg = cx.theme().foreground;
@@ -797,7 +828,8 @@ impl AppView {
         let blue = hsla(212.0 / 360.0, 0.82, 0.58, 1.0);
         let red = hsla(0.0, 0.80, 0.56, 1.0);
 
-        let layout = self.build_map_layout(topo, advice, accent, muted);
+        let layout = self.build_map_layout(topo, advice, accent, muted, squeeze);
+        let cols = layout.cols;
         let map_h = layout.total_height;
         let wires = std::sync::Arc::new(layout.wires);
         let scan_seq = self.usb_map.scan_seq;
@@ -977,8 +1009,8 @@ impl AppView {
             .id("map-node-cpu")
             .cursor_pointer()
             .absolute()
-            .left(relative(COL_CPU_LEFT))
-            .w(relative(COL_CPU_W))
+            .left(relative(cols.cpu_left))
+            .w(relative(cols.cpu_w))
             .top(px(layout.cpu_y_center - CPU_NODE_H * 0.5))
             .h(px(CPU_NODE_H))
             .p_3()
@@ -1059,8 +1091,8 @@ impl AppView {
                     .id(SharedString::from(format!("map-ctrl-{i}")))
                     .cursor_pointer()
                     .absolute()
-                    .left(relative(COL_CTRL_LEFT))
-                    .w(relative(COL_CTRL_W))
+                    .left(relative(cols.ctrl_left))
+                    .w(relative(cols.ctrl_w))
                     .top(px(cnode.y_center - CTRL_NODE_H * 0.5))
                     .h(px(CTRL_NODE_H))
                     .px_3()
@@ -1129,14 +1161,14 @@ impl AppView {
             let cid = dnode.controller_id.clone();
             let pk = dnode.port_key.clone();
             let left_frac = if dnode.is_hub_child {
-                COL_HUB_CHILD_LEFT
+                cols.hub_child_left
             } else {
-                COL_DEV_LEFT
+                cols.dev_left
             };
             let w_frac = if dnode.is_hub_child {
-                COL_HUB_CHILD_W
+                cols.hub_child_w
             } else {
-                COL_DEV_W
+                cols.dev_w
             };
             let is_sel = matches!(
                 &self.usb_map.selected,
@@ -1247,7 +1279,7 @@ impl AppView {
         }
 
         let mut uplink_badges = Vec::new();
-        let mid_x_frac = (COL_CPU_RIGHT + COL_CTRL_LEFT) * 0.5;
+        let mid_x_frac = (cols.cpu_right + cols.ctrl_left) * 0.5;
         for cnode in &layout.controllers {
             if matches!(
                 cnode.routing,
@@ -1659,16 +1691,18 @@ impl AppView {
                     .child(
                         h_flex()
                             .justify_between()
-                            .items_center()
+                            .items_start()
                             .gap_2()
                             .child(
                                 div()
+                                    .flex_1()
+                                    .min_w_0()
                                     .text_xs()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(fg)
                                     .child(item.heading.clone()),
                             )
-                            .child(accent_badge(item.badge.clone(), badge_col, fg)),
+                            .child(accent_badge(item.badge.clone(), badge_col, fg).flex_none().whitespace_nowrap()),
                     )
                     .child(div().text_xs().text_color(muted).child(item.summary.clone())),
             );
