@@ -409,6 +409,8 @@ pub fn parse_receiver_battery(pkt: &[u8]) -> Option<(u8, Option<u8>)> {
     Some((model, pct))
 }
 
+const CACHE_FRESH_TTL: Duration = Duration::from_secs(120);
+
 #[derive(Debug, Clone)]
 pub struct CompxEngine {
     pub specs: Vec<DeviceSpec>,
@@ -418,8 +420,13 @@ pub struct CompxEngine {
     pub battery_wait_ms: u64,
     active_pid: u16,
     dpi_cache: Option<DpiConf>,
+    dpi_cache_at: Option<Instant>,
     power_cache: Option<PowerConf>,
+    power_cache_at: Option<Instant>,
     polling_cache: Option<u32>,
+    firmware_cache: Option<u16>,
+    #[allow(dead_code)]
+    enrich_stage: u8,
     readback_works: bool,
     receiver_model: Option<u8>,
     battery_cache: Option<(u8, Instant, u64)>,
@@ -432,11 +439,15 @@ impl Default for CompxEngine {
             active_spec: None,
             query_wait_ms: 100,
             settle_ms: 150,
-            battery_wait_ms: 1200,
+            battery_wait_ms: 25,
             active_pid: 0,
             dpi_cache: None,
+            dpi_cache_at: None,
             power_cache: None,
+            power_cache_at: None,
             polling_cache: None,
+            firmware_cache: None,
+            enrich_stage: 0,
             readback_works: false,
             receiver_model: None,
             battery_cache: None,
@@ -492,26 +503,85 @@ impl CompxEngine {
         if let Some(prev) = self.receiver_model {
             if prev != model {
                 self.dpi_cache = None;
+                self.dpi_cache_at = None;
                 self.power_cache = None;
+                self.power_cache_at = None;
                 self.polling_cache = None;
+                self.firmware_cache = None;
                 self.readback_works = false;
             }
         }
         self.receiver_model = Some(model);
     }
 
+    fn apply_receiver_identity(&self, r: &mut DeviceReadout) {
+        r.is_wireless = self.wireless();
+        match self.receiver_model {
+            Some(0x20) => {
+                r.brand = "Delux".to_string();
+                r.name = "Delux M600 Pro".to_string();
+            }
+            Some(0x55) => {
+                r.brand = "Attack Shark".to_string();
+                r.name = "Attack Shark X11".to_string();
+            }
+            Some(0x10) => {
+                r.brand = "Attack Shark".to_string();
+                r.name = "Attack Shark R1".to_string();
+            }
+            _ => {}
+        }
+        if let Some((pct, at, epoch_ms)) = self.battery_cache {
+            if at.elapsed() < Duration::from_secs(24 * 3600) {
+                r.battery_pct = Some(pct);
+                r.battery_at_ms = Some(epoch_ms);
+                r.battery_stale = at.elapsed() >= Duration::from_secs(12 * 60);
+            }
+        }
+    }
+
+    /// Drain already-buffered 0x03 receiver packets without stalling.
+    /// Returns true if receiver model or battery changed.
+    fn drain_inputs_quick(&mut self, t: &mut dyn HidTransport, budget_ms: u64) -> bool {
+        if !self.wireless() {
+            return false;
+        }
+        let mut changed = false;
+        let deadline = Instant::now() + Duration::from_millis(budget_ms);
+        let max_packets = 8;
+        for _ in 0..max_packets {
+            let rem = deadline.saturating_duration_since(Instant::now());
+            let timeout = (rem.as_millis() as u32).clamp(1, 20);
+            match t.input(timeout) {
+                Ok(Some(pkt)) => {
+                    if let Some((model, pct)) = parse_receiver_battery(&pkt) {
+                        if self.receiver_model != Some(model) {
+                            changed = true;
+                        }
+                        self.note_receiver_model(model);
+                        if let Some(p) = pct {
+                            let prev_pct = self.battery_cache.map(|(b, _, _)| b);
+                            if prev_pct != Some(p) {
+                                changed = true;
+                            }
+                            self.battery_cache = Some((p, Instant::now(), now_ms()));
+                        }
+                    }
+                }
+                _ => break,
+            }
+            if Instant::now() >= deadline {
+                break;
+            }
+        }
+        changed
+    }
+
     fn drain_write_ack(&mut self, t: &mut dyn HidTransport) {
         if !self.wireless() || self.battery_wait_ms == 0 {
             return;
         }
-        if let Ok(Some(pkt)) = t.input(50) {
-            if let Some((model, pct)) = parse_receiver_battery(&pkt) {
-                self.note_receiver_model(model);
-                if let Some(p) = pct {
-                    self.battery_cache = Some((p, Instant::now(), now_ms()));
-                }
-            }
-        }
+        let _ = self.drain_inputs_quick(t, 20);
     }
 
     fn configure_transport_pacing(&self, t: &mut dyn HidTransport) {
@@ -547,18 +617,18 @@ impl CompxEngine {
     }
 
     fn settle(&self) {
-        self.wait(self.settle_ms);
+        if !self.wireless() {
+            self.wait(self.settle_ms);
+        }
     }
 
-
-
-    fn query_wait(&self) -> u64 {
+    fn query_deadline_ms(&self) -> u64 {
         if self.query_wait_ms == 0 {
             0
         } else if self.wireless() {
-            520
+            360
         } else {
-            100
+            160
         }
     }
 
@@ -571,28 +641,70 @@ impl CompxEngine {
             .or_else(|| report_len(report_id))
             .ok_or_else(|| ProtocolError::Protocol(format!("compx unknown report id {report_id}")))?;
         let request = build_query_request(report_id, flag).ok_or_else(|| ProtocolError::Protocol(format!("compx query request failed for {report_id}")))?;
+        let budget_ms = self.query_deadline_ms();
         for _ in 0..attempts.max(1) {
-            match t.set_feature(&request) {
-                Ok(()) => {}
-                Err(e @ (ProtocolError::Disconnected(_) | ProtocolError::PermissionDenied(_))) => return Err(e),
-                Err(ProtocolError::Transport(_) | ProtocolError::Timeout(_)) => continue,
-                Err(_) => return Ok(None),
-            }
-            self.wait(self.query_wait());
-            match t.get_feature(QUERY_REPORT_ID, 8) {
-                Ok(ready) => {
-                    if query_ready(&ready) {
-                        match t.get_feature(report_id, len) {
-                            Ok(reply) => return Ok(Some(reply)),
-                            Err(e @ (ProtocolError::Disconnected(_) | ProtocolError::PermissionDenied(_))) => return Err(e),
-                            Err(_) => continue,
-                        }
-                    } else {
+            // Fast 1-shot EP0 STALL recovery: Beken/CompX 1d57:fa60 deterministically
+            // returns an instant (<50ms) USB EP0 EPIPE on the first SET_FEATURE 0xA0
+            // after a GET_FEATURE; GroupTransport enforces an 80ms cooldown before retry.
+            let mut staged = false;
+            for stage_try in 0..2 {
+                match t.set_feature(&request) {
+                    Ok(()) => {
+                        staged = true;
+                        break;
+                    }
+                    Err(e @ (ProtocolError::Disconnected(_) | ProtocolError::PermissionDenied(_))) => return Err(e),
+                    Err(ProtocolError::Transport(ref msg))
+                        if stage_try == 0 && (msg.contains("Broken pipe") || msg.contains("EPIPE")) =>
+                    {
                         continue;
                     }
+                    Err(ProtocolError::Transport(_) | ProtocolError::Timeout(_)) => break,
+                    Err(_) => return Ok(None),
                 }
-                Err(e @ (ProtocolError::Disconnected(_) | ProtocolError::PermissionDenied(_))) => return Err(e),
-                Err(_) => continue,
+            }
+            if !staged {
+                continue;
+            }
+
+            // Poll GET_FEATURE 0xA0 every 15 ms instead of blindly sleeping 520 ms.
+            // Live hardware sets ready=0x01 in 30-45 ms when awake.
+            if budget_ms == 0 {
+                match t.get_feature(QUERY_REPORT_ID, 8) {
+                    Ok(ready) if query_ready(&ready) => match t.get_feature(report_id, len) {
+                        Ok(reply) => return Ok(Some(reply)),
+                        Err(e @ (ProtocolError::Disconnected(_) | ProtocolError::PermissionDenied(_))) => return Err(e),
+                        Err(_) => continue,
+                    },
+                    Ok(_) => continue,
+                    Err(e @ (ProtocolError::Disconnected(_) | ProtocolError::PermissionDenied(_))) => return Err(e),
+                    Err(_) => continue,
+                }
+            } else {
+                let deadline = Instant::now() + Duration::from_millis(budget_ms);
+                let mut is_ready = false;
+                while Instant::now() < deadline {
+                    if crate::is_pacing_cancelled() {
+                        return Err(ProtocolError::Timeout("cancelled".into()));
+                    }
+                    self.wait(15);
+                    match t.get_feature(QUERY_REPORT_ID, 8) {
+                        Ok(ready) if query_ready(&ready) => {
+                            is_ready = true;
+                            break;
+                        }
+                        Ok(_) => continue,
+                        Err(e @ (ProtocolError::Disconnected(_) | ProtocolError::PermissionDenied(_))) => return Err(e),
+                        Err(_) => break,
+                    }
+                }
+                if is_ready {
+                    match t.get_feature(report_id, len) {
+                        Ok(reply) => return Ok(Some(reply)),
+                        Err(e @ (ProtocolError::Disconnected(_) | ProtocolError::PermissionDenied(_))) => return Err(e),
+                        Err(_) => continue,
+                    }
+                }
             }
         }
         Ok(None)
@@ -609,14 +721,17 @@ impl CompxEngine {
         };
         self.readback_works = true;
         self.dpi_cache = Some(conf.clone());
+        self.dpi_cache_at = Some(Instant::now());
+        let _ = self.drain_inputs_quick(t, 10);
         Ok(Some(conf))
     }
 
-    fn read_polling(&self, t: &mut dyn HidTransport, attempts: usize) -> ProtocolResult<Option<u32>> {
+    fn read_polling(&mut self, t: &mut dyn HidTransport, attempts: usize) -> ProtocolResult<Option<u32>> {
         let raw = match self.query_report(t, POLLING_REPORT_ID, 0x01, attempts)? {
             Some(r) => r,
             None => return Ok(None),
         };
+        let _ = self.drain_inputs_quick(t, 10);
         Ok(decode_polling_report(&raw))
     }
 
@@ -630,14 +745,17 @@ impl CompxEngine {
             None => return Ok(None),
         };
         self.power_cache = Some(conf.clone());
+        self.power_cache_at = Some(Instant::now());
+        let _ = self.drain_inputs_quick(t, 10);
         Ok(Some(conf))
     }
 
-    fn read_version(&self, t: &mut dyn HidTransport, attempts: usize) -> ProtocolResult<Option<u16>> {
+    fn read_version(&mut self, t: &mut dyn HidTransport, attempts: usize) -> ProtocolResult<Option<u16>> {
         let raw = match self.query_report(t, VERSION_REPORT_ID, 0x00, attempts)? {
             Some(r) => r,
             None => return Ok(None),
         };
+        let _ = self.drain_inputs_quick(t, 10);
         Ok(decode_firmware_version(&raw))
     }
 
@@ -657,42 +775,23 @@ impl CompxEngine {
                 return;
             }
         }
-        if self.battery_wait_ms == 0 {
-            if let Some((pct, at, epoch_ms)) = self.battery_cache {
-                r.battery_pct = Some(pct);
-                r.battery_at_ms = Some(epoch_ms);
-                r.battery_stale = at.elapsed() >= Duration::from_secs(12 * 60);
-            }
-            return;
+        if self.battery_wait_ms > 0 {
+            let _ = self.drain_inputs_quick(t, self.battery_wait_ms.min(50));
         }
-        let deadline = Instant::now() + Duration::from_millis(self.battery_wait_ms);
-        while Instant::now() < deadline {
-            if let Ok(Some(pkt)) = t.input(50) {
-                if let Some((model, pct)) = parse_receiver_battery(&pkt) {
-                    self.note_receiver_model(model);
-                    if let Some(p) = pct {
-                        let now = Instant::now();
-                        let ms = now_ms();
-                        self.battery_cache = Some((p, now, ms));
-                        r.battery_pct = Some(p);
-                        r.battery_at_ms = Some(ms);
-                        r.battery_stale = false;
-                        return;
-                    }
-                }
-            }
-        }
-        if let Some((pct, at, epoch_ms)) = self.battery_cache {
-            r.battery_pct = Some(pct);
-            r.battery_at_ms = Some(epoch_ms);
-            r.battery_stale = at.elapsed() >= Duration::from_secs(12 * 60);
-        }
+        self.apply_receiver_identity(r);
     }
+
     fn dpi_for_edit(&mut self, t: &mut dyn HidTransport) -> ProtocolResult<DpiConf> {
         if !self.supports_readback(t) {
             return Ok(self.dpi_cache.clone().unwrap_or_else(DpiConf::factory));
         }
-        let edit_attempts = if self.wireless() { 6 } else { 3 };
+        // Use warm verified dpi_cache directly instead of burning a 1-2s pre-read on every DPI click!
+        if let (Some(conf), Some(at)) = (&self.dpi_cache, self.dpi_cache_at) {
+            if conf.base.len() >= 52 && at.elapsed() < CACHE_FRESH_TTL {
+                return Ok(conf.clone());
+            }
+        }
+        let edit_attempts = if self.wireless() { 3 } else { 2 };
         match self.read_dpi(t, edit_attempts)? {
             Some(conf) => Ok(conf),
             None => {
@@ -712,7 +811,12 @@ impl CompxEngine {
                 ProtocolError::Unsupported("compx power controls require read-back support".into())
             });
         }
-        let edit_attempts = if self.wireless() { 6 } else { 3 };
+        if let (Some(conf), Some(at)) = (&self.power_cache, self.power_cache_at) {
+            if conf.base.len() >= 13 && at.elapsed() < CACHE_FRESH_TTL {
+                return Ok(conf.clone());
+            }
+        }
+        let edit_attempts = if self.wireless() { 3 } else { 2 };
         match self.read_power(t, edit_attempts)? {
             Some(conf) => Ok(conf),
             None => {
@@ -732,6 +836,7 @@ impl CompxEngine {
         let mut updated = conf.clone();
         updated.base = report;
         self.dpi_cache = Some(updated);
+        self.dpi_cache_at = Some(Instant::now());
         self.drain_write_ack(t);
         self.settle();
         Ok(())
@@ -757,8 +862,90 @@ impl CompxEngine {
             b
         };
         self.power_cache = Some(updated);
+        self.power_cache_at = Some(Instant::now());
+        self.drain_write_ack(t);
         self.settle();
         Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments, dead_code)]
+    fn build_readout_from_parts(
+        &self,
+        info: &openmouse_hid::DeviceInfo,
+        spec: &DeviceSpec,
+        dpi: &DpiConf,
+        polling: Option<u32>,
+        power: Option<&PowerConf>,
+        version: Option<u16>,
+        verified: bool,
+    ) -> DeviceReadout {
+        let mut r = DeviceReadout::new(
+            DeviceKey::from_vid_pid(info.vid, info.pid),
+            info.product.clone().unwrap_or_else(|| spec.name.clone()),
+            &spec.brand,
+            "compx",
+            false,
+        );
+        r.read_at_ms = Some(now_ms());
+        self.apply_receiver_identity(&mut r);
+        let enabled = dpi.enabled_stages();
+        let listed: Vec<DpiStage> = enabled
+            .iter()
+            .map(|&hw| DpiStage { dpi: dpi.stages[hw], x: None, y: None, lod: None })
+            .collect();
+        let active_listed = enabled.iter().position(|&hw| hw == dpi.active_hw).unwrap_or(0);
+        r.values_verified = verified;
+        r.controls.push(ControlSpec::dpi_stages(
+            listed,
+            active_listed,
+            spec.dpi_min,
+            spec.dpi_max,
+            spec.dpi_step,
+        ));
+        if let Some(hz) = polling {
+            r.controls.push(ControlSpec::choice(
+                "polling_rate",
+                "Polling rate",
+                "Sensor",
+                json!(hz),
+                spec.polling_rates.iter().map(|v| (json!(v), format!("{v} Hz"))).collect(),
+            ));
+        }
+        if verified {
+            r.controls.push(ControlSpec::toggle("angle_snap", "Angle snapping", "Sensor", dpi.angle_snap));
+            r.controls.push(ControlSpec::toggle("ripple_control", "Ripple control", "Sensor", dpi.ripple));
+        }
+        if let Some(p) = power {
+            r.controls.push(
+                ControlSpec::number("debounce", "Debounce", "Buttons", f64::from(p.debounce_ms), 4.0, 50.0, 2.0)
+                    .with_unit("ms"),
+            );
+            r.controls.push(
+                ControlSpec::number("sleep_seconds", "Sleep timeout", "Advanced", f64::from(p.sleep_seconds), 30.0, 1800.0, 30.0)
+                    .with_unit("s"),
+            );
+            r.controls.push(
+                ControlSpec::number(
+                    "x.shark.deep_sleep",
+                    "Deep sleep",
+                    "Advanced",
+                    f64::from(p.deep_sleep_min),
+                    1.0,
+                    60.0,
+                    1.0,
+                )
+                .with_unit("min"),
+            );
+        }
+        if let Some(v) = version {
+            r.controls.push(ControlSpec::info(
+                "firmware",
+                "Firmware",
+                "Sensor",
+                json!(format!("{}.{low:02x}", v >> 8, low = v & 0xFF)),
+            ));
+        }
+        r.finish()
     }
 }
 
@@ -841,7 +1028,7 @@ impl DeviceDriver for CompxEngine {
         }
 
         t.pace_scan()?;
-        let scan_attempts = if self.wireless() { 3 } else { 2 };
+        let scan_attempts = 2;
         let dpi = self.read_dpi(t, scan_attempts)?.ok_or_else(|| {
             ProtocolError::Asleep("compx mouse asleep or out of range (move mouse to wake)".into())
         })?;
@@ -855,68 +1042,181 @@ impl DeviceDriver for CompxEngine {
             None
         };
         let version = if power.is_some() {
-            self.read_version(t, scan_attempts)?
+            if let Some(cached) = self.firmware_cache {
+                Some(cached)
+            } else {
+                let v = self.read_version(t, scan_attempts)?;
+                self.firmware_cache = v;
+                v
+            }
         } else {
             None
         };
+        self.enrich_stage = 0;
+        Ok(self.build_readout_from_parts(
+            info,
+            &spec,
+            &dpi,
+            polling,
+            power.as_ref(),
+            version,
+            true,
+        ))
+    }
 
-        let enabled = dpi.enabled_stages();
-        let listed: Vec<DpiStage> = enabled
-            .iter()
-            .map(|&hw| DpiStage { dpi: dpi.stages[hw], x: None, y: None, lod: None })
-            .collect();
-        let active_listed = enabled.iter().position(|&hw| hw == dpi.active_hw).unwrap_or(0);
+    fn connect_fast(
+        &mut self,
+        t: &mut dyn HidTransport,
+        info: &openmouse_hid::DeviceInfo,
+    ) -> Result<(DeviceReadout, bool), ProtocolError> {
+        let spec = self
+            .spec_for(info.vid, info.pid)
+            .cloned()
+            .ok_or_else(|| ProtocolError::Unsupported("no compx spec for device".into()))?;
+        self.active_spec = Some(spec.clone());
+        self.active_pid = info.pid;
+        self.configure_transport_pacing(t);
 
-        r.values_verified = true;
-        r.controls.push(ControlSpec::dpi_stages(
-            listed,
-            active_listed,
-            spec.dpi_min,
-            spec.dpi_max,
-            spec.dpi_step,
-        ));
-        if let Some(hz) = polling {
-            r.controls.push(ControlSpec::choice(
-                "polling_rate",
-                "Polling rate",
-                "Sensor",
-                json!(hz),
-                spec.polling_rates.iter().map(|v| (json!(v), format!("{v} Hz"))).collect(),
+        if self.battery_wait_ms > 0 {
+            let _ = self.drain_inputs_quick(t, self.battery_wait_ms.min(25));
+        }
+
+        if !self.supports_readback(t) {
+            let dpi = self.dpi_cache.clone().unwrap_or_else(DpiConf::factory);
+            let polling = self.polling_cache.or(Some(1000));
+            self.enrich_stage = 0;
+            return Ok((
+                self.build_readout_from_parts(info, &spec, &dpi, polling, None, None, false),
+                false,
             ));
         }
-        r.controls.push(ControlSpec::toggle("angle_snap", "Angle snapping", "Sensor", dpi.angle_snap));
-        r.controls.push(ControlSpec::toggle("ripple_control", "Ripple control", "Sensor", dpi.ripple));
-        if let Some(p) = &power {
-            r.controls.push(
-                ControlSpec::number("debounce", "Debounce", "Buttons", f64::from(p.debounce_ms), 4.0, 50.0, 2.0)
-                    .with_unit("ms"),
-            );
-            r.controls.push(
-                ControlSpec::number("sleep_seconds", "Sleep timeout", "Advanced", f64::from(p.sleep_seconds), 30.0, 1800.0, 30.0)
-                    .with_unit("s"),
-            );
-            r.controls.push(
-                ControlSpec::number(
-                    "x.shark.deep_sleep",
-                    "Deep sleep",
-                    "Advanced",
-                    f64::from(p.deep_sleep_min),
-                    1.0,
-                    60.0,
-                    1.0,
-                )
-                .with_unit("min"),
-            );
+
+        let scan_attempts = 2;
+        let dpi = self.read_dpi(t, scan_attempts)?.ok_or_else(|| {
+            ProtocolError::Asleep("compx mouse asleep or out of range (move mouse to wake)".into())
+        })?;
+        self.enrich_stage = 1;
+        let readout = self.build_readout_from_parts(
+            info,
+            &spec,
+            &dpi,
+            self.polling_cache,
+            self.power_cache.as_ref(),
+            self.firmware_cache,
+            true,
+        );
+        Ok((readout, true))
+    }
+
+    fn enrich_step(
+        &mut self,
+        t: &mut dyn HidTransport,
+        base: &DeviceReadout,
+    ) -> Result<(DeviceReadout, bool), ProtocolError> {
+        if self.enrich_stage == 0 || !self.supports_readback(t) {
+            self.enrich_stage = 0;
+            return Ok((base.clone(), false));
         }
-        if let Some(v) = version {
-            r.controls.push(ControlSpec::info(
-                "firmware",
-                "Firmware",
-                "Sensor",
-                json!(format!("{}.{low:02x}", v >> 8, low = v & 0xFF)),
-            ));
+        let Some(spec) = self.active_spec.clone() else {
+            self.enrich_stage = 0;
+            return Ok((base.clone(), false));
+        };
+        let mut out = base.clone();
+        out.read_at_ms = Some(now_ms());
+        let attempts = 2;
+        match self.enrich_stage {
+            1 => {
+                if let Some(hz) = self.read_polling(t, attempts)? {
+                    self.polling_cache = Some(hz);
+                    if let Some(c) = out.controls.iter_mut().find(|c| c.id == "polling_rate") {
+                        c.current = json!(hz);
+                    } else {
+                        out.controls.push(ControlSpec::choice(
+                            "polling_rate",
+                            "Polling rate",
+                            "Sensor",
+                            json!(hz),
+                            spec.polling_rates.iter().map(|v| (json!(v), format!("{v} Hz"))).collect(),
+                        ));
+                    }
+                    out.values.insert("polling_rate".into(), json!(hz));
+                    self.enrich_stage = 2;
+                } else {
+                    self.enrich_stage = 0;
+                }
+            }
+            2 => {
+                if let Some(p) = self.read_power(t, attempts)? {
+                    let upsert_num = |r: &mut DeviceReadout, id: &str, label: &str, tab: &str, val: f64, lo: f64, hi: f64, step: f64, unit: &str| {
+                        if let Some(c) = r.controls.iter_mut().find(|c| c.id == id) {
+                            c.current = json!(val);
+                        } else {
+                            r.controls.push(ControlSpec::number(id, label, tab, val, lo, hi, step).with_unit(unit));
+                        }
+                        r.values.insert(id.into(), json!(val));
+                    };
+                    upsert_num(&mut out, "debounce", "Debounce", "Buttons", f64::from(p.debounce_ms), 4.0, 50.0, 2.0, "ms");
+                    upsert_num(&mut out, "sleep_seconds", "Sleep timeout", "Advanced", f64::from(p.sleep_seconds), 30.0, 1800.0, 30.0, "s");
+                    upsert_num(&mut out, "x.shark.deep_sleep", "Deep sleep", "Advanced", f64::from(p.deep_sleep_min), 1.0, 60.0, 1.0, "min");
+                    self.enrich_stage = if self.firmware_cache.is_some() { 0 } else { 3 };
+                } else {
+                    self.enrich_stage = 0;
+                }
+            }
+            3 => {
+                if let Some(v) = self.read_version(t, attempts)? {
+                    self.firmware_cache = Some(v);
+                    let formatted = json!(format!("{}.{low:02x}", v >> 8, low = v & 0xFF));
+                    if let Some(c) = out.controls.iter_mut().find(|c| c.id == "firmware") {
+                        c.current = formatted.clone();
+                    } else {
+                        out.controls.push(ControlSpec::info("firmware", "Firmware", "Sensor", formatted.clone()));
+                    }
+                    out.values.insert("firmware".into(), formatted);
+                }
+                self.enrich_stage = 0;
+            }
+            _ => {
+                self.enrich_stage = 0;
+            }
         }
-        Ok(r.finish())
+        self.apply_receiver_identity(&mut out);
+        Ok((out.finish(), self.enrich_stage > 0))
+    }
+
+    fn poll_passive(
+        &mut self,
+        t: &mut dyn HidTransport,
+        base: &DeviceReadout,
+    ) -> Result<Option<DeviceReadout>, ProtocolError> {
+        if !self.wireless() {
+            return Ok(None);
+        }
+        let changed = self.drain_inputs_quick(t, 12);
+        let mut out = base.clone();
+        self.apply_receiver_identity(&mut out);
+        let needs_update = changed
+            || out.battery_pct != base.battery_pct
+            || out.battery_stale != base.battery_stale
+            || out.name != base.name
+            || out.brand != base.brand;
+        if needs_update {
+            Ok(Some(out.finish()))
+        } else {
+            Ok(None)
+        }
+    }
+
+    fn invalidate_cache(&mut self) {
+        self.dpi_cache_at = None;
+        self.power_cache_at = None;
+        self.enrich_stage = 0;
+    }
+
+    fn post_write_settle_ms(&self) -> u64 {
+        // Wireless CompX transport enforces >= 1000 ms write pacing before readback's 0xA0,
+        // so an additional engine sleep would be pure dead latency.
+        if self.wireless() { 0 } else { 80 }
     }
     fn read_control_back(
         &mut self,
@@ -1016,7 +1316,163 @@ impl DeviceDriver for CompxEngine {
             _ => return self.connect_and_read(t, &fallback_info(base, vid, pid)),
         }
         out.values_verified = true;
+        self.apply_receiver_identity(&mut out);
         Ok(out.finish())
+    }
+
+    fn read_controls_back(
+        &mut self,
+        t: &mut dyn HidTransport,
+        control_ids: &[String],
+        base: &DeviceReadout,
+    ) -> Result<DeviceReadout, ProtocolError> {
+        let mut need_dpi = false;
+        let mut need_polling = false;
+        let mut need_power = false;
+        let mut others = Vec::new();
+        for cid in control_ids {
+            match cid.as_str() {
+                "polling_rate" => need_polling = true,
+                "debounce" | "sleep_seconds" | "x.shark.deep_sleep" => need_power = true,
+                c if c == "dpi" || c == "dpi_active" || c == "angle_snap" || c == "ripple_control" || c.starts_with("dpi_stage.") => {
+                    need_dpi = true;
+                }
+                other => others.push(other.to_string()),
+            }
+        }
+        let mut cur = base.clone();
+        if need_dpi {
+            cur = self.read_control_back(t, "dpi", &cur)?;
+        }
+        if need_polling {
+            cur = self.read_control_back(t, "polling_rate", &cur)?;
+        }
+        if need_power {
+            cur = self.read_control_back(t, "debounce", &cur)?;
+        }
+        for other in others {
+            cur = self.read_control_back(t, &other, &cur)?;
+        }
+        Ok(cur)
+    }
+
+    fn write_batch(
+        &mut self,
+        t: &mut dyn HidTransport,
+        edits: &[(String, Value)],
+    ) -> ProtocolResult<()> {
+        if edits.is_empty() {
+            return Ok(());
+        }
+        if edits.len() == 1 {
+            return self.write_control(t, &edits[0].0, &edits[0].1);
+        }
+        let verified = self.active_spec.as_ref().map(|s| s.write_verified).unwrap_or(false);
+        if !verified && std::env::var("OPENMOUSE_ALLOW_PROVISIONAL").as_deref() != Ok("1") {
+            return Err(ProtocolError::Unsupported("Provisional protocol: writes disabled until verified with `omctl sniff` (override with OPENMOUSE_ALLOW_PROVISIONAL=1)".into()));
+        }
+        if self.active_pid == 0 {
+            self.active_pid = self.active_spec.as_ref().and_then(|s| s.pids.first().copied()).ok_or_else(|| {
+                ProtocolError::Protocol("compx active PID unknown".into())
+            })?;
+        }
+        self.configure_transport_pacing(t);
+
+        let num_u32 = |v: &Value| -> ProtocolResult<u32> {
+            let f = v.as_f64().ok_or_else(|| ProtocolError::Protocol("compx value not numeric".into()))?;
+            if f.is_nan() || f.is_infinite() || f < 0.0 || f > u32::MAX as f64 {
+                return Err(ProtocolError::Protocol(format!("compx value out of range: {f}")));
+            }
+            Ok(f as u32)
+        };
+        let num_usize = |v: &Value| -> ProtocolResult<usize> {
+            let f = v.as_f64().ok_or_else(|| ProtocolError::Protocol("compx value not numeric".into()))?;
+            if f.is_nan() || f.is_infinite() || f < 0.0 || f > usize::MAX as f64 {
+                return Err(ProtocolError::Protocol(format!("compx value out of range: {f}")));
+            }
+            Ok(f as usize)
+        };
+        let flag = |v: &Value| -> ProtocolResult<bool> {
+            match v {
+                Value::Bool(b) => Ok(*b),
+                _ => {
+                    let f = v.as_f64().ok_or_else(|| ProtocolError::Protocol("compx value not numeric".into()))?;
+                    if f.is_nan() || f.is_infinite() {
+                        return Err(ProtocolError::Protocol("compx boolean value invalid".into()));
+                    }
+                    Ok(f != 0.0)
+                }
+            }
+        };
+
+        let mut dpi_edits: Vec<(&str, &Value)> = Vec::new();
+        let mut debounce_ms: Option<u32> = None;
+        let mut deep_sleep_min: Option<u32> = None;
+        let mut sleep_seconds: Option<u32> = None;
+        let mut polling_hz: Option<u32> = None;
+
+        for (cid, val) in edits {
+            match cid.as_str() {
+                "dpi" | "dpi_active" | "angle_snap" | "ripple_control" => dpi_edits.push((cid.as_str(), val)),
+                other if other.starts_with("dpi_stage.") => dpi_edits.push((other, val)),
+                "debounce" => debounce_ms = Some(num_u32(val)?),
+                "x.shark.deep_sleep" => deep_sleep_min = Some(num_u32(val)?),
+                "sleep_seconds" => sleep_seconds = Some(num_u32(val)?),
+                "polling_rate" => polling_hz = Some(num_u32(val)?),
+                other => return Err(ProtocolError::Unsupported(format!("compx cannot write {other}"))),
+            }
+        }
+
+        if !dpi_edits.is_empty() {
+            let mut conf = self.dpi_for_edit(t)?;
+            let enabled = conf.enabled_stages();
+            for (cid, val) in dpi_edits {
+                match cid {
+                    "dpi" => {
+                        let v = nearest_dpi(num_u32(val)?);
+                        conf.stages[conf.active_hw] = v;
+                    }
+                    "dpi_active" => {
+                        let listed = num_usize(val)?;
+                        let hw = *enabled.get(listed).ok_or_else(|| {
+                            ProtocolError::Protocol(format!("compx has no listed DPI stage {listed}"))
+                        })?;
+                        conf.active_hw = hw;
+                    }
+                    "angle_snap" => conf.angle_snap = flag(val)?,
+                    "ripple_control" => conf.ripple = flag(val)?,
+                    other if other.starts_with("dpi_stage.") => {
+                        let listed: usize = other
+                            .strip_prefix("dpi_stage.")
+                            .and_then(|s| s.parse().ok())
+                            .ok_or_else(|| ProtocolError::Protocol("bad stage id".into()))?;
+                        let v = nearest_dpi(num_u32(val)?);
+                        let hw = *enabled.get(listed).ok_or_else(|| {
+                            ProtocolError::Protocol(format!("compx has no listed DPI stage {listed}"))
+                        })?;
+                        conf.stages[hw] = v;
+                    }
+                    _ => {}
+                }
+            }
+            self.write_dpi(t, &conf)?;
+        }
+
+        if debounce_ms.is_some() || deep_sleep_min.is_some() || sleep_seconds.is_some() {
+            self.write_power(t, debounce_ms, deep_sleep_min, sleep_seconds)?;
+        }
+
+        if let Some(hz) = polling_hz {
+            let report = build_polling_report(hz).ok_or_else(|| {
+                ProtocolError::Unsupported(format!("compx polling {hz} Hz unsupported"))
+            })?;
+            self.set_feature_with_retry(t, &report)?;
+            self.polling_cache = Some(hz);
+            self.drain_write_ack(t);
+            self.settle();
+        }
+
+        Ok(())
     }
     fn write_control(
         &mut self,
@@ -1480,7 +1936,7 @@ mod tests {
             (vec![POLLING_REPORT_ID], reply.clone()),
         ];
         let mut t = ScriptedTransport::new(responders);
-        let d = fast_engine();
+        let mut d = fast_engine();
         let res = d.read_polling(&mut t, 2).expect("query succeeds on retry");
         assert_eq!(res, Some(1000));
 
@@ -1577,5 +2033,83 @@ mod tests {
 
         let raw_batt: [u8; 5] = [0x03, 0x10, 0x40, 0x01, 0x0a];
         assert_eq!(parse_receiver_battery(&raw_batt), Some((0x10, Some(100))));
+    }
+
+    #[test]
+    fn compx_warm_cache_skips_redundant_preread_and_batches_0x04_0x05() {
+        let mut responders = Vec::new();
+        responders.extend(script_query(DPI_REPORT_ID, build_dpi_report(&DpiConf::factory(), false)));
+        responders.extend(script_query(POLLING_REPORT_ID, build_polling_report(1000).expect("report")));
+        responders.extend(script_query(POWER_REPORT_ID, power_bytes()));
+        responders.extend(script_query(VERSION_REPORT_ID, vec![0x0B, 0x08, 0x01, 0x07]));
+        let mut t = ScriptedTransport::new(responders);
+        let mut d = fast_engine();
+        let _ro = d.connect_and_read(&mut t, &info()).expect("connect");
+
+        // Now write 4 DPI controls + 2 power controls in one batch on a fresh transport
+        // that has ZERO 0xA0 responders — proves warm cache avoids pre-read AND batches into 2 writes!
+        let mut t2 = ScriptedTransport::new(vec![
+            (vec![DPI_REPORT_ID], vec![DPI_REPORT_ID, 0x38]),
+            (vec![POWER_REPORT_ID], vec![POWER_REPORT_ID, 0x0F]),
+        ]);
+        d.write_batch(
+            &mut t2,
+            &[
+                ("dpi_stage.0".into(), json!(400)),
+                ("dpi_stage.1".into(), json!(1200)),
+                ("dpi_active".into(), json!(1)),
+                ("angle_snap".into(), json!(true)),
+                ("debounce".into(), json!(8)),
+                ("sleep_seconds".into(), json!(120)),
+            ],
+        )
+        .expect("batched write succeeds without 0xA0 pre-read");
+
+        assert_eq!(t2.features.len(), 2, "6 edits must collapse into exactly 2 wire writes (1x 0x04 + 1x 0x05)");
+        assert_eq!(t2.features[0][0], DPI_REPORT_ID);
+        assert_eq!(t2.features[1][0], POWER_REPORT_ID);
+        let decoded_dpi = decode_dpi_report(&t2.features[0]).expect("decode batched dpi");
+        assert_eq!(decoded_dpi.stages[0], 400);
+        assert_eq!(decoded_dpi.stages[1], 1200);
+        assert_eq!(decoded_dpi.active_hw, 1);
+        assert!(decoded_dpi.angle_snap);
+        let decoded_power = decode_power_report(&t2.features[1]).expect("decode batched power");
+        assert_eq!(decoded_power.debounce_ms, 8);
+        assert_eq!(decoded_power.sleep_seconds, 120);
+    }
+
+    #[test]
+    fn compx_connect_fast_enrich_and_passive_battery() {
+        let mut responders = script_query(DPI_REPORT_ID, build_dpi_report(&DpiConf::factory(), false));
+        responders.extend(script_query(POLLING_REPORT_ID, build_polling_report(1000).expect("report")));
+        responders.extend(script_query(POWER_REPORT_ID, power_bytes()));
+        responders.extend(script_query(VERSION_REPORT_ID, vec![0x0B, 0x08, 0x01, 0x07]));
+        let mut t = ScriptedTransport::new(responders);
+        let mut d = fast_engine();
+
+        // Phase 1: fast connect reads ONLY 0x04 (DPI) immediately.
+        let (r1, more1) = d.connect_fast(&mut t, &info()).expect("connect_fast");
+        assert!(more1, "enrichment pending after connect_fast");
+        assert_eq!(r1.value("dpi"), Some(&json!(2400)));
+        assert!(r1.value("polling_rate").is_none());
+
+        // Phase 2: incremental enrichment steps load polling -> power -> firmware.
+        let (r2, more2) = d.enrich_step(&mut t, &r1).expect("enrich polling");
+        assert!(more2);
+        assert_eq!(r2.value("polling_rate"), Some(&json!(1000)));
+
+        let (r3, more3) = d.enrich_step(&mut t, &r2).expect("enrich power");
+        assert!(more3);
+        assert_eq!(r3.value("debounce"), Some(&json!(16.0)));
+
+        let (r4, more4) = d.enrich_step(&mut t, &r3).expect("enrich firmware");
+        assert!(!more4, "enrichment finished");
+        assert_eq!(r4.value("firmware"), Some(&json!("1.07")));
+
+        // Passive 0x03 battery update with zero SET_FEATURE traffic!
+        t.inputs.push_back(vec![0x03, 0x10, 0x40, 0x01, 9]);
+        let updated = d.poll_passive(&mut t, &r4).expect("poll_passive").expect("battery changed");
+        assert_eq!(updated.battery_pct, Some(90));
+        assert_eq!(updated.name, "Attack Shark R1");
     }
 }

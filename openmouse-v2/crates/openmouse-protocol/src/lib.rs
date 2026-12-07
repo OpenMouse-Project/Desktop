@@ -48,6 +48,8 @@ impl PacingPolicy {
 pub struct PacingState {
     pub last_write_completed: Option<Instant>,
     pub last_scan_completed: Option<Instant>,
+    pub next_earliest: Option<Instant>,
+    pub fast_stall_used: bool,
     pub policy: PacingPolicy,
 }
 
@@ -64,6 +66,21 @@ pub fn get_or_create_pacing_state(key: &str) -> Arc<Mutex<PacingState>> {
     map.entry(key.to_string()).or_default().clone()
 }
 
+fn write_wait_remaining(state: &PacingState, policy: PacingPolicy, now: Instant) -> Duration {
+    let write_wait = match state.last_write_completed {
+        None => Duration::ZERO,
+        Some(last) => policy
+            .min_write_gap
+            .checked_sub(now.duration_since(last))
+            .unwrap_or(Duration::ZERO),
+    };
+    let stall_wait = match state.next_earliest {
+        None => Duration::ZERO,
+        Some(until) => until.checked_duration_since(now).unwrap_or(Duration::ZERO),
+    };
+    std::cmp::max(write_wait, stall_wait)
+}
+
 pub fn with_write_gate<T, F>(key: &str, policy: PacingPolicy, cancel: &AtomicBool, f: F) -> Result<T, ProtocolError>
 where
     F: FnOnce() -> Result<T, ProtocolError>,
@@ -72,15 +89,10 @@ where
     let mut state = state_arc.lock().unwrap_or_else(|e| e.into_inner());
     state.policy = policy;
 
-    let now = Instant::now();
-    let wait_duration = match state.last_write_completed {
-        None => Duration::ZERO,
-        Some(last) => policy.min_write_gap.checked_sub(now.duration_since(last)).unwrap_or(Duration::ZERO),
-    };
+    let mut remaining = write_wait_remaining(&state, policy, Instant::now());
 
-    if !wait_duration.is_zero() {
+    if !remaining.is_zero() {
         let chunk = Duration::from_millis(25);
-        let mut remaining = wait_duration;
         while !remaining.is_zero() {
             if cancel.load(Ordering::Relaxed) {
                 return Err(ProtocolError::Timeout("cancelled".into()));
@@ -89,7 +101,7 @@ where
             drop(state);
             std::thread::sleep(sleep_time);
             state = state_arc.lock().unwrap_or_else(|e| e.into_inner());
-            remaining = policy.min_write_gap.checked_sub(Instant::now().duration_since(state.last_write_completed.unwrap_or(Instant::now()))).unwrap_or(Duration::ZERO);
+            remaining = write_wait_remaining(&state, policy, Instant::now());
         }
     }
 
@@ -97,8 +109,30 @@ where
         return Err(ProtocolError::Timeout("cancelled".into()));
     }
 
+    let started = Instant::now();
     let res = f();
-    state.last_write_completed = Some(Instant::now());
+    let elapsed = started.elapsed();
+
+    // Instant USB EP0 STALL (EPIPE in < 50 ms) means the dongle rejected the
+    // request at USB EP0 without queuing a 2.4 GHz radio transaction (measured
+    // deterministically on Beken/CompX 1d57:fa60 for SET_FEATURE 0xA0 right
+    // after a GET_FEATURE). Allow ONE 80 ms STALL-clear retry without
+    // overwriting `last_write_completed` so every two ACCEPTED wire writes
+    // strictly stay >= `min_write_gap` apart while avoiding a 1000 ms double-stall.
+    let is_fast_epipe = matches!(
+        &res,
+        Err(ProtocolError::Transport(msg))
+            if (msg.contains("Broken pipe") || msg.contains("EPIPE"))
+                && elapsed < Duration::from_millis(50)
+    );
+    if is_fast_epipe && !state.fast_stall_used && !policy.min_write_gap.is_zero() {
+        state.fast_stall_used = true;
+        state.next_earliest = Some(Instant::now() + Duration::from_millis(80));
+    } else {
+        state.fast_stall_used = false;
+        state.next_earliest = None;
+        state.last_write_completed = Some(Instant::now());
+    }
     res
 }
 
@@ -249,13 +283,50 @@ pub trait DeviceDriver: Send {
     fn requires_hid_open(&self) -> bool { true }
     fn score(&self, vid: u16, pid: u16, product: &str) -> Option<u32>;
     fn connect_and_read(&mut self, transport: &mut dyn HidTransport, info: &openmouse_hid::DeviceInfo) -> Result<DeviceReadout, ProtocolError>;
+    /// Optional fast Phase-1 discovery: reads primary controls (e.g. DPI + passive battery)
+    /// immediately and returns `(readout, needs_enrichment)` so the device becomes interactive
+    /// in ~100 ms while secondary reports load incrementally in the background.
+    fn connect_fast(&mut self, transport: &mut dyn HidTransport, info: &openmouse_hid::DeviceInfo) -> Result<(DeviceReadout, bool), ProtocolError> {
+        Ok((self.connect_and_read(transport, info)?, false))
+    }
+    /// Perform one incremental enrichment step after `connect_fast`.
+    /// Returns `(updated_readout, more_pending)` so the engine can yield to user writes between steps.
+    fn enrich_step(&mut self, _transport: &mut dyn HidTransport, base: &DeviceReadout) -> Result<(DeviceReadout, bool), ProtocolError> {
+        Ok((base.clone(), false))
+    }
+    /// Non-blocking / short passive input drain (e.g. CompX 0x03 battery/model stream).
+    /// Returns `Some(updated_readout)` when passive telemetry updated state.
+    fn poll_passive(&mut self, _transport: &mut dyn HidTransport, _base: &DeviceReadout) -> Result<Option<DeviceReadout>, ProtocolError> {
+        Ok(None)
+    }
+    /// Invalidate cached device report state (called on wake from sleep or resume).
+    fn invalidate_cache(&mut self) {}
+    /// Suggested post-write settle delay before read-back verification.
+    /// Wireless drivers whose transport already enforces write pacing can return 0.
+    fn post_write_settle_ms(&self) -> u64 { 150 }
     fn read_control_back(&mut self, transport: &mut dyn HidTransport, control_id: &str, base: &DeviceReadout) -> Result<DeviceReadout, ProtocolError> {
         let _ = control_id;
         let (vid, pid) = DeviceKey::parse(base.key.as_str()).unwrap_or((0, 0));
         let info = openmouse_hid::DeviceInfo { vid, pid, product: Some(base.name.clone()), path: String::new(), usage_page: 1, usage: 2 };
         self.connect_and_read(transport, &info)
     }
+    /// Read back multiple controls after a batched write, avoiding redundant hardware queries
+    /// when multiple controls share one report (e.g. CompX 0x04 or 0x05).
+    fn read_controls_back(&mut self, transport: &mut dyn HidTransport, control_ids: &[String], base: &DeviceReadout) -> Result<DeviceReadout, ProtocolError> {
+        let mut current = base.clone();
+        for cid in control_ids {
+            current = self.read_control_back(transport, cid, &current)?;
+        }
+        Ok(current)
+    }
     fn write_control(&mut self, transport: &mut dyn HidTransport, control_id: &str, value: &Value) -> Result<(), ProtocolError>;
+    /// Write multiple controls in one operation, coalescing controls that share a single HID report.
+    fn write_batch(&mut self, transport: &mut dyn HidTransport, edits: &[(String, Value)]) -> Result<(), ProtocolError> {
+        for (cid, val) in edits {
+            self.write_control(transport, cid, val)?;
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -308,5 +379,51 @@ mod tests {
 
         let gap = s2.duration_since(e1);
         assert!(gap >= Duration::from_millis(35), "Expected start2 to be at least 35ms after end1, got {gap:?}");
+    }
+
+    #[test]
+    fn pacing_gate_allows_one_fast_epipe_recovery_and_paces_second() {
+        let key = "test_fast_epipe_recovery";
+        let policy = PacingPolicy {
+            min_write_gap: Duration::from_millis(250),
+            min_scan_gap: Duration::ZERO,
+        };
+        set_pacing_cancelled(false);
+
+        // 1. Accepted write at t=0.
+        with_write_gate(key, policy, &PACING_CANCELLED, || Ok(())).unwrap();
+        let t_ok1 = Instant::now();
+
+        // 2. Next attempt waits 250 ms, then gets an instant EP0 EPIPE STALL.
+        let r1: Result<(), ProtocolError> = with_write_gate(key, policy, &PACING_CANCELLED, || {
+            Err(ProtocolError::Transport("ioctl (SFEATURE): Broken pipe".into()))
+        });
+        assert!(r1.is_err());
+        let t_epipe1 = Instant::now();
+        assert!(t_epipe1.duration_since(t_ok1) >= Duration::from_millis(230));
+
+        // 3. Fast recovery retry runs in ~80 ms (NOT another 250 ms!) and succeeds.
+        with_write_gate(key, policy, &PACING_CANCELLED, || Ok(())).unwrap();
+        let t_ok2 = Instant::now();
+        let recovery_gap = t_ok2.duration_since(t_epipe1);
+        assert!(
+            recovery_gap >= Duration::from_millis(70) && recovery_gap < Duration::from_millis(200),
+            "expected ~80 ms fast EPIPE recovery, got {recovery_gap:?}"
+        );
+
+        // 4. Two consecutive EPIPEs: 2nd one must fall back to full 250 ms pacing!
+        let _: Result<(), ProtocolError> = with_write_gate(key, policy, &PACING_CANCELLED, || {
+            Err(ProtocolError::Transport("Broken pipe".into()))
+        });
+        let _: Result<(), ProtocolError> = with_write_gate(key, policy, &PACING_CANCELLED, || {
+            Err(ProtocolError::Transport("Broken pipe".into()))
+        });
+        let t_epipe2 = Instant::now();
+        with_write_gate(key, policy, &PACING_CANCELLED, || Ok(())).unwrap();
+        let after_second = Instant::now().duration_since(t_epipe2);
+        assert!(
+            after_second >= Duration::from_millis(230),
+            "2nd consecutive EPIPE must enforce full min_write_gap, got {after_second:?}"
+        );
     }
 }
