@@ -1,5 +1,6 @@
 pub mod descriptor;
 pub mod routing;
+pub mod wake;
 
 use parking_lot::Mutex;
 use routing::{group_key, rank_splits, SplitInfo};
