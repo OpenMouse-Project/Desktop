@@ -12,7 +12,6 @@ use sysinfo::{ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System, Upda
 const PROCESS_INTERVAL: Duration = Duration::from_secs(2);
 const INSTALL_INTERVAL: Duration = Duration::from_secs(10);
 const PROCESS_INTERVAL_INACTIVE: Duration = Duration::from_secs(2);
-const INSTALL_INTERVAL_INACTIVE: Duration = Duration::from_secs(60);
 
 /// Dropping the view drops these tasks, including any awaited background task.
 /// The foreground callbacks capture only the weak entity supplied by GPUI.
@@ -68,6 +67,10 @@ impl GameWatcher {
                 .spawn(async move { InstallationTracker::new(installable) })
                 .await;
             loop {
+                // Installed badges are UI-only (RunningTracker handles profile
+                // switching independently), so pause completely while hidden in
+                // the tray and refresh as soon as the window becomes active.
+                ACTIVITY.wait_until_active().await;
                 let started = Instant::now();
                 let (updated, scanned) = cx
                     .background_executor()
@@ -92,12 +95,8 @@ impl GameWatcher {
                     break;
                 }
                 let elapsed = started.elapsed();
-                ACTIVITY
-                    .sleep(
-                        cx.background_executor(),
-                        INSTALL_INTERVAL.saturating_sub(elapsed),
-                        INSTALL_INTERVAL_INACTIVE.saturating_sub(elapsed),
-                    )
+                cx.background_executor()
+                    .timer(INSTALL_INTERVAL.saturating_sub(elapsed))
                     .await;
             }
         });
