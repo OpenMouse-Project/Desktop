@@ -1,6 +1,6 @@
 use crate::state::AppState;
 use crate::theme::{MONO_META, TITLE};
-use crate::view::{dot, empty_state, micro, spec_strip, underline_tabs};
+use crate::view::{device_tabs, dot, empty_state, micro, spec_strip, underline_tabs};
 use openmouse_protocol::{ControlKind, DeviceReadout};
 use rune::{El, ScrollSpec, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Kit, ScrollBar};
@@ -158,21 +158,21 @@ pub fn view(s: &AppState, kit: &Kit, layer: &mut Vec<El>) -> El {
             return empty_state(kit);
         }
     };
-    let mut tabs = ro.tabs.clone();
-    let extras: &[&str] = if ro.is_keyboard {
-        &["Keyboard", "Overview", "Macros", "Lighting", "Diagnostics"]
-    } else {
-        &["Overview", "Macros", "Lighting", "Advanced", "Diagnostics"]
+    let tab_states = device_tabs(&ro);
+    let tabs: Vec<String> = tab_states.iter().map(|(t, _)| t.clone()).collect();
+    let tab_disabled: Vec<bool> = tab_states.iter().map(|(_, e)| !*e).collect();
+    let is_enabled_tab = |name: &str| {
+        tab_states.iter().find(|(t, _)| t == name).map(|(_, e)| *e).unwrap_or(false)
     };
-    for extra in extras {
-        if !tabs.iter().any(|t| t == extra) {
-            tabs.push((*extra).to_string());
-        }
-    }
-    let tab = if tabs.iter().any(|t| t == &s.active_tab) {
+    let tab = if is_enabled_tab(&s.active_tab) {
         s.active_tab.clone()
     } else {
-        tabs.first().cloned().unwrap_or_default()
+        tab_states
+            .iter()
+            .find(|(_, e)| *e)
+            .map(|(t, _)| t.clone())
+            .or_else(|| tabs.first().cloned())
+            .unwrap_or_default()
     };
     let mut body = col()
         .key("om/device")
@@ -197,7 +197,7 @@ pub fn view(s: &AppState, kit: &Kit, layer: &mut Vec<El>) -> El {
                 Box::new(move |st: &mut AppState| st.active_tab = t.clone()) as crate::view::TabAction
             })
             .collect();
-        body = body.child(underline_tabs(kit, &tabs, selected, "om/device/tabs", actions));
+        body = body.child(underline_tabs(kit, &tabs, selected, "om/device/tabs", actions, &tab_disabled));
     }
     let has_dpi_stages = ro
         .control("dpi")
@@ -210,14 +210,16 @@ pub fn view(s: &AppState, kit: &Kit, layer: &mut Vec<El>) -> El {
     } else if tab == "Macros" {
         crate::view::macro_lighting::macros_view(s, kit, &ro)
     } else if tab == "Lighting" {
-        crate::view::macro_lighting::lighting_view(s, kit, &ro)
+        crate::view::macro_lighting::lighting_view(s, kit, layer, &ro)
     } else if tab == "Advanced" {
-        crate::view::advanced_cards::view(s, kit, &ro)
+        crate::view::advanced_cards::view(s, kit, layer, &ro)
     } else if tab == "Diagnostics" {
         crate::view::diagnostics_tab::view(s, kit, &ro)
     } else if tab == "Buttons" {
+        let has_button_spec = ro.controls.iter().any(|c| c.id.starts_with("button."));
         let picker_btn = Button::new("Command Picker & Shortcut Recorder")
             .variant(ButtonVariant::Ghost)
+            .disabled(!has_button_spec)
             .on_press(|st: &mut AppState| {
                 let zone = st.mouse_zone.clone().unwrap_or_else(|| "button.0".into());
                 st.modal = crate::state_extras::ActiveModal::CommandPicker { target_zone: zone, category: 0 };
@@ -238,10 +240,13 @@ pub fn view(s: &AppState, kit: &Kit, layer: &mut Vec<El>) -> El {
         if let Some(warn) = crate::view::perf_extras::polling_impact_callout(kit, poll_hz) {
             perf = perf.child(warn);
         }
-        perf
-            .child(crate::view::perf_extras::dpi_stage_colors_card(s, kit, stage_count))
-            .child(crate::view::perf_extras::angle_dial_card(s, kit, ro.key.as_str()))
-            .child(crate::view::perf_extras::superstrike_and_mx_cards(s, kit, &ro))
+        if ro.controls.iter().any(|c| c.id.starts_with("dpi_color")) {
+            perf = perf.child(crate::view::perf_extras::dpi_stage_colors_card(s, kit, stage_count));
+        }
+        if ro.control("angle_tuning").is_some() {
+            perf = perf.child(crate::view::perf_extras::angle_dial_card(s, kit, ro.key.as_str()));
+        }
+        perf.child(crate::view::perf_extras::superstrike_and_mx_cards(s, kit, &ro))
     } else {
         let mut list = col().key(format!("om/device/tab/{tab}")).w_full();
         if tab == "Device" {

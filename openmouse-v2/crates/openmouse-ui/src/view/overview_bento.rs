@@ -12,7 +12,7 @@ use rune::{El, col, el, row, text};
 use rune_kit::{BadgeVariant, Button, ButtonVariant, Kit, LineChart, SegmentedControl};
 
 pub fn hero_actions(s: &AppState, kit: &Kit, ro: &DeviceReadout) -> El {
-    let transport_label = if ro.battery_pct.is_some() { "Wireless" } else { "Wired" };
+    let transport_label = if ro.is_wireless || ro.battery_pct.is_some() { "Wireless" } else { "Wired" };
     let mut actions = row()
         .key("om/hero/actions")
         .items_center()
@@ -77,23 +77,43 @@ pub fn hero_actions(s: &AppState, kit: &Kit, ro: &DeviceReadout) -> El {
 
 pub fn overview_view(s: &AppState, kit: &Kit, ro: &DeviceReadout) -> El {
     let setup_card = {
-        let dpi = ro.value("dpi").and_then(|v| v.as_u64()).unwrap_or(800);
-        let polling = ro.value("polling_rate").and_then(|v| v.as_u64()).unwrap_or(1000);
-        let lod = ro.value("lift_off").and_then(|v| v.as_f64()).unwrap_or(1.0);
+        let dpi_str = ro.value("dpi").and_then(|v| v.as_u64()).map(|d| format!("{d} DPI")).unwrap_or_else(|| "\u{2014}".into());
+        let polling_str = ro.value("polling_rate").and_then(|v| v.as_u64()).map(|h| format!("{h} Hz")).unwrap_or_else(|| "\u{2014}".into());
+        let lod_str = ro.value("lift_off").or_else(|| ro.value("lod")).and_then(|v| v.as_f64()).map(|l| format!("{l:.1} mm"));
         let conn_str = if let Some(pct) = ro.battery_pct {
             format!("{pct}% Battery")
         } else {
             "Wired Connection".to_string()
         };
 
+        let mut telemetry = col()
+            .grow(1.0)
+            .gap(8.0)
+            .child(
+                row().w_full().items_center().justify_between().child(text("Active DPI").font(META).color(kit.c.text_muted)).child(widgets::rolling_metric(kit, "om/overview/dpi", dpi_str, MONO_META, kit.c.text_base)),
+            )
+            .child(
+                row().w_full().items_center().justify_between().child(text("Polling Rate").font(META).color(kit.c.text_muted)).child(widgets::rolling_metric(kit, "om/overview/poll", polling_str, MONO_META, kit.c.text_base)),
+            );
+        if let Some(lod) = &lod_str {
+            telemetry = telemetry.child(
+                row().w_full().items_center().justify_between().child(text("Lift-Off / Actuation").font(META).color(kit.c.text_muted)).child(widgets::rolling_metric(kit, "om/overview/lod", lod.clone(), MONO_META, kit.c.text_base)),
+            );
+        }
+        telemetry = telemetry.child(
+            row().w_full().items_center().justify_between().child(text("Power State").font(META).color(kit.c.text_muted)).child(widgets::rolling_metric(kit, "om/overview/power", conn_str.clone(), MONO_META, kit.c.text_base)),
+        );
+
         let make_jump_row = |items: &[&str]| {
             let mut r = row().w_full().gap(6.0);
             for tab_name in items {
                 let t = tab_name.to_string();
                 let is_active = s.active_tab == t;
+                let enabled = crate::view::tab_enabled(ro, tab_name);
                 r = r.child(
                     Button::new(*tab_name)
                         .variant(if is_active { ButtonVariant::Submit } else { ButtonVariant::Ghost })
+                        .disabled(!enabled)
                         .on_press(move |st: &mut AppState| {
                             st.active_tab = t.clone();
                         })
@@ -127,23 +147,7 @@ pub fn overview_view(s: &AppState, kit: &Kit, ro: &DeviceReadout) -> El {
                     .items_center()
                     .gap(16.0)
                     .child(widgets::device_artwork(kit, ro.is_keyboard, kit.c.bg_accent, true))
-                    .child(
-                        col()
-                            .grow(1.0)
-                            .gap(8.0)
-                            .child(
-                                row().w_full().items_center().justify_between().child(text("Active DPI").font(META).color(kit.c.text_muted)).child(widgets::rolling_metric(kit, "om/overview/dpi", format!("{dpi} DPI"), MONO_META, kit.c.text_base)),
-                            )
-                            .child(
-                                row().w_full().items_center().justify_between().child(text("Polling Rate").font(META).color(kit.c.text_muted)).child(widgets::rolling_metric(kit, "om/overview/poll", format!("{polling} Hz"), MONO_META, kit.c.text_base)),
-                            )
-                            .child(
-                                row().w_full().items_center().justify_between().child(text("Lift-Off / Actuation").font(META).color(kit.c.text_muted)).child(widgets::rolling_metric(kit, "om/overview/lod", format!("{lod:.1} mm"), MONO_META, kit.c.text_base)),
-                            )
-                            .child(
-                                row().w_full().items_center().justify_between().child(text("Power State").font(META).color(kit.c.text_muted)).child(widgets::rolling_metric(kit, "om/overview/power", conn_str, MONO_META, kit.c.text_base)),
-                            ),
-                    ),
+                    .child(telemetry),
             )
             .child(el().h(1.0).w_full().fill(kit.c.border_weak))
             .child(quick_tabs)
@@ -152,7 +156,12 @@ pub fn overview_view(s: &AppState, kit: &Kit, ro: &DeviceReadout) -> El {
     let firmware_card = {
         let (vid, pid) = openmouse_protocol::DeviceKey::parse(ro.key.as_str()).unwrap_or((0, 0));
         let write_label = if ro.values_verified { "Verified" } else { "Write-only" };
-        let profile_badge = badge_pill(kit, "Onboard Profile #1", BadgeVariant::Success, false, "om/overview/onboard_badge");
+        let has_onboard_profile = ro.controls.iter().any(|c| c.id == "onboard_profile" || c.id == "profile");
+        let profile_badge = if has_onboard_profile {
+            badge_pill(kit, "Onboard Profile #1", BadgeVariant::Success, false, "om/overview/onboard_badge")
+        } else {
+            el()
+        };
 
         col()
             .key("om/overview/firmware_card")
@@ -183,8 +192,7 @@ pub fn overview_view(s: &AppState, kit: &Kit, ro: &DeviceReadout) -> El {
                     .w_full()
                     .items_center()
                     .gap(10.0)
-                    .child(badge_pill(kit, write_label, if ro.values_verified { BadgeVariant::Success } else { BadgeVariant::Neutral }, true, "om/overview/verify_badge"))
-                    .child(badge_pill(kit, "USB Full-Speed", BadgeVariant::Neutral, true, "om/overview/speed_badge")),
+                    .child(badge_pill(kit, write_label, if ro.values_verified { BadgeVariant::Success } else { BadgeVariant::Neutral }, true, "om/overview/verify_badge")),
             )
             .child(el().h(1.0).w_full().fill(kit.c.border_weak))
             .child(
@@ -194,6 +202,9 @@ pub fn overview_view(s: &AppState, kit: &Kit, ro: &DeviceReadout) -> El {
                     .child(
                         Button::new("Check Firmware")
                             .variant(ButtonVariant::Submit)
+                            // No real firmware-feed check exists yet; the modal is
+                            // mock preview only (same gate as the Flash button).
+                            .disabled(!crate::state::mock_active())
                             .on_press(|st: &mut AppState| {
                                 st.modal = ActiveModal::FirmwareUpdate {
                                     stage: crate::state_extras::FirmwareStage::Checking,

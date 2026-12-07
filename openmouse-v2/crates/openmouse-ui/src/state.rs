@@ -517,10 +517,11 @@ impl AppState {
 
     pub fn cycle_tab(&mut self, dir: i32) {
         let Some(ro) = self.selected_readout().cloned() else { return };
-        if ro.tabs.is_empty() { return; }
-        let cur = ro.tabs.iter().position(|t| t == &self.active_tab).unwrap_or(0);
-        let n = ro.tabs.len() as i32;
-        self.active_tab = ro.tabs[((cur as i32 + dir).rem_euclid(n)) as usize].clone();
+        let tabs = crate::view::enabled_tabs(&ro);
+        if tabs.is_empty() { return; }
+        let cur = tabs.iter().position(|t| t == &self.active_tab).unwrap_or(0);
+        let n = tabs.len() as i32;
+        self.active_tab = tabs[((cur as i32 + dir).rem_euclid(n)) as usize].clone();
     }
     pub fn send_write(&mut self, key: &str, control_id: &str, value: Value, confirmed: bool) {
         if !confirmed && !self.settings.apply_instantly {
@@ -1077,20 +1078,43 @@ impl AppState {
     }
 
     pub fn reset_device_page(&mut self, device_key: &str, scope: &str) {
+        // Only reset controls this device actually exposes (unknown readout
+        // keeps the legacy unconditional behavior for scenes/tests).
+        let readout = self
+            .tiles
+            .iter()
+            .find(|(k, _)| k == device_key)
+            .and_then(|(_, t)| t.readout())
+            .cloned();
+        let has = |id: &str| readout.as_ref().map(|r| r.control(id).is_some()).unwrap_or(true);
         match scope {
             "Performance" | "Sensor" => {
-                self.send_write(device_key, "dpi", serde_json::json!(800), false);
-                self.send_write(device_key, "polling_rate", serde_json::json!(1000), false);
+                if has("dpi") {
+                    self.send_write(device_key, "dpi", serde_json::json!(800), false);
+                }
+                if has("polling_rate") {
+                    self.send_write(device_key, "polling_rate", serde_json::json!(1000), false);
+                }
                 self.advanced.angle_deg = 0;
             }
             "Buttons" => {
-                self.send_write(device_key, "button.0", serde_json::json!("Left click"), true);
-                self.send_write(device_key, "button.1", serde_json::json!("Right click"), false);
-                self.send_write(device_key, "button.2", serde_json::json!("Middle click"), false);
+                if has("button.0") {
+                    self.send_write(device_key, "button.0", serde_json::json!("Left click"), true);
+                }
+                if has("button.1") {
+                    self.send_write(device_key, "button.1", serde_json::json!("Right click"), false);
+                }
+                if has("button.2") {
+                    self.send_write(device_key, "button.2", serde_json::json!("Middle click"), false);
+                }
             }
             _ => {
-                self.send_write(device_key, "dpi", serde_json::json!(800), false);
-                self.send_write(device_key, "polling_rate", serde_json::json!(1000), false);
+                if has("dpi") {
+                    self.send_write(device_key, "dpi", serde_json::json!(800), false);
+                }
+                if has("polling_rate") {
+                    self.send_write(device_key, "polling_rate", serde_json::json!(1000), false);
+                }
             }
         }
         self.push_toast(ToastSeverity::Ok, format!("Reset {scope} settings to defaults"));

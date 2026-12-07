@@ -10,7 +10,7 @@ use rune_kit::{Button, ButtonVariant, Callout, CalloutVariant, ColorPicker, Hsv,
 use serde_json::json;
 
 pub fn dpi_stage_colors_card(s: &AppState, kit: &Kit, stage_count: usize) -> El {
-    let count = stage_count.clamp(1, 5);
+    let count = stage_count.max(1);
     let mut chips = row().key("om/perf/dpi_chips").gap(8.0).items_center();
     let swatches: Vec<Hsv> = ["#38bdf8", "#10b981", "#f97316", "#a855f7", "#ef4444", "#facc15"]
         .iter()
@@ -202,7 +202,11 @@ pub fn angle_dial_card(s: &AppState, kit: &Kit, device_key: &str) -> El {
     )
 }
 
-pub fn superstrike_and_mx_cards(s: &AppState, kit: &Kit, _ro: &DeviceReadout) -> El {
+pub fn superstrike_and_mx_cards(s: &AppState, kit: &Kit, ro: &DeviceReadout) -> El {
+    // Each card only renders when the driver exposes its backing control;
+    // a future TMR/SmartShift driver gets its card automatically.
+    let has_tmr = ro.control("tmr_actuation").is_some() || ro.control("superstrike").is_some();
+    let has_mx = ro.control("smartshift").is_some();
     let act_val = s.advanced.tmr_actuation_mm.clamp(0.1, 4.0);
     let act_slider = Slider::new("om/perf/superstrike_act", act_val)
         .label("Superstrike actuation point")
@@ -260,5 +264,12 @@ pub fn superstrike_and_mx_cards(s: &AppState, kit: &Kit, _ro: &DeviceReadout) ->
             ),
     );
 
-    col().key("om/perf/combined_cards").w_full().gap(12.0).child(superstrike_card).child(mx_card)
+    let mut combined = col().key("om/perf/combined_cards").w_full().gap(12.0);
+    if has_tmr {
+        combined = combined.child(superstrike_card);
+    }
+    if has_mx {
+        combined = combined.child(mx_card);
+    }
+    combined
 }

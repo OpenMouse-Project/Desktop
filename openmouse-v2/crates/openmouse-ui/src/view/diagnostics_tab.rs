@@ -3,12 +3,22 @@ use crate::state_extras::ToastSeverity;
 use crate::theme::{META, MONO_META};
 use crate::view::{micro, surface_card};
 use openmouse_protocol::DeviceReadout;
-use rune::{El, Shape, col, row, text};
+use rune::{El, Shape, col, el, row, text};
 use rune_kit::{Accordion, AccordionItem, Button, ButtonVariant, Kit};
 
 pub fn view(s: &AppState, kit: &Kit, ro: &DeviceReadout) -> El {
     let (vid, pid) = openmouse_protocol::DeviceKey::parse(ro.key.as_str()).unwrap_or((0, 0));
-    let transport = if ro.battery_pct.is_some() { "Wireless" } else { "Wired" };
+    // is_wireless is authoritative when a driver sets it (compx does); battery
+    // presence is the fallback for drivers that do not populate the flag yet.
+    let transport = if ro.is_wireless || ro.battery_pct.is_some() { "Wireless" } else { "Wired" };
+    let tab_states = crate::view::device_tabs(ro);
+    let enabled_names: Vec<String> = tab_states.iter().filter(|(_, e)| *e).map(|(t, _)| t.clone()).collect();
+    let disabled_names: Vec<String> = tab_states.iter().filter(|(_, e)| !*e).map(|(t, _)| t.clone()).collect();
+    let active_tabs_str = if disabled_names.is_empty() {
+        enabled_names.join(", ")
+    } else {
+        format!("{} (disabled: {})", enabled_names.join(", "), disabled_names.join(", "))
+    };
     let verification = if ro.values_verified { "Verified" } else { "Write-only" };
     let battery_str = ro.battery_pct.map(|b| format!("{b}%")).unwrap_or_else(|| "Wired".into());
     let polling_hz = ro.value("polling_rate").and_then(|v| v.as_f64()).map(|h| format!("{h:.0} Hz")).unwrap_or_else(|| "—".into());
@@ -35,7 +45,7 @@ pub fn view(s: &AppState, kit: &Kit, ro: &DeviceReadout) -> El {
                         .child(detail_row(kit, "Transport", transport, "om/diag/row/transport"))
                         .child(detail_row(kit, "Verification", verification, "om/diag/row/verification"))
                         .child(detail_row(kit, "Controls Exposed", &ro.controls.len().to_string(), "om/diag/row/controls"))
-                        .child(detail_row(kit, "Active Tabs", &ro.tabs.join(", "), "om/diag/row/tabs"))
+                        .child(detail_row(kit, "Active Tabs", &active_tabs_str, "om/diag/row/tabs"))
                         .child(detail_row(kit, "Battery Level", &battery_str, "om/diag/row/battery"))
                         .child(detail_row(kit, "Polling Rate", &polling_hz, "om/diag/row/polling"))
                         .child(detail_row(kit, "Active DPI", &active_dpi, "om/diag/row/active_dpi")),
@@ -69,7 +79,7 @@ pub fn view(s: &AppState, kit: &Kit, ro: &DeviceReadout) -> El {
                                 .build(kit)
                                 .key("om/diag/open_inspector"),
                         )
-                        .child(
+                        .child(if ro.driver == "logitech" {
                             Button::new("HID++ Capture Sector Diff")
                                 .variant(ButtonVariant::Submit)
                                 .on_press(|st: &mut AppState| {
@@ -84,8 +94,10 @@ pub fn view(s: &AppState, kit: &Kit, ro: &DeviceReadout) -> El {
                                     }
                                 })
                                 .build(kit)
-                                .key("om/diag/capture_diff"),
-                        ),
+                                .key("om/diag/capture_diff")
+                        } else {
+                            el()
+                        }),
                 ),
         );
 
@@ -160,7 +172,7 @@ pub fn view(s: &AppState, kit: &Kit, ro: &DeviceReadout) -> El {
 
     // 3. Expandable Telemetry & Raw Snapshot Accordion (om/diag/accordion)
     let sniff_content = if s.sniff_lines.is_empty() {
-        text("No HID packet traces captured yet. Run omctl sniff or toggle a control.")
+        text("No HID packet traces captured yet. Live capture runs via omctl sniff in a terminal; the in-app inspector does not stream yet.")
             .font(MONO_META)
             .color(kit.c.text_muted)
     } else {
@@ -175,7 +187,7 @@ pub fn view(s: &AppState, kit: &Kit, ro: &DeviceReadout) -> El {
 
     let accordion = Accordion::new()
         .item(
-            AccordionItem::new("Live HID Reads & Packet Trace")
+            AccordionItem::new("HID Reads & Packet Trace (via omctl sniff)")
                 .expanded(s.advanced.diag_reads_open)
                 .on_toggle(|st: &mut AppState| {
                     st.advanced.diag_reads_open = !st.advanced.diag_reads_open;
@@ -222,13 +234,19 @@ pub fn view(s: &AppState, kit: &Kit, ro: &DeviceReadout) -> El {
         .build(kit)
         .key("om/diag/accordion");
 
-    col()
+    // Surface calibration only renders when a driver exposes a real calibration
+    // control (none in v2 today); kept here so a future ASUS/PixArt driver gets
+    // it automatically instead of every mouse showing a fake guide.
+    let has_surface_cal = ro.controls.iter().any(|c| c.id.contains("calibrat"));
+    let mut root = col()
         .key("om/diag_tab")
         .w_full()
         .gap(14.0)
-        .child(details_card)
-        .child(surface_card_el)
-        .child(accordion)
+        .child(details_card);
+    if has_surface_cal {
+        root = root.child(surface_card_el);
+    }
+    root.child(accordion)
 }
 
 fn detail_row(kit: &Kit, label: &str, val: &str, key: &str) -> El {

@@ -203,7 +203,7 @@ fn inspector_dialog(s: &AppState, kit: &Kit, layer: &mut Vec<El>) {
     }
     let mut body = col().key("om/inspector/body").gap(4.0).w_full();
     if s.sniff_lines.is_empty() {
-        body = body.child(text("No packets captured yet. Run: omctl sniff").font(MONO_META).color(kit.c.text_muted));
+        body = body.child(text("No packets captured yet. Live capture runs via omctl sniff in a terminal; the in-app inspector does not stream yet.").font(MONO_META).color(kit.c.text_muted));
     }
     for line in s.sniff_lines.iter().rev().take(15) {
         body = body.child(text(line.clone()).font(MONO_META).color(kit.c.text_base));

@@ -6,7 +6,7 @@ use rune::{El, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ColorPicker, Hsv, Kit, SegmentedControl, Slider};
 use serde_json::json;
 
-pub fn macros_view(s: &AppState, kit: &Kit, _ro: &DeviceReadout) -> El {
+pub fn macros_view(s: &AppState, kit: &Kit, ro: &DeviceReadout) -> El {
     let slots = &s.macro_editor.slots;
     let sel = s.macro_editor.selected_slot.min(slots.len().saturating_sub(1));
     let cur = &slots[sel];
@@ -85,8 +85,10 @@ pub fn macros_view(s: &AppState, kit: &Kit, _ro: &DeviceReadout) -> El {
         let idx = st.macro_editor.selected_slot.min(st.macro_editor.slots.len().saturating_sub(1));
         st.macro_editor.slots[idx].steps.clear();
     });
+    let macro_supported = ro.control("macro_slot").is_some();
     let write = Button::new("Write to Device")
         .variant(ButtonVariant::Submit)
+        .disabled(!macro_supported)
         .on_press(|st: &mut AppState| {
             let idx = st.macro_editor.selected_slot.min(st.macro_editor.slots.len().saturating_sub(1));
             let name = st.macro_editor.slots[idx].name.clone();
@@ -163,32 +165,50 @@ pub fn macros_view(s: &AppState, kit: &Kit, _ro: &DeviceReadout) -> El {
         .child(cap_bar)
 }
 
-pub fn lighting_view(s: &AppState, kit: &Kit, _ro: &DeviceReadout) -> El {
+pub fn lighting_view(s: &AppState, kit: &Kit, layer: &mut Vec<El>, ro: &DeviceReadout) -> El {
+    // Devices with only simple LED controls (e.g. Razer's single `led` toggle)
+    // get the generic spec renderer; the full editor below only sends IDs the
+    // driver actually exposed.
+    let has_editor_controls = ["led_effect", "led_brightness", "led_speed", "led_idle_dim", "led_color"]
+        .iter()
+        .any(|id| ro.control(id).is_some());
+    if !has_editor_controls {
+        let mut list = col().key("om/lighting_tab").w_full().gap(12.0);
+        for spec in ro.controls.iter().filter(|c| c.id == "led" || c.id.starts_with("led_")) {
+            list = list.child(crate::view::control::render_control(s, kit, layer, ro, spec));
+        }
+        return list;
+    }
+    let send_effect = ro.control("led_effect").is_some();
+    let send_brightness = ro.control("led_brightness").is_some();
+    let send_speed = ro.control("led_speed").is_some();
+    let send_idle_dim = ro.control("led_idle_dim").is_some();
+    let send_color = ro.control("led_color").is_some();
     let zone_ctrl = SegmentedControl::new(&["Logo", "Scroll Wheel", "Underglow", "DPI LED"], Some(s.lighting_editor.zone))
         .fit().on_pick(|st: &mut AppState, i: usize, _| st.lighting_editor.zone = i)
         .build(kit).key("om/light/zone").label("Lighting zone");
     let effect_ctrl = SegmentedControl::new(&["Static", "Breathing", "Cycle", "Wave", "Reactive", "Off"], Some(s.lighting_editor.effect))
-        .fit().on_pick(|st: &mut AppState, i: usize, _| {
+        .fit().on_pick(move |st: &mut AppState, i: usize, _| {
             st.lighting_editor.effect = i;
-            if let Some(dk) = st.selected_key.clone() { st.send_write(&dk, "led_effect", json!(i), false); }
+            if send_effect { if let Some(dk) = st.selected_key.clone() { st.send_write(&dk, "led_effect", json!(i), false); } }
         }).build(kit).key("om/light/effect").label("Lighting effect");
     let brightness = Slider::new("om/light/bright", f32::from(s.lighting_editor.brightness))
         .label("Brightness").hide_label().range(0.0..=100.0).step(1.0).width(220.0)
-        .on_change(|st: &mut AppState, v: f32, fin| {
+        .on_change(move |st: &mut AppState, v: f32, fin| {
             st.lighting_editor.brightness = v.round() as u8;
-            if fin { if let Some(dk) = st.selected_key.clone() { st.send_write(&dk, "led_brightness", json!(st.lighting_editor.brightness), false); } }
+            if fin && send_brightness { if let Some(dk) = st.selected_key.clone() { st.send_write(&dk, "led_brightness", json!(st.lighting_editor.brightness), false); } }
         }).build(kit);
     let speed = Slider::new("om/light/speed", f32::from(s.lighting_editor.speed))
         .label("Effect speed").hide_label().range(0.0..=100.0).step(1.0).width(220.0)
-        .on_change(|st: &mut AppState, v: f32, fin| {
+        .on_change(move |st: &mut AppState, v: f32, fin| {
             st.lighting_editor.speed = v.round() as u8;
-            if fin { if let Some(dk) = st.selected_key.clone() { st.send_write(&dk, "led_speed", json!(st.lighting_editor.speed), false); } }
+            if fin && send_speed { if let Some(dk) = st.selected_key.clone() { st.send_write(&dk, "led_speed", json!(st.lighting_editor.speed), false); } }
         }).build(kit);
     let idle_dim = Slider::new("om/light/dim", f32::from(s.lighting_editor.idle_dim_mins))
         .label("Idle dim timeout").hide_label().range(0.0..=30.0).step(1.0).width(220.0)
-        .on_change(|st: &mut AppState, v: f32, fin| {
+        .on_change(move |st: &mut AppState, v: f32, fin| {
             st.lighting_editor.idle_dim_mins = v.round() as u8;
-            if fin { if let Some(dk) = st.selected_key.clone() { st.send_write(&dk, "led_idle_dim", json!(st.lighting_editor.idle_dim_mins), false); } }
+            if fin && send_idle_dim { if let Some(dk) = st.selected_key.clone() { st.send_write(&dk, "led_idle_dim", json!(st.lighting_editor.idle_dim_mins), false); } }
         }).build(kit);
 
     let swatches: Vec<Hsv> = ["#f97316", "#10b981", "#38bdf8", "#8b5cf6", "#ffffff", "#000000"]
@@ -199,10 +219,10 @@ pub fn lighting_view(s: &AppState, kit: &Kit, _ro: &DeviceReadout) -> El {
             st.lighting_editor.color = hsv;
             st.lighting_editor.color_hex = rune::TextEdit::new(hsv.hex());
         })
-        .on_commit(|st: &mut AppState, hsv, _| {
+        .on_commit(move |st: &mut AppState, hsv, _| {
             st.lighting_editor.color = hsv;
             st.lighting_editor.color_hex = rune::TextEdit::new(hsv.hex());
-            if let Some(dk) = st.selected_key.clone() { st.send_write(&dk, "led_color", json!(hsv.hex()), false); }
+            if send_color { if let Some(dk) = st.selected_key.clone() { st.send_write(&dk, "led_color", json!(hsv.hex()), false); } }
         })
         .hex_field(&s.lighting_editor.color_hex, |st: &mut AppState| &mut st.lighting_editor.color_hex)
         .build(kit);

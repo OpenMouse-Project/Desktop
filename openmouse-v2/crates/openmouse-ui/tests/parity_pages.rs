@@ -2,7 +2,7 @@ use openmouse_core::engine::TileState;
 use openmouse_core::{ActivationMode, HardwareTestPhase, LocalAppKind, Verdict};
 use openmouse_platform::usb_power::PowerSavingPort;
 use openmouse_platform::usb_topology::{UsbController, UsbDeviceInfo};
-use openmouse_protocol::{mock_readouts, parse_mock_env};
+use openmouse_protocol::{ControlSpec, DeviceKey, DeviceReadout, DpiStage, mock_readouts, parse_mock_env};
 use openmouse_ui::state_extras::{ActiveModal, DevicesViewMode};
 use openmouse_ui::theme::build_kit;
 use openmouse_ui::{AppState, Nav, on_key, view};
@@ -182,6 +182,21 @@ fn parity_03_performance_extras_angle_dial_colors_and_hits() {
     let mut rt = runtime();
     mutate(&mut rt, |st| st.active_tab = "Sensor".into());
 
+    // Plain mock exposes none of the backing controls: the cards stay hidden.
+    assert!(rt.presented("om/perf/dpi_colors_card").is_none());
+    assert!(rt.presented("om/perf/angle_card").is_none());
+    assert!(rt.presented("om/perf/superstrike_card").is_none());
+    assert!(rt.presented("om/perf/mx_card").is_none());
+
+    // A driver exposing the controls gets the cards (features preserved).
+    mutate(&mut rt, |st| {
+        if let Some((_, TileState::Connected(ro))) = st.tiles.first_mut() {
+            ro.controls.push(ControlSpec::toggle("dpi_color.0", "DPI stage 1 color", "Sensor", true));
+            ro.controls.push(ControlSpec::number("angle_tuning", "Sensor angle", "Sensor", 0.0, -30.0, 30.0, 1.0));
+            ro.controls.push(ControlSpec::number("tmr_actuation", "TMR actuation", "Advanced", 0.4, 0.1, 4.0, 0.05));
+            ro.controls.push(ControlSpec::toggle("smartshift", "SmartShift", "Sensor", false));
+        }
+    });
     assert!(rt.presented("om/perf/dpi_colors_card").is_some());
     assert!(rt.presented("om/perf/angle_card").is_some());
     assert!(rt.presented("om/perf/superstrike_card").is_some());
@@ -220,8 +235,24 @@ fn parity_04_buttons_command_picker_macros_and_lighting() {
     key(&mut rt, KeyEvent { key: Key::Escape, mods: Mods::default() });
     assert!(matches!(rt.state.modal, ActiveModal::None));
 
-    // Macros tab + adding a step
+    // Macros tab: disabled on the plain mock (no macro_slot control exposed) —
+    // setting active_tab directly falls back to an enabled tab.
     mutate(&mut rt, |st| st.active_tab = "Macros".into());
+    assert!(rt.presented("om/macros_tab").is_none());
+
+    // Once a driver exposes macro_slot/led_effect the tabs enable (features preserved).
+    mutate(&mut rt, |st| {
+        if let Some((_, TileState::Connected(ro))) = st.tiles.first_mut() {
+            ro.controls.push(ControlSpec::info("macro_slot", "Macro slot", "Macros", serde_json::json!({})));
+            ro.controls.push(ControlSpec::choice(
+                "led_effect",
+                "LED effect",
+                "Lighting",
+                serde_json::json!(0),
+                vec![(serde_json::json!(0), "Static".to_string())],
+            ));
+        }
+    });
     assert!(rt.presented("om/macros_tab").is_some());
     let before = rt.state.macro_editor.slots[0].steps.len();
     click(&mut rt, "om/macros/add_key");
@@ -241,20 +272,36 @@ fn parity_05_advanced_31_cards_experimental_gate_and_diagnostics() {
         st.settings.show_experimental = false;
     });
 
+    // Plain mock exposes no Advanced controls: tab disabled, page not rendered.
+    assert!(rt.presented("om/adv_tab").is_none());
+    assert!(rt.presented("om/adv/exp_callout").is_none());
+    assert!(rt.presented("om/ctrl/wrap/egg_8k_divider").is_none());
+
+    // A driver exposing sleep + the EGG divider enables Advanced (spec-driven rows).
+    mutate(&mut rt, |st| {
+        if let Some((_, TileState::Connected(ro))) = st.tiles.first_mut() {
+            ro.controls.push(ControlSpec::number("sleep_seconds", "Sleep timeout", "Advanced", 300.0, 30.0, 1800.0, 30.0));
+            ro.controls.push(ControlSpec::number("egg_8k_divider", "Raw 8K polling divider", "Advanced", 1.0, 1.0, 255.0, 1.0));
+        }
+    });
+
     // Experimental gate OFF: callout shown, raw EGG 8K divider hidden
     assert!(rt.presented("om/adv_tab").is_some());
     assert!(rt.presented("om/adv/exp_callout").is_some());
-    assert!(rt.presented("om/adv/egg_div").is_none());
+    assert!(rt.presented("om/ctrl/wrap/egg_8k_divider").is_none());
+    assert!(rt.presented("om/ctrl/wrap/sleep_seconds").is_some());
 
     // Experimental gate ON: raw EGG 8K divider revealed
     mutate(&mut rt, |st| st.settings.show_experimental = true);
     assert!(rt.presented("om/adv/exp_callout").is_none());
-    assert!(rt.presented("om/adv/egg_div").is_some());
+    assert!(rt.presented("om/ctrl/wrap/egg_8k_divider").is_some());
 
-    // Diagnostics tab + CaptureDiff modal
+    // Diagnostics tab + CaptureDiff modal (Logitech mock: no calibration control,
+    // so no ASUS surface-cal card; HID++ tools stay available for Logitech).
     mutate(&mut rt, |st| st.active_tab = "Diagnostics".into());
     assert!(rt.presented("om/diag_tab").is_some());
-    assert!(rt.presented("om/diag/surface_cal/canvas").is_some());
+    assert!(rt.presented("om/diag/surface_cal/canvas").is_none());
+    assert!(rt.presented("om/diag/capture_diff").is_some());
     click(&mut rt, "om/diag/capture_diff");
     assert!(matches!(rt.state.modal, ActiveModal::CaptureDiff { .. }));
     assert!(rt.presented("capture_diff-dialog").is_some());
@@ -497,4 +544,119 @@ fn parity_a11y_zero_unnamed_controls_across_all_new_views() {
         walk_unnamed(&rt.accessibility_json(), &mut bad);
         assert!(bad.is_empty(), "unnamed controls in modal {dbg}: {bad:?}");
     }
+}
+
+fn r1_runtime() -> Runtime<AppState> {
+    ENV_ONCE.call_once(|| {
+        std::env::set_var("OPENMOUSE_MOCK", "slx,kb!");
+    });
+    let mut r = DeviceReadout::new(
+        DeviceKey::from_vid_pid(0x1d57, 0xfa60),
+        "Attack Shark R1",
+        "Attack Shark",
+        "compx",
+        false,
+    );
+    r.battery_pct = Some(100);
+    r.is_charging = Some(false);
+    r.values_verified = true;
+    r.is_wireless = true;
+    r.controls = vec![
+        ControlSpec::dpi_stages(
+            [400u32, 3200].iter().map(|d| DpiStage { dpi: *d, x: None, y: None, lod: None }).collect(),
+            1, 50, 22000, 50,
+        ),
+        ControlSpec::choice(
+            "polling_rate",
+            "Polling rate",
+            "Sensor",
+            serde_json::json!(1000),
+            [125u64, 250, 500, 1000].iter().map(|v| (serde_json::json!(v), format!("{v} Hz"))).collect(),
+        ),
+        ControlSpec::toggle("angle_snap", "Angle snapping", "Sensor", true),
+        ControlSpec::toggle("ripple_control", "Ripple control", "Sensor", false),
+        ControlSpec::number("debounce", "Debounce", "Buttons", 8.0, 4.0, 50.0, 2.0).with_unit("ms"),
+        ControlSpec::number("sleep_seconds", "Sleep timeout", "Advanced", 300.0, 30.0, 1800.0, 30.0).with_unit("s"),
+        ControlSpec::number("x.shark.deep_sleep", "Deep sleep", "Advanced", 5.0, 1.0, 60.0, 1.0).with_unit("min"),
+        ControlSpec::info("firmware", "Firmware", "Sensor", serde_json::json!("1.0.0")),
+    ];
+    let r = r.finish();
+    assert_eq!(r.tabs, vec!["Sensor".to_string(), "Buttons".to_string(), "Advanced".to_string()]);
+    let mut state = AppState::with_readouts(vec![r]);
+    state.settings.sidebar_collapsed = false;
+    state.settings.theme_preset = "default".into();
+    state.settings.locale = "en".into();
+    let env = Env { system_dark: true, scale: 2.0 };
+    let mut rt = Runtime::new(state, view, (1280.0, 1600.0), env);
+    rt.on_key = Some(on_key);
+    rt
+}
+
+#[test]
+fn capability_honest_compx_r1_tabs_and_pages() {
+    let mut rt = r1_runtime();
+    mutate(&mut rt, |st| st.active_tab = "Sensor".into());
+
+    // Inverse-bug fixes: real compx controls render in Sensor quick-controls.
+    assert!(rt.presented("om/ctrl/wrap/ripple_control").is_some());
+    assert!(rt.presented("om/ctrl/wrap/x.shark.deep_sleep").is_some());
+    assert!(rt.presented("om/ctrl/wrap/firmware").is_some());
+    // Unbacked Sensor extras stay hidden.
+    assert!(rt.presented("om/perf/dpi_colors_card").is_none());
+    assert!(rt.presented("om/perf/angle_card").is_none());
+    assert!(rt.presented("om/perf/superstrike_card").is_none());
+    assert!(rt.presented("om/perf/mx_card").is_none());
+
+    // Tab bar order: Sensor, Buttons, Advanced, Overview, Macros, Lighting, Diagnostics.
+    // Overview (tab_3) is enabled framework chrome; Macros (tab_4) / Lighting
+    // (tab_5) are present but disabled, so clicking them changes nothing.
+    click(&mut rt, "om/device/tabs/tab_3");
+    assert_eq!(rt.state.active_tab, "Overview");
+    click(&mut rt, "om/device/tabs/tab_4");
+    assert_eq!(rt.state.active_tab, "Overview");
+    click(&mut rt, "om/device/tabs/tab_5");
+    assert_eq!(rt.state.active_tab, "Overview");
+
+    // [/] cycling follows enabled tabs only: Overview -> Diagnostics -> Sensor.
+    mutate(&mut rt, |st| st.cycle_tab(1));
+    assert_eq!(rt.state.active_tab, "Diagnostics");
+    mutate(&mut rt, |st| st.cycle_tab(1));
+    assert_eq!(rt.state.active_tab, "Sensor");
+
+    // Diagnostics on compx: details render, no ASUS card, no HID++ button.
+    mutate(&mut rt, |st| st.active_tab = "Diagnostics".into());
+    assert!(rt.presented("om/diag/details").is_some());
+    assert!(rt.presented("om/diag/surface_cal").is_none());
+    assert!(rt.presented("om/diag/capture_diff").is_none());
+
+    // Advanced is spec-driven: real compx rows only, no fake RF badge or motion sync.
+    mutate(&mut rt, |st| {
+        st.active_tab = "Advanced".into();
+        st.settings.expand_advanced_editors = true;
+    });
+    assert!(rt.presented("om/adv_tab").is_some());
+    assert!(rt.presented("om/ctrl/wrap/sleep_seconds").is_some());
+    assert!(rt.presented("om/ctrl/wrap/x.shark.deep_sleep").is_some());
+    assert!(rt.presented("om/ctrl/wrap/debounce").is_some());
+    assert!(rt.presented("om/ctrl/wrap/motion_sync").is_none());
+    assert!(rt.presented("om/adv/rf").is_none());
+
+    // Buttons: picker is present but disabled (no button.* spec on compx).
+    mutate(&mut rt, |st| st.active_tab = "Buttons".into());
+    assert!(rt.presented("om/buttons/open_picker").is_some());
+    click(&mut rt, "om/buttons/open_picker");
+    assert!(matches!(rt.state.modal, ActiveModal::None));
+
+    // Write-only negative state: only dpi/polling remain -> Advanced/Macros unreachable.
+    mutate(&mut rt, |st| {
+        if let Some((_, TileState::Connected(ro))) = st.tiles.first_mut() {
+            ro.values_verified = false;
+            ro.controls.retain(|c| c.id == "dpi" || c.id == "polling_rate");
+            ro.tabs = vec!["Sensor".to_string()];
+        }
+        st.active_tab = "Advanced".into();
+    });
+    assert!(rt.presented("om/adv_tab").is_none());
+    mutate(&mut rt, |st| st.active_tab = "Macros".into());
+    assert!(rt.presented("om/macros_tab").is_none());
 }

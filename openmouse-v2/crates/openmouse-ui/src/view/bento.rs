@@ -113,7 +113,7 @@ fn battery_row(kit: &Kit, ro: &DeviceReadout) -> El {
 /// Sensor quick-controls: only controls the active device actually exposes
 /// (polling selector, debounce, LOD / motion sync / sleep, angle snap, ripple).
 fn quick_controls(s: &AppState, kit: &Kit, layer: &mut Vec<El>, ro: &DeviceReadout) -> El {
-    const QUICK: [&str; 8] = ["polling_rate", "debounce", "lod", "motion_sync", "sleep", "sleep_seconds", "angle_snap", "ripple"];
+    const QUICK: [&str; 10] = ["polling_rate", "debounce", "lod", "motion_sync", "sleep", "sleep_seconds", "angle_snap", "ripple_control", "x.shark.deep_sleep", "firmware"];
     let mut card = col().key("om/bento/quick_inner").w_full();
     let mut any = false;
     for spec in ro.controls.iter().filter(|c| QUICK.contains(&c.id.as_str())) {

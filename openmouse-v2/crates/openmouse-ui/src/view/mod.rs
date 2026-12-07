@@ -42,6 +42,61 @@ use serde_json::Value;
 /// One underline-tab action (see `underline_tabs`).
 pub type TabAction = Box<dyn Fn(&mut AppState) + Send + Sync>;
 
+/// Control IDs that belong on the Advanced tab (including speculative/future
+/// IDs a driver may expose later). `advanced_cards` groups by these IDs, and
+/// `tab_enabled` uses them so Advanced only enables with a real backing control.
+pub const ADVANCED_CONTROL_IDS: &[&str] = &[
+    "dongle_led", "sleep_seconds", "sleep_timeout", "x.shark.deep_sleep", "deep_sleep",
+    "motion_sync", "angle_snap", "angle_snapping", "ripple_control", "competitive_mode",
+    "long_range", "lod", "lift_off", "debounce", "multiclick_filter", "egg_spdt",
+    "left_handed", "reverse_scroll", "tmr_actuation", "egg_8k_divider",
+];
+
+pub fn has_led_control(ro: &DeviceReadout) -> bool {
+    ro.controls.iter().any(|c| c.id == "led" || c.id.starts_with("led_") || c.tab == "Lighting")
+}
+
+/// Single source of truth for tab availability: Overview/Diagnostics are
+/// device-agnostic chrome (always enabled); Macros/Lighting require positive
+/// control evidence (stable across connect_fast -> enrich_step, since drivers
+/// either expose them from the start or never); all other tabs enable when a
+/// control declares them (they may appear as enrichment adds controls).
+pub fn tab_enabled(ro: &DeviceReadout, tab: &str) -> bool {
+    match tab {
+        "Overview" | "Diagnostics" => true,
+        "Macros" => ro.control("macro_slot").is_some(),
+        "Lighting" => has_led_control(ro),
+        "Keyboard" => ro.is_keyboard,
+        "Advanced" => {
+            ro.tabs.iter().any(|t| t == "Advanced")
+                || ro.controls.iter().any(|c| ADVANCED_CONTROL_IDS.contains(&c.id.as_str()))
+        }
+        _ => ro.tabs.iter().any(|t| t == tab),
+    }
+}
+
+/// Rendered tab list with enabled flags: control-derived tabs first, then the
+/// framework extras (Overview/Macros/Lighting/Advanced/Diagnostics, or the
+/// keyboard set) appended if absent — same order as before, extras now gated.
+pub fn device_tabs(ro: &DeviceReadout) -> Vec<(String, bool)> {
+    let mut tabs = ro.tabs.clone();
+    let extras: &[&str] = if ro.is_keyboard {
+        &["Keyboard", "Overview", "Macros", "Lighting", "Diagnostics"]
+    } else {
+        &["Overview", "Macros", "Lighting", "Advanced", "Diagnostics"]
+    };
+    for extra in extras {
+        if !tabs.iter().any(|t| t == extra) {
+            tabs.push((*extra).to_string());
+        }
+    }
+    tabs.iter().map(|t| (t.clone(), tab_enabled(ro, t))).collect()
+}
+
+pub fn enabled_tabs(ro: &DeviceReadout) -> Vec<String> {
+    device_tabs(ro).into_iter().filter(|(_, e)| *e).map(|(t, _)| t).collect()
+}
+
 /// Fixed left-rail width (pt). The staged dock offsets by this to center in the main canvas.
 pub const RAIL_W: f32 = 248.0;
 
@@ -133,40 +188,57 @@ pub fn plot_bg(kit: &Kit) -> Color {
 
 /// Underline tab bar sized to its labels (never truncates): label row + full-width hairline.
 /// `actions[i]` runs when tab i is pressed; the active tab gets a 2pt accent underline.
+/// `disabled[i]` tabs stay visible (same key/role/label) but are muted,
+/// non-focusable, and carry no press handler (danger_button pattern, mod.rs above).
 pub fn underline_tabs(
     kit: &Kit,
     labels: &[String],
     selected: usize,
     key_prefix: &str,
     actions: Vec<TabAction>,
+    disabled: &[bool],
 ) -> El {
     let mut tabs = row().key(key_prefix.to_string()).gap(24.0).px(2.0);
     for (i, (label, action)) in labels.iter().zip(actions).enumerate() {
-        let active = i == selected;
-        let tab = col()
+        let is_disabled = disabled.get(i).copied().unwrap_or(false);
+        let active = i == selected && !is_disabled;
+        let label_el = text(label.clone())
+            .font(rune::TextStyle::new(13.0, if active { 500.0 } else { 400.0 }).lh(16.0))
+            .color(if active {
+                kit.c.text_base
+            } else if is_disabled {
+                kit.c.text_faint
+            } else {
+                kit.c.text_muted
+            });
+        // Text-only hover: brighten toward base on dark, darken toward base on
+        // light. No background fill is ever painted behind a tab label.
+        let label_el = if is_disabled {
+            label_el
+        } else {
+            label_el.hover_brightness(if kit.dark { 1.45 } else { 0.65 })
+        };
+        let mut tab = col()
             .key(format!("{key_prefix}/tab_{i}"))
             .role("tab")
             .label(label.clone())
-            .focusable(true)
+            .focusable(!is_disabled)
             .focus_selected(active)
             .h(30.0)
             .justify_end()
             .gap(5.0)
-            .child(
-                text(label.clone())
-                    .font(rune::TextStyle::new(13.0, if active { 500.0 } else { 400.0 }).lh(16.0))
-                    .color(if active { kit.c.text_base } else { kit.c.text_muted })
-                    // Text-only hover: brighten toward base on dark, darken toward base on
-                    // light. No background fill is ever painted behind a tab label.
-                    .hover_brightness(if kit.dark { 1.45 } else { 0.65 }),
-            )
+            .child(label_el)
             .child(
                 el().h(2.0)
                     .w_full()
                     .radius(1.0)
                     .fill(if active { kit.c.bg_accent } else { Color::TRANSPARENT }),
-            )
-            .on_press_tx(move |st: &mut AppState, _tx: &mut rune::Tx| (*action)(st));
+            );
+        if is_disabled {
+            tab = tab.opacity(0.45);
+        } else {
+            tab = tab.on_press_tx(move |st: &mut AppState, _tx: &mut rune::Tx| (*action)(st));
+        }
         tabs = tabs.child(tab);
     }
     col().w_full().child(tabs).child(hairline(kit))
