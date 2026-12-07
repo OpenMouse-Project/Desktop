@@ -118,7 +118,12 @@ fn cmd_to_rpc(cmd: &EngineCmd) -> Option<RpcRequest> {
             value: value.clone(),
             confirmed: *confirmed,
         }),
-        EngineCmd::WriteSync { .. } => None,
+        EngineCmd::WriteBatch { key, edits, confirmed } => Some(RpcRequest::WriteBatch {
+            device_key: key.clone(),
+            edits: edits.clone(),
+            confirmed: *confirmed,
+        }),
+        EngineCmd::WriteSync { .. } | EngineCmd::WriteBatchSync { .. } | EngineCmd::DeviceWoke { .. } => None,
         EngineCmd::SaveSettings(settings) => {
             Some(RpcRequest::SaveSettings { settings: settings.clone() })
         }
@@ -221,6 +226,18 @@ pub fn spawn_bridge(
                                         ok: false,
                                         message: "daemon offline".to_string(),
                                     });
+                                }
+                            }
+                            Ok(EngineCmd::WriteBatch { key, edits, .. }) => {
+                                if let Ok(mut q) = eq.lock() {
+                                    for (control_id, _) in edits {
+                                        q.push_back(EngineEvent::WriteFinished {
+                                            key: key.clone(),
+                                            control_id,
+                                            ok: false,
+                                            message: "daemon offline".to_string(),
+                                        });
+                                    }
                                 }
                             }
                             Ok(_) => {}
@@ -334,10 +351,20 @@ pub fn spawn_bridge(
                                                 break;
                                             }
                                             if let Some(req) = cmd_to_rpc(&cmd) {
-                                                if let RpcRequest::Write { device_key, control_id, .. } = &req {
-                                                    if let Ok(mut pw) = pending_writes.lock() {
-                                                        pw.push((device_key.clone(), control_id.clone()));
+                                                match &req {
+                                                    RpcRequest::Write { device_key, control_id, .. } => {
+                                                        if let Ok(mut pw) = pending_writes.lock() {
+                                                            pw.push((device_key.clone(), control_id.clone()));
+                                                        }
                                                     }
+                                                    RpcRequest::WriteBatch { device_key, edits, .. } => {
+                                                        if let Ok(mut pw) = pending_writes.lock() {
+                                                            for (control_id, _) in edits {
+                                                                pw.push((device_key.clone(), control_id.clone()));
+                                                            }
+                                                        }
+                                                    }
+                                                    _ => {}
                                                 }
                                                 let line = serde_json::to_string(&req).unwrap_or_default();
                                                 if w.write_all(line.as_bytes()).is_err()

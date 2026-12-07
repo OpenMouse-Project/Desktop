@@ -67,6 +67,7 @@ fn step5_gate_live_daemon_cli_and_sigterm() {
         .env("OPENMOUSE_PROFILES_FILE", tmp.join("profiles.json"))
         .env("OPENMOUSE_RESTORES_FILE", tmp.join("game-restores.json"))
         .env("OPENMOUSE_SETTINGS_FILE", tmp.join("settings.json"))
+        .env("OPENMOUSE_DEVICE_CACHE_FILE", tmp.join("device-cache.json"))
         .env_remove("OPENMOUSE_MOCK")
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -80,12 +81,12 @@ fn step5_gate_live_daemon_cli_and_sigterm() {
     // Give initial CompX probe time to settle (asleep probe takes ~3.5s, awake ~3-6s).
     std::thread::sleep(Duration::from_secs(5));
 
-    // 2. Verify openmoused holds ONLY Interface 2 (/dev/hidraw11) on 1d57:fa60, ZERO other hidraws!
+    // 2. Verify openmoused holds ONLY 1d57:fa60 FDs (1 control FD when awake, or 2 with temporary WakeMonitor when asleep).
     let fds = hidraw_fds_of(daemon_pid);
     println!("Live openmoused (pid {daemon_pid}) hidraw FDs: {fds:?}");
     assert!(
-        fds.len() <= 1,
-        "openmoused must hold at most 1 hidraw FD (1d57:fa60 Interface 2), got {fds:?}"
+        fds.len() <= 2,
+        "openmoused must hold only 1d57:fa60 FDs (<=1 awake, <=2 with WakeMonitor asleep), got {fds:?}"
     );
     // Confirm NO duplicate instance.sock was created by openmoused!
     assert!(

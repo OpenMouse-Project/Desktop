@@ -1,8 +1,9 @@
+use crate::device_cache::{DeviceCache, load_cache, merge_cached_controls, save_cache};
 use crate::profiles::{GameProfile, Profiles, RestoreEntry, Restores};
 use crate::rules::PollingLayers;
 use crate::write_queue::{QueuedEdit, WriteQueue, is_busy_retryable, is_mismatch};
 use crate::write_safety::{self, PendingWarning};
-use openmouse_hid::{HidError, InterfaceFilter};
+use openmouse_hid::{HidError, InterfaceFilter, wake::WakeMonitor};
 use openmouse_protocol::{
     ControlKind, DeviceDriver, DeviceKey, DeviceReadout, GroupTransport, HidTransport,
     ProtocolError,
@@ -11,9 +12,9 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::sync::{
     Arc, Condvar, Mutex as StdMutex,
-    mpsc::{self, Receiver, Sender},
+    mpsc::{self, Receiver, RecvTimeoutError, Sender},
 };
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct OmarchyThemeSeed {
@@ -122,12 +123,25 @@ pub struct WriteOutcome {
 #[derive(Debug, Clone)]
 pub enum EngineCmd {
     Refresh { quiet: bool, force: bool },
+    /// Emitted automatically by `WakeMonitor` the instant an asleep mouse reports activity.
+    DeviceWoke { key: String },
     Select { key: String },
     Write { key: String, control_id: String, value: Value, confirmed: bool },
     WriteSync {
         key: String,
         control_id: String,
         value: Value,
+        confirmed: bool,
+        reply: std::sync::mpsc::SyncSender<WriteOutcome>,
+    },
+    WriteBatch {
+        key: String,
+        edits: Vec<(String, Value)>,
+        confirmed: bool,
+    },
+    WriteBatchSync {
+        key: String,
+        edits: Vec<(String, Value)>,
         confirmed: bool,
         reply: std::sync::mpsc::SyncSender<WriteOutcome>,
     },
@@ -213,16 +227,45 @@ impl Engine {
     }
 
     fn ensure_selection(&mut self) {
+        let is_good_tile = |t: &TileState| match t {
+            TileState::Connected(r) => r.driver != "generic",
+            TileState::Asleep { last: Some(r), .. } => r.driver != "generic",
+            _ => false,
+        };
+        let is_usable = |t: &TileState| matches!(t, TileState::Connected(_) | TileState::Asleep { .. });
         let selected_ok = self
             .selected_key
             .as_deref()
-            .map(|k| matches!(self.tiles.get(k), Some(TileState::Connected(_))))
+            .and_then(|k| self.tiles.get(k))
+            .map(|t| {
+                let selected_is_generic = t
+                    .last_readout()
+                    .map(|r| r.driver == "generic")
+                    .unwrap_or(false);
+                if selected_is_generic && self.tiles.values().any(is_good_tile) {
+                    false
+                } else {
+                    is_usable(t)
+                }
+            })
             .unwrap_or(false);
         if !selected_ok {
             self.selected_key = self
                 .last_device_id
                 .clone()
-                .filter(|id| matches!(self.tiles.get(id), Some(TileState::Connected(_))))
+                .filter(|id| self.tiles.get(id).map(is_usable).unwrap_or(false))
+                .or_else(|| {
+                    self.tiles
+                        .iter()
+                        .find(|(_, t)| matches!(t, TileState::Connected(r) if r.driver != "generic"))
+                        .map(|(k, _)| k.clone())
+                })
+                .or_else(|| {
+                    self.tiles
+                        .iter()
+                        .find(|(_, t)| matches!(t, TileState::Asleep { .. }))
+                        .map(|(k, _)| k.clone())
+                })
                 .or_else(|| self.tiles.keys().find(|k| self.tiles[*k].readout().is_some()).cloned());
             self.queue.set_selected(self.selected_key.clone());
         }
@@ -280,6 +323,7 @@ impl Engine {
                 .get(&key)
                 .and_then(|t| t.last_readout())
                 .cloned()
+                .or_else(|| res.cached_asleep.get(&key).cloned())
                 .map(Box::new);
             self.tiles.insert(key, TileState::Asleep { last: prev, message });
         }
@@ -454,12 +498,24 @@ struct DeviceSession {
     /// HID paths enumerated when this session was established (cache key).
     paths: Vec<String>,
     generation: u64,
+    /// True after `connect_fast()` until incremental `enrich_step()` finishes.
+    needs_enrich: bool,
+    /// Last time passive telemetry (`poll_passive`) ran for this session.
+    last_passive_poll: Instant,
+}
+
+#[derive(Debug, Clone)]
+struct PendingVerify {
+    edits: Vec<(String, Value)>,
+    base_before: DeviceReadout,
+    due_at: Instant,
 }
 
 #[derive(Default)]
 struct CollectResult {
     readouts: Vec<DeviceReadout>,
     asleep: Vec<(String, String)>,
+    cached_asleep: BTreeMap<String, DeviceReadout>,
     permission_denied: Vec<(String, String)>,
     failed: Vec<(String, String)>,
     disconnected: Vec<String>,
@@ -539,6 +595,89 @@ fn json_to_u32(v: &Value) -> Option<u32> {
     Some(f.round() as u32)
 }
 
+fn sync_wake_monitor(wake_monitor: &Option<WakeMonitor>, engine: &Engine) {
+    let Some(wm) = wake_monitor else { return };
+    let asleep_keys: Vec<String> = engine
+        .tiles
+        .iter()
+        .filter(|(_, t)| matches!(t, TileState::Asleep { .. }))
+        .map(|(k, _)| k.clone())
+        .collect();
+    wm.set_watching(asleep_keys);
+}
+
+fn upsert_device_cache(cache: &mut DeviceCache, ro: &DeviceReadout) {
+    if cache.upsert(ro) {
+        if let Err(e) = save_cache(cache) {
+            crate::logging::log_line(&format!("save device cache: {e}"));
+        }
+    }
+}
+
+fn push_dedup_edits(dst: &mut Vec<(String, Value)>, incoming: Vec<(String, Value)>) {
+    for (cid, val) in incoming {
+        dst.retain(|(existing, _)| existing != &cid);
+        dst.push((cid, val));
+    }
+}
+
+fn coalesce_adjacent_writes(
+    rx: &Receiver<EngineCmd>,
+    key: &str,
+    confirmed: &mut bool,
+    edits: &mut Vec<(String, Value)>,
+    pending: &mut VecDeque<EngineCmd>,
+) {
+    while let Ok(next) = rx.try_recv() {
+        match next {
+            EngineCmd::Write { key: k, control_id, value, confirmed: c } if k == key => {
+                *confirmed = *confirmed || c;
+                push_dedup_edits(edits, vec![(control_id, value)]);
+            }
+            EngineCmd::WriteBatch { key: k, edits: more, confirmed: c } if k == key => {
+                *confirmed = *confirmed || c;
+                push_dedup_edits(edits, more);
+            }
+            other => {
+                pending.push_back(other);
+                break;
+            }
+        }
+    }
+}
+
+fn next_idle_timeout(
+    pending_verifies: &BTreeMap<String, PendingVerify>,
+    sessions: &BTreeMap<String, DeviceSession>,
+    engine: &Engine,
+) -> Option<Duration> {
+    let now = Instant::now();
+    let mut earliest: Option<Duration> = None;
+    let mut bump = |d: Duration| {
+        earliest = Some(match earliest {
+            Some(prev) => prev.min(d),
+            None => d,
+        });
+    };
+    for pv in pending_verifies.values() {
+        bump(pv.due_at.saturating_duration_since(now));
+    }
+    let any_enrich = sessions
+        .iter()
+        .any(|(k, s)| s.needs_enrich && matches!(engine.tiles.get(k), Some(TileState::Connected(_))));
+    if any_enrich {
+        bump(Duration::from_millis(50));
+    }
+    let any_wireless_connected = sessions.iter().any(|(k, s)| {
+        s.transport.is_some()
+            && matches!(engine.tiles.get(k), Some(TileState::Connected(r)) if r.is_wireless)
+    });
+    if any_wireless_connected {
+        bump(Duration::from_millis(300));
+    }
+    earliest
+}
+
 impl DeviceWorker {
     pub fn spawn() -> Self {
         let (mock_readouts, suppress) = openmouse_protocol::mock_devices_from_env();
@@ -553,6 +692,7 @@ impl DeviceWorker {
         let (cmd_tx, cmd_rx) = mpsc::channel::<EngineCmd>();
         let (ev_tx, ev_rx) = mpsc::channel::<EngineEvent>();
         let shared_status_thread = shared_status.clone();
+        let wake_cmd_tx = cmd_tx.clone();
         let handle = std::thread::Builder::new()
             .name("openmouse-core-worker".into())
             .spawn(move || {
@@ -564,18 +704,128 @@ impl DeviceWorker {
                 engine.battery_saver_polling = loaded.battery_saver_polling;
                 engine.battery_saver_threshold = loaded.battery_saver_threshold;
                 engine.restores = crate::profiles::load_restores();
+                let mut device_cache = if use_real && !suppress_real && mock_readouts.is_empty() {
+                    load_cache()
+                } else {
+                    DeviceCache::default()
+                };
+                let mut wake_monitor = if use_real && !suppress_real && mock_readouts.is_empty() {
+                    let tx = wake_cmd_tx.clone();
+                    Some(WakeMonitor::spawn(move |key| {
+                        crate::logging::log_line(&format!("wake_monitor: activity detected for {key}"));
+                        let _ = tx.send(EngineCmd::DeviceWoke { key });
+                    }))
+                } else {
+                    None
+                };
                 let _ = ev_tx.send(EngineEvent::ProfilesChanged(engine.profiles.clone()));
                 let mut sessions: BTreeMap<String, DeviceSession> = BTreeMap::new();
+                let mut pending_verifies: BTreeMap<String, PendingVerify> = BTreeMap::new();
+                let mut pending_wake_writes: BTreeMap<String, Vec<(String, Value)>> = BTreeMap::new();
                 publish_status(&shared_status_thread, StatusSnapshot::default());
                 let mut pending_cmds: VecDeque<EngineCmd> = VecDeque::new();
                 loop {
-                    let mut cmd = match pending_cmds.pop_front() {
-                        Some(c) => c,
-                        None => match cmd_rx.recv() {
-                            Ok(c) => c,
-                            Err(_) => break,
+                    let cmd_opt = match pending_cmds.pop_front() {
+                        Some(c) => Some(c),
+                        None => match next_idle_timeout(&pending_verifies, &sessions, &engine) {
+                            None => match cmd_rx.recv() {
+                                Ok(c) => Some(c),
+                                Err(_) => break,
+                            },
+                            Some(timeout) => match cmd_rx.recv_timeout(timeout) {
+                                Ok(c) => Some(c),
+                                Err(RecvTimeoutError::Timeout) => None,
+                                Err(RecvTimeoutError::Disconnected) => break,
+                            },
                         },
                     };
+
+                    let Some(mut cmd) = cmd_opt else {
+                        let now = Instant::now();
+                        let due_keys: Vec<String> = pending_verifies
+                            .iter()
+                            .filter(|&(_, pv)| pv.due_at <= now)
+                            .map(|(k, _)| k.clone())
+                            .collect();
+                        for dk in due_keys {
+                            if let Some(pv) = pending_verifies.remove(&dk) {
+                                run_deferred_verify(
+                                    &mut engine,
+                                    &mut sessions,
+                                    &mut device_cache,
+                                    &ev_tx,
+                                    &shared_status_thread,
+                                    &dk,
+                                    pv,
+                                );
+                                sync_wake_monitor(&wake_monitor, &engine);
+                            }
+                            if let Ok(next) = cmd_rx.try_recv() {
+                                pending_cmds.push_back(next);
+                                break;
+                            }
+                        }
+                        if !pending_cmds.is_empty() {
+                            continue;
+                        }
+
+                        let enrich_key = sessions
+                            .iter()
+                            .find_map(|(k, s)| {
+                                (s.needs_enrich
+                                    && !pending_verifies.contains_key(k)
+                                    && matches!(engine.tiles.get(k), Some(TileState::Connected(_))))
+                                .then(|| k.clone())
+                            });
+                        if let Some(dk) = enrich_key {
+                            run_one_enrich_step(
+                                &mut engine,
+                                &mut sessions,
+                                &mut device_cache,
+                                &ev_tx,
+                                &shared_status_thread,
+                                &dk,
+                            );
+                            sync_wake_monitor(&wake_monitor, &engine);
+                            continue;
+                        }
+
+                        let passive_keys: Vec<String> = sessions
+                            .iter()
+                            .filter(|&(k, s)| {
+                                s.transport.is_some()
+                                    && s.last_passive_poll.elapsed() >= Duration::from_millis(280)
+                                    && matches!(engine.tiles.get(k), Some(TileState::Connected(r)) if r.is_wireless)
+                            })
+                            .map(|(k, _)| k.clone())
+                            .collect();
+                        for dk in passive_keys {
+                            if let (Some(sess), Some(TileState::Connected(base))) =
+                                (sessions.get_mut(&dk), engine.tiles.get(&dk).cloned())
+                            {
+                                sess.last_passive_poll = Instant::now();
+                                if let Some(transport) = sess.transport.as_mut() {
+                                    match sess.driver.poll_passive(transport, &base) {
+                                        Ok(Some(updated)) => {
+                                            upsert_device_cache(&mut device_cache, &updated);
+                                            engine.tiles.insert(dk.clone(), TileState::Connected(updated));
+                                            publish_status(&shared_status_thread, compute_status(&engine, None));
+                                            send_snapshot(&engine, &ev_tx);
+                                        }
+                                        Err(ProtocolError::Disconnected(_)) => {
+                                            sessions.remove(&dk);
+                                            openmouse_hid::hid_close(&dk);
+                                            engine.tiles.insert(dk.clone(), TileState::Disconnected);
+                                            send_snapshot(&engine, &ev_tx);
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                            }
+                        }
+                        continue;
+                    };
+
                     if matches!(cmd, EngineCmd::Rescan) {
                         cmd = EngineCmd::Refresh { quiet: false, force: true };
                     }
@@ -588,6 +838,7 @@ impl DeviceWorker {
                             let _ = ev_tx.send(EngineEvent::UsbTopologyChanged);
                         }
                         EngineCmd::SystemResumed => {
+                            pending_verifies.clear();
                             for k in sessions.keys() {
                                 openmouse_hid::hid_close(k);
                             }
@@ -597,10 +848,68 @@ impl DeviceWorker {
                                     *tile = TileState::Disconnected;
                                 }
                             }
+                            sync_wake_monitor(&wake_monitor, &engine);
                             send_snapshot(&engine, &ev_tx);
                             pending_cmds.push_front(EngineCmd::Refresh { quiet: false, force: true });
                         }
                         EngineCmd::Shutdown => break,
+                        EngineCmd::DeviceWoke { key } => {
+                            if !use_real || suppress_real || !mock_readouts.is_empty() {
+                                continue;
+                            }
+                            if !matches!(engine.tiles.get(&key), Some(TileState::Asleep { .. })) {
+                                continue;
+                            }
+                            if probe_single_woken_device(
+                                &key,
+                                &mut engine,
+                                &mut sessions,
+                                &mut device_cache,
+                            ) {
+                                sync_wake_monitor(&wake_monitor, &engine);
+                                let orphans = engine.take_orphaned_restores(std::slice::from_ref(&key));
+                                for entry in orphans {
+                                    let to_restore = filter_restore_values(&engine, &entry);
+                                    let (ok, _) = apply_verified_batch(
+                                        &mut engine,
+                                        &mut sessions,
+                                        &mock_readouts,
+                                        &entry.device_key,
+                                        &to_restore,
+                                        None,
+                                    );
+                                    if ok {
+                                        engine.clear_restore(&entry.game, &entry.device_key);
+                                        persist_restores(&engine.restores);
+                                    }
+                                }
+                                if let Some(queued) = pending_wake_writes.remove(&key) {
+                                    if !queued.is_empty() {
+                                        let _ = handle_interactive_batch(
+                                            &mut engine,
+                                            &mut sessions,
+                                            &mock_readouts,
+                                            &mut device_cache,
+                                            &mut pending_verifies,
+                                            &mut pending_wake_writes,
+                                            &ev_tx,
+                                            &shared_status_thread,
+                                            key.clone(),
+                                            queued,
+                                            true,
+                                        );
+                                        let _ = ev_tx.send(EngineEvent::Toast(
+                                            "Mouse woke \u{2014} applied queued changes".into(),
+                                        ));
+                                    }
+                                }
+                                let rule_event = apply_rules(&mut engine, &mut sessions, &mock_readouts);
+                                publish_status(&shared_status_thread, compute_status(&engine, rule_event));
+                                send_snapshot(&engine, &ev_tx);
+                            } else {
+                                sync_wake_monitor(&wake_monitor, &engine);
+                            }
+                        }
                         EngineCmd::ReleaseProfile => {
                             let restored = restore_active_profile(
                                 &mut engine,
@@ -634,13 +943,18 @@ impl DeviceWorker {
                             }
                             let mut event = None;
                             if let Some(g) = &game {
-                                // Apply game profile across ALL connected devices that have an entry for `g`.
                                 let connected_keys: Vec<String> = engine
                                     .tiles
                                     .iter()
                                     .filter_map(|(k, t)| t.readout().map(|_| k.clone()))
                                     .collect();
                                 for dk in connected_keys {
+                                    finish_enrichment_for(
+                                        &mut engine,
+                                        &mut sessions,
+                                        &mut device_cache,
+                                        &dk,
+                                    );
                                     if !engine.profiles.try_begin_apply(g, &dk) {
                                         continue;
                                     }
@@ -700,9 +1014,8 @@ impl DeviceWorker {
                             }
                         }
                         EngineCmd::ShutdownAndRestore(done_tx) => {
-                            // Any prior scan cancellation has woken the worker; re-enable
-                            // transport pacing during final profile restoration so 1d57:fa60
-                            // writes still honor the mandatory >= 1000 ms gap.
+                            wake_monitor = None;
+                            pending_verifies.clear();
                             openmouse_protocol::set_pacing_cancelled(false);
                             let _ = restore_active_profile(
                                 &mut engine,
@@ -761,12 +1074,16 @@ impl DeviceWorker {
                             publish_status(&shared_status_thread, compute_status(&engine, None));
                         }
                         EngineCmd::Refresh { quiet, force } => {
+                            if force {
+                                pending_verifies.clear();
+                            }
                             let res = collect_readouts(
                                 &mock_readouts,
                                 suppress_real,
                                 use_real,
                                 &mut sessions,
                                 &engine.tiles,
+                                &mut device_cache,
                                 force,
                             );
                             let keys: Vec<String> = res
@@ -778,6 +1095,7 @@ impl DeviceWorker {
                                 persist_profiles(&engine.profiles);
                             }
                             engine.apply_collect(res, quiet);
+                            sync_wake_monitor(&wake_monitor, &engine);
                             let orphans = engine.take_orphaned_restores(&keys);
                             for entry in orphans {
                                 let to_restore = filter_restore_values(&engine, &entry);
@@ -799,36 +1117,95 @@ impl DeviceWorker {
                             send_snapshot(&engine, &ev_tx);
                             let _ = ev_tx.send(EngineEvent::ProfilesChanged(engine.profiles.clone()));
                         }
-                        EngineCmd::Write { key, control_id, value, confirmed } => {
-                            let _ = handle_write_cmd(
+                        EngineCmd::Write { key, control_id, value, mut confirmed } => {
+                            let mut edits = vec![(control_id, value)];
+                            if pending_cmds.is_empty() {
+                                coalesce_adjacent_writes(
+                                    &cmd_rx,
+                                    &key,
+                                    &mut confirmed,
+                                    &mut edits,
+                                    &mut pending_cmds,
+                                );
+                            }
+                            let _ = handle_interactive_batch(
                                 &mut engine,
                                 &mut sessions,
                                 &mock_readouts,
+                                &mut device_cache,
+                                &mut pending_verifies,
+                                &mut pending_wake_writes,
                                 &ev_tx,
                                 &shared_status_thread,
                                 key,
-                                control_id,
-                                value,
+                                edits,
                                 confirmed,
                             );
+                            sync_wake_monitor(&wake_monitor, &engine);
+                        }
+                        EngineCmd::WriteBatch { key, mut edits, mut confirmed } => {
+                            if pending_cmds.is_empty() {
+                                coalesce_adjacent_writes(
+                                    &cmd_rx,
+                                    &key,
+                                    &mut confirmed,
+                                    &mut edits,
+                                    &mut pending_cmds,
+                                );
+                            }
+                            let _ = handle_interactive_batch(
+                                &mut engine,
+                                &mut sessions,
+                                &mock_readouts,
+                                &mut device_cache,
+                                &mut pending_verifies,
+                                &mut pending_wake_writes,
+                                &ev_tx,
+                                &shared_status_thread,
+                                key,
+                                edits,
+                                confirmed,
+                            );
+                            sync_wake_monitor(&wake_monitor, &engine);
                         }
                         EngineCmd::WriteSync { key, control_id, value, confirmed, reply } => {
+                            pending_verifies.remove(&key);
                             let outcome = handle_write_cmd(
                                 &mut engine,
                                 &mut sessions,
                                 &mock_readouts,
                                 &ev_tx,
                                 &shared_status_thread,
-                                key,
+                                key.clone(),
                                 control_id,
                                 value,
                                 confirmed,
                             );
+                            if let Some(TileState::Connected(ro)) = engine.tiles.get(&key) {
+                                upsert_device_cache(&mut device_cache, ro);
+                            }
+                            sync_wake_monitor(&wake_monitor, &engine);
+                            let _ = reply.send(outcome);
+                        }
+                        EngineCmd::WriteBatchSync { key, edits, confirmed, reply } => {
+                            pending_verifies.remove(&key);
+                            let outcome = handle_sync_batch_cmd(
+                                &mut engine,
+                                &mut sessions,
+                                &mock_readouts,
+                                &mut device_cache,
+                                &ev_tx,
+                                &shared_status_thread,
+                                key,
+                                edits,
+                                confirmed,
+                            );
+                            sync_wake_monitor(&wake_monitor, &engine);
                             let _ = reply.send(outcome);
                         }
                     }
                 }
-                // Always release all HID handles and flush logs on worker exit.
+                drop(wake_monitor);
                 for k in sessions.keys() {
                     openmouse_hid::hid_close(k);
                 }
@@ -930,6 +1307,7 @@ fn collect_readouts(
     use_real: bool,
     sessions: &mut BTreeMap<String, DeviceSession>,
     tiles: &BTreeMap<String, TileState>,
+    device_cache: &mut DeviceCache,
     force: bool,
 ) -> CollectResult {
     let mut res = CollectResult::default();
@@ -958,8 +1336,6 @@ fn collect_readouts(
             continue;
         };
 
-        // Never open HID handles for drivers that do not require HID I/O (e.g. GenericMouseDriver),
-        // and only surface generic entries that actually advertise a standard mouse collection.
         if !driver.requires_hid_open() {
             let is_mouse_hid = infos.iter().any(|i| i.usage_page == 0x01 && i.usage == 0x02);
             if !is_mouse_hid {
@@ -991,7 +1367,6 @@ fn collect_readouts(
             }
         }
 
-        // If a prior session exists with stale paths or an invalidated handle, close it cleanly first.
         if let Some(existing) = sessions.get(&key) {
             let stale_handle = existing
                 .transport
@@ -1026,9 +1401,13 @@ fn collect_readouts(
         };
         let generation = group.generation();
         let mut transport = GroupTransport(group);
-        match driver.connect_and_read(&mut transport, info) {
-            Ok(readout) => {
+        match driver.connect_fast(&mut transport, info) {
+            Ok((mut readout, needs_enrich)) => {
                 let rkey = readout.key.as_str().to_string();
+                if let Some(cached) = device_cache.get(&rkey).cloned() {
+                    merge_cached_controls(&mut readout, &cached);
+                }
+                upsert_device_cache(device_cache, &readout);
                 sessions.insert(
                     rkey,
                     DeviceSession {
@@ -1036,12 +1415,17 @@ fn collect_readouts(
                         transport: Some(transport),
                         paths,
                         generation,
+                        needs_enrich,
+                        last_passive_poll: Instant::now(),
                     },
                 );
                 res.readouts.push(readout);
             }
             Err(ProtocolError::Asleep(msg)) => {
-                crate::logging::log_line(&format!("connect_and_read {key}: asleep: {msg}"));
+                crate::logging::log_line(&format!("connect_fast {key}: asleep: {msg}"));
+                if let Some(cached) = device_cache.get(&key).cloned() {
+                    res.cached_asleep.insert(key.clone(), cached);
+                }
                 sessions.insert(
                     key.clone(),
                     DeviceSession {
@@ -1049,30 +1433,31 @@ fn collect_readouts(
                         transport: Some(transport),
                         paths,
                         generation,
+                        needs_enrich: false,
+                        last_passive_poll: Instant::now(),
                     },
                 );
                 res.asleep.push((key, msg));
             }
             Err(ProtocolError::PermissionDenied(msg)) => {
-                crate::logging::log_line(&format!("connect_and_read {key}: permission denied: {msg}"));
+                crate::logging::log_line(&format!("connect_fast {key}: permission denied: {msg}"));
                 sessions.remove(&key);
                 openmouse_hid::hid_close(&key);
                 res.permission_denied.push((key, msg));
             }
             Err(ProtocolError::Disconnected(msg)) => {
-                crate::logging::log_line(&format!("connect_and_read {key}: disconnected: {msg}"));
+                crate::logging::log_line(&format!("connect_fast {key}: disconnected: {msg}"));
                 sessions.remove(&key);
                 openmouse_hid::hid_close(&key);
                 res.disconnected.push(key);
             }
             Err(e) => {
-                crate::logging::log_line(&format!("connect_and_read {key}: {e}"));
+                crate::logging::log_line(&format!("connect_fast {key}: {e}"));
                 res.failed.push((key, e.to_string()));
             }
         }
     }
 
-    // Devices no longer enumerated: drop their sessions and close HID groups cleanly.
     let stale: Vec<String> = sessions
         .keys()
         .filter(|k| !res.enumerated_keys.contains(*k))
@@ -1088,6 +1473,175 @@ fn collect_readouts(
         }
     }
     res
+}
+
+fn probe_single_woken_device(
+    key: &str,
+    engine: &mut Engine,
+    sessions: &mut BTreeMap<String, DeviceSession>,
+    device_cache: &mut DeviceCache,
+) -> bool {
+    let Some((vid, pid)) = DeviceKey::parse(key) else {
+        return false;
+    };
+    let infos: Vec<openmouse_hid::DeviceInfo> = openmouse_hid::enumerate_devices()
+        .into_iter()
+        .filter(|d| d.vid == vid && d.pid == pid)
+        .collect();
+    let Some(info) = infos.first() else {
+        sessions.remove(key);
+        openmouse_hid::hid_close(key);
+        engine.tiles.remove(key);
+        return false;
+    };
+    let paths: Vec<String> = infos.iter().map(|i| i.path.clone()).collect();
+
+    let has_valid_sess = sessions.get(key).map(|s| {
+        s.transport
+            .as_ref()
+            .map(|t| !t.is_invalidated() && t.0.generation() == s.generation)
+            .unwrap_or(false)
+            && same_paths(&s.paths, &paths)
+    }).unwrap_or(false);
+
+    if !has_valid_sess {
+        sessions.remove(key);
+        openmouse_hid::hid_close(key);
+        let product = info.product.clone().unwrap_or_default();
+        let Some(driver) = fresh_driver_for(vid, pid, &product) else {
+            return false;
+        };
+        let Ok(group) = openmouse_hid::hid_open_with_filter(vid, pid, InterfaceFilter::Auto) else {
+            return false;
+        };
+        let generation = group.generation();
+        sessions.insert(
+            key.to_string(),
+            DeviceSession {
+                driver,
+                transport: Some(GroupTransport(group)),
+                paths,
+                generation,
+                needs_enrich: false,
+                last_passive_poll: Instant::now(),
+            },
+        );
+    }
+
+    let Some(sess) = sessions.get_mut(key) else {
+        return false;
+    };
+    let Some(transport) = sess.transport.as_mut() else {
+        return false;
+    };
+    sess.driver.invalidate_cache();
+    match sess.driver.connect_fast(transport, info) {
+        Ok((mut readout, needs_enrich)) => {
+            if let Some(cached) = device_cache.get(key).cloned() {
+                merge_cached_controls(&mut readout, &cached);
+            }
+            upsert_device_cache(device_cache, &readout);
+            sess.needs_enrich = needs_enrich;
+            sess.last_passive_poll = Instant::now();
+            engine.tiles.insert(key.to_string(), TileState::Connected(readout));
+            engine.ensure_selection();
+            true
+        }
+        Err(ProtocolError::Disconnected(_)) => {
+            sessions.remove(key);
+            openmouse_hid::hid_close(key);
+            engine.tiles.insert(key.to_string(), TileState::Disconnected);
+            false
+        }
+        Err(_) => false,
+    }
+}
+
+fn run_one_enrich_step(
+    engine: &mut Engine,
+    sessions: &mut BTreeMap<String, DeviceSession>,
+    device_cache: &mut DeviceCache,
+    ev_tx: &Sender<EngineEvent>,
+    shared_status: &SharedStatus,
+    key: &str,
+) {
+    let Some(TileState::Connected(base)) = engine.tiles.get(key).cloned() else {
+        if let Some(sess) = sessions.get_mut(key) {
+            sess.needs_enrich = false;
+        }
+        return;
+    };
+    let Some(sess) = sessions.get_mut(key) else {
+        return;
+    };
+    let Some(transport) = sess.transport.as_mut() else {
+        sess.needs_enrich = false;
+        return;
+    };
+    match sess.driver.enrich_step(transport, &base) {
+        Ok((updated, more)) => {
+            sess.needs_enrich = more;
+            sess.last_passive_poll = Instant::now();
+            upsert_device_cache(device_cache, &updated);
+            engine.tiles.insert(key.to_string(), TileState::Connected(updated));
+            publish_status(shared_status, compute_status(engine, None));
+            send_snapshot(engine, ev_tx);
+        }
+        Err(ProtocolError::Asleep(msg)) => {
+            sess.needs_enrich = false;
+            engine.tiles.insert(
+                key.to_string(),
+                TileState::Asleep { last: Some(Box::new(base)), message: msg },
+            );
+            publish_status(shared_status, compute_status(engine, None));
+            send_snapshot(engine, ev_tx);
+        }
+        Err(ProtocolError::Disconnected(_)) => {
+            sessions.remove(key);
+            openmouse_hid::hid_close(key);
+            engine.tiles.insert(key.to_string(), TileState::Disconnected);
+            publish_status(shared_status, compute_status(engine, None));
+            send_snapshot(engine, ev_tx);
+        }
+        Err(_) => {
+            sess.needs_enrich = false;
+        }
+    }
+}
+
+fn finish_enrichment_for(
+    engine: &mut Engine,
+    sessions: &mut BTreeMap<String, DeviceSession>,
+    device_cache: &mut DeviceCache,
+    key: &str,
+) {
+    for _ in 0..4 {
+        let needs = sessions.get(key).map(|s| s.needs_enrich).unwrap_or(false);
+        if !needs {
+            break;
+        }
+        let Some(TileState::Connected(base)) = engine.tiles.get(key).cloned() else {
+            break;
+        };
+        let Some(sess) = sessions.get_mut(key) else {
+            break;
+        };
+        let Some(transport) = sess.transport.as_mut() else {
+            sess.needs_enrich = false;
+            break;
+        };
+        match sess.driver.enrich_step(transport, &base) {
+            Ok((updated, more)) => {
+                sess.needs_enrich = more;
+                upsert_device_cache(device_cache, &updated);
+                engine.tiles.insert(key.to_string(), TileState::Connected(updated));
+            }
+            Err(_) => {
+                sess.needs_enrich = false;
+                break;
+            }
+        }
+    }
 }
 
 fn current_control_value(ro: &DeviceReadout, control_id: &str) -> Option<Value> {
@@ -1328,7 +1882,10 @@ fn execute_single_verified_write(
         return Err(msg);
     }
 
-    std::thread::sleep(Duration::from_millis(crate::write_queue::SETTLE_MS));
+    let settle = session.driver.post_write_settle_ms();
+    if settle > 0 {
+        std::thread::sleep(Duration::from_millis(settle));
+    }
     let readback_result = session
         .driver
         .read_control_back(transport, control_id, &base_ro);
@@ -1363,9 +1920,421 @@ fn execute_single_verified_write(
     }
 }
 
+fn project_edits_onto_readout(ro: &mut DeviceReadout, edits: &[(String, Value)]) {
+    for (cid, val) in edits {
+        apply_mock_edit(ro, cid, val);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn handle_interactive_batch(
+    engine: &mut Engine,
+    sessions: &mut BTreeMap<String, DeviceSession>,
+    mock_readouts: &[DeviceReadout],
+    device_cache: &mut DeviceCache,
+    pending_verifies: &mut BTreeMap<String, PendingVerify>,
+    pending_wake_writes: &mut BTreeMap<String, Vec<(String, Value)>>,
+    ev_tx: &Sender<EngineEvent>,
+    shared_status: &SharedStatus,
+    key: String,
+    edits: Vec<(String, Value)>,
+    confirmed: bool,
+) -> WriteOutcome {
+    if edits.is_empty() {
+        return WriteOutcome { ok: true, status: "written".into(), message: "empty".into() };
+    }
+    // 1. Active game override redirects edits to the profile.
+    if let Some(game) = engine.override_game_for(&key) {
+        if let Some(mut prof) = engine.profiles.get(&game, &key).cloned() {
+            for (cid, val) in edits {
+                prof.values.insert(cid, val);
+            }
+            engine.profiles.set(&game, &key, prof);
+            persist_profiles(&engine.profiles);
+            let _ = ev_tx.send(EngineEvent::ProfilesChanged(engine.profiles.clone()));
+            send_snapshot(engine, ev_tx);
+            return WriteOutcome {
+                ok: true,
+                status: "rerouted".into(),
+                message: "saved to active profile".into(),
+            };
+        }
+    }
+    // 2. Safety pre-flight across the whole batch.
+    if !confirmed {
+        for (cid, val) in &edits {
+            if let Some(w) = engine.pending_warning(&key, cid, val) {
+                let msg = w.message.clone();
+                let _ = ev_tx.send(EngineEvent::Warning(w));
+                return WriteOutcome { ok: false, status: "warning_required".into(), message: msg };
+            }
+        }
+    }
+    // 3. If the mouse is currently sleeping, queue edits to apply automatically on wake!
+    if let Some(TileState::Asleep { last, message }) = engine.tiles.get(&key).cloned() {
+        let entry = pending_wake_writes.entry(key.clone()).or_default();
+        push_dedup_edits(entry, edits.clone());
+        let updated_last = last.map(|mut ro| {
+            project_edits_onto_readout(&mut ro, &edits);
+            ro
+        });
+        engine.tiles.insert(
+            key.clone(),
+            TileState::Asleep { last: updated_last, message },
+        );
+        for (cid, _) in &edits {
+            let _ = ev_tx.send(EngineEvent::WriteFinished {
+                key: key.clone(),
+                control_id: cid.clone(),
+                ok: true,
+                message: "queued for wake".into(),
+            });
+        }
+        let _ = ev_tx.send(EngineEvent::Toast(
+            "Mouse sleeping \u{2014} change queued and will apply automatically on wake".into(),
+        ));
+        send_snapshot(engine, ev_tx);
+        return WriteOutcome {
+            ok: true,
+            status: "queued_for_wake".into(),
+            message: "queued for wake".into(),
+        };
+    }
+
+    // 4. Mock device fast path.
+    if mock_readouts.iter().any(|r| r.key.as_str() == key) {
+        let mut updated = match engine.tiles.get(&key).and_then(|t| t.readout()).cloned() {
+            Some(r) => r,
+            None => mock_readouts.iter().find(|r| r.key.as_str() == key).cloned().unwrap(),
+        };
+        project_edits_onto_readout(&mut updated, &edits);
+        for (cid, val) in &edits {
+            if cid == "polling_rate" {
+                if let Some(hz) = json_to_u32(val) {
+                    let layers = engine.polling_layers.entry(key.clone()).or_default();
+                    layers.user_set(hz);
+                    layers.mark_applied(hz);
+                }
+            }
+            let _ = ev_tx.send(EngineEvent::WriteFinished {
+                key: key.clone(),
+                control_id: cid.clone(),
+                ok: true,
+                message: "written".into(),
+            });
+        }
+        engine.tiles.insert(key.clone(), TileState::Connected(updated));
+        publish_status(shared_status, compute_status(engine, None));
+        send_snapshot(engine, ev_tx);
+        return WriteOutcome { ok: true, status: "written".into(), message: "written".into() };
+    }
+
+    // 5. Real hardware: write immediately (batched!), emit optimistic Snapshot, defer verification!
+    let base_ro = match engine.tiles.get(&key) {
+        Some(TileState::Connected(r)) => r.clone(),
+        Some(TileState::PermissionDenied(m)) => {
+            let msg = format!("permission denied: {m}");
+            for (cid, _) in &edits {
+                let _ = ev_tx.send(EngineEvent::WriteFinished { key: key.clone(), control_id: cid.clone(), ok: false, message: msg.clone() });
+            }
+            return WriteOutcome { ok: false, status: "failed".into(), message: msg };
+        }
+        _ => {
+            let msg = "device not connected".to_string();
+            for (cid, _) in &edits {
+                let _ = ev_tx.send(EngineEvent::WriteFinished { key: key.clone(), control_id: cid.clone(), ok: false, message: msg.clone() });
+            }
+            return WriteOutcome { ok: false, status: "failed".into(), message: msg };
+        }
+    };
+
+    let allow_unverified = std::env::var("OPENMOUSE_ALLOW_UNVERIFIED").as_deref() == Ok("1");
+    if !base_ro.values_verified && !allow_unverified {
+        let msg = "UnverifiedDevice: writes disabled until device values are verified (override OPENMOUSE_ALLOW_UNVERIFIED=1)".to_string();
+        for (cid, _) in &edits {
+            let _ = ev_tx.send(EngineEvent::WriteFinished { key: key.clone(), control_id: cid.clone(), ok: false, message: msg.clone() });
+        }
+        return WriteOutcome { ok: false, status: "failed".into(), message: msg };
+    }
+
+    let Some(session) = sessions.get_mut(&key) else {
+        let msg = "device not connected".to_string();
+        for (cid, _) in &edits {
+            let _ = ev_tx.send(EngineEvent::WriteFinished { key: key.clone(), control_id: cid.clone(), ok: false, message: msg.clone() });
+        }
+        return WriteOutcome { ok: false, status: "failed".into(), message: msg };
+    };
+    let Some(transport) = session.transport.as_mut() else {
+        let msg = "no transport".to_string();
+        for (cid, _) in &edits {
+            let _ = ev_tx.send(EngineEvent::WriteFinished { key: key.clone(), control_id: cid.clone(), ok: false, message: msg.clone() });
+        }
+        return WriteOutcome { ok: false, status: "failed".into(), message: msg };
+    };
+    if transport.is_invalidated() {
+        sessions.remove(&key);
+        openmouse_hid::hid_close(&key);
+        engine.tiles.insert(key.clone(), TileState::Disconnected);
+        send_snapshot(engine, ev_tx);
+        let msg = "device handle invalidated".to_string();
+        for (cid, _) in &edits {
+            let _ = ev_tx.send(EngineEvent::WriteFinished { key: key.clone(), control_id: cid.clone(), ok: false, message: msg.clone() });
+        }
+        return WriteOutcome { ok: false, status: "failed".into(), message: msg };
+    }
+
+    let mut write_err: Option<ProtocolError> = None;
+    for _ in 0..=crate::write_queue::BUSY_RETRY_COUNT {
+        match session.driver.write_batch(transport, &edits) {
+            Ok(()) => {
+                write_err = None;
+                break;
+            }
+            Err(e) if is_busy_retryable(&e) => {
+                write_err = Some(e);
+                std::thread::sleep(Duration::from_millis(crate::write_queue::BUSY_RETRY_MS));
+            }
+            Err(e) => {
+                write_err = Some(e);
+                break;
+            }
+        }
+    }
+
+    if let Some(err) = write_err {
+        let raw = err.to_string();
+        let friendly = crate::write_safety::problem(&raw);
+        match err {
+            ProtocolError::Disconnected(_) => {
+                sessions.remove(&key);
+                openmouse_hid::hid_close(&key);
+                engine.tiles.insert(key.clone(), TileState::Disconnected);
+            }
+            ProtocolError::Asleep(m) => {
+                // Mouse fell asleep right as the user clicked: queue it automatically for wake!
+                let entry = pending_wake_writes.entry(key.clone()).or_default();
+                push_dedup_edits(entry, edits.clone());
+                let mut preview = base_ro.clone();
+                project_edits_onto_readout(&mut preview, &edits);
+                engine.tiles.insert(
+                    key.clone(),
+                    TileState::Asleep { last: Some(Box::new(preview)), message: m },
+                );
+                let _ = ev_tx.send(EngineEvent::Toast(
+                    "Mouse sleeping \u{2014} change queued and will apply automatically on wake".into(),
+                ));
+                for (cid, _) in &edits {
+                    let _ = ev_tx.send(EngineEvent::WriteFinished {
+                        key: key.clone(),
+                        control_id: cid.clone(),
+                        ok: true,
+                        message: "queued for wake".into(),
+                    });
+                }
+                publish_status(shared_status, compute_status(engine, None));
+                send_snapshot(engine, ev_tx);
+                return WriteOutcome { ok: true, status: "queued_for_wake".into(), message: "queued for wake".into() };
+            }
+            ProtocolError::PermissionDenied(m) => {
+                sessions.remove(&key);
+                openmouse_hid::hid_close(&key);
+                engine.tiles.insert(key.clone(), TileState::PermissionDenied(m));
+            }
+            _ => {}
+        }
+        for (cid, _) in &edits {
+            let _ = ev_tx.send(EngineEvent::WriteFinished {
+                key: key.clone(),
+                control_id: cid.clone(),
+                ok: false,
+                message: friendly.clone(),
+            });
+        }
+        publish_status(shared_status, compute_status(engine, None));
+        send_snapshot(engine, ev_tx);
+        return WriteOutcome { ok: false, status: "failed".into(), message: friendly };
+    }
+
+    // Hardware write succeeded immediately! Project optimistic readout + emit Snapshot RIGHT NOW (~15 ms on desk!),
+    // and schedule coalesced deferred verification so rapid DPI clicks stay 100% responsive.
+    let settle_ms = session.driver.post_write_settle_ms();
+    let verify_delay_ms = if base_ro.is_wireless { 1000 } else { settle_ms.max(80) };
+
+    let mut projected = base_ro.clone();
+    project_edits_onto_readout(&mut projected, &edits);
+    for (cid, val) in &edits {
+        if cid == "polling_rate" {
+            if let Some(hz) = json_to_u32(val) {
+                let layers = engine.polling_layers.entry(key.clone()).or_default();
+                layers.user_set(hz);
+                layers.mark_applied(hz);
+            }
+        }
+    }
+    upsert_device_cache(device_cache, &projected);
+    engine.tiles.insert(key.clone(), TileState::Connected(projected));
+    publish_status(shared_status, compute_status(engine, None));
+    send_snapshot(engine, ev_tx);
+
+    let prev = pending_verifies.remove(&key);
+    let (mut merged_edits, orig_base) = match prev {
+        Some(p) => (p.edits, p.base_before),
+        None => (Vec::new(), base_ro),
+    };
+    push_dedup_edits(&mut merged_edits, edits);
+    pending_verifies.insert(
+        key,
+        PendingVerify {
+            edits: merged_edits,
+            base_before: orig_base,
+            due_at: Instant::now() + Duration::from_millis(verify_delay_ms),
+        },
+    );
+    WriteOutcome { ok: true, status: "written".into(), message: "written".into() }
+}
+
+fn run_deferred_verify(
+    engine: &mut Engine,
+    sessions: &mut BTreeMap<String, DeviceSession>,
+    device_cache: &mut DeviceCache,
+    ev_tx: &Sender<EngineEvent>,
+    shared_status: &SharedStatus,
+    key: &str,
+    pv: PendingVerify,
+) {
+    let base_for_read = engine
+        .tiles
+        .get(key)
+        .and_then(|t| t.readout())
+        .cloned()
+        .unwrap_or_else(|| pv.base_before.clone());
+    let Some(session) = sessions.get_mut(key) else {
+        return;
+    };
+    let Some(transport) = session.transport.as_mut() else {
+        return;
+    };
+    let cids: Vec<String> = pv.edits.iter().map(|(c, _)| c.clone()).collect();
+    match session.driver.read_controls_back(transport, &cids, &base_for_read) {
+        Ok(readback) => {
+            upsert_device_cache(device_cache, &readback);
+            engine.tiles.insert(key.to_string(), TileState::Connected(readback.clone()));
+            for (cid, expected) in &pv.edits {
+                if is_mismatch(&readback, cid, expected) {
+                    let _ = ev_tx.send(EngineEvent::WriteFinished {
+                        key: key.to_string(),
+                        control_id: cid.clone(),
+                        ok: false,
+                        message: crate::write_safety::problem("read-back mismatch"),
+                    });
+                } else {
+                    let _ = ev_tx.send(EngineEvent::WriteFinished {
+                        key: key.to_string(),
+                        control_id: cid.clone(),
+                        ok: true,
+                        message: "written".into(),
+                    });
+                }
+            }
+            publish_status(shared_status, compute_status(engine, None));
+            send_snapshot(engine, ev_tx);
+        }
+        Err(e) => {
+            let msg = crate::write_safety::problem(&format!("UnverifiedReadback: {e}"));
+            match e {
+                ProtocolError::Disconnected(_) => {
+                    sessions.remove(key);
+                    openmouse_hid::hid_close(key);
+                    engine.tiles.insert(key.to_string(), TileState::Disconnected);
+                }
+                ProtocolError::Asleep(m) => {
+                    engine.tiles.insert(
+                        key.to_string(),
+                        TileState::Asleep { last: Some(Box::new(base_for_read)), message: m },
+                    );
+                }
+                _ => {
+                    engine.tiles.insert(key.to_string(), TileState::Connected(pv.base_before));
+                }
+            }
+            for (cid, _) in &pv.edits {
+                let _ = ev_tx.send(EngineEvent::WriteFinished {
+                    key: key.to_string(),
+                    control_id: cid.clone(),
+                    ok: false,
+                    message: msg.clone(),
+                });
+            }
+            publish_status(shared_status, compute_status(engine, None));
+            send_snapshot(engine, ev_tx);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn handle_sync_batch_cmd(
+    engine: &mut Engine,
+    sessions: &mut BTreeMap<String, DeviceSession>,
+    mock_readouts: &[DeviceReadout],
+    device_cache: &mut DeviceCache,
+    ev_tx: &Sender<EngineEvent>,
+    shared_status: &SharedStatus,
+    key: String,
+    edits: Vec<(String, Value)>,
+    confirmed: bool,
+) -> WriteOutcome {
+    if edits.is_empty() {
+        return WriteOutcome { ok: true, status: "written".into(), message: "empty".into() };
+    }
+    if edits.len() == 1 {
+        let (cid, val) = edits.into_iter().next().unwrap();
+        let out = handle_write_cmd(engine, sessions, mock_readouts, ev_tx, shared_status, key.clone(), cid, val, confirmed);
+        if let Some(TileState::Connected(ro)) = engine.tiles.get(&key) {
+            upsert_device_cache(device_cache, ro);
+        }
+        return out;
+    }
+    if !confirmed {
+        for (cid, val) in &edits {
+            if let Some(w) = engine.pending_warning(&key, cid, val) {
+                let msg = w.message.clone();
+                let _ = ev_tx.send(EngineEvent::Warning(w));
+                return WriteOutcome { ok: false, status: "warning_required".into(), message: msg };
+            }
+        }
+    }
+    let vals: BTreeMap<String, Value> = edits.iter().cloned().collect();
+    let (ok, _) = apply_verified_batch(engine, sessions, mock_readouts, &key, &vals, None);
+    if let Some(TileState::Connected(ro)) = engine.tiles.get(&key) {
+        upsert_device_cache(device_cache, ro);
+    }
+    for (cid, val) in &edits {
+        if ok && cid == "polling_rate" {
+            if let Some(hz) = json_to_u32(val) {
+                let layers = engine.polling_layers.entry(key.clone()).or_default();
+                layers.user_set(hz);
+                layers.mark_applied(hz);
+            }
+        }
+        let _ = ev_tx.send(EngineEvent::WriteFinished {
+            key: key.clone(),
+            control_id: cid.clone(),
+            ok,
+            message: if ok { "written".into() } else { "batch write failed".into() },
+        });
+    }
+    publish_status(shared_status, compute_status(engine, None));
+    send_snapshot(engine, ev_tx);
+    if ok {
+        WriteOutcome { ok: true, status: "written".into(), message: "written".into() }
+    } else {
+        WriteOutcome { ok: false, status: "failed".into(), message: "batch write failed".into() }
+    }
+}
+
 /// Execute a batch of verified control writes. Returns `(all_ok, rolled_back_cleanly)`.
-/// If a control fails mid-batch and `rollback_baseline` is provided, attempts verified
-/// rollback of already-written controls.
+/// Coalesces multi-control batches through `DeviceDriver::write_batch` + `read_controls_back`
+/// so report-packed drivers (e.g. CompX 0x04/0x05) execute in one wire transfer.
 fn apply_verified_batch(
     engine: &mut Engine,
     sessions: &mut BTreeMap<String, DeviceSession>,
@@ -1374,40 +2343,125 @@ fn apply_verified_batch(
     values: &BTreeMap<String, Value>,
     rollback_baseline: Option<&BTreeMap<String, Value>>,
 ) -> (bool, bool) {
-    let mut applied: Vec<String> = Vec::new();
-    for (cid, v) in values {
-        match execute_single_verified_write(engine, sessions, mock_readouts, key, cid, v, true) {
-            Ok(_) => applied.push(cid.clone()),
-            Err(e) => {
-                crate::logging::log_line(&format!("batch write {key}/{cid} failed: {e}"));
-                let mut rolled_back = applied.is_empty();
-                if let Some(base) = rollback_baseline {
-                    if !applied.is_empty() {
-                        rolled_back = true;
-                        for prev_cid in applied.iter().rev() {
-                            if let Some(orig) = base.get(prev_cid) {
-                                if execute_single_verified_write(
-                                    engine,
-                                    sessions,
-                                    mock_readouts,
-                                    key,
-                                    prev_cid,
-                                    orig,
-                                    false,
-                                )
-                                .is_err()
-                                {
-                                    rolled_back = false;
+    if values.len() <= 1 {
+        let mut applied: Vec<String> = Vec::new();
+        for (cid, v) in values {
+            match execute_single_verified_write(engine, sessions, mock_readouts, key, cid, v, true) {
+                Ok(_) => applied.push(cid.clone()),
+                Err(e) => {
+                    crate::logging::log_line(&format!("batch write {key}/{cid} failed: {e}"));
+                    let mut rolled_back = applied.is_empty();
+                    if let Some(base) = rollback_baseline {
+                        if !applied.is_empty() {
+                            rolled_back = true;
+                            for prev_cid in applied.iter().rev() {
+                                if let Some(orig) = base.get(prev_cid) {
+                                    if execute_single_verified_write(
+                                        engine, sessions, mock_readouts, key, prev_cid, orig, false,
+                                    ).is_err() {
+                                        rolled_back = false;
+                                    }
                                 }
                             }
                         }
                     }
+                    return (false, rolled_back);
                 }
-                return (false, rolled_back);
+            }
+        }
+        return (true, true);
+    }
+
+    // Multi-control verified batch path.
+    let base_ro = match engine.tiles.get(key) {
+        Some(TileState::Connected(r)) => r.clone(),
+        _ => match mock_readouts.iter().find(|r| r.key.as_str() == key) {
+            Some(m) => m.clone(),
+            None => return (false, true),
+        },
+    };
+    let allow_unverified = std::env::var("OPENMOUSE_ALLOW_UNVERIFIED").as_deref() == Ok("1");
+    if !base_ro.values_verified && !allow_unverified {
+        return (false, true);
+    }
+    for (cid, v) in values {
+        let current = current_control_value(&base_ro, cid).unwrap_or(Value::Null);
+        if write_safety::warning(cid, v, &current, &base_ro.brand).is_some() {
+            return (false, true);
+        }
+    }
+    let edits: Vec<(String, Value)> = values.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    if mock_readouts.iter().any(|r| r.key.as_str() == key) {
+        let mut updated = base_ro;
+        project_edits_onto_readout(&mut updated, &edits);
+        engine.tiles.insert(key.to_string(), TileState::Connected(updated));
+        return (true, true);
+    }
+    let Some(session) = sessions.get_mut(key) else {
+        return (false, true);
+    };
+    let Some(transport) = session.transport.as_mut() else {
+        return (false, true);
+    };
+    if transport.is_invalidated() {
+        sessions.remove(key);
+        openmouse_hid::hid_close(key);
+        engine.tiles.insert(key.to_string(), TileState::Disconnected);
+        return (false, false);
+    }
+
+    let mut write_err = None;
+    for _ in 0..=crate::write_queue::BUSY_RETRY_COUNT {
+        match session.driver.write_batch(transport, &edits) {
+            Ok(()) => { write_err = None; break; }
+            Err(e) if is_busy_retryable(&e) => {
+                write_err = Some(e);
+                std::thread::sleep(Duration::from_millis(crate::write_queue::BUSY_RETRY_MS));
+            }
+            Err(e) => { write_err = Some(e); break; }
+        }
+    }
+    let settle = session.driver.post_write_settle_ms();
+    if write_err.is_none() && settle > 0 {
+        std::thread::sleep(Duration::from_millis(settle));
+    }
+    let cids: Vec<String> = edits.iter().map(|(c, _)| c.clone()).collect();
+    let verify_ok = if write_err.is_none() {
+        match session.driver.read_controls_back(transport, &cids, &base_ro) {
+            Ok(readback) => {
+                engine.tiles.insert(key.to_string(), TileState::Connected(readback.clone()));
+                edits.iter().all(|(c, v)| !is_mismatch(&readback, c, v))
+            }
+            Err(e) => {
+                crate::logging::log_line(&format!("batch readback {key} failed: {e}"));
+                false
+            }
+        }
+    } else {
+        false
+    };
+    if verify_ok {
+        return (true, true);
+    }
+    // Attempt verified rollback to baseline on partial failure or mismatch.
+    let mut rolled_back = false;
+    if let Some(base) = rollback_baseline {
+        let rb_edits: Vec<(String, Value)> = base.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        let rb_cids: Vec<String> = rb_edits.iter().map(|(c, _)| c.clone()).collect();
+        if let Some(sess) = sessions.get_mut(key) {
+            if let Some(t) = sess.transport.as_mut() {
+                if sess.driver.write_batch(t, &rb_edits).is_ok() {
+                    let s_ms = sess.driver.post_write_settle_ms();
+                    if s_ms > 0 { std::thread::sleep(Duration::from_millis(s_ms)); }
+                    if let Ok(rb_ro) = sess.driver.read_controls_back(t, &rb_cids, &base_ro) {
+                        engine.tiles.insert(key.to_string(), TileState::Connected(rb_ro.clone()));
+                        rolled_back = rb_edits.iter().all(|(c, v)| !is_mismatch(&rb_ro, c, v));
+                    }
+                }
             }
         }
     }
-    (true, true)
+    (false, rolled_back)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2089,5 +3143,88 @@ mod tests {
         assert!(same_paths(&["b".into(), "a".into()], &["a".into(), "b".into()]));
         assert!(!same_paths(&["a".into()], &["a".into(), "b".into()]));
         assert!(same_paths(&[], &[]));
+    }
+
+    #[test]
+    fn ensure_selection_prefers_asleep_supported_over_generic() {
+        let mut e = Engine::new();
+        let mut generic = DeviceReadout::new(DK("3434:d030".into()), "Keychron Link", "Generic", "generic", false);
+        generic = generic.finish();
+        let r1 = staged_readout("1d57:fa60", &[800, 1600, 2400], 1);
+        e.tiles.insert("3434:d030".into(), TileState::Connected(generic));
+        e.tiles.insert(
+            "1d57:fa60".into(),
+            TileState::Asleep { last: Some(Box::new(r1)), message: "sleeping".into() },
+        );
+        e.selected_key = Some("3434:d030".into());
+        e.ensure_selection();
+        assert_eq!(
+            e.selected_key.as_deref(),
+            Some("1d57:fa60"),
+            "sleeping supported mouse with cached readout must beat generic placeholder"
+        );
+    }
+
+    #[test]
+    fn asleep_interactive_write_queues_for_wake_and_updates_preview() {
+        let mut e = Engine::new();
+        let r1 = staged_readout("1d57:fa60", &[800, 1600, 2400], 0);
+        e.tiles.insert(
+            "1d57:fa60".into(),
+            TileState::Asleep { last: Some(Box::new(r1)), message: "asleep".into() },
+        );
+        e.select("1d57:fa60");
+        let mut sessions = BTreeMap::new();
+        let mut cache = DeviceCache::default();
+        let mut pending_verifies = BTreeMap::new();
+        let mut pending_wake_writes = BTreeMap::new();
+        let (ev_tx, ev_rx) = mpsc::channel();
+        let shared = Arc::new((StdMutex::new(StatusSnapshot::default()), Condvar::new()));
+
+        let out = handle_interactive_batch(
+            &mut e,
+            &mut sessions,
+            &[],
+            &mut cache,
+            &mut pending_verifies,
+            &mut pending_wake_writes,
+            &ev_tx,
+            &shared,
+            "1d57:fa60".into(),
+            vec![("dpi_active".into(), json!(2))],
+            false,
+        );
+        assert!(out.ok);
+        assert_eq!(out.status, "queued_for_wake");
+        assert_eq!(pending_wake_writes["1d57:fa60"], vec![("dpi_active".into(), json!(2))]);
+        let preview = e.tiles["1d57:fa60"].last_readout().expect("cached preview");
+        assert_eq!(current_control_value(preview, "dpi_active"), Some(json!(2)));
+        let mut saw_toast = false;
+        while let Ok(ev) = ev_rx.try_recv() {
+            if let EngineEvent::Toast(t) = ev {
+                if t.contains("automatically on wake") {
+                    saw_toast = true;
+                }
+            }
+        }
+        assert!(saw_toast, "must inform user that edit is queued for automatic wake apply");
+    }
+
+    #[test]
+    fn coalesce_adjacent_writes_merges_and_keeps_newest() {
+        let (tx, rx) = mpsc::channel();
+        tx.send(EngineCmd::Write { key: "1d57:fa60".into(), control_id: "dpi_active".into(), value: json!(1), confirmed: false }).unwrap();
+        tx.send(EngineCmd::Write { key: "1d57:fa60".into(), control_id: "dpi_stage.1".into(), value: json!(1200), confirmed: false }).unwrap();
+        tx.send(EngineCmd::Write { key: "1d57:fa60".into(), control_id: "dpi_active".into(), value: json!(3), confirmed: true }).unwrap();
+        tx.send(EngineCmd::Rescan).unwrap();
+
+        let mut confirmed = false;
+        let mut edits = vec![("dpi_active".into(), json!(0))];
+        let mut pending = VecDeque::new();
+        coalesce_adjacent_writes(&rx, "1d57:fa60", &mut confirmed, &mut edits, &mut pending);
+        assert!(confirmed);
+        assert_eq!(edits, vec![("dpi_stage.1".into(), json!(1200)), ("dpi_active".into(), json!(3))]);
+        assert_eq!(pending.len(), 1);
+        assert!(matches!(pending.front(), Some(EngineCmd::Rescan)));
     }
 }

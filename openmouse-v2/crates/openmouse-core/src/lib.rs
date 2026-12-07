@@ -1,3 +1,4 @@
+pub mod device_cache;
 pub mod engine;
 pub mod logging;
 pub mod persistence;

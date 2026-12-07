@@ -210,6 +210,7 @@ fn handle_rpc(
     cmd_tx: &std::sync::mpsc::Sender<EngineCmd>,
     shared: &SharedStatus,
     hub: &Arc<Hub>,
+    is_subscribed: &mut bool,
 ) -> bool {
     match req {
         RpcRequest::Hello { version } => {
@@ -244,6 +245,30 @@ fn handle_rpc(
         RpcRequest::Write { device_key, control_id, value, confirmed } => {
             if SHUTTING_DOWN.load(Ordering::SeqCst) {
                 sink.send_line(&RpcEvent::Error { message: "daemon shutting down".into() }.to_line());
+                return true;
+            }
+            if *is_subscribed {
+                // Interactive subscribed GUI clients use non-blocking coalesced writes
+                // (instant ~15 ms hardware apply + optimistic Snapshot + deferred WriteFinished).
+                if cmd_tx
+                    .send(EngineCmd::Write {
+                        key: device_key,
+                        control_id,
+                        value,
+                        confirmed,
+                    })
+                    .is_err()
+                {
+                    sink.send_line(&RpcEvent::Error { message: "engine unavailable".into() }.to_line());
+                } else {
+                    sink.send_line(
+                        &RpcEvent::WriteResult {
+                            status: "queued".into(),
+                            message: None,
+                        }
+                        .to_line(),
+                    );
+                }
                 return true;
             }
             let (rtx, rrx) = sync_channel(1);
@@ -286,51 +311,59 @@ fn handle_rpc(
                 sink.send_line(&RpcEvent::Error { message: "daemon shutting down".into() }.to_line());
                 return true;
             }
-            for (control_id, value) in edits {
-                let (rtx, rrx) = sync_channel(1);
+            if *is_subscribed {
                 if cmd_tx
-                    .send(EngineCmd::WriteSync {
-                        key: device_key.clone(),
-                        control_id,
-                        value,
+                    .send(EngineCmd::WriteBatch {
+                        key: device_key,
+                        edits,
                         confirmed,
-                        reply: rtx,
                     })
                     .is_err()
                 {
                     sink.send_line(&RpcEvent::Error { message: "engine unavailable".into() }.to_line());
-                    return true;
+                } else {
+                    sink.send_line(
+                        &RpcEvent::WriteResult {
+                            status: "queued".into(),
+                            message: None,
+                        }
+                        .to_line(),
+                    );
                 }
-                match rrx.recv_timeout(Duration::from_secs(30)) {
-                    Ok(outcome) if outcome.ok => {}
-                    Ok(outcome) => {
-                        sink.send_line(
-                            &RpcEvent::WriteResult {
-                                status: outcome.status,
-                                message: Some(outcome.message),
-                            }
-                            .to_line(),
-                        );
-                        return true;
-                    }
-                    Err(_) => {
-                        sink.send_line(
-                            &RpcEvent::Error {
-                                message: "batch write timed out waiting for hardware verification".into(),
-                            }
-                            .to_line(),
-                        );
-                        return true;
-                    }
+                return true;
+            }
+            let (rtx, rrx) = sync_channel(1);
+            if cmd_tx
+                .send(EngineCmd::WriteBatchSync {
+                    key: device_key,
+                    edits,
+                    confirmed,
+                    reply: rtx,
+                })
+                .is_err()
+            {
+                sink.send_line(&RpcEvent::Error { message: "engine unavailable".into() }.to_line());
+                return true;
+            }
+            match rrx.recv_timeout(Duration::from_secs(30)) {
+                Ok(outcome) => {
+                    sink.send_line(
+                        &RpcEvent::WriteResult {
+                            status: outcome.status,
+                            message: Some(outcome.message),
+                        }
+                        .to_line(),
+                    );
+                }
+                Err(_) => {
+                    sink.send_line(
+                        &RpcEvent::Error {
+                            message: "batch write timed out waiting for hardware verification".into(),
+                        }
+                        .to_line(),
+                    );
                 }
             }
-            sink.send_line(
-                &RpcEvent::WriteResult {
-                    status: "written".into(),
-                    message: None,
-                }
-                .to_line(),
-            );
             true
         }
         RpcRequest::Refresh { quiet, force } => {
@@ -409,6 +442,7 @@ fn handle_rpc(
             true
         }
         RpcRequest::Subscribe => {
+            *is_subscribed = true;
             // Enqueue initial state/snapshot/profiles through the SAME single writer channel
             // BEFORE pushing to hub.rpc_subscribers so order is guaranteed and zero interleaving occurs.
             let snap = shared.0.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -451,6 +485,7 @@ fn handle_client_reader<R: std::io::Read>(
     hub: Arc<Hub>,
 ) {
     let mut reader = BufReader::new(reader_stream);
+    let mut is_subscribed = false;
     loop {
         let line = match read_line_capped(&mut reader, MAX_LINE_BYTES) {
             LineRead::Line(l) => l,
@@ -470,7 +505,7 @@ fn handle_client_reader<R: std::io::Read>(
         if trimmed.starts_with('{') {
             match serde_json::from_str::<RpcRequest>(trimmed) {
                 Ok(req) => {
-                    if !handle_rpc(req, &sink, &cmd_tx, &shared, &hub) {
+                    if !handle_rpc(req, &sink, &cmd_tx, &shared, &hub, &mut is_subscribed) {
                         std::thread::sleep(Duration::from_millis(20));
                         sink.close_conn();
                         break;

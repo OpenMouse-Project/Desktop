@@ -38,6 +38,7 @@ fn step3_gate_live_core_engine() {
     std::env::set_var("OPENMOUSE_PROFILES_FILE", tmp.join("profiles.json"));
     std::env::set_var("OPENMOUSE_RESTORES_FILE", tmp.join("game-restores.json"));
     std::env::set_var("OPENMOUSE_SETTINGS_FILE", tmp.join("settings.json"));
+    std::env::set_var("OPENMOUSE_DEVICE_CACHE_FILE", tmp.join("device-cache.json"));
     std::env::set_var("OPENMOUSE_LOG_DIR", tmp.join("logs"));
     openmouse_core::logging::init_in(&tmp.join("logs"));
 
@@ -82,12 +83,16 @@ fn step3_gate_live_core_engine() {
         });
     }
 
-    // 1. Verify NO unrelated GenericMouseDriver devices were opened (only known drivers like 1d57:fa60 Interface 2).
+    // 1. Verify NO unrelated GenericMouseDriver devices were opened:
+    //    - When Connected: only Interface 2 (/dev/hidraw11) = 1 FD.
+    //    - When Asleep: Interface 2 + temporary WakeMonitor on sibling Mouse Interface 1 = at most 2 FDs.
     let fds = open_hidraw_fds();
-    println!("Open hidraw FDs during Engine session: {fds:?}");
+    let any_asleep = tiles.iter().any(|(_, st)| matches!(st, TileState::Asleep { .. }));
+    let max_fds = if any_asleep { 2 } else { 1 };
+    println!("Open hidraw FDs during Engine session (asleep={any_asleep}): {fds:?}");
     assert!(
-        fds.len() <= 1,
-        "expected at most 1 open hidraw FD (1d57:fa60 Interface 2), got {fds:?}"
+        fds.len() <= max_fds,
+        "expected at most {max_fds} open hidraw FD(s) (1d57:fa60 only), got {fds:?}"
     );
 
     // 2. Verify 1d57:fa60 is explicitly Connected or Asleep (never silently dropped or Failed).
@@ -174,6 +179,7 @@ fn step3_gate_live_core_engine() {
     std::env::remove_var("OPENMOUSE_PROFILES_FILE");
     std::env::remove_var("OPENMOUSE_RESTORES_FILE");
     std::env::remove_var("OPENMOUSE_SETTINGS_FILE");
+    std::env::remove_var("OPENMOUSE_DEVICE_CACHE_FILE");
     std::env::remove_var("OPENMOUSE_LOG_DIR");
     let _ = std::fs::remove_dir_all(&tmp);
     println!("STEP 3 HARDWARE GATE PASSED");
