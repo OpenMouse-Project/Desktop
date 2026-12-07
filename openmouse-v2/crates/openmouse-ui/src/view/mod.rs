@@ -261,24 +261,6 @@ pub fn profile_export_toml(game: &str, device_key: &str, profile: &GameProfile) 
     out
 }
 
-#[cfg(test)]
-mod tests {
-    use super::profile_export_toml;
-    use openmouse_core::GameProfile;
-    use serde_json::json;
-    use std::collections::BTreeMap;
-
-    #[test]
-    fn export_toml_serializes_overrides() {
-        let p = GameProfile { values: BTreeMap::from([("dpi".into(), json!(1600)), ("polling_rate".into(), json!(1000))]), auto_apply: true };
-        let out = profile_export_toml("VALORANT", "046d:c547", &p);
-        assert!(out.contains("[profile]"), "{out}");
-        assert!(out.contains("auto_apply = true"), "{out}");
-        assert!(out.contains("dpi = 1600"), "{out}");
-        assert!(out.contains("polling_rate = 1000"), "{out}");
-    }
-}
-
 /// Persist the inspector executable-path edit into the profile via the engine.
 pub fn save_profile_executable(st: &mut crate::state::AppState, game: &str, device_key: &str, edit_key: &str) {
     let text = st.text_edits.get(edit_key).map(|e| e.text.trim().to_string()).unwrap_or_default();
@@ -348,5 +330,23 @@ pub fn export_profile_toml_file(st: &mut crate::state::AppState, game: &str, dev
     match std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(dir.join(&file), toml)) {
         Ok(()) => st.toasts.push(format!("Exported {game} profile to {}/profiles-export/{file}", std::env::var("XDG_CONFIG_HOME").unwrap_or_else(|_| "~/.config".into()))),
         Err(e) => st.toasts.push(format!("Export failed: {e}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::profile_export_toml;
+    use openmouse_core::GameProfile;
+    use serde_json::json;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn export_toml_serializes_overrides() {
+        let p = GameProfile { values: BTreeMap::from([("dpi".into(), json!(1600)), ("polling_rate".into(), json!(1000))]), auto_apply: true };
+        let out = profile_export_toml("VALORANT", "046d:c547", &p);
+        assert!(out.contains("[profile]"), "{out}");
+        assert!(out.contains("auto_apply = true"), "{out}");
+        assert!(out.contains("dpi = 1600"), "{out}");
+        assert!(out.contains("polling_rate = 1000"), "{out}");
     }
 }

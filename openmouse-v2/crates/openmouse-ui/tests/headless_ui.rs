@@ -399,7 +399,7 @@ fn ui_palette_keyboard_navigation_and_ctrl_enter_apply() {
 
 #[test]
 fn ui_palette_autoscroll_keeps_selection_visible() {
-    let mut state = AppState::with_readouts(mock_readouts(&parse_mock_env("slx,kb!")));
+    let state = AppState::with_readouts(mock_readouts(&parse_mock_env("slx,kb!")));
     let env = Env { system_dark: true, scale: 2.0 };
     let mut rt = Runtime::new(state, view, (1080.0, 700.0), env);
     rt.on_key = Some(openmouse_ui::on_key);
@@ -423,7 +423,7 @@ fn ui_palette_autoscroll_keeps_selection_visible() {
 
 #[test]
 fn ui_palette_jk_type_into_filter_arrows_and_ctrl_n_navigate() {
-    let mut state = AppState::with_readouts(mock_readouts(&parse_mock_env("slx,kb!")));
+    let state = AppState::with_readouts(mock_readouts(&parse_mock_env("slx,kb!")));
     let env = Env { system_dark: true, scale: 2.0 };
     let mut rt = Runtime::new(state, view, (1080.0, 700.0), env);
     rt.on_key = Some(openmouse_ui::on_key);

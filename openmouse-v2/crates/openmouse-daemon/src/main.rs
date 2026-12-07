@@ -555,7 +555,11 @@ fn main() {
     let _daemon_lock = match ProcessLock::try_acquire(&runtime_dir, "daemon") {
         Ok(Some(lock)) => lock,
         Ok(None) => {
-            logging::log_line("openmoused: daemon.lock already held by running instance; exiting");
+            let holder = ProcessLock::describe_holder(&runtime_dir, "daemon")
+                .unwrap_or_else(|| "running instance".to_string());
+            logging::log_line(&format!(
+                "openmoused: daemon.lock already held by {holder}; exiting"
+            ));
             logging::flush_global();
             return;
         }
@@ -571,8 +575,14 @@ fn main() {
     let _hid_owner_lock = match HidOwnerLock::try_acquire(&runtime_dir) {
         Ok(Some(lock)) => lock,
         Ok(None) => {
-            logging::log_line("openmoused: another process holds hid-owner.lock; exiting with failure");
-            eprintln!("openmoused: another process owns HID devices (hid-owner.lock held); exiting");
+            let holder_suffix = HidOwnerLock::describe_holder(&runtime_dir)
+                .map(|h| format!(" by {h}"))
+                .unwrap_or_default();
+            let msg = format!(
+                "openmoused: another process owns HID devices (hid-owner.lock held{holder_suffix}); exiting"
+            );
+            logging::log_line(&msg);
+            eprintln!("{msg}");
             logging::flush_global();
             std::process::exit(1);
         }

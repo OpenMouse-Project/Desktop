@@ -47,6 +47,8 @@ fn step2_gate_live_1d57_fa60() {
     let mut transport = GroupTransport(group);
     let mut engine = CompxEngine::default();
 
+    let require_awake = std::env::var("OPENMOUSE_REQUIRE_AWAKE").as_deref() == Ok("1");
+
     // 1. Run connect_and_read (listens for 0x03 model/battery first, configures Compx wireless pacing).
     let readout_res = engine.connect_and_read(&mut transport, &dev_info);
     match readout_res {
@@ -154,6 +156,13 @@ fn step2_gate_live_1d57_fa60() {
             }
         }
         Err(ProtocolError::Asleep(msg)) => {
+            if require_awake {
+                hid_close("1d57:fa60");
+                clear_wire_tap();
+                panic!(
+                    "OPENMOUSE_REQUIRE_AWAKE=1 set, but 1d57:fa60 is asleep: {msg} (wiggle mouse and retry)"
+                );
+            }
             println!("MOUSE ASLEEP (clean handling verified): {msg}");
             let pkts = log.lock().unwrap();
             let staged_a0 = pkts

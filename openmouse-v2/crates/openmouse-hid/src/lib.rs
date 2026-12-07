@@ -88,12 +88,63 @@ impl HidOwnerGuard {
     pub fn try_acquire(dir: &std::path::Path) -> std::io::Result<Option<Self>> {
         std::fs::create_dir_all(dir)?;
         let lock_path = dir.join("hid-owner.lock");
-        let file = std::fs::File::options().read(true).write(true).create(true).truncate(false).open(&lock_path)?;
+        let mut file = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&lock_path)?;
         match file.try_lock() {
-            Ok(()) => Ok(Some(Self(file))),
+            Ok(()) => {
+                Self::write_holder_metadata(&mut file);
+                Ok(Some(Self(file)))
+            }
             Err(std::fs::TryLockError::WouldBlock) => Ok(None),
             Err(std::fs::TryLockError::Error(e)) => Err(e),
         }
+    }
+
+    pub fn write_holder_metadata(file: &mut std::fs::File) {
+        use std::io::{Seek, SeekFrom, Write};
+        let exe_display = std::env::current_exe()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|_| "unknown".to_string());
+        let _ = file.set_len(0);
+        let _ = file.seek(SeekFrom::Start(0));
+        let _ = write!(file, "pid={}\nexe={exe_display}\n", std::process::id());
+        let _ = file.flush();
+    }
+
+    pub fn describe_lock_file(path: &std::path::Path) -> Option<String> {
+        let raw = std::fs::read_to_string(path).ok()?;
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let mut pid = None;
+        let mut exe = None;
+        for line in trimmed.lines() {
+            if let Some(v) = line.strip_prefix("pid=") {
+                let v = v.trim();
+                if !v.is_empty() {
+                    pid = Some(v);
+                }
+            } else if let Some(v) = line.strip_prefix("exe=") {
+                let v = v.trim();
+                if !v.is_empty() {
+                    exe = Some(v);
+                }
+            }
+        }
+        match (pid, exe) {
+            (Some(p), Some(e)) => Some(format!("pid={p} ({e})")),
+            (Some(p), None) => Some(format!("pid={p}")),
+            _ => Some(trimmed.to_string()),
+        }
+    }
+
+    pub fn describe_holder(dir: &std::path::Path) -> Option<String> {
+        Self::describe_lock_file(&dir.join("hid-owner.lock"))
     }
 
     pub fn try_acquire_default() -> std::io::Result<Option<Self>> {
@@ -681,6 +732,29 @@ mod tests {
         let guard3 = HidOwnerGuard::try_acquire(&temp_dir).expect("try_acquire 3");
         assert!(guard3.is_some());
         drop(guard3);
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+    #[test]
+    fn hid_owner_guard_records_pid_and_describes_holder() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "openmouse-hid-holder-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        assert_eq!(HidOwnerGuard::describe_holder(&temp_dir), None);
+
+        let guard = HidOwnerGuard::try_acquire(&temp_dir)
+            .expect("try_acquire")
+            .expect("lock acquired");
+        let expected_pid = format!("pid={}", std::process::id());
+        let desc = HidOwnerGuard::describe_holder(&temp_dir).expect("describe_holder");
+        assert!(desc.contains(&expected_pid), "unexpected desc: {desc}");
+
+        let raw = std::fs::read_to_string(temp_dir.join("hid-owner.lock")).expect("read lock");
+        assert!(raw.contains(&expected_pid), "unexpected raw: {raw}");
+        assert!(raw.contains("exe="), "missing exe line: {raw}");
+
+        drop(guard);
         let _ = std::fs::remove_dir_all(&temp_dir);
     }
     #[test]

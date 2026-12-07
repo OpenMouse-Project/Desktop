@@ -80,6 +80,10 @@ impl HidOwnerLock {
     pub fn try_acquire(dir: &Path) -> std::io::Result<Option<Self>> {
         openmouse_hid::HidOwnerGuard::try_acquire(dir).map(|opt| opt.map(Self))
     }
+
+    pub fn describe_holder(dir: &Path) -> Option<String> {
+        openmouse_hid::HidOwnerGuard::describe_holder(dir)
+    }
 }
 
 pub struct ProcessLock(#[allow(dead_code)] File);
@@ -87,17 +91,24 @@ pub struct ProcessLock(#[allow(dead_code)] File);
 impl ProcessLock {
     pub fn try_acquire(dir: &Path, name: &str) -> std::io::Result<Option<Self>> {
         fs::create_dir_all(dir)?;
-        let file = OpenOptions::new()
+        let mut file = OpenOptions::new()
             .read(true)
             .write(true)
             .create(true)
             .truncate(false)
             .open(dir.join(format!("{name}.lock")))?;
         match file.try_lock() {
-            Ok(()) => Ok(Some(Self(file))),
+            Ok(()) => {
+                openmouse_hid::HidOwnerGuard::write_holder_metadata(&mut file);
+                Ok(Some(Self(file)))
+            }
             Err(std::fs::TryLockError::WouldBlock) => Ok(None),
             Err(std::fs::TryLockError::Error(e)) => Err(e),
         }
+    }
+
+    pub fn describe_holder(dir: &Path, name: &str) -> Option<String> {
+        openmouse_hid::HidOwnerGuard::describe_lock_file(&dir.join(format!("{name}.lock")))
     }
 }
 
@@ -581,5 +592,18 @@ mod single_instance_tests {
             _ => panic!("ui expected primary"),
         }
         drop(daemon_lock);
+    }
+    #[test]
+    fn process_lock_describe_holder_reports_current_pid() {
+        let dir = tempdir("process-holder");
+        assert_eq!(ProcessLock::describe_holder(&dir, "test"), None);
+        let lock = ProcessLock::try_acquire(&dir, "test")
+            .expect("try_acquire")
+            .expect("lock acquired");
+        let desc = ProcessLock::describe_holder(&dir, "test").expect("describe_holder");
+        let expected_pid = format!("pid={}", std::process::id());
+        assert!(desc.contains(&expected_pid), "unexpected desc: {desc}");
+        drop(lock);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

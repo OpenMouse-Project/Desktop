@@ -51,6 +51,8 @@ fn step3_gate_live_core_engine() {
         }
     }));
 
+    let require_awake = std::env::var("OPENMOUSE_REQUIRE_AWAKE").as_deref() == Ok("1");
+
     let worker = DeviceWorker::spawn();
     worker
         .cmd_tx
@@ -153,6 +155,19 @@ fn step3_gate_live_core_engine() {
             assert!(restores_after.is_empty(), "restore journal must clear after verified restore");
         }
         TileState::Asleep { message, .. } => {
+            if require_awake {
+                worker.shutdown();
+                clear_wire_tap();
+                std::env::remove_var("OPENMOUSE_PROFILES_FILE");
+                std::env::remove_var("OPENMOUSE_RESTORES_FILE");
+                std::env::remove_var("OPENMOUSE_SETTINGS_FILE");
+                std::env::remove_var("OPENMOUSE_DEVICE_CACHE_FILE");
+                std::env::remove_var("OPENMOUSE_LOG_DIR");
+                let _ = std::fs::remove_dir_all(&tmp);
+                panic!(
+                    "OPENMOUSE_REQUIRE_AWAKE=1 set, but 1d57:fa60 is asleep: {message} (wiggle mouse and retry)"
+                );
+            }
             println!("1d57:fa60 cleanly surfaced as TileState::Asleep({message})!");
         }
         other => panic!("expected 1d57:fa60 Connected or Asleep, got {other:?}"),
