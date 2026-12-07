@@ -80,13 +80,17 @@ fn heading(title: &'static str, description: &'static str, cx: &App) -> Div {
 }
 
 impl AppView {
-    pub(super) fn render_plugins(&self, cx: &mut Context<Self>) -> AnyElement {
-        let (body, narrow) = if self.theme_studio.is_some() {
-            (self.render_theme_studio(cx), false)
+    pub(super) fn render_plugins(&self, view_width: f32, cx: &mut Context<Self>) -> AnyElement {
+        let sidebar = if self.sidebar_collapsed { SIDEBAR_COLLAPSED_W } else { SIDEBAR_W };
+        let avail = (view_width - sidebar - 48.0).max(320.0);
+        let cols = ((avail + 16.0) / 336.0).floor().max(1.0);
+        let card_w = ((avail - 16.0 * (cols - 1.0)) / cols).floor() - 1.0;
+        let body = if self.theme_studio.is_some() {
+            self.render_theme_studio(cx)
         } else if let Some(plugin) = self.plugin_open {
-            (self.render_plugin(plugin, cx), true)
+            self.render_plugin(plugin, cx)
         } else {
-            (self.render_marketplace_home(cx), false)
+            self.render_marketplace_home(card_w, cx)
         };
         let mut root = div()
             .relative()
@@ -97,7 +101,6 @@ impl AppView {
                     .overflow_y_scrollbar()
                     .child(
                         body.w_full()
-                            .when(narrow, |d| d.max_w(rems(48.)))
                             .p_6()
                             .flex()
                             .flex_col()
@@ -459,7 +462,7 @@ impl AppView {
         .detach();
     }
 
-    fn render_marketplace_home(&self, cx: &mut Context<Self>) -> Div {
+    fn render_marketplace_home(&self, card_w: f32, cx: &mut Context<Self>) -> Div {
         let muted = cx.theme().muted_foreground;
         let tabs = h_flex()
             .gap_1()
@@ -506,13 +509,13 @@ impl AppView {
             .child(tabs);
 
         let content = match self.marketplace_tab {
-            MarketplaceTab::Plugins => self.render_plugin_tiles(cx),
-            MarketplaceTab::Themes => self.render_themes_tab(cx),
+            MarketplaceTab::Plugins => self.render_plugin_tiles(card_w, cx),
+            MarketplaceTab::Themes => self.render_themes_tab(card_w, cx),
         };
         div().child(header).child(content)
     }
 
-    fn render_themes_tab(&self, cx: &mut Context<Self>) -> Div {
+    fn render_themes_tab(&self, card_w: f32, cx: &mut Context<Self>) -> Div {
         let fg = cx.theme().foreground;
         let muted = cx.theme().muted_foreground;
         let accent = cx.theme().primary;
@@ -836,7 +839,7 @@ impl AppView {
                 let remove_name = item.theme.name.clone();
                 local_grid = local_grid.child(
                     div()
-                        .w(px(320.))
+                        .w(px(card_w))
                         .flex()
                         .flex_col()
                         .justify_between()
@@ -963,7 +966,7 @@ impl AppView {
 
             catalog_grid = catalog_grid.child(
                 div()
-                    .w(px(320.))
+                    .w(px(card_w))
                     .flex()
                     .flex_col()
                     .justify_between()
@@ -1315,7 +1318,7 @@ impl AppView {
             .child(inner)
     }
 
-    fn render_plugin_tiles(&self, cx: &mut Context<Self>) -> Div {
+    fn render_plugin_tiles(&self, card_w: f32, cx: &mut Context<Self>) -> Div {
         let fg = cx.theme().foreground;
         let muted = cx.theme().muted_foreground;
         let accent = cx.theme().primary;
@@ -1331,7 +1334,7 @@ impl AppView {
             tiles = tiles.child(
                 div()
                     .id(plugin.name())
-                    .w(px(320.))
+                    .w(px(card_w))
                     .cursor_pointer()
                     .flex()
                     .flex_col()

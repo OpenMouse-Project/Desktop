@@ -56,7 +56,7 @@ impl AppView {
     pub(super) fn render_device_overview(&self, key: &str, r: &DeviceReadout, cx: &mut Context<Self>) -> AnyElement {
         let fg = cx.theme().foreground;
         let muted = cx.theme().muted_foreground;
-        let mut col = div().flex().flex_col().gap_3().flex_1().min_w_0().max_w(px(720.));
+        let mut col = div().flex().flex_col().gap_3().flex_1().min_w_0();
         if let Some(banner) = self.render_status_banner(key, r, cx) {
             col = col.child(banner);
         }

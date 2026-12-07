@@ -404,7 +404,7 @@ impl AppView {
         let border = Hsla { a: 0.55, ..cx.theme().border };
         let surface = Hsla { a: 0.82, ..cx.theme().sidebar };
         let onboard_mode = r.mode.as_deref() == Some("Onboard");
-        let mut col = div().flex().flex_col().gap_3().flex_1().min_w_0().max_w(px(720.));
+        let mut col = div().flex().flex_col().gap_3().flex_1().min_w_0();
         let note = |text: &str| div().text_sm().text_color(muted).child(text.to_string());
 
         if !onboard_mode {
@@ -737,7 +737,7 @@ impl AppView {
         let card = || {
             div().flex().flex_col().gap_2().p_4().rounded_xl().border_1().border_color(border).bg(surface)
         };
-        let mut col = div().flex().flex_col().gap_3().flex_1().min_w_0().max_w(px(720.));
+        let mut col = div().flex().flex_col().gap_3().flex_1().min_w_0();
 
         col = col.child(
             card().child(
@@ -976,7 +976,7 @@ impl AppView {
         if self.devices.tab == DeviceTab::Receiver && !r.tabs.receiver.is_empty() {
             return self.render_receiver(&r.tabs.receiver, cx);
         }
-        let mut col = div().flex().flex_col().gap_3().flex_1().min_w_0().max_w(px(720.));
+        let mut col = div().flex().flex_col().gap_3().flex_1().min_w_0();
         let placeholder = |text: &str| div().text_sm().text_color(muted).child(text.to_string()).into_any_element();
 
         let sections: Option<&Vec<crate::hid::Section>> = match self.devices.tab {
