@@ -11,6 +11,9 @@ impl AppView {
     /// Overview: the connected mouse and its artwork, read through the shared
     /// protocol drivers (`crate::hid`).
     pub(super) fn render_overview(&self, view_width: f32, view_height: f32, cx: &mut Context<Self>) -> AnyElement {
+        if let (Some(serial), Some(panel)) = (&self.goxlr_device, &self.goxlr_panel) {
+            return self.render_goxlr_page(serial, panel.clone(), cx);
+        }
         if let Some(tile) = self
             .devices
             .open
@@ -23,6 +26,8 @@ impl AppView {
         let muted = cx.theme().muted_foreground;
         let border = cx.theme().border;
         let devices = &self.devices;
+        let goxlrs = if self.settings.goxlr_plugin { super::goxlr::connected() } else { Vec::new() };
+        let total = devices.tiles.len() + goxlrs.len();
 
         let header = h_flex()
             .justify_between()
@@ -38,14 +43,20 @@ impl AppView {
                             .text_color(fg)
                             .child("Overview"),
                     )
-                    .child(div().text_sm().text_color(muted).child(match devices.tiles.len() {
+                    .child(div().text_sm().text_color(muted).child(match total {
                         0 => "No mouse connected".to_string(),
                         1 => "1 supported device found".to_string(),
                         n => format!("{n} supported devices found"),
                     })),
             );
 
-        let body: AnyElement = if let Some(tile) = devices.tiles.get(devices.selected) {
+        let body: AnyElement = if devices.tiles.is_empty() && !goxlrs.is_empty() {
+            let mut grid = div().flex().flex_row().flex_wrap().gap_4().w_full();
+            for card in self.goxlr_cards(&goxlrs, self.card_width(view_width), cx) {
+                grid = grid.child(card);
+            }
+            grid.into_any_element()
+        } else if let Some(tile) = devices.tiles.get(devices.selected) {
             let mut stats = div().flex().flex_row().flex_wrap().gap_2();
             let stat = |label: &str, value: String| {
                 div()
@@ -183,9 +194,7 @@ impl AppView {
 
             // Compact fixed-width cards that wrap naturally, matching the WebUI
             // overview instead of stretching one card across the whole window.
-            let sidebar = if self.sidebar_collapsed { SIDEBAR_COLLAPSED_W } else { SIDEBAR_W };
-            let avail = (view_width - sidebar - 2.0 * PAGE_PAD).max(220.0);
-            let card_w = CARD_W.min(avail);
+            let card_w = self.card_width(view_width);
             let mut grid = div().flex().flex_row().flex_wrap().gap_4().w_full();
             for (i, t) in devices.tiles.iter().enumerate() {
                 if self.hidden_twin(i) {
@@ -324,6 +333,9 @@ impl AppView {
                         .on_click(cx.listener(move |this, _, _, cx| this.open_device(&open_key, cx))),
                 );
             }
+            for card in self.goxlr_cards(&goxlrs, card_w, cx) {
+                grid = grid.child(card);
+            }
             let col = div()
                 .flex()
                 .flex_col()
@@ -358,6 +370,136 @@ impl AppView {
             .child(header)
             .when(!self.hid_blocked.is_empty(), |col| col.child(self.render_udev_card(cx)))
             .child(body)
+            .into_any_element()
+    }
+
+    fn card_width(&self, view_width: f32) -> f32 {
+        let sidebar = if self.sidebar_collapsed { SIDEBAR_COLLAPSED_W } else { SIDEBAR_W };
+        let avail = (view_width - sidebar - 2.0 * PAGE_PAD).max(220.0);
+        CARD_W.min(avail)
+    }
+
+    fn goxlr_cards(&self, goxlrs: &[(String, &'static str, bool)], card_w: f32, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let fg = cx.theme().foreground;
+        let muted = cx.theme().muted_foreground;
+        let border = cx.theme().border;
+        let accent = cx.theme().primary;
+        goxlrs
+            .iter()
+            .map(|(serial, name, mini)| {
+                let open = |serial: String| {
+                    move |this: &mut Self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>| {
+                        this.goxlr_device = Some(serial.clone());
+                        this.goxlr_panel = None;
+                        cx.notify();
+                    }
+                };
+                let pill = h_flex()
+                    .flex_none()
+                    .gap_1p5()
+                    .items_center()
+                    .px_2()
+                    .py_0p5()
+                    .rounded_full()
+                    .bg(Hsla { a: 0.14, ..accent })
+                    .child(div().size(px(6.)).rounded_full().bg(accent))
+                    .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(accent).child("Connected"));
+                let picture = match super::goxlr::card_picture(serial) {
+                    Some(picture) => img(picture),
+                    None => img(super::goxlr::art(*mini)),
+                };
+                div()
+                    .id(SharedString::from(format!("goxlr-tile-{serial}")))
+                    .w(px(card_w))
+                    .flex_none()
+                    .cursor_pointer()
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .p_5()
+                    .rounded_xl()
+                    .border_1()
+                    .border_color(Hsla { a: 0.55, ..border })
+                    .bg(Hsla { a: 0.06, ..fg })
+                    .hover(|this| this.bg(Hsla { a: 0.10, ..fg }))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1p5()
+                            .child(
+                                h_flex()
+                                    .justify_between()
+                                    .items_start()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap_0p5()
+                                            .min_w_0()
+                                            .flex_1()
+                                            .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).text_color(fg).truncate().child(*name))
+                                            .child(div().text_xs().text_color(muted).truncate().child("TC-Helicon · Mixer")),
+                                    )
+                                    .child(pill),
+                            )
+                            .child(h_flex().h(px(22.)).items_center().text_xs().text_color(muted).child("USB")),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(CARD_ART_SIDE + 16.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(picture.w(px(CARD_ART_SIDE)).h(px(CARD_ART_SIDE)).object_fit(ObjectFit::Contain)),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!("goxlr-action-{serial}")))
+                            .w_full()
+                            .compact()
+                            .primary()
+                            .label("Configure")
+                            .on_click(cx.listener(open(serial.clone()))),
+                    )
+                    .on_click(cx.listener(open(serial.clone())))
+                    .into_any_element()
+            })
+            .collect()
+    }
+
+    fn render_goxlr_page(&self, serial: &str, panel: Entity<super::goxlr::GoxlrPanel>, cx: &mut Context<Self>) -> AnyElement {
+        let name = super::goxlr::connected().into_iter().find(|(s, ..)| s == serial).map_or("GoXLR", |(_, name, _)| name);
+        let header = h_flex()
+            .gap_3()
+            .items_center()
+            .child(
+                Button::new("goxlr-back")
+                    .ghost()
+                    .icon(IconName::ArrowLeft)
+                    .accessibility_label("Back to devices")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.goxlr_device = None;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).text_color(cx.theme().foreground).child(name))
+                    .child(div().text_sm().text_color(cx.theme().muted_foreground).child(format!("TC-Helicon · {serial}"))),
+            );
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .p_4()
+            .gap_4()
+            .overflow_hidden()
+            .child(header.flex_none())
+            .child(panel)
             .into_any_element()
     }
 
