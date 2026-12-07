@@ -76,11 +76,84 @@ fn override_banner(s: &AppState, kit: &Kit, device_key: &str) -> Option<El> {
 
 
 
+fn asleep_banner(kit: &Kit) -> El {
+    row()
+        .key("om/device/asleep_banner")
+        .h(40.0)
+        .w_full()
+        .items_center()
+        .gap(10.0)
+        .px(2.0)
+        .border_sides([1.0, 0.0, 1.0, 0.0], kit.c.border_weak)
+        .child(dot(kit.c.warning.fg))
+        .child(
+            text("Mouse is sleeping \u{2014} move it to wake & sync automatically (changes apply on wake)")
+                .font(rune::TextStyle::new(13.0, 400.0).lh(16.0))
+                .color(kit.c.text_base),
+        )
+        .child(el().grow(1.0))
+        .child(
+            Button::new("Sync Now")
+                .variant(ButtonVariant::Ghost)
+                .on_press(|st: &mut AppState| {
+                    st.send(openmouse_core::engine::EngineCmd::Refresh { quiet: false, force: true });
+                })
+                .build(kit)
+                .key("om/device/sync_now"),
+        )
+}
+
+fn asleep_empty_state(kit: &Kit, key: &str) -> El {
+    let glyph = col()
+        .key("om/asleep_empty/glyph")
+        .size(46.0, 70.0)
+        .radius(23.0)
+        .border(1.5, kit.c.warning.fg)
+        .items_center()
+        .child(el().mt(10.0).size(3.0, 12.0).radius(1.5).fill(kit.c.warning.fg));
+    col()
+        .key("om/asleep_empty")
+        .w_full()
+        .h_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .items_center()
+        .justify_center()
+        .gap(10.0)
+        .child(glyph)
+        .child(
+            text("Mouse is sleeping")
+                .font(rune::TextStyle::new(16.0, 600.0).lh(20.0))
+                .color(kit.c.text_base),
+        )
+        .child(
+            text(format!("Receiver {key} is ready \u{2014} move or click your mouse to wake and connect automatically."))
+                .font(crate::theme::META)
+                .color(kit.c.text_muted)
+                .wrap()
+                .w(340.0),
+        )
+        .child(
+            Button::new("Sync Now")
+                .variant(ButtonVariant::Ghost)
+                .on_press(|st: &mut AppState| {
+                    st.send(openmouse_core::engine::EngineCmd::Refresh { quiet: false, force: true });
+                })
+                .build(kit)
+                .key("om/asleep_empty/sync"),
+        )
+}
+
 pub fn view(s: &AppState, kit: &Kit, layer: &mut Vec<El>) -> El {
-    let Some(ro) = s.selected_readout() else {
-        return empty_state(kit);
+    let (ro, is_asleep) = match s.selected_display_readout() {
+        Some((ro, asleep)) => (ro.clone(), asleep),
+        None => {
+            if let Some((key, _msg)) = s.selected_asleep_empty() {
+                return asleep_empty_state(kit, key);
+            }
+            return empty_state(kit);
+        }
     };
-    let ro = ro.clone();
     let tab = if ro.tabs.iter().any(|t| t == &s.active_tab) {
         s.active_tab.clone()
     } else {
@@ -94,6 +167,9 @@ pub fn view(s: &AppState, kit: &Kit, layer: &mut Vec<El>) -> El {
         .w_full()
         .gap(14.0)
         .child(hero(kit, &ro));
+    if is_asleep {
+        body = body.child(asleep_banner(kit));
+    }
     if let Some(banner) = override_banner(s, kit, ro.key.as_str()) {
         body = body.child(banner);
     }

@@ -150,6 +150,10 @@ pub fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
                     s.cycle_tab(1);
                     true
                 }
+                "," if s.active_nav == crate::state::Nav::Devices => s.cycle_dpi_stage(-1),
+                "." if s.active_nav == crate::state::Nav::Devices => s.cycle_dpi_stage(1),
+                "-" if s.active_nav == crate::state::Nav::Devices => s.nudge_active_dpi(-1),
+                "=" | "+" if s.active_nav == crate::state::Nav::Devices => s.nudge_active_dpi(1),
                 _ => false,
             }
         }

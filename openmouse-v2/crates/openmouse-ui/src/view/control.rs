@@ -58,10 +58,20 @@ pub fn render_control(
     let control_id = spec.id.clone();
     let scoped = format!("om/ctrl/{control_id}");
     let label = spec.label.clone();
+    let effective_current = s
+        .optimistic_value(&key, &control_id)
+        .or_else(|| {
+            s.staged_writes
+                .iter()
+                .rev()
+                .find(|(k, c, _)| k == &key && c == &control_id)
+                .map(|(_, _, v)| v)
+        })
+        .unwrap_or(&spec.current);
     let body: El = match &spec.kind {
         ControlKind::Choice => {
             let labels: Vec<String> = spec.options.iter().map(|o| o.label.clone()).collect();
-            let selected = spec.options.iter().position(|o| o.value == spec.current);
+            let selected = spec.options.iter().position(|o| &o.value == effective_current);
             if labels.len() <= 4 && labels.iter().all(|l| l.chars().count() <= 10) {
                 let options = spec.options.clone();
                 let k2 = key.clone();
@@ -102,7 +112,7 @@ pub fn render_control(
             }
         }
         ControlKind::Toggle => {
-            let current = spec.current.as_bool().unwrap_or(false);
+            let current = effective_current.as_bool().unwrap_or(false);
             let k2 = key.clone();
             let c2 = control_id.clone();
             inspector_row(
@@ -129,7 +139,7 @@ pub fn render_control(
             } else {
                 (spec.min.unwrap_or(0.0), spec.max.unwrap_or(100.0))
             };
-            let current = spec.current.as_f64().unwrap_or(min) as f32;
+            let current = effective_current.as_f64().unwrap_or(min) as f32;
             let k2 = key.clone();
             let c2 = control_id.clone();
             let mut slider = Slider::new(scoped.clone(), current)
@@ -145,7 +155,7 @@ pub fn render_control(
             if let Some(step) = spec.step {
                 slider = slider.step(step as f32);
             }
-            let value = fmt_value(&spec.current, &spec.unit);
+            let value = fmt_value(effective_current, &spec.unit);
             let right = row()
                 .key(format!("{scoped}/row"))
                 .gap(12.0)

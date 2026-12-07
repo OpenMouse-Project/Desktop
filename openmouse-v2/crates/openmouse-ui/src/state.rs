@@ -3,9 +3,20 @@ use openmouse_core::{AppSettings, PendingWarning, Profiles};
 use openmouse_protocol::DeviceReadout;
 use rune_kit::PaneState;
 use serde_json::Value;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+/// Live in-progress DPI curve node drag preview (60 FPS local state, zero RPC spam).
+#[derive(Debug, Clone, PartialEq)]
+pub struct DpiDragPreview {
+    pub key: String,
+    pub stage_idx: usize,
+    pub start_dpi: u32,
+    pub current_dpi: u32,
+    pub moved: bool,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Nav {
@@ -159,6 +170,10 @@ pub struct AppState {
     /// Last laid-out width of the DPI plot (learned via `on_layout`; node handles are
     /// absolutely positioned, so they need the plot width the view function cannot measure).
     pub dpi_plot_w: f32,
+    /// Active drag preview on the DPI curve (zero RPC traffic until pointer release).
+    pub dpi_drag: Option<DpiDragPreview>,
+    /// Instant 0 ms optimistic overrides keyed by `(device_key, control_id)` until hardware confirms.
+    pub optimistic_writes: BTreeMap<(String, String), (Value, Instant)>,
     pub poll_samples: VecDeque<f64>,
     pub switch_samples: VecDeque<f64>,
     pub cal_running: bool,
@@ -227,6 +242,8 @@ impl AppState {
             mouse_zone: None,
             dpi_xy_split: false,
             dpi_plot_w: 540.0,
+            dpi_drag: None,
+            optimistic_writes: BTreeMap::new(),
             poll_samples: VecDeque::new(),
             switch_samples: VecDeque::new(),
             cal_running: false,
@@ -288,6 +305,132 @@ impl AppState {
         self.tiles.iter().find(|(k, _)| k == key).and_then(|(_, t)| t.readout())
     }
 
+    /// Returns `(readout, is_asleep)` for the selected tile, falling back to cached
+    /// last-known readout when a wireless mouse is currently sleeping so the UI stays
+    /// interactive instead of hiding behind an empty state.
+    pub fn selected_display_readout(&self) -> Option<(&DeviceReadout, bool)> {
+        let key = self.selected_key.as_ref()?;
+        let (_, tile) = self.tiles.iter().find(|(k, _)| k == key)?;
+        match tile {
+            TileState::Connected(ro) => Some((ro, false)),
+            TileState::Asleep { last: Some(ro), .. } => Some((ro.as_ref(), true)),
+            _ => None,
+        }
+    }
+
+    /// Returns `(key, message)` when the selected (or primary) device is asleep without
+    /// a cached readout yet (e.g. very first launch while mouse is sleeping).
+    pub fn selected_asleep_empty(&self) -> Option<(&str, &str)> {
+        if let Some(key) = self.selected_key.as_ref() {
+            if let Some((k, TileState::Asleep { last: None, message })) =
+                self.tiles.iter().find(|(k, _)| k == key)
+            {
+                return Some((k.as_str(), message.as_str()));
+            }
+        }
+        self.tiles.iter().find_map(|(k, t)| match t {
+            TileState::Asleep { last: None, message } => Some((k.as_str(), message.as_str())),
+            _ => None,
+        })
+    }
+
+    pub fn optimistic_value(&self, key: &str, control_id: &str) -> Option<&Value> {
+        self.optimistic_writes
+            .get(&(key.to_string(), control_id.to_string()))
+            .filter(|(_, at)| at.elapsed() < Duration::from_secs(6))
+            .map(|(v, _)| v)
+    }
+
+    /// Effective `(stages, active)` for a device with drag preview > optimistic writes > staged writes overlaid.
+    pub fn effective_dpi_stages(
+        &self,
+        key: &str,
+        base_stages: &[openmouse_protocol::DpiStage],
+        base_active: usize,
+    ) -> (Vec<openmouse_protocol::DpiStage>, usize) {
+        let mut stages = base_stages.to_vec();
+        let mut active = base_active.min(stages.len().saturating_sub(1));
+        let apply_val = |stages: &mut Vec<openmouse_protocol::DpiStage>, active: &mut usize, cid: &str, v: &Value| {
+            if cid == "dpi_active" {
+                if let Some(idx) = v.as_u64().or_else(|| v.as_f64().map(|f| f.round() as u64)) {
+                    if (idx as usize) < stages.len() {
+                        *active = idx as usize;
+                    }
+                }
+            } else if cid == "dpi" {
+                if let Some(d) = v.as_u64().or_else(|| v.as_f64().map(|f| f.round() as u64)) {
+                    if let Some(s) = stages.get_mut(*active) {
+                        s.dpi = d as u32;
+                    }
+                }
+            } else if let Some(idx_s) = cid.strip_prefix("dpi_stage.") {
+                if let (Ok(idx), Some(d)) = (
+                    idx_s.parse::<usize>(),
+                    v.as_u64().or_else(|| v.as_f64().map(|f| f.round() as u64)),
+                ) {
+                    if let Some(s) = stages.get_mut(idx) {
+                        s.dpi = d as u32;
+                    }
+                }
+            }
+        };
+        for (k, cid, v) in &self.staged_writes {
+            if k == key {
+                apply_val(&mut stages, &mut active, cid, v);
+            }
+        }
+        let now = Instant::now();
+        for ((k, cid), (v, at)) in &self.optimistic_writes {
+            if k == key && now.duration_since(*at) < Duration::from_secs(6) {
+                apply_val(&mut stages, &mut active, cid, v);
+            }
+        }
+        if let Some(drag) = &self.dpi_drag {
+            if drag.key == key {
+                if let Some(s) = stages.get_mut(drag.stage_idx) {
+                    s.dpi = drag.current_dpi;
+                }
+            }
+        }
+        (stages, active)
+    }
+
+    pub fn cycle_dpi_stage(&mut self, delta: i32) -> bool {
+        let Some((ro, _)) = self.selected_display_readout() else { return false };
+        let key = ro.key.as_str().to_string();
+        let Some(ctrl) = ro.control("dpi") else { return false };
+        let openmouse_protocol::ControlKind::DpiStages { stages, active, .. } = &ctrl.kind else {
+            return false;
+        };
+        if stages.is_empty() {
+            return false;
+        }
+        let (eff_stages, eff_active) = self.effective_dpi_stages(&key, stages, *active);
+        let n = eff_stages.len() as i32;
+        let next = ((eff_active as i32 + delta).rem_euclid(n)) as usize;
+        self.send_write(&key, "dpi_active", serde_json::json!(next as u32), false);
+        true
+    }
+
+    pub fn nudge_active_dpi(&mut self, delta_steps: i32) -> bool {
+        let Some((ro, _)) = self.selected_display_readout() else { return false };
+        let key = ro.key.as_str().to_string();
+        let Some(ctrl) = ro.control("dpi") else { return false };
+        let openmouse_protocol::ControlKind::DpiStages { stages, active, min, max, step } = &ctrl.kind else {
+            return false;
+        };
+        let (eff_stages, eff_active) = self.effective_dpi_stages(&key, stages, *active);
+        let Some(cur) = eff_stages.get(eff_active) else { return false };
+        let step_i = (*step).max(1) as i64;
+        let next = (i64::from(cur.dpi) + i64::from(delta_steps) * step_i)
+            .clamp(i64::from(*min), i64::from(*max)) as u32;
+        if next == cur.dpi {
+            return false;
+        }
+        self.send_write(&key, &format!("dpi_stage.{eff_active}"), serde_json::json!(next), false);
+        true
+    }
+
     pub fn readouts(&self) -> Vec<DeviceReadout> {
         self.tiles.iter().filter_map(|(_, t)| t.readout().cloned()).collect()
     }
@@ -325,6 +468,10 @@ impl AppState {
             self.staged_writes.push((key.to_string(), control_id.to_string(), value));
             return;
         }
+        self.optimistic_writes.insert(
+            (key.to_string(), control_id.to_string()),
+            (value.clone(), Instant::now()),
+        );
         self.send(EngineCmd::Write { key: key.into(), control_id: control_id.into(), value, confirmed });
     }
 
@@ -346,7 +493,9 @@ impl AppState {
         }
         let staged = std::mem::take(&mut self.staged_writes);
         self.staged_inflight = staged.clone();
+        let now = Instant::now();
         for (k, c, v) in staged {
+            self.optimistic_writes.insert((k.clone(), c.clone()), (v.clone(), now));
             self.send(EngineCmd::Write { key: k, control_id: c, value: v, confirmed: false });
         }
     }
@@ -655,14 +804,44 @@ impl AppState {
                 match ev {
                     EngineEvent::Snapshot { tiles, selected } => {
                         self.tiles = tiles;
-                        if self.selected_key.is_none() {
-                            // Fall back to the first connected tile so a fresh
-                            // launch never shows the empty state beside a list.
+                        // Prune expired optimistic overrides; confirmed ones also clear on WriteFinished.
+                        let now = Instant::now();
+                        self.optimistic_writes
+                            .retain(|_, (_, at)| now.duration_since(*at) < Duration::from_secs(6));
+                        let sel_missing = self
+                            .selected_key
+                            .as_ref()
+                            .map(|k| !self.tiles.iter().any(|(tk, _)| tk == k))
+                            .unwrap_or(true);
+                        let sel_is_generic = self
+                            .selected_key
+                            .as_ref()
+                            .and_then(|k| self.tiles.iter().find(|(tk, _)| tk == k))
+                            .and_then(|(_, t)| t.last_readout())
+                            .map(|r| r.driver == "generic")
+                            .unwrap_or(false);
+                        let has_real = self.tiles.iter().any(|(_, t)| {
+                            t.last_readout().map(|r| r.driver != "generic").unwrap_or(false)
+                        });
+                        if sel_missing || (sel_is_generic && has_real) {
                             self.selected_key = selected.or_else(|| {
-                                self.tiles.iter()
-                                    .find(|(_, t)| t.readout().is_some())
+                                self.tiles
+                                    .iter()
+                                    .find(|(_, t)| {
+                                        matches!(t, TileState::Connected(r) if r.driver != "generic")
+                                    })
+                                    .or_else(|| {
+                                        self.tiles.iter().find(|(_, t)| {
+                                            matches!(t, TileState::Connected(_) | TileState::Asleep { .. })
+                                        })
+                                    })
                                     .map(|(k, _)| k.clone())
                             });
+                            if let Some((ro, _)) = self.selected_display_readout() {
+                                if !ro.tabs.iter().any(|t| t == &self.active_tab) {
+                                    self.active_tab = ro.tabs.first().cloned().unwrap_or_default();
+                                }
+                            }
                         }
                     }
                     EngineEvent::Warning(w) => { self.pending_warning = Some(w); }
@@ -693,6 +872,7 @@ impl AppState {
                     }
                     EngineEvent::ProfilesChanged(p) => { self.profiles = p; }
                     EngineEvent::WriteFinished { key, control_id, ok, message } => {
+                        self.optimistic_writes.remove(&(key.clone(), control_id.clone()));
                         if ok {
                             self.staged_inflight.retain(|(k, c, _)| !(k == &key && c == &control_id));
                         } else if let Some(pos) = self.staged_inflight.iter().position(|(k, c, _)| k == &key && c == &control_id) {
@@ -700,7 +880,9 @@ impl AppState {
                             self.staged_writes.retain(|(k, c, _)| !(k == &item.0 && c == &item.1));
                             self.staged_writes.push(item);
                         }
-                        self.toasts.push(format!("{control_id}: {message}"));
+                        if !ok {
+                            self.toasts.push(format!("{}: {message}", staged_control_label(&control_id)));
+                        }
                     }
                     EngineEvent::Toast(t) => self.toasts.push(t),
                     EngineEvent::UsbTopologyChanged => {

@@ -82,7 +82,7 @@ fn device_row(s: &AppState, kit: &Kit, key: &str, tile: &TileState) -> El {
         .on_press_tx(move |st: &mut AppState, _tx: &mut rune::Tx| {
             st.selected_key = Some(k2.clone());
             st.send(EngineCmd::Select { key: k2.clone() });
-            if let Some(ro) = st.selected_readout() {
+            if let Some((ro, _)) = st.selected_display_readout() {
                 st.active_tab = ro.tabs.first().cloned().unwrap_or_default();
             }
         })
@@ -181,6 +181,7 @@ fn automation_line(s: &AppState, kit: &Kit) -> Option<El> {
     None
 }fn rail(s: &AppState, kit: &Kit) -> El {
     let connected = s.tiles.iter().any(|(_, t)| matches!(t, TileState::Connected(_)));
+    let any_asleep = s.tiles.iter().any(|(_, t)| matches!(t, TileState::Asleep { .. }));
     let mut devices = col().key("om/sidebar/devices").w_full().gap(4.0).px(12.0).child(micro(kit, "Devices"));
     for (key, tile) in &s.tiles {
         devices = devices.child(device_row(s, kit, key, tile));
@@ -188,6 +189,13 @@ fn automation_line(s: &AppState, kit: &Kit) -> Option<El> {
     if s.tiles.is_empty() {
         devices = devices.child(text("No devices").font(META).color(kit.c.text_faint));
     }
+    let (foot_dot, foot_label) = if connected {
+        (kit.c.success.fg, "Connected")
+    } else if any_asleep {
+        (kit.c.warning.fg, "Auto-wake ready")
+    } else {
+        (kit.c.text_faint, "Offline")
+    };
     let footer = {
         let mut f = col()
             .key("om/sidebar/footer")
@@ -202,8 +210,8 @@ fn automation_line(s: &AppState, kit: &Kit) -> Option<El> {
                     .w_full()
                     .items_center()
                     .gap(8.0)
-                    .child(dot(if connected { kit.c.success.fg } else { kit.c.text_faint }))
-                    .child(text(if connected { "Connected" } else { "Offline" }).font(META).color(kit.c.text_muted))
+                    .child(dot(foot_dot))
+                    .child(text(foot_label).font(META).color(kit.c.text_muted))
                     .child(el().grow(1.0))
                     .child(
                         el()
