@@ -1,0 +1,28 @@
+default:
+    @just --list
+
+check:
+    cargo clippy --workspace --all-targets -- -D warnings
+
+test:
+    cargo test --workspace -- --test-threads=1
+
+build:
+    cargo build --release --bin openmoused --bin omctl --bin openmouse-ui
+
+install: build
+    ./packaging/linux/install-linux.sh
+
+gate-live:
+    cargo test -p openmouse-hid --test hardware_gate -- --ignored --nocapture
+    cargo test -p openmouse-platform --test hardware_gate -- --ignored --nocapture
+    cargo test -p openmouse-protocol --test hardware_gate -- --ignored --nocapture
+    cargo test -p openmouse-core --test hardware_gate -- --ignored --nocapture
+    cargo test -p openmouse-daemon --test hardware_gate -- --ignored --nocapture
+
+gate-live-awake:
+    OPENMOUSE_REQUIRE_AWAKE=1 cargo test -p openmouse-protocol --test hardware_gate -- --ignored --nocapture
+    OPENMOUSE_REQUIRE_AWAKE=1 cargo test -p openmouse-core --test hardware_gate -- --ignored --nocapture
+
+status:
+    systemctl --user status openmoused.service --no-pager && omctl list && omctl dpi
