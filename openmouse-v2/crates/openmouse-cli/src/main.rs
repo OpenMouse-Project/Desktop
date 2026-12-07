@@ -5,6 +5,9 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::time::Duration;
 
+mod cmd_doctor;
+mod cmd_update;
+
 #[cfg(unix)]
 fn daemon_sock_path() -> PathBuf {
     openmouse_platform::single_instance::default_dir().join("openmouse-daemon.sock")
@@ -255,6 +258,58 @@ pub fn parse_args(args: &[String]) -> Result<CliCmd, String> {
             }
             Ok(CliCmd::Sniff { device, emit_toml })
         }
+        "version" => {
+            let rest: Vec<&String> = it.collect();
+            let mut json = false;
+            for a in &rest {
+                match a.as_str() {
+                    "--json" => json = true,
+                    other => return Err(format!("unknown version flag: {other}")),
+                }
+            }
+            Ok(CliCmd::Version { json })
+        }
+        "doctor" => {
+            let rest: Vec<&String> = it.collect();
+            let mut json = false;
+            let mut fix_udev = false;
+            for a in &rest {
+                match a.as_str() {
+                    "--json" => json = true,
+                    "--fix-udev" => fix_udev = true,
+                    other => return Err(format!("unknown doctor flag: {other}")),
+                }
+            }
+            Ok(CliCmd::Doctor { json, fix_udev })
+        }
+        "update" => {
+            let rest: Vec<String> = it.cloned().collect();
+            let mut check = false;
+            let mut json = false;
+            let mut force = false;
+            let mut rollback = false;
+            let mut version: Option<String> = None;
+            let mut i = 0;
+            while i < rest.len() {
+                match rest[i].as_str() {
+                    "--check" => check = true,
+                    "--json" => json = true,
+                    "--force" => force = true,
+                    "--rollback" => rollback = true,
+                    "--version" => {
+                        i += 1;
+                        let tag = rest.get(i).ok_or("usage: omctl update --version <tag>")?;
+                        if tag.is_empty() || tag.contains('/') || tag.contains("..") {
+                            return Err(format!("invalid version tag: {tag}"));
+                        }
+                        version = Some(tag.clone());
+                    }
+                    other => return Err(format!("unknown update flag: {other}")),
+                }
+                i += 1;
+            }
+            Ok(CliCmd::Update { check, json, force, rollback, version })
+        }
         other => Err(format!("unknown command: {other}")),
     }
 }
@@ -278,6 +333,9 @@ pub enum CliCmd {
     ProfileApply(String),
     ProfileRelease,
     Sniff { device: Option<String>, emit_toml: bool },
+    Version { json: bool },
+    Doctor { json: bool, fix_udev: bool },
+    Update { check: bool, json: bool, force: bool, rollback: bool, version: Option<String> },
 }
 
 fn print_devices(devices: &[DeviceSummary]) {
@@ -519,6 +577,10 @@ fn print_usage() {
     println!("  profile apply <game>                  activate profile for running game name");
     println!("  profile release                       release active profile override");
     println!("  sniff [--device <k>] [--emit-toml]    stream packet diffs / emit a TOML spec template");
+    println!("  version [--json]                      print omctl version, install type, daemon reachability");
+    println!("  doctor [--json] [--fix-udev]          diagnose install, daemon, udev and HID permissions");
+    println!("  update [--check] [--json] [--force] [--rollback] [--version <tag>]");
+    println!("                                      check for or apply a self-update (user installs only)");
     println!("  help                                  show this help");
 }
 
@@ -727,6 +789,15 @@ fn main() {
                 }
             }
         }
+        CliCmd::Version { json } => {
+            std::process::exit(cmd_doctor::run_version(json));
+        }
+        CliCmd::Doctor { json, fix_udev } => {
+            std::process::exit(cmd_doctor::run(json, fix_udev));
+        }
+        CliCmd::Update { check, json, force, rollback, version } => {
+            std::process::exit(cmd_update::run(check, json, force, rollback, version));
+        }
         CliCmd::Sniff { device, emit_toml } => {
             let device_key = device.unwrap_or_else(|| "046d:c547".to_string());
             if emit_toml {
@@ -799,6 +870,30 @@ mod tests {
         assert_eq!(parse_value("true"), serde_json::json!(true));
         assert_eq!(parse_value("1.5"), serde_json::json!(1.5));
         assert_eq!(parse_value("abc"), serde_json::json!("abc"));
+    }
+
+    #[test]
+    fn cli_parse_version_doctor_update() {
+        assert_eq!(parse_args(&["omctl".into(), "version".into()]).unwrap(), CliCmd::Version { json: false });
+        assert_eq!(parse_args(&["omctl".into(), "version".into(), "--json".into()]).unwrap(), CliCmd::Version { json: true });
+        assert!(parse_args(&["omctl".into(), "version".into(), "--bogus".into()]).is_err());
+        assert_eq!(parse_args(&["omctl".into(), "doctor".into(), "--json".into(), "--fix-udev".into()]).unwrap(), CliCmd::Doctor { json: true, fix_udev: true });
+        assert!(parse_args(&["omctl".into(), "doctor".into(), "--bogus".into()]).is_err());
+        assert_eq!(
+            parse_args(&["omctl".into(), "update".into(), "--check".into(), "--json".into()]).unwrap(),
+            CliCmd::Update { check: true, json: true, force: false, rollback: false, version: None }
+        );
+        assert_eq!(
+            parse_args(&["omctl".into(), "update".into(), "--rollback".into()]).unwrap(),
+            CliCmd::Update { check: false, json: false, force: false, rollback: true, version: None }
+        );
+        assert_eq!(
+            parse_args(&["omctl".into(), "update".into(), "--version".into(), "v2.1.0".into(), "--force".into()]).unwrap(),
+            CliCmd::Update { check: false, json: false, force: true, rollback: false, version: Some("v2.1.0".into()) }
+        );
+        assert!(parse_args(&["omctl".into(), "update".into(), "--version".into()]).is_err());
+        assert!(parse_args(&["omctl".into(), "update".into(), "--version".into(), "../evil".into()]).is_err());
+        assert!(parse_args(&["omctl".into(), "update".into(), "--bogus".into()]).is_err());
     }
 
     #[test]

@@ -13,6 +13,19 @@ build:
 install: build
     ./packaging/linux/install-linux.sh
 
+install-quick:
+    cargo build --profile release-quick --bin openmoused --bin omctl --bin openmouse-ui
+    ./packaging/linux/install-linux.sh --quick
+
+package: build
+    ./packaging/linux/package-v2-linux.sh
+
+doctor:
+    cargo run -q -p openmouse-cli -- doctor
+
+uninstall:
+    ./packaging/linux/uninstall-linux.sh
+
 gate-live:
     cargo test -p openmouse-hid --test hardware_gate -- --ignored --nocapture
     cargo test -p openmouse-platform --test hardware_gate -- --ignored --nocapture

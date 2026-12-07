@@ -21,6 +21,7 @@ pub mod perf_extras;
 pub mod profiles;
 pub mod settings;
 pub mod settings_extras;
+pub mod settings_updates;
 pub mod shell;
 pub mod usb_cards;
 pub mod usb_extras;

@@ -13,8 +13,9 @@
 - For hardware changes, run the relevant `--ignored` live hardware gate(s) (`just gate-live`, or `OPENMOUSE_REQUIRE_AWAKE=1` when verifying live writes).
 - After updating binaries locally, install via `openmouse-v2/packaging/linux/install-linux.sh` and verify `systemctl --user is-active openmoused && omctl status`.
 
-## Subagent Delegation Discipline
-- Use lighter models (`flash_lite`) only for bounded, self-contained tasks (`<= 350` lines, 1–2 files, docs/scripts/unit tests/read-only research) with explicit file boundaries.
-- Keep large stateful orchestrators (`openmouse-core/src/engine.rs`, `openmouse-daemon/src/main.rs`) on the lead model.
-- Follow topological crate waves: never launch a compiling worker for a downstream crate while an upstream crate is mid-edit.
-- Audit every subagent diff line-by-line (especially locks, atomics, timeouts, and multi-line RPC framing) before accepting.
+## Worker Delegation Discipline (Neon + OpenCode Server)
+- **Strictly NO Antigravity subagents:** Never call `invoke_subagent`, `define_subagent`, or `swarm`. Keep Neon as the sole Antigravity agent and delegate parallelizable work (10–30+ workers) via the `opencode-workers` skill using the running OpenCode background server (`opencode api session.create` / `session.prompt` / `session.active` / `session.diff` / `session.switchModel` and `opencode run`) on `opencode-go/deepseek-v4.1-flash`, switching to `opencode-go/glm-5.3-flash` whenever DeepSeek fails logically or programmatically.
+- Delegate bounded, self-contained tasks (`<= 350` lines, 1–3 files, docs/scripts/unit tests/read-only research) with explicit `ALLOWED FILES` scope fences.
+- Keep large stateful orchestrators (`openmouse-core/src/engine.rs`, `openmouse-daemon/src/main.rs`) directly on Neon.
+- Follow topological crate waves: never launch a compiling worker for a downstream crate while an upstream crate is mid-edit (use disjoint file waves or `--worktree` isolation).
+- Audit every worker diff line-by-line (especially locks, atomics, timeouts, and multi-line RPC framing) before accepting.

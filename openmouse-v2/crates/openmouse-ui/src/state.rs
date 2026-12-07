@@ -220,6 +220,13 @@ pub struct AppState {
     pub rescue_shortcut: rune_kit::ShortcutRecorderState,
     pub button_shortcut: rune_kit::ShortcutRecorderState,
     pub hidden_devices: std::collections::BTreeSet<String>,
+    /// Self-update state machine (Settings -> Updates & System Health).
+    pub update_state: AppUpdateState,
+    /// Install kind detected once at startup (user vs pacman vs custom).
+    pub install_kind: openmouse_platform::updater::InstallKind,
+    /// Last on-demand doctor report (empty until the health check runs).
+    pub doctor_checks: Vec<openmouse_platform::doctor::DoctorCheck>,
+    pub doctor_loaded: bool,
 }
 
 impl Default for AppState {
@@ -301,6 +308,10 @@ impl AppState {
             rescue_shortcut: rune_kit::ShortcutRecorderState::new(None),
             button_shortcut: rune_kit::ShortcutRecorderState::new(None),
             hidden_devices: std::collections::BTreeSet::new(),
+            update_state: AppUpdateState::default(),
+            install_kind: openmouse_platform::updater::detect_install_kind(),
+            doctor_checks: Vec::new(),
+            doctor_loaded: false,
         };
         if mock_active() {
             for i in 0..256u32 {
@@ -1133,6 +1144,16 @@ impl AppState {
     pub fn poll_events(&mut self) -> bool {
         self.ensure_text_edits();
         let mut changed = false;
+        if let Ok(g) = update_slot().lock() {
+            if *g != self.update_state { self.update_state = g.clone(); changed = true; }
+        }
+        if let Ok(g) = doctor_slot().lock() {
+            if !g.is_empty() && (!self.doctor_loaded || *g != self.doctor_checks) {
+                self.doctor_checks = g.clone();
+                self.doctor_loaded = true;
+                changed = true;
+            }
+        }
         if let Some(rx) = &self.event_rx {
             if let Ok(rx) = rx.lock() {
                 while let Ok(ev) = rx.try_recv() {
@@ -1319,6 +1340,19 @@ pub fn register_event_queue(q: Arc<Mutex<VecDeque<EngineEvent>>>) {
     let _ = QUEUE.set(q);
 }
 
+static UPDATE_SLOT: OnceLock<Arc<Mutex<AppUpdateState>>> = OnceLock::new();
+
+/// Background update state written by worker threads, synced in poll_events.
+pub fn update_slot() -> Arc<Mutex<AppUpdateState>> {
+    UPDATE_SLOT.get_or_init(|| Arc::new(Mutex::new(AppUpdateState::default()))).clone()
+}
+
+static DOCTOR_SLOT: OnceLock<Arc<Mutex<Vec<openmouse_platform::doctor::DoctorCheck>>>> = OnceLock::new();
+
+/// Background doctor report written by worker threads, synced in poll_events.
+pub fn doctor_slot() -> Arc<Mutex<Vec<openmouse_platform::doctor::DoctorCheck>>> {
+    DOCTOR_SLOT.get_or_init(|| Arc::new(Mutex::new(Vec::new()))).clone()
+}
 pub fn now_unix_secs() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

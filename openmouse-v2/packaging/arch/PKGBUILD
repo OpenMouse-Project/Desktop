@@ -1,0 +1,40 @@
+# Maintainer: OpenMouse Project
+pkgname=openmouse-v2
+pkgver=2.0.0
+pkgrel=1
+pkgdesc="Native mouse & keyboard hardware configurator (daemon, CLI and UI)"
+arch=('x86_64')
+url="https://github.com/OpenMouse-Project/Desktop"
+license=('MIT')
+depends=('glibc' 'systemd')
+makedepends=('cargo' 'rust')
+optdepends=('vulkan-icd-loader: GPU rendering for the UI'
+            'libglvnd: OpenGL fallback rendering')
+provides=('openmouse')
+conflicts=('openmouse')
+_tag="${OPENMOUSE_TAG:-v$pkgver}"
+source=("git+https://github.com/OpenMouse-Project/Desktop.git#tag=$_tag")
+sha256sums=('SKIP')
+install=openmouse.install
+
+build() {
+  cd "$srcdir/Desktop/openmouse-v2"
+  cargo build --release --locked --bin openmoused --bin omctl --bin openmouse-ui
+}
+
+package() {
+  cd "$srcdir/Desktop/openmouse-v2"
+  install -Dm755 target/release/openmoused "$pkgdir/usr/bin/openmoused"
+  install -Dm755 target/release/omctl "$pkgdir/usr/bin/omctl"
+  install -Dm755 target/release/openmouse-ui "$pkgdir/usr/bin/openmouse"
+
+  # System-scoped user unit pointing at the pacman-owned binary.
+  sed 's|^ExecStart=.*|ExecStart=/usr/bin/openmoused|' \
+    packaging/linux/openmoused.service > "$srcdir/openmoused.service"
+  install -Dm644 "$srcdir/openmoused.service" "$pkgdir/usr/lib/systemd/user/openmoused.service"
+
+  install -Dm644 packaging/linux/99-openmouse.rules "$pkgdir/usr/lib/udev/rules.d/99-openmouse.rules"
+  install -Dm644 packaging/omarchy/openmouse.desktop "$pkgdir/usr/share/applications/openmouse.desktop"
+  install -Dm644 packaging/omarchy/openmouse.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/openmouse.svg"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE" 2>/dev/null || true
+}

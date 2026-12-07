@@ -1,0 +1,19 @@
+post_install() {
+  udevadm control --reload-rules 2>/dev/null || true
+  udevadm trigger --subsystem-match=hidraw 2>/dev/null || true
+  echo "OpenMouse installed. Enable the daemon with:"
+  echo "  systemctl --user enable --now openmoused.service"
+  echo "Then launch OpenMouse from your application menu."
+}
+
+post_upgrade() {
+  udevadm control --reload-rules 2>/dev/null || true
+  udevadm trigger --subsystem-match=hidraw 2>/dev/null || true
+  echo "OpenMouse updated. Restart the daemon to pick up the new binaries:"
+  echo "  systemctl --user restart openmoused.service"
+}
+
+post_remove() {
+  udevadm control --reload-rules 2>/dev/null || true
+  echo "OpenMouse removed. Your user unit under ~/.config/systemd/user/ was left untouched."
+}

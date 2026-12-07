@@ -1,4 +1,5 @@
 pub mod autostart;
+pub mod doctor;
 pub mod focus;
 pub mod game_watcher;
 pub mod hotplug;

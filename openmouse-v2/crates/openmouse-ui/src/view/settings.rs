@@ -349,6 +349,7 @@ pub fn view(s: &AppState, kit: &Kit, layer: &mut Vec<El>) -> El {
         .child(themes_card)
         .child(system)
         .child(omk1_card)
+        .child(crate::view::settings_updates::updates_card(s, kit))
         .child(about);
 
     col()

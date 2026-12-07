@@ -404,3 +404,55 @@ mod tests {
         assert_eq!(adv_state.smartshift_threshold, 40);
     }
 }
+
+// App self-update state (Settings -> Updates & System Health).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub enum AppUpdateState {
+    #[default]
+    Idle,
+    Checking,
+    UpToDate { version: String },
+    Available { version: String, notes: String, url: String, sha256: String, size: Option<u64> },
+    Downloading { version: String },
+    Applying { version: String },
+    RestartReady { version: String },
+    Failed { message: String },
+}
+
+impl AppUpdateState {
+    pub fn is_busy(&self) -> bool {
+        matches!(self, AppUpdateState::Checking | AppUpdateState::Downloading { .. } | AppUpdateState::Applying { .. })
+    }
+    pub fn badge_label(&self, system_package: bool) -> String {
+        match self {
+            AppUpdateState::Idle => "Not checked".to_string(),
+            AppUpdateState::Checking => "Checking\u{2026}".to_string(),
+            AppUpdateState::UpToDate { version } => format!("Up to date \u{00B7} v{version}"),
+            AppUpdateState::Available { version, .. } if system_package => format!("v{version} available (Arch package)"),
+            AppUpdateState::Available { version, .. } => format!("v{version} available"),
+            AppUpdateState::Downloading { .. } => "Downloading\u{2026}".to_string(),
+            AppUpdateState::Applying { .. } => "Installing\u{2026}".to_string(),
+            AppUpdateState::RestartReady { .. } => "Restart to finish".to_string(),
+            AppUpdateState::Failed { .. } => "Update failed".to_string(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod app_update_state_tests {
+    use super::*;
+
+    #[test]
+    fn app_update_badge_labels() {
+        assert_eq!(AppUpdateState::default().badge_label(false), "Not checked");
+        assert_eq!(AppUpdateState::UpToDate { version: "2.0.0".into() }.badge_label(false), "Up to date \u{00B7} v2.0.0");
+        let avail = AppUpdateState::Available { version: "2.1.0".into(), notes: String::new(), url: String::new(), sha256: String::new(), size: None };
+        assert_eq!(avail.badge_label(false), "v2.1.0 available");
+        assert_eq!(avail.badge_label(true), "v2.1.0 available (Arch package)");
+        assert!(!avail.is_busy());
+        assert!(AppUpdateState::Checking.is_busy());
+        assert!(AppUpdateState::Downloading { version: "2.1.0".into() }.is_busy());
+        assert!(AppUpdateState::Applying { version: "2.1.0".into() }.is_busy());
+        assert_eq!(AppUpdateState::RestartReady { version: "2.1.0".into() }.badge_label(false), "Restart to finish");
+    }
+}

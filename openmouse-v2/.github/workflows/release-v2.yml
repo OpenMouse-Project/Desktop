@@ -1,0 +1,103 @@
+name: Release OpenMouse v2
+
+on:
+  push:
+    tags: ["v2.*.*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build (e.g. v2.1.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  verify:
+    name: guardrails, clippy, tests
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - uses: jdx/mise-action@v2
+      - name: Install toolchain
+        run: mise install
+      - name: Guardrails
+        run: ./scripts/guardrails.sh
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Tests
+        run: cargo test --workspace -- --test-threads=1
+
+  build-linux:
+    name: portable linux tarball
+    needs: verify
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - uses: jdx/mise-action@v2
+      - name: Install toolchain
+        run: mise install
+      - name: Build binaries
+        run: cargo build --release --locked --bin openmoused --bin omctl --bin openmouse-ui
+      - name: Package tarball
+        run: ./packaging/linux/package-v2-linux.sh "${{ inputs.tag || github.ref_name }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: openmouse-v2-linux
+          path: dist/
+
+  build-arch:
+    name: arch tarball
+    needs: verify
+    runs-on: ubuntu-22.04
+    container: archlinux:base-devel
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - name: Install Rust toolchain
+        run: pacman -Syu --noconfirm cargo python
+      - name: Build binaries
+        run: cargo build --release --locked --bin openmoused --bin omctl --bin openmouse-ui
+      - name: Package tarball
+        run: ./packaging/linux/package-v2-linux.sh --arch "${{ inputs.tag || github.ref_name }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: openmouse-v2-arch
+          path: dist/
+
+  publish:
+    name: publish GitHub Release
+    needs: [build-linux, build-arch]
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Merge latest.json and stage assets
+        shell: bash
+        run: |
+          mkdir -p release-assets
+          python3 - <<'PY'
+          import glob, json, os, shutil
+          merged = {"version": "", "notes": "", "platforms": {}}
+          for path in sorted(glob.glob("artifacts/**/latest.json", recursive=True)):
+              data = json.load(open(path))
+              merged["version"] = data.get("version", merged["version"])
+              merged["notes"] = data.get("notes", merged["notes"])
+              merged["platforms"].update(data.get("platforms", {}))
+          for path in glob.glob("artifacts/**/*.tar.gz", recursive=True) + glob.glob("artifacts/**/*.sha256", recursive=True):
+              shutil.copy(path, os.path.join("release-assets", os.path.basename(path)))
+          json.dump(merged, open("release-assets/latest.json", "w"), indent=2)
+          print(json.dumps(merged, indent=2))
+          PY
+      - name: Attach to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag || github.ref_name }}
+          files: release-assets/*

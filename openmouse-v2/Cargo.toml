@@ -28,6 +28,8 @@ parking_lot = "0.12"
 thiserror = "2"
 hidapi = "2.6"
 sha2 = "0.10"
+flate2 = "1"
+tar = "0.4"
 
 [patch.crates-io]
 winit = { git = "https://github.com/anomalyco/rune", rev = "29ae84f4eb1dff7ffb27ec4bc4f7e371614b82d2" }
