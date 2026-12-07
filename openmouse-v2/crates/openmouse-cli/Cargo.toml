@@ -11,5 +11,6 @@ path = "src/main.rs"
 [dependencies]
 openmouse-core = { path = "../openmouse-core" }
 openmouse-platform = { path = "../openmouse-platform" }
+openmouse-protocol = { path = "../openmouse-protocol" }
 interprocess = "2"
 serde_json = "1"

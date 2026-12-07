@@ -2850,6 +2850,7 @@ dependencies = [
  "interprocess",
  "openmouse-core",
  "openmouse-platform",
+ "openmouse-protocol",
  "serde_json",
 ]
 

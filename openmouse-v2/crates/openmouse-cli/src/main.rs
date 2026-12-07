@@ -1,5 +1,6 @@
 use openmouse_core::engine::StatusSnapshot;
 use openmouse_core::rpc::{DeviceSummary, RpcEvent, RpcRequest};
+use openmouse_protocol::{ControlKind, DeviceReadout};
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -212,6 +213,36 @@ pub fn parse_args(args: &[String]) -> Result<CliCmd, String> {
                 other => Err(format!("unknown profile subcommand: {other}")),
             }
         }
+        "dpi" => {
+            let mut device = None;
+            let mut sub_tokens = Vec::new();
+            let mut peekable_it = it;
+            while let Some(a) = peekable_it.next() {
+                if a == "--device" {
+                    device = peekable_it.next().cloned();
+                } else {
+                    sub_tokens.push(a.clone());
+                }
+            }
+            let action = if sub_tokens.is_empty() {
+                DpiAction::Show
+            } else {
+                match sub_tokens[0].as_str() {
+                    "next" => DpiAction::Next,
+                    "prev" => DpiAction::Prev,
+                    "stage" => {
+                        let stage_str = sub_tokens.get(1).ok_or("usage: omctl dpi stage <1..=N> [--device <key>]")?;
+                        let n: usize = stage_str.parse().map_err(|_| format!("invalid stage number: {stage_str}"))?;
+                        DpiAction::Stage(n)
+                    }
+                    other => {
+                        let v: u32 = other.parse().map_err(|_| format!("unknown dpi command or value: {other}"))?;
+                        DpiAction::SetValue(v)
+                    }
+                }
+            };
+            Ok(CliCmd::Dpi { device, action })
+        }
         "sniff" => {
             let mut device = None;
             let mut emit_toml = false;
@@ -229,11 +260,21 @@ pub fn parse_args(args: &[String]) -> Result<CliCmd, String> {
 }
 
 #[derive(Debug, PartialEq)]
+pub enum DpiAction {
+    Show,
+    Next,
+    Prev,
+    Stage(usize),
+    SetValue(u32),
+}
+
+#[derive(Debug, PartialEq)]
 pub enum CliCmd {
     Help,
     List,
     Status { waybar: bool, json: bool, watch: bool },
     Set { device: Option<String>, control_id: String, value: serde_json::Value, confirmed: bool },
+    Dpi { device: Option<String>, action: DpiAction },
     ProfileApply(String),
     ProfileRelease,
     Sniff { device: Option<String>, emit_toml: bool },
@@ -266,8 +307,8 @@ pub fn normalize_watch_line(line: &str) -> Option<String> {
         }
         return None;
     }
-    if let Ok(snap) = serde_json::from_str::<StatusSnapshot>(line) {
-        if snap.connected {
+    if let Ok(val) = serde_json::from_str::<serde_json::Value>(line) {
+        if val.get("connected").is_some() && serde_json::from_value::<StatusSnapshot>(val).is_ok() {
             return Some(line.to_string());
         }
     }
@@ -303,6 +344,148 @@ fn run_watch() -> ! {
     }
 }
 
+fn handle_write_reply(line: &str) {
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(line) {
+        match v.get("op").and_then(|o| o.as_str()) {
+            Some("write_result") => {
+                match v.get("status").and_then(|s| s.as_str()) {
+                    Some("warning_required") => {
+                        let msg = v.get("message").and_then(|m| m.as_str()).unwrap_or("write requires confirmation");
+                        eprintln!("omctl: warning: {msg}");
+                        eprintln!("Re-run with --confirmed to apply");
+                        std::process::exit(3);
+                    }
+                    Some("written") | Some("rerouted") | Some("queued_for_wake") => {
+                        std::process::exit(0);
+                    }
+                    Some("failed") | Some("rejected") | Some("error") => {
+                        let msg = v.get("message").and_then(|m| m.as_str()).unwrap_or(line);
+                        eprintln!("omctl: {msg}");
+                        std::process::exit(1);
+                    }
+                    _ => {
+                        let msg = v.get("message").and_then(|m| m.as_str()).unwrap_or(line);
+                        eprintln!("omctl: {msg}");
+                        std::process::exit(1);
+                    }
+                }
+            }
+            Some("error") => {
+                let msg = v.get("message").and_then(|m| m.as_str()).unwrap_or("daemon error");
+                eprintln!("omctl: {msg}");
+                std::process::exit(1);
+            }
+            _ => {
+                eprintln!("omctl: unexpected daemon reply: {line}");
+                std::process::exit(1);
+            }
+        }
+    } else {
+        eprintln!("omctl: unexpected daemon reply: {line}");
+        std::process::exit(1);
+    }
+}
+
+fn handle_write_reply_with_dpi_success(line: &str, stages: &[openmouse_protocol::DpiStage], active_idx: usize) {
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(line) {
+        match v.get("op").and_then(|o| o.as_str()) {
+            Some("write_result") => {
+                match v.get("status").and_then(|s| s.as_str()) {
+                    Some("written") | Some("rerouted") | Some("queued_for_wake") => {
+                        println!(
+                            "Stage {}/{}: {} DPI",
+                            active_idx + 1,
+                            stages.len(),
+                            stages[active_idx].dpi
+                        );
+                        std::process::exit(0);
+                    }
+                    _ => {
+                        handle_write_reply(line);
+                    }
+                }
+            }
+            _ => {
+                handle_write_reply(line);
+            }
+        }
+    } else {
+        handle_write_reply(line);
+    }
+}
+
+fn handle_write_reply_with_value_success(line: &str, value: u32) {
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(line) {
+        match v.get("op").and_then(|o| o.as_str()) {
+            Some("write_result") => {
+                match v.get("status").and_then(|s| s.as_str()) {
+                    Some("written") | Some("rerouted") | Some("queued_for_wake") => {
+                        println!("{value} DPI");
+                        std::process::exit(0);
+                    }
+                    _ => {
+                        handle_write_reply(line);
+                    }
+                }
+            }
+            _ => {
+                handle_write_reply(line);
+            }
+        }
+    } else {
+        handle_write_reply(line);
+    }
+}
+
+fn find_target_dpi_tile(
+    tiles: &[(String, openmouse_core::engine::TileState)],
+    device_filter: Option<&str>,
+    selected_key: Option<&str>,
+) -> Option<(String, DeviceReadout)> {
+    if let Some(key) = device_filter {
+        for (k, state) in tiles {
+            if k == key || k.ends_with(key) {
+                if let Some(ro) = state.last_readout() {
+                    if ro.control("dpi").is_some() {
+                        return Some((k.clone(), ro.clone()));
+                    }
+                }
+            }
+        }
+    }
+    if let Some(sel) = selected_key {
+        for (k, state) in tiles {
+            if k == sel {
+                if let Some(ro) = state.last_readout() {
+                    if ro.control("dpi").is_some() {
+                        return Some((k.clone(), ro.clone()));
+                    }
+                }
+            }
+        }
+    }
+    for (k, state) in tiles {
+        if matches!(state, openmouse_core::engine::TileState::Connected(_)) {
+            if let Some(ro) = state.last_readout() {
+                if ro.control("dpi").is_some() {
+                    return Some((k.clone(), ro.clone()));
+                }
+            }
+        }
+    }
+    for (k, state) in tiles {
+        if matches!(state, openmouse_core::engine::TileState::Asleep { last: Some(_), .. }) {
+            if let Some(ro) = state.last_readout() {
+                if ro.control("dpi").is_some() {
+                    return Some((k.clone(), ro.clone()));
+                }
+            }
+        }
+    }
+    None
+}
+
+
 fn sniff_toml_template(device_key: &str, devices: &[DeviceSummary]) -> String {
     let (vid, pid) = device_key
         .split_once(':')
@@ -331,6 +514,8 @@ fn print_usage() {
     println!("  status [--json|--waybar] [--watch]    print device status (JSON by default)");
     println!("  set <control> <value> [--device <k>] [--confirmed]");
     println!("                                      write a control; dangerous writes need --confirmed");
+    println!("  dpi [next|prev|stage <N>|<value>] [--device <k>]");
+    println!("                                      inspect or cycle/set mouse DPI stages and active DPI");
     println!("  profile apply <game>                  activate profile for running game name");
     println!("  profile release                       release active profile override");
     println!("  sniff [--device <k>] [--emit-toml]    stream packet diffs / emit a TOML spec template");
@@ -399,50 +584,120 @@ fn main() {
                 std::process::exit(1);
             };
             match send_request(&RpcRequest::Write { device_key, control_id, value, confirmed }) {
-                Some(line) => {
-                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) {
-                        match v.get("op").and_then(|o| o.as_str()) {
-                            Some("write_result") => {
-                                match v.get("status").and_then(|s| s.as_str()) {
-                                    Some("warning_required") => {
-                                        let msg = v.get("message").and_then(|m| m.as_str()).unwrap_or("write requires confirmation");
-                                        eprintln!("omctl: warning: {msg}");
-                                        eprintln!("Re-run with --confirmed to apply");
-                                        std::process::exit(3);
-                                    }
-                                    Some("written") | Some("rerouted") => {
-                                        std::process::exit(0);
-                                    }
-                                    Some("failed") | Some("rejected") | Some("error") => {
-                                        let msg = v.get("message").and_then(|m| m.as_str()).unwrap_or(&line);
-                                        eprintln!("omctl: {msg}");
-                                        std::process::exit(1);
-                                    }
-                                    _ => {
-                                        let msg = v.get("message").and_then(|m| m.as_str()).unwrap_or(&line);
-                                        eprintln!("omctl: {msg}");
-                                        std::process::exit(1);
-                                    }
-                                }
-                            }
-                            Some("error") => {
-                                let msg = v.get("message").and_then(|m| m.as_str()).unwrap_or("daemon error");
-                                eprintln!("omctl: {msg}");
-                                std::process::exit(1);
-                            }
-                            _ => {
-                                eprintln!("omctl: unexpected daemon reply: {line}");
-                                std::process::exit(1);
-                            }
-                        }
-                    } else {
-                        eprintln!("omctl: unexpected daemon reply: {line}");
-                        std::process::exit(1);
-                    }
-                }
+                Some(line) => handle_write_reply(&line),
                 None => {
                     eprintln!("omctl: daemon unreachable");
                     std::process::exit(1);
+                }
+            }
+        }
+        CliCmd::Dpi { device, action } => {
+            // Daemon Subscribe sends [State, Snapshot, ProfilesChanged] in order.
+            let lines = send_request_multi(&RpcRequest::Subscribe, 3);
+            if lines.is_empty() {
+                eprintln!("omctl: daemon unreachable");
+                std::process::exit(2);
+            }
+            let tiles = lines.iter().find_map(|line| {
+                match serde_json::from_str::<RpcEvent>(line).ok()? {
+                    RpcEvent::Snapshot { tiles, selected } => {
+                        find_target_dpi_tile(&tiles, device.as_deref(), selected.as_deref())
+                    }
+                    _ => None,
+                }
+            });
+            let Some((device_key, readout)) = tiles else {
+                eprintln!("omctl: no matching connected device with DPI control found");
+                std::process::exit(1);
+            };
+
+            let dpi_control = readout.control("dpi");
+            let stages_info = match dpi_control.map(|c| &c.kind) {
+                Some(ControlKind::DpiStages { stages, active, .. }) => Some((stages.clone(), *active)),
+                _ => None,
+            };
+
+            match action {
+                DpiAction::Show => {
+                    if let Some((stages, active)) = stages_info {
+                        let stage_descs: Vec<String> = stages
+                            .iter()
+                            .enumerate()
+                            .map(|(i, s)| {
+                                if i == active {
+                                    format!("*{} DPI", s.dpi)
+                                } else {
+                                    format!("{} DPI", s.dpi)
+                                }
+                            })
+                            .collect();
+                        println!(
+                            "Stage {}/{}: {} DPI [{}]",
+                            active + 1,
+                            stages.len(),
+                            stages[active].dpi,
+                            stage_descs.join(", ")
+                        );
+                    } else if let Some(cur) = readout.value("dpi").and_then(|v| v.as_f64()).map(|f| f as u32) {
+                        println!("DPI: {cur}");
+                    } else {
+                        println!("DPI control not available for device {device_key}");
+                    }
+                }
+                DpiAction::Next | DpiAction::Prev | DpiAction::Stage(_) => {
+                    let Some((stages, active)) = stages_info else {
+                        eprintln!("omctl: device does not support DPI stages");
+                        std::process::exit(1);
+                    };
+                    let len = stages.len();
+                    if len == 0 {
+                        eprintln!("omctl: device has no DPI stages configured");
+                        std::process::exit(1);
+                    }
+                    let next_idx = match action {
+                        DpiAction::Next => (active + 1) % len,
+                        DpiAction::Prev => (active + len - 1) % len,
+                        DpiAction::Stage(n) => {
+                            if n == 0 || n > len {
+                                eprintln!("omctl: stage {n} out of range (1..={len})");
+                                std::process::exit(1);
+                            }
+                            n - 1
+                        }
+                        _ => unreachable!(),
+                    };
+                    let req = RpcRequest::Write {
+                        device_key: device_key.clone(),
+                        control_id: "dpi_active".to_string(),
+                        value: serde_json::json!(next_idx),
+                        confirmed: false,
+                    };
+                    match send_request(&req) {
+                        Some(reply_line) => {
+                            handle_write_reply_with_dpi_success(&reply_line, &stages, next_idx);
+                        }
+                        None => {
+                            eprintln!("omctl: daemon unreachable");
+                            std::process::exit(1);
+                        }
+                    }
+                }
+                DpiAction::SetValue(v) => {
+                    let req = RpcRequest::Write {
+                        device_key: device_key.clone(),
+                        control_id: "dpi".to_string(),
+                        value: serde_json::json!(v),
+                        confirmed: false,
+                    };
+                    match send_request(&req) {
+                        Some(reply_line) => {
+                            handle_write_reply_with_value_success(&reply_line, v);
+                        }
+                        None => {
+                            eprintln!("omctl: daemon unreachable");
+                            std::process::exit(1);
+                        }
+                    }
                 }
             }
         }
@@ -502,6 +757,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn cli_parse_dpi_commands() {
+        let cmd = parse_args(&["omctl".into(), "dpi".into()]).unwrap();
+        assert_eq!(cmd, CliCmd::Dpi { device: None, action: DpiAction::Show });
+
+        let cmd = parse_args(&["omctl".into(), "dpi".into(), "next".into()]).unwrap();
+        assert_eq!(cmd, CliCmd::Dpi { device: None, action: DpiAction::Next });
+
+        let cmd = parse_args(&["omctl".into(), "dpi".into(), "prev".into(), "--device".into(), "046d:c547".into()]).unwrap();
+        assert_eq!(cmd, CliCmd::Dpi { device: Some("046d:c547".into()), action: DpiAction::Prev });
+
+        let cmd = parse_args(&["omctl".into(), "dpi".into(), "stage".into(), "3".into()]).unwrap();
+        assert_eq!(cmd, CliCmd::Dpi { device: None, action: DpiAction::Stage(3) });
+
+        let cmd = parse_args(&["omctl".into(), "dpi".into(), "1600".into(), "--device".into(), "1d57:fa60".into()]).unwrap();
+        assert_eq!(cmd, CliCmd::Dpi { device: Some("1d57:fa60".into()), action: DpiAction::SetValue(1600) });
+    }
+
+    #[test]
     fn cli_parse_commands() {
         let cmd = parse_args(&["omctl".into(), "set".into(), "dpi".into(), "1600".into()]).unwrap();
         assert_eq!(
@@ -543,6 +816,9 @@ mod tests {
 
         let flat_json = serde_json::to_string(&snap).unwrap();
         assert_eq!(normalize_watch_line(&flat_json).unwrap(), flat_json);
+
+        let offline_json = serde_json::to_string(&StatusSnapshot::default()).unwrap();
+        assert_eq!(normalize_watch_line(&offline_json).unwrap(), offline_json);
 
         let other_ev = RpcEvent::Ok;
         let other_json = serde_json::to_string(&other_ev).unwrap();
