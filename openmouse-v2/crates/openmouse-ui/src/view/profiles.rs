@@ -4,39 +4,18 @@ use crate::view::{dot, micro};
 use openmouse_core::GameProfile;
 use rune::{El, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Kit, ScrollBar, Switch, TextInput};
-fn sanitize(key: &str) -> String {
-    key.chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).collect()
-}
+fn sanitize(key: &str) -> String { key.chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).collect() }
 fn summary(profile: &GameProfile) -> String {
-    profile
-        .values
-        .iter()
-        .map(|(k, v)| format!("{} = {}", crate::view::profile_human_label(k), crate::state::fmt_staged_value(v)))
-        .collect::<Vec<_>>()
-        .join(" · ")
+    profile.values.iter().map(|(k, v)| format!("{} = {}", crate::view::profile_human_label(k), crate::state::fmt_staged_value(v))).collect::<Vec<_>>().join(" · ")
 }
-struct Entry {
-    id: String,
-    game: String,
-    device_key: String,
-    profile: GameProfile,
-}
+struct Entry { id: String, game: String, device_key: String, profile: GameProfile }
 fn entries_for(s: &AppState) -> Vec<Entry> {
     let selected = s.selected_key.clone();
     let mut out = Vec::new();
     for (game, devices) in &s.profiles.store {
         for (device_key, profile) in devices {
-            let wanted = match &selected {
-                Some(dk) => device_key == dk || device_key == "*",
-                None => true,
-            };
-            if wanted {
-                out.push(Entry {
-                    id: format!("{game}|{device_key}"),
-                    game: game.clone(),
-                    device_key: device_key.clone(),
-                    profile: profile.clone(),
-                });
+            if selected.as_ref().map(|dk| device_key == dk || device_key == "*").unwrap_or(true) {
+                out.push(Entry { id: format!("{game}|{device_key}"), game: game.clone(), device_key: device_key.clone(), profile: profile.clone() });
             }
         }
     }
@@ -373,22 +352,37 @@ pub fn view(s: &AppState, kit: &Kit) -> El {
         .self_start()
         .child(right_body);
 
+    let master_detail = row()
+        .key("om/profiles/body")
+        .w_full()
+        .h(380.0)
+        .gap(12.0)
+        .child(left)
+        .child(right);
+
+    let full_page = col()
+        .key("om/profiles/page_scroll_content")
+        .w_full()
+        .gap(16.0)
+        .child(master_detail)
+        .child(crate::view::games_catalog_view::catalog_strip(s, kit));
+
     col()
         .key("profiles")
         .h_full()
         .min_h(0.0)
         .grow(1.0)
         .w_full()
-        .gap(14.0)
-        .child(text("Game Profiles").font(TITLE).color(kit.c.text_base))
+        .gap(12.0)
+        .child(text(crate::i18n::tr(&s.settings.locale, "header.games_apps")).font(TITLE).color(kit.c.text_base))
         .child(
-            row()
-                .key("om/profiles/body")
-                .w_full()
+            col()
+                .child(full_page)
+                .key("om/profiles/page_scroll")
                 .grow(1.0)
                 .min_h(0.0)
-                .gap(12.0)
-                .child(left)
-                .child(right),
+                .w_full()
+                .scroll(crate::view::device::scroll_spec())
+                .scroll_bar(kit),
         )
 }

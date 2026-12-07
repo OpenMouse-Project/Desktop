@@ -32,6 +32,18 @@ pub fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
         s.inspector_open = !s.inspector_open;
         return true;
     }
+    if ev.is_command('b') {
+        s.mutate_settings(|st| st.sidebar_collapsed = !st.sidebar_collapsed);
+        return true;
+    }
+    if ev.is_command('/') {
+        s.modal = if matches!(s.modal, crate::state_extras::ActiveModal::HelpFaq { .. }) {
+            crate::state_extras::ActiveModal::None
+        } else {
+            crate::state_extras::ActiveModal::HelpFaq { expanded: Some(0) }
+        };
+        return true;
+    }
     if s.palette_open && ev.is_command('n') {
         s.palette_navigate(true, tx);
         return true;
@@ -58,6 +70,10 @@ pub fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             }
             if s.pending_warning.is_some() {
                 s.pending_warning = None;
+                return true;
+            }
+            if !matches!(s.modal, crate::state_extras::ActiveModal::None) {
+                s.modal = crate::state_extras::ActiveModal::None;
                 return true;
             }
             if s.inspector_open {

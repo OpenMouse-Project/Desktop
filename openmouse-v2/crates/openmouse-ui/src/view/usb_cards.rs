@@ -140,6 +140,17 @@ pub fn port_card(
     let diagnostics = p.device.as_ref().map(|d| port_diagnostics(d, &g.label));
     let sec_label = p.key.clone();
     let port_key = format!("usb/port/{}", p.key);
+    let hub_indent = p.device.as_ref().map(|d| f32::from(openmouse_platform::usb_power::port_hub_depth(&d.port_label)) * 12.0).unwrap_or(0.0);
+    let mut title_row = row()
+        .gap(6.0)
+        .items_center()
+        .child(text(p.title.clone()).font(rune::TextStyle::new(13.0, 600.0).lh(16.0)).color(kit.c.text_base))
+        .child(text(name.clone()).font(META).color(kit.c.text_muted).truncate());
+    if let Some(dev) = &p.device {
+        if let Some(badges) = crate::view::usb_extras::port_badges_row(kit, dev, &format!("usb/pb/{}", crate::view::device_list_key(&p.key))) {
+            title_row = title_row.child(badges);
+        }
+    }
     el()
         .key(port_key.clone())
         .on_layout(move |st: &mut AppState, rect| {
@@ -152,6 +163,7 @@ pub fn port_card(
         .cursor(Cursor::Pointer)
         .h(54.0)
         .w_full()
+        .ml(hub_indent)
         .radius(8.0)
         .fill(fill)
         .border(bw, border_c)
@@ -177,13 +189,7 @@ pub fn port_card(
                         .grow(1.0)
                         .min_w(0.0)
                         .gap(2.0)
-                        .child(
-                            row()
-                                .gap(6.0)
-                                .items_center()
-                                .child(text(p.title.clone()).font(rune::TextStyle::new(13.0, 600.0).lh(16.0)).color(kit.c.text_base))
-                                .child(text(name).font(META).color(kit.c.text_muted).truncate()),
-                        )
+                        .child(title_row)
                         .child(text(sub).font(MONO_META).color(kit.c.text_muted).truncate()),
                 )
                 .child(pill_el(kit, &pill_label, pill)),

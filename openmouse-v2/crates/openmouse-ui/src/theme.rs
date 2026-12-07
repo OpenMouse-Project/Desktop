@@ -97,22 +97,36 @@ pub fn seed_rgb(seed: &openmouse_core::engine::OmarchyThemeSeed) -> ([u8; 3], [u
 }
 
 pub fn build_kit(state: &AppState, system_dark: bool) -> Kit {
-    // Effective darkness: an active Omarchy seed wins; otherwise the Theme source
-    // override (Dark/Light) beats the OS preference.
+    let manual_preset = crate::themes_catalog::find_theme(&state.settings.theme_preset);
+    let has_manual_preset = state.settings.theme_preset != "default" && !state.settings.theme_preset.is_empty();
+    // Effective darkness: an active Omarchy seed wins; else explicit manual preset;
+    // else theme_force_dark override; else OS preference.
     let effective_dark = if state.settings.sync_omarchy_theme {
         match &state.omarchy_theme {
             Some(seed) => !seed.is_light,
+            None if has_manual_preset => !manual_preset.is_light,
             None => state.settings.theme_force_dark.unwrap_or(system_dark),
         }
+    } else if let Some(forced) = state.settings.theme_force_dark {
+        if has_manual_preset && manual_preset.is_light == !forced {
+            !manual_preset.is_light
+        } else {
+            forced
+        }
+    } else if has_manual_preset {
+        !manual_preset.is_light
     } else {
-        state.settings.theme_force_dark.unwrap_or(system_dark)
+        system_dark
     };
     let (bg8, fg8, accent8) = if state.settings.sync_omarchy_theme {
         match &state.omarchy_theme {
             Some(seed) => seed_rgb(seed),
+            None if has_manual_preset => (manual_preset.bg, manual_preset.fg, manual_preset.accent),
             None if effective_dark => CATPPUCCIN_MOCHA_SEED,
             None => CATPPUCCIN_LATTE_SEED,
         }
+    } else if has_manual_preset && (!effective_dark == manual_preset.is_light || state.settings.theme_force_dark.is_none()) {
+        (manual_preset.bg, manual_preset.fg, manual_preset.accent)
     } else if effective_dark {
         CATPPUCCIN_MOCHA_SEED
     } else {

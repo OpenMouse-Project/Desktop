@@ -134,26 +134,6 @@ fn palette_dialog(s: &AppState, kit: &Kit, layer: &mut Vec<El>) {
         .build(kit, layer);
 }
 
-fn toasts(s: &AppState, kit: &Kit, layer: &mut Vec<El>) {
-    if s.toasts.is_empty() {
-        return;
-    }
-    let mut stack = col().key("om/toasts").gap(6.0);
-    for toast in s.toasts.iter().rev().take(3) {
-        stack = stack.child(with_specular(
-            kit,
-            el()
-                .radius(12.0)
-                .fill(kit.c.layer_03)
-                .border(1.0, kit.c.border_base)
-                .px(12.0)
-                .py(7.0)
-                .child(text(toast.clone()).font(crate::theme::META).color(kit.c.text_base)),
-        ));
-    }
-    layer.push(row().key("om/toasts_anchor").child(stack));
-}
-
 fn staged_bar(s: &AppState, kit: &Kit, layer: &mut Vec<El>) {
     if s.staged_writes.is_empty() {
         return;
@@ -300,5 +280,7 @@ pub fn mount(s: &AppState, kit: &Kit, layer: &mut Vec<El>) {
     staged_bar(s, kit, layer);
     inspector_dialog(s, kit, layer);
     palette_dialog(s, kit, layer);
-    toasts(s, kit, layer);
+    crate::view::overlays_shell::mount_shell_modals(s, kit, layer);
+    crate::view::overlays_tools::mount_tool_modals(s, kit, layer);
+    crate::view::overlays_shell::severity_toasts(s, kit, layer);
 }

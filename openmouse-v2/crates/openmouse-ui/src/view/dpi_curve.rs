@@ -347,16 +347,12 @@ mod tests {
     #[test]
     fn y_axis_is_true_log2_between_min_and_max() {
         let (min, max) = (50u32, 22000u32);
-        // Endpoints map to plot floor/ceiling.
         assert!((y_of(min, min, max) - (H - PAD_BOT)).abs() < 0.01);
         assert!((y_of(max, min, max) - PAD_TOP).abs() < 0.01);
-        // Equal ratios occupy equal distance: doubling DPI moves the same vertical step.
         let step1 = y_of(400, min, max) - y_of(800, min, max);
         let step2 = y_of(800, min, max) - y_of(1600, min, max);
         let step3 = y_of(6400, min, max) - y_of(12800, min, max);
-        assert!((step1 - step2).abs() < 0.01, "{step1} vs {step2}");
-        assert!((step1 - step3).abs() < 0.01, "{step1} vs {step3}");
-        // Monotonic decreasing (higher DPI = higher on plot = smaller y).
+        assert!((step1 - step2).abs() < 0.01 && (step1 - step3).abs() < 0.01);
         assert!(y_of(22000, min, max) < y_of(12800, min, max));
     }
 
@@ -364,53 +360,25 @@ mod tests {
     fn optimistic_dpi_and_drag_preview_overlay_instantly() {
         let mut ro = openmouse_protocol::DeviceReadout::new(
             openmouse_protocol::DeviceKey::from_vid_pid(0x1D57, 0xFA60),
-            "Attack Shark R1",
-            "Attack Shark",
-            "compx",
-            false,
+            "Attack Shark R1", "Attack Shark", "compx", false,
         );
         ro.controls.push(openmouse_protocol::ControlSpec::dpi_stages(
-            vec![
-                DpiStage { dpi: 800, x: None, y: None, lod: None },
-                DpiStage { dpi: 1600, x: None, y: None, lod: None },
-                DpiStage { dpi: 3200, x: None, y: None, lod: None },
-            ],
-            0,
-            50,
-            22000,
-            50,
+            vec![DpiStage { dpi: 800, x: None, y: None, lod: None }, DpiStage { dpi: 1600, x: None, y: None, lod: None }, DpiStage { dpi: 3200, x: None, y: None, lod: None }],
+            0, 50, 22000, 50,
         ));
         let ro = ro.finish();
         let mut st = AppState::new();
         st.settings.apply_instantly = true;
         st.tiles.push(("1d57:fa60".into(), openmouse_core::TileState::Asleep { last: Some(Box::new(ro.clone())), message: "asleep".into() }));
         st.selected_key = Some("1d57:fa60".into());
-
-        // Sleeping cached readout is still displayed (not hidden behind empty_state).
-        let (disp, is_asleep) = st.selected_display_readout().expect("display cached sleeping readout");
-        assert!(is_asleep);
-        assert_eq!(disp.name, "Attack Shark R1");
-
-        // Instant optimistic stage switch (0 ms UI lag).
+        let (disp, is_asleep) = st.selected_display_readout().expect("cached sleeping readout");
+        assert!(is_asleep && disp.name == "Attack Shark R1");
         assert!(st.cycle_dpi_stage(1));
-        let base_stages = match &ro.control("dpi").unwrap().kind {
-            openmouse_protocol::ControlKind::DpiStages { stages, .. } => stages.clone(),
-            _ => unreachable!(),
-        };
-        let (eff, active) = st.effective_dpi_stages("1d57:fa60", &base_stages, 0);
-        assert_eq!(active, 1);
-        assert_eq!(eff[1].dpi, 1600);
-
-        // Live drag preview overrides current stage value at 60 FPS without RPC writes.
-        st.dpi_drag = Some(crate::state::DpiDragPreview {
-            key: "1d57:fa60".into(),
-            stage_idx: 1,
-            start_dpi: 1600,
-            current_dpi: 2150,
-            moved: true,
-        });
-        let (eff2, active2) = st.effective_dpi_stages("1d57:fa60", &base_stages, 0);
-        assert_eq!(active2, 1);
-        assert_eq!(eff2[1].dpi, 2150);
+        let base = match &ro.control("dpi").unwrap().kind { openmouse_protocol::ControlKind::DpiStages { stages, .. } => stages.clone(), _ => unreachable!() };
+        let (eff, active) = st.effective_dpi_stages("1d57:fa60", &base, 0);
+        assert_eq!((active, eff[1].dpi), (1, 1600));
+        st.dpi_drag = Some(crate::state::DpiDragPreview { key: "1d57:fa60".into(), stage_idx: 1, start_dpi: 1600, current_dpi: 2150, moved: true });
+        let (eff2, active2) = st.effective_dpi_stages("1d57:fa60", &base, 0);
+        assert_eq!((active2, eff2[1].dpi), (1, 2150));
     }
 }

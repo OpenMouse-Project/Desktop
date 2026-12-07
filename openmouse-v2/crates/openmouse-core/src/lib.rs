@@ -1,7 +1,11 @@
+pub mod battery_history;
 pub mod device_cache;
 pub mod engine;
+pub mod games_catalog;
+pub mod hardware_test;
 pub mod logging;
 pub mod persistence;
+pub mod profile_key;
 pub mod profiles;
 pub mod rpc;
 pub mod rules;
@@ -9,7 +13,11 @@ pub mod settings;
 pub mod write_queue;
 pub mod write_safety;
 
+pub use battery_history::{BatteryHistoryStore, BatteryPoint, BatteryWindow};
 pub use engine::{DeviceWorker, Engine, EngineCmd, EngineEvent, TileState, WriteOutcome};
+pub use games_catalog::{ActivationMode, GAME_PRESETS, GamePreset, LocalAppEntry, LocalAppKind};
+pub use hardware_test::{HardwareTestMachine, HardwareTestPhase, HardwareTestReport, PollingMetrics, StageOutcome, StageRecord, TestStageId, Verdict};
+pub use profile_key::{OMK1_PREFIX, Omk1Payload, decode_omk1, encode_omk1};
 pub use profiles::{GameProfile, Profiles};
 pub use settings::AppSettings;
 pub use write_safety::PendingWarning;

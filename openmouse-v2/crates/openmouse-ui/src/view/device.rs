@@ -10,7 +10,7 @@ pub fn scroll_spec() -> ScrollSpec {
 }
 
 
-fn hero(kit: &Kit, ro: &DeviceReadout) -> El {
+fn hero(s: &AppState, kit: &Kit, ro: &DeviceReadout) -> El {
     let (vid, pid) = openmouse_protocol::DeviceKey::parse(ro.key.as_str()).unwrap_or((0, 0));
     let write_label = if ro.values_verified { "Verified" } else { "Write-only" };
     row()
@@ -31,6 +31,7 @@ fn hero(kit: &Kit, ro: &DeviceReadout) -> El {
                         .color(kit.c.text_muted),
                 ),
         )
+        .child(crate::view::overview_bento::hero_actions(s, kit, ro))
 }
 
 fn override_banner(s: &AppState, kit: &Kit, device_key: &str) -> Option<El> {
@@ -145,6 +146,9 @@ fn asleep_empty_state(kit: &Kit, key: &str) -> El {
 }
 
 pub fn view(s: &AppState, kit: &Kit, layer: &mut Vec<El>) -> El {
+    if s.devices_mode == crate::state_extras::DevicesViewMode::HomeShelf {
+        return crate::view::devices_home::view(s, kit);
+    }
     let (ro, is_asleep) = match s.selected_display_readout() {
         Some((ro, asleep)) => (ro.clone(), asleep),
         None => {
@@ -154,10 +158,21 @@ pub fn view(s: &AppState, kit: &Kit, layer: &mut Vec<El>) -> El {
             return empty_state(kit);
         }
     };
-    let tab = if ro.tabs.iter().any(|t| t == &s.active_tab) {
+    let mut tabs = ro.tabs.clone();
+    let extras: &[&str] = if ro.is_keyboard {
+        &["Keyboard", "Overview", "Macros", "Lighting", "Diagnostics"]
+    } else {
+        &["Overview", "Macros", "Lighting", "Advanced", "Diagnostics"]
+    };
+    for extra in extras {
+        if !tabs.iter().any(|t| t == extra) {
+            tabs.push((*extra).to_string());
+        }
+    }
+    let tab = if tabs.iter().any(|t| t == &s.active_tab) {
         s.active_tab.clone()
     } else {
-        ro.tabs.first().cloned().unwrap_or_default()
+        tabs.first().cloned().unwrap_or_default()
     };
     let mut body = col()
         .key("om/device")
@@ -166,33 +181,67 @@ pub fn view(s: &AppState, kit: &Kit, layer: &mut Vec<El>) -> El {
         .h_full()
         .w_full()
         .gap(14.0)
-        .child(hero(kit, &ro));
+        .child(hero(s, kit, &ro));
     if is_asleep {
         body = body.child(asleep_banner(kit));
     }
     if let Some(banner) = override_banner(s, kit, ro.key.as_str()) {
         body = body.child(banner);
     }
-    if !ro.tabs.is_empty() {
-        let labels = ro.tabs.clone();
-        let selected = labels.iter().position(|t| t == &tab).unwrap_or(0);
-        let actions: Vec<crate::view::TabAction> = labels
+    if !tabs.is_empty() {
+        let selected = tabs.iter().position(|t| t == &tab).unwrap_or(0);
+        let actions: Vec<crate::view::TabAction> = tabs
             .iter()
             .map(|t| {
                 let t = t.clone();
                 Box::new(move |st: &mut AppState| st.active_tab = t.clone()) as crate::view::TabAction
             })
             .collect();
-        body = body.child(underline_tabs(kit, &labels, selected, "om/device/tabs", actions));
+        body = body.child(underline_tabs(kit, &tabs, selected, "om/device/tabs", actions));
     }
     let has_dpi_stages = ro
         .control("dpi")
         .map(|c| matches!(c.kind, ControlKind::DpiStages { .. }))
         .unwrap_or(false);
-    let content: El = if tab == "Buttons" {
-        crate::view::mouse_map::view(s, kit, layer, &ro)
+    let content: El = if tab == "Overview" {
+        crate::view::overview_bento::overview_view(s, kit, &ro)
+    } else if tab == "Keyboard" {
+        crate::view::keyboard_view::view(s, kit, &ro)
+    } else if tab == "Macros" {
+        crate::view::macro_lighting::macros_view(s, kit, &ro)
+    } else if tab == "Lighting" {
+        crate::view::macro_lighting::lighting_view(s, kit, &ro)
+    } else if tab == "Advanced" {
+        crate::view::advanced_cards::view(s, kit, &ro)
+    } else if tab == "Diagnostics" {
+        crate::view::diagnostics_tab::view(s, kit, &ro)
+    } else if tab == "Buttons" {
+        let picker_btn = Button::new("Command Picker & Shortcut Recorder")
+            .variant(ButtonVariant::Ghost)
+            .on_press(|st: &mut AppState| {
+                let zone = st.mouse_zone.clone().unwrap_or_else(|| "button.0".into());
+                st.modal = crate::state_extras::ActiveModal::CommandPicker { target_zone: zone, category: 0 };
+            })
+            .build(kit)
+            .key("om/buttons/open_picker");
+        col().w_full().gap(12.0)
+            .child(row().w_full().justify_end().child(picker_btn))
+            .child(crate::view::mouse_map::view(s, kit, layer, &ro))
     } else if tab == "Sensor" && has_dpi_stages && !ro.is_keyboard {
-        crate::view::bento::bento_view(s, kit, layer, &ro)
+        let stage_count = ro.control("dpi").and_then(|c| match &c.kind {
+            ControlKind::DpiStages { stages, .. } => Some(stages.len()),
+            _ => None,
+        }).unwrap_or(4);
+        let poll_hz = ro.value("polling_rate").and_then(|v| v.as_u64()).unwrap_or(1000) as u32;
+        let mut perf = col().key("om/perf/wrap").w_full().gap(12.0)
+            .child(crate::view::bento::bento_view(s, kit, layer, &ro));
+        if let Some(warn) = crate::view::perf_extras::polling_impact_callout(kit, poll_hz) {
+            perf = perf.child(warn);
+        }
+        perf
+            .child(crate::view::perf_extras::dpi_stage_colors_card(s, kit, stage_count))
+            .child(crate::view::perf_extras::angle_dial_card(s, kit, ro.key.as_str()))
+            .child(crate::view::perf_extras::superstrike_and_mx_cards(s, kit, &ro))
     } else {
         let mut list = col().key(format!("om/device/tab/{tab}")).w_full();
         if tab == "Device" {

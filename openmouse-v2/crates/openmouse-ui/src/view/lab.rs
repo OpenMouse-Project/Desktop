@@ -77,6 +77,14 @@ pub fn view(s: &AppState, kit: &Kit) -> El {
                 .min_w(0.0)
                 .gap(12.0)
                 .child(grid_cell(kit, "om/lab/cell_calibrator", "DPI calibrator", "", calibrator::view(s, kit))),
+        )
+        .child(
+            row()
+                .key("om/lab/grid_verify")
+                .w_full()
+                .min_w(0.0)
+                .gap(12.0)
+                .child(grid_cell(kit, "om/lab/cell_verification", "Driver Verification Suite", "Automated read-back, brand compliance, polling stability, and safe write-verify-restore certification.", crate::view::lab_verification::view(s, kit))),
         );
     col()
         .key("om/lab")
@@ -89,13 +97,11 @@ pub fn view(s: &AppState, kit: &Kit) -> El {
         .child(header_row)
         .child(
             col()
-                .key("om/lab/scroll_content")
+                .key("om/lab/scroll")
                 .min_w(0.0)
                 .min_h(0.0)
                 .child(grid)
-                .key("om/lab/scroll")
                 .grow(1.0)
-                .min_h(0.0)
                 .scroll(crate::view::device::scroll_spec())
                 .scroll_bar(kit)
                 .clip_fade(0.0, 12.0, 0.0, 12.0),

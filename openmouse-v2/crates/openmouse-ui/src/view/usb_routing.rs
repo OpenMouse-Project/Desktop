@@ -246,13 +246,22 @@ pub fn view(s: &AppState, kit: &Kit) -> El {
                 .child(map_area),
         );
 
-    col()
+    let mut root = col()
         .key("usb_routing")
         .w_full()
         .h_full()
         .min_h(0.0)
-        .gap(12.0)
-        .child(header(s, kit))
-        .child(hero)
-        .child(health_card(s, kit, &groups, best.as_deref()))
+        .gap(10.0)
+        .child(header(s, kit));
+    if let Some(pwr) = crate::view::usb_extras::power_saving_banner(s, kit) {
+        root = root.child(pwr);
+    }
+    root = root.child(hero);
+    if let Some(insp) = crate::view::usb_extras::inline_inspector_bar(s, kit, &groups) {
+        root = root.child(insp);
+    }
+    if let Some(swap) = crate::view::usb_extras::swap_plan_card(kit, &groups) {
+        root = root.child(swap);
+    }
+    root.child(health_card(s, kit, &groups, best.as_deref()))
 }

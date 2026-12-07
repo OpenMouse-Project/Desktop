@@ -162,6 +162,7 @@ fn handle_status_cli(args: &[String]) -> Option<i32> {
 }
 
 fn main() {
+    rune::prewarm_gpu();
     logging::init();
     let args: Vec<String> = std::env::args().collect();
     if let Some(code) = handle_status_cli(&args) {

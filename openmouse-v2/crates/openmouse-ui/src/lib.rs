@@ -1,7 +1,10 @@
 pub mod app;
 pub mod client;
+pub mod i18n;
 pub mod state;
+pub mod state_extras;
 pub mod theme;
+pub mod themes_catalog;
 pub mod view;
 
 pub use app::{on_key, view};
@@ -138,6 +141,43 @@ pub fn app_spec() -> rune::AppSpec<AppState> {
                     s.profile_sel = Some(id.clone());
                     s.profile_delete_arm = Some(id);
                 }
+            }),
+            ("devices-home", |s: &mut AppState| {
+                s.active_nav = Nav::Devices;
+                s.devices_mode = state_extras::DevicesViewMode::HomeShelf;
+            }),
+            ("overview", |s: &mut AppState| {
+                s.active_nav = Nav::Devices;
+                s.active_tab = "Overview".into();
+            }),
+            ("macros", |s: &mut AppState| {
+                s.active_nav = Nav::Devices;
+                s.active_tab = "Macros".into();
+            }),
+            ("lighting", |s: &mut AppState| {
+                s.active_nav = Nav::Devices;
+                s.active_tab = "Lighting".into();
+            }),
+            ("advanced", |s: &mut AppState| {
+                s.active_nav = Nav::Devices;
+                s.active_tab = "Advanced".into();
+                s.settings.expand_advanced_editors = true;
+            }),
+            ("diagnostics", |s: &mut AppState| {
+                s.active_nav = Nav::Devices;
+                s.active_tab = "Diagnostics".into();
+            }),
+            ("keyboard-he", |s: &mut AppState| {
+                s.active_nav = Nav::Devices;
+                if let Some((k, _)) = s.tiles.iter().find(|(_, t)| t.readout().map(|r| r.is_keyboard).unwrap_or(false)) {
+                    s.selected_key = Some(k.clone());
+                }
+                s.active_tab = "Keyboard".into();
+                s.keyboard.subtab = 1;
+                s.keyboard.selected_keys = vec![16, 29, 30, 31];
+            }),
+            ("daemon-status", |s: &mut AppState| {
+                s.modal = state_extras::ActiveModal::DaemonStatus;
             }),
         ],
         ..rune::AppSpec::new("OpenMouse", (1080.0, 700.0), AppState::new, view)

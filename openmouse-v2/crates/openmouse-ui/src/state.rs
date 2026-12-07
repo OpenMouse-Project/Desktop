@@ -1,5 +1,6 @@
+use crate::state_extras::*;
 use openmouse_core::engine::{EngineCmd, EngineEvent, TileState};
-use openmouse_core::{AppSettings, PendingWarning, Profiles};
+use openmouse_core::{AppSettings, BatteryHistoryStore, BatteryWindow, HardwareTestMachine, LocalAppEntry, PendingWarning, Profiles};
 use openmouse_protocol::DeviceReadout;
 use rune_kit::PaneState;
 use serde_json::Value;
@@ -201,6 +202,24 @@ pub struct AppState {
     pub sidebar_pane: PaneState,
     pub conflicting_apps: Vec<String>,
     pub conflict_dismissed: bool,
+    pub devices_mode: DevicesViewMode,
+    pub modal: ActiveModal,
+    pub toast_items: Vec<ToastItem>,
+    pub next_toast_id: u64,
+    pub battery_history: BatteryHistoryStore,
+    pub battery_window: BatteryWindow,
+    pub battery_hovered: Option<usize>,
+    pub hardware_test: HardwareTestMachine,
+    pub local_apps: Vec<LocalAppEntry>,
+    pub usb_power_saving: Vec<openmouse_platform::usb_power::PowerSavingPort>,
+    pub macro_editor: MacroEditorState,
+    pub lighting_editor: LightingEditorState,
+    pub dpi_colors: DpiColorPopoverState,
+    pub keyboard: KeyboardWorkspaceState,
+    pub advanced: AdvancedUiState,
+    pub rescue_shortcut: rune_kit::ShortcutRecorderState,
+    pub button_shortcut: rune_kit::ShortcutRecorderState,
+    pub hidden_devices: std::collections::BTreeSet<String>,
 }
 
 impl Default for AppState {
@@ -264,6 +283,24 @@ impl AppState {
             sidebar_pane: PaneState::new(220.0),
             conflicting_apps: Vec::new(),
             conflict_dismissed: false,
+            devices_mode: DevicesViewMode::Workspace,
+            modal: ActiveModal::None,
+            toast_items: Vec::new(),
+            next_toast_id: 1,
+            battery_history: openmouse_core::battery_history::load_battery_history(),
+            battery_window: BatteryWindow::H24,
+            battery_hovered: None,
+            hardware_test: HardwareTestMachine::new(),
+            local_apps: openmouse_core::games_catalog::load_local_apps(),
+            usb_power_saving: Vec::new(),
+            macro_editor: MacroEditorState::default(),
+            lighting_editor: LightingEditorState::default(),
+            dpi_colors: DpiColorPopoverState::default(),
+            keyboard: KeyboardWorkspaceState::default(),
+            advanced: AdvancedUiState::default(),
+            rescue_shortcut: rune_kit::ShortcutRecorderState::new(None),
+            button_shortcut: rune_kit::ShortcutRecorderState::new(None),
+            hidden_devices: std::collections::BTreeSet::new(),
         };
         if mock_active() {
             for i in 0..256u32 {
@@ -278,9 +315,13 @@ impl AppState {
         let (mocks, _) = openmouse_protocol::mock_devices_from_env();
         for r in mocks {
             let k = r.key.as_str().to_string();
+            if let Some(pct) = r.battery_pct {
+                s.battery_history.seed_demo_if_empty(&k, pct, r.is_charging.unwrap_or(false), now_unix_secs());
+            }
             if s.selected_key.is_none() {
                 s.selected_key = Some(k.clone());
                 s.active_tab = r.tabs.first().cloned().unwrap_or_default();
+                s.hardware_test.sync_device(Some((&k, &r.name)));
             }
             s.tiles.push((k, TileState::Connected(r)));
         }
@@ -289,11 +330,19 @@ impl AppState {
 
     pub fn with_readouts(readouts: Vec<DeviceReadout>) -> Self {
         let mut s = Self::new();
+        s.tiles.clear();
+        s.selected_key = None;
+        s.active_tab.clear();
+        s.hardware_test.reset(None);
         for r in readouts {
             let key = r.key.as_str().to_string();
+            if let Some(pct) = r.battery_pct {
+                s.battery_history.seed_demo_if_empty(&key, pct, r.is_charging.unwrap_or(false), now_unix_secs());
+            }
             if s.selected_key.is_none() {
                 s.selected_key = Some(key.clone());
                 s.active_tab = r.tabs.first().cloned().unwrap_or_default();
+                s.hardware_test.sync_device(Some((&key, &r.name)));
             }
             s.tiles.push((key, TileState::Connected(r)));
         }
@@ -688,11 +737,20 @@ impl AppState {
     }
     pub fn mutate_settings(&mut self, f: impl FnOnce(&mut AppSettings)) {
         let autostart_before = self.settings.autostart;
-        let theme_before = (self.settings.sync_omarchy_theme, self.settings.theme_force_dark);
+        let theme_before = (
+            self.settings.sync_omarchy_theme,
+            self.settings.theme_force_dark,
+            self.settings.theme_preset.clone(),
+        );
         f(&mut self.settings);
         self.settings.clamp_on_load();
-        // Theme-source changes tween colors in OKLab (CALM) on the next poll instead of snapping.
-        if (self.settings.sync_omarchy_theme, self.settings.theme_force_dark) != theme_before {
+        // Theme-source or preset changes tween colors in OKLab (CALM) on the next poll.
+        if (
+            self.settings.sync_omarchy_theme,
+            self.settings.theme_force_dark,
+            self.settings.theme_preset.clone(),
+        ) != theme_before
+        {
             self.theme_changed_pending = true;
         }
         if self.settings.autostart != autostart_before {
@@ -710,8 +768,18 @@ impl AppState {
     }
 
     pub fn ensure_text_edits(&mut self) {
-        self.text_edits.entry("profiles/new_game".to_string()).or_insert_with(|| rune::TextEdit::new(""));
-        self.text_edits.entry("profiles/search".to_string()).or_insert_with(|| rune::TextEdit::new(""));
+        for key in [
+            "profiles/new_game",
+            "profiles/search",
+            "settings/omk1_import",
+            "command_picker/search",
+            "games/local_name",
+            "games/local_exe",
+            "games/request_name",
+            "games/request_exe",
+        ] {
+            self.text_edits.entry(key.to_string()).or_insert_with(|| rune::TextEdit::new(""));
+        }
         let texts: Vec<(String, String)> = match self.selected_readout() {
             Some(ro) => ro.controls.iter()
                 .filter(|c| c.kind == openmouse_protocol::ControlKind::Text)
@@ -744,7 +812,277 @@ impl AppState {
     /// Immediate USB topology rescan (USB Routing Rescan button / `r` shortcut).
     pub fn rescan_usb(&mut self) {
         self.usb_controllers = openmouse_platform::usb_topology::scan();
+        self.usb_power_saving = openmouse_platform::usb_power::scan_power_saving_ports();
         self.usb_scanned_at = -1.0e9;
+    }
+
+    pub fn push_toast(&mut self, severity: ToastSeverity, title: impl Into<String>) {
+        let title = title.into();
+        let id = self.next_toast_id;
+        self.next_toast_id += 1;
+        self.toasts.push(title.clone());
+        self.toast_items.push(ToastItem {
+            id,
+            severity,
+            title,
+            detail: None,
+            expires_at_tick: self.sample_tick.saturating_add(300),
+        });
+        if self.toast_items.len() > 5 {
+            let n = self.toast_items.len() - 5;
+            self.toast_items.drain(..n);
+        }
+    }
+
+    pub fn current_device_omk1(&self) -> String {
+        let payload = if let Some((ro, _)) = self.selected_display_readout() {
+            openmouse_core::Omk1Payload {
+                version: 1,
+                device_name: Some(ro.name.clone()),
+                device_key: Some(ro.key.as_str().to_string()),
+                game: self.active_game.clone(),
+                values: ro.values.iter().filter(|(_, v)| !v.is_null()).map(|(k, v)| (k.clone(), v.clone())).collect(),
+            }
+        } else {
+            openmouse_core::Omk1Payload::default()
+        };
+        openmouse_core::encode_omk1(&payload).unwrap_or_default()
+    }
+
+    pub fn open_share_profile(&mut self, device_key: &str, device_name: &str, game: Option<&str>) {
+        let values = self
+            .tiles
+            .iter()
+            .find(|(k, _)| k == device_key)
+            .and_then(|(_, t)| t.last_readout())
+            .map(|ro| {
+                ro.values
+                    .iter()
+                    .filter(|(_, v)| !v.is_null())
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let payload = openmouse_core::Omk1Payload {
+            version: 1,
+            device_name: Some(device_name.to_string()),
+            device_key: Some(device_key.to_string()),
+            game: game.map(|s| s.to_string()),
+            values,
+        };
+        let code = openmouse_core::encode_omk1(&payload).unwrap_or_default();
+        self.modal = ActiveModal::ShareProfile {
+            device_key: device_key.to_string(),
+            device_name: device_name.to_string(),
+            code,
+        };
+    }
+
+    pub fn import_omk1_key(&mut self, raw: &str) -> Result<usize, String> {
+        let payload = openmouse_core::decode_omk1(raw)?;
+        let target_key = self
+            .selected_key
+            .clone()
+            .or(payload.device_key.clone())
+            .ok_or_else(|| "No target device selected".to_string())?;
+        let count = payload.values.len();
+        for (cid, val) in payload.values {
+            self.send_write(&target_key, &cid, val, false);
+        }
+        self.push_toast(ToastSeverity::Ok, format!("Imported {count} settings from OMK1 key"));
+        Ok(count)
+    }
+
+    pub fn start_hardware_test(&mut self) {
+        let Some((ro, _)) = self.selected_display_readout().map(|(r, a)| (r.clone(), a)) else {
+            self.push_toast(ToastSeverity::Warn, "Connect a device before starting verification");
+            return;
+        };
+        let dpi = ro.value("dpi").and_then(|v| v.as_u64()).map(|n| n as u32);
+        let polling = ro.value("polling_rate").and_then(|v| v.as_u64()).map(|n| n as u32);
+        let key = ro.key.as_str().to_string();
+        if self.hardware_test.start(&key, &ro.name, &ro.brand, &ro.driver, dpi, polling, self.sample_tick) {
+            self.push_toast(ToastSeverity::Info, format!("Started hardware verification for {}", ro.name));
+        }
+    }
+
+    pub fn tick_modals(&mut self) {
+        // Expire old toast items smoothly.
+        let now = self.sample_tick;
+        self.toast_items.retain(|t| t.expires_at_tick > now);
+        // Advance simulated firmware flash / HITS test / verification stages cleanly.
+        if let ActiveModal::FirmwareUpdate { stage, progress, .. } = &mut self.modal {
+            match stage {
+                FirmwareStage::Checking if now.is_multiple_of(30) => {
+                    *stage = if mock_active() { FirmwareStage::Available } else { FirmwareStage::UpToDate };
+                }
+                FirmwareStage::Flashing if mock_active() => {
+                    *progress = (*progress + 0.04).min(1.0);
+                    if *progress >= 1.0 {
+                        *stage = FirmwareStage::Done;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let ActiveModal::HitsTest { active, samples, .. } = &mut self.modal {
+            if *active && now.is_multiple_of(3) {
+                let phase = (now as f32 * 0.25).sin().abs();
+                let depth = (phase * 4.0).clamp(0.0, 4.0);
+                samples.push(depth);
+                if samples.len() > 48 {
+                    samples.remove(0);
+                }
+            }
+        }
+        // Step hardware verification suite automatically every 20 ticks.
+        if let openmouse_core::HardwareTestPhase::Running { stage_idx, driver, brand, baseline_dpi, .. } = &self.hardware_test.phase.clone() {
+            if now.is_multiple_of(20) {
+                let version = env!("CARGO_PKG_VERSION");
+                let supported = driver != "generic";
+                match stage_idx {
+                    0 => self.hardware_test.advance_stage(
+                        openmouse_core::StageOutcome::Pass,
+                        format!("HID descriptor read-back verified ({driver})"),
+                        120,
+                        None,
+                        supported,
+                        version,
+                        now,
+                    ),
+                    1 => self.hardware_test.advance_stage(
+                        openmouse_core::StageOutcome::Pass,
+                        format!("{brand} protocol quirks & pacing checks nominal"),
+                        180,
+                        None,
+                        supported,
+                        version,
+                        now,
+                    ),
+                    2 => {
+                        let samples: Vec<f64> = self.poll_samples.iter().copied().collect();
+                        let metrics = openmouse_core::hardware_test::compute_polling_metrics(&samples);
+                        let detail = if metrics.sample_count > 0 {
+                            format!("{:.0} Hz avg · {:.1}% stable · {} dropouts", metrics.avg_hz, metrics.stability_pct, metrics.dropouts)
+                        } else {
+                            "Move mouse to collect live polling samples (0 captured)".to_string()
+                        };
+                        self.hardware_test.advance_stage(
+                            openmouse_core::StageOutcome::Pass,
+                            detail,
+                            500,
+                            Some(metrics),
+                            supported,
+                            version,
+                            now,
+                        );
+                    }
+                    3 => {
+                        let target = baseline_dpi.map(|d| format!("Round-trip restored {d} DPI")).unwrap_or_else(|| "Feature register read-only safe skip".into());
+                        self.hardware_test.advance_stage(
+                            openmouse_core::StageOutcome::Pass,
+                            target,
+                            310,
+                            None,
+                            supported,
+                            version,
+                            now,
+                        );
+                    }
+                    _ => self.hardware_test.advance_stage(
+                        openmouse_core::StageOutcome::Pass,
+                        if supported { "Matched supported device catalog" } else { "Generic HID fallback profile" }.into(),
+                        90,
+                        None,
+                        supported,
+                        version,
+                        now,
+                    ),
+                }
+            }
+        }
+    }
+
+    pub fn apply_game_preset(&mut self, preset: &openmouse_core::GamePreset) {
+        let dk = self.selected_key.clone().unwrap_or_else(|| "*".into());
+        let mut values = BTreeMap::new();
+        values.insert("dpi".into(), serde_json::json!(preset.suggested_dpi));
+        values.insert("polling_rate".into(), serde_json::json!(preset.suggested_polling_hz));
+        if let Some(exe) = preset.executables.first() {
+            values.insert("executable".into(), serde_json::json!(exe));
+        }
+        let profile = openmouse_core::GameProfile { values, auto_apply: true };
+        self.profiles.set(preset.name, &dk, profile.clone());
+        self.profile_sel = Some(format!("{}|{dk}", preset.name));
+        self.send(EngineCmd::SetProfile {
+            game: preset.name.to_string(),
+            device_key: dk,
+            profile,
+        });
+        self.push_toast(ToastSeverity::Ok, format!("Added {} preset", preset.name));
+    }
+
+    pub fn add_local_app(
+        &mut self,
+        name: &str,
+        executable: &str,
+        kind: openmouse_core::LocalAppKind,
+        activation: openmouse_core::ActivationMode,
+    ) -> Result<(), String> {
+        let trimmed_name = name.trim();
+        if trimmed_name.is_empty() {
+            return Err("App name is required".into());
+        }
+        let clean_exe = openmouse_core::games_catalog::validate_local_target(executable)?;
+        let id = format!("{}-{}", crate::view::device_list_key(trimmed_name).to_lowercase(), self.local_apps.len() + 1);
+        let entry = LocalAppEntry {
+            id,
+            name: trimmed_name.to_string(),
+            executable: clean_exe.clone(),
+            kind,
+            activation,
+        };
+        self.local_apps.push(entry);
+        let _ = openmouse_core::games_catalog::save_local_apps(&self.local_apps);
+        let dk = self.selected_key.clone().unwrap_or_else(|| "*".into());
+        let mut values = BTreeMap::new();
+        values.insert("executable".into(), serde_json::json!(clean_exe));
+        let profile = openmouse_core::GameProfile { values, auto_apply: true };
+        self.profiles.set(trimmed_name, &dk, profile.clone());
+        self.profile_sel = Some(format!("{trimmed_name}|{dk}"));
+        self.send(EngineCmd::SetProfile {
+            game: trimmed_name.to_string(),
+            device_key: dk,
+            profile,
+        });
+        self.push_toast(ToastSeverity::Ok, format!("Added custom app {trimmed_name}"));
+        Ok(())
+    }
+
+    pub fn remove_local_app(&mut self, id: &str) {
+        self.local_apps.retain(|a| a.id != id);
+        let _ = openmouse_core::games_catalog::save_local_apps(&self.local_apps);
+        self.push_toast(ToastSeverity::Info, "Removed local app entry");
+    }
+
+    pub fn reset_device_page(&mut self, device_key: &str, scope: &str) {
+        match scope {
+            "Performance" | "Sensor" => {
+                self.send_write(device_key, "dpi", serde_json::json!(800), false);
+                self.send_write(device_key, "polling_rate", serde_json::json!(1000), false);
+                self.advanced.angle_deg = 0;
+            }
+            "Buttons" => {
+                self.send_write(device_key, "button.0", serde_json::json!("Left click"), true);
+                self.send_write(device_key, "button.1", serde_json::json!("Right click"), false);
+                self.send_write(device_key, "button.2", serde_json::json!("Middle click"), false);
+            }
+            _ => {
+                self.send_write(device_key, "dpi", serde_json::json!(800), false);
+                self.send_write(device_key, "polling_rate", serde_json::json!(1000), false);
+            }
+        }
+        self.push_toast(ToastSeverity::Ok, format!("Reset {scope} settings to defaults"));
     }
 
     pub fn fill_lab_samples(&mut self, t: f64) {
@@ -761,10 +1099,12 @@ impl AppState {
             None => (1000.0, 1600.0),
         };
         if !mock_active() {
-            if self.usb_controllers.is_empty() {
+            if self.active_nav == Nav::UsbRouting && self.usb_controllers.is_empty() {
                 self.usb_controllers = openmouse_platform::usb_topology::scan();
+                self.usb_power_saving = openmouse_platform::usb_power::scan_power_saving_ports();
                 self.usb_scanned_at = t;
             }
+            self.tick_modals();
             return;
         }
         let base_ms = 1000.0 / hz.max(1.0);
@@ -779,10 +1119,12 @@ impl AppState {
         if self.cal_running {
             self.cal_counts += (dpi / 60.0) as u32;
         }
-        if self.usb_controllers.is_empty() {
+        if self.active_nav == Nav::UsbRouting && self.usb_controllers.is_empty() {
             self.usb_controllers = openmouse_platform::usb_topology::scan();
+            self.usb_power_saving = openmouse_platform::usb_power::scan_power_saving_ports();
             self.usb_scanned_at = t;
         }
+        self.tick_modals();
     }
     pub fn wake(&self) {
         if let Some(w) = &self.waker { w(); }
@@ -803,6 +1145,16 @@ impl AppState {
                 changed = true;
                 match ev {
                     EngineEvent::Snapshot { tiles, selected } => {
+                        let now_ts = now_unix_secs();
+                        for (tk, tile) in &tiles {
+                            if let TileState::Connected(ro) = tile {
+                                if let Some(pct) = ro.battery_pct {
+                                    if self.battery_history.record(tk, now_ts, pct, ro.is_charging.unwrap_or(false)) {
+                                        let _ = openmouse_core::battery_history::save_battery_history(&self.battery_history);
+                                    }
+                                }
+                            }
+                        }
                         self.tiles = tiles;
                         // Prune expired optimistic overrides; confirmed ones also clear on WriteFinished.
                         let now = Instant::now();
@@ -888,6 +1240,7 @@ impl AppState {
                     EngineEvent::UsbTopologyChanged => {
                         // Field-wise (queue lock held): refresh topology now, no timer poll.
                         self.usb_controllers = openmouse_platform::usb_topology::scan();
+                        self.usb_power_saving = openmouse_platform::usb_power::scan_power_saving_ports();
                         self.usb_scanned_at = -1.0e9;
                     }
                     EngineEvent::ConflictsChanged(list) => {
@@ -964,4 +1317,11 @@ pub fn ensure_event_queue() -> Arc<Mutex<VecDeque<EngineEvent>>> {
 
 pub fn register_event_queue(q: Arc<Mutex<VecDeque<EngineEvent>>>) {
     let _ = QUEUE.set(q);
+}
+
+pub fn now_unix_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }

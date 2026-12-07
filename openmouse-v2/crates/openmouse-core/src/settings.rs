@@ -41,6 +41,35 @@ pub struct AppSettings {
     pub battery_saver_polling: bool,
     #[serde(default = "default_25")]
     pub battery_saver_threshold: u8,
+    /// Manual theme preset from Doc 10 ("default", "emerald", "matt", "violet",
+    /// "ice", "ember", "mono", "oled", "miku", "catppuccin-mocha",
+    /// "catppuccin-macchiato", "catppuccin-frappe", "nier", "light").
+    #[serde(default = "default_theme_preset", alias = "theme")]
+    pub theme_preset: String,
+    /// UI locale code from Doc 10 (en, pt, es, fr, de, zh, ja, ko, ru, vi, ar, tr).
+    #[serde(default = "default_locale")]
+    pub locale: String,
+    /// Optional subtle UI feedback sound toggle (Doc 10 Behaviour).
+    #[serde(default)]
+    pub sound_effects: bool,
+    /// Expand advanced brand editors by default (Doc 05/10 Behaviour).
+    #[serde(default)]
+    pub expand_advanced_editors: bool,
+    /// Show experimental hardware controls such as EGG 8K raw divider (Doc 05/10).
+    #[serde(default)]
+    pub show_experimental: bool,
+    /// Persisted sidebar collapse state (Doc 00 `openmouse-sidebar-collapsed-v1`).
+    #[serde(default)]
+    pub sidebar_collapsed: bool,
+    /// Last seen What's New dialog version (Doc 00 `openmouse-whats-new-seen-v1`).
+    #[serde(default)]
+    pub whats_new_seen_version: String,
+    /// Dismissed NewsBanner version (Doc 00 `openmouse-news-dismissed-v1`).
+    #[serde(default)]
+    pub news_dismissed_version: String,
+    /// Custom rescue hotkey string (Doc 10).
+    #[serde(default = "default_rescue_hotkey")]
+    pub rescue_hotkey: String,
 }
 
 impl Default for AppSettings {
@@ -50,7 +79,16 @@ impl Default for AppSettings {
                sync_omarchy_theme: true, theme_force_dark: None, font_smoothing: default_font_smoothing(), compact_density: true,
                apply_instantly: false, focus_switching: true,
                reduce_motion: false,
-               battery_saver_polling: true, battery_saver_threshold: 25 }
+               battery_saver_polling: true, battery_saver_threshold: 25,
+               theme_preset: default_theme_preset(),
+               locale: default_locale(),
+               sound_effects: false,
+               expand_advanced_editors: false,
+               show_experimental: false,
+               sidebar_collapsed: false,
+               whats_new_seen_version: String::new(),
+               news_dismissed_version: String::new(),
+               rescue_hotkey: default_rescue_hotkey() }
     }
 }
 
@@ -65,6 +103,9 @@ impl AppSettings {
 
 fn default_true() -> bool { true }
 fn default_font_smoothing() -> String { "windfoil".into() }
+fn default_theme_preset() -> String { "default".into() }
+fn default_locale() -> String { "en".into() }
+fn default_rescue_hotkey() -> String { "Ctrl+Alt+Shift+L".into() }
 fn default_opacity() -> u8 { 100 }
 fn default_blur() -> u8 { 20 }
 fn default_20() -> u8 { 20 }

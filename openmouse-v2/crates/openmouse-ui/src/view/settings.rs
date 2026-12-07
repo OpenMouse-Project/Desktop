@@ -251,7 +251,7 @@ fn daemon_status() -> String {
     }
 }
 
-pub fn view(s: &AppState, kit: &Kit) -> El {
+pub fn view(s: &AppState, kit: &Kit, layer: &mut Vec<El>) -> El {
     let st = s.settings.clone();
     // Undetected Omarchy: switch renders OFF + disabled (never a bright ON for a missing theme).
     let omarchy_detected = s.omarchy_theme.is_some();
@@ -310,7 +310,7 @@ pub fn view(s: &AppState, kit: &Kit) -> El {
     #[cfg(debug_assertions)]
     appearance_rows.insert(5, anim_speed_row(s, kit));
     let appearance = section_card(kit, "appearance", "Appearance", appearance_rows);
-    let system = section_card(kit, "system", "System", vec![
+    let mut system_rows = vec![
         slider_row(kit, "low_battery", "Low-battery threshold", st.low_battery_threshold as f32, 5.0, 50.0, |x, v| x.low_battery_threshold = (v.round() as i32).clamp(5, 50) as u8),
         switch_row(kit, "om/settings/battery_saver", "Battery-adaptive polling", None, st.battery_saver_polling, false, |x| x.battery_saver_polling = !x.battery_saver_polling),
         slider_row(kit, "battery_saver_threshold", "Battery saver below (%)", st.battery_saver_threshold as f32, 10.0, 50.0, |x, v| x.battery_saver_threshold = (v.round() as i32).clamp(10, 50) as u8),
@@ -318,8 +318,11 @@ pub fn view(s: &AppState, kit: &Kit) -> El {
         switch_row(kit, "om/settings/conflict_alerts", "Conflict app alerts", None, st.always_alert_conflicts, false, |x| x.always_alert_conflicts = !x.always_alert_conflicts),
         switch_row(kit, "om/settings/apply_instantly", "Apply changes instantly", None, st.apply_instantly, false, |x| x.apply_instantly = !x.apply_instantly),
         switch_row(kit, "om/settings/focus_switching", "Focus-aware profile switching", None, st.focus_switching, false, |x| x.focus_switching = !x.focus_switching),
-        value_row(kit, "om/settings/rescue_hotkey", "Rescue hotkey", "Ctrl+Alt+Shift+L \u{00B7} not registered".into()),
-    ]);
+    ];
+    system_rows.extend(crate::view::settings_extras::locale_and_behaviour_rows(s, kit, layer));
+    let system = section_card(kit, "system", "System & Behaviour", system_rows);
+    let themes_card = crate::view::settings_extras::themes_grid_card(s, kit);
+    let omk1_card = crate::view::settings_extras::profile_key_card(s, kit);
     let about = section_card(kit, "about", "About", vec![
         value_row(kit, "om/settings/version", "Version", format!("OpenMouse {}", env!("CARGO_PKG_VERSION"))),
         value_row(kit, "om/settings/daemon", "Daemon", daemon_status()),
@@ -332,6 +335,7 @@ pub fn view(s: &AppState, kit: &Kit) -> El {
             .child(check_updates)
             .child(open_logs),
         value_row(kit, "om/settings/session", "Marketplace session", st.marketplace_session.clone().unwrap_or_else(|| "none".to_string())),
+        crate::view::settings_extras::reset_preferences_row(kit),
     ]);
 
     let list = col()
@@ -342,7 +346,9 @@ pub fn view(s: &AppState, kit: &Kit) -> El {
         .gap(12.0)
         .pb(16.0)
         .child(appearance)
+        .child(themes_card)
         .child(system)
+        .child(omk1_card)
         .child(about);
 
     col()
