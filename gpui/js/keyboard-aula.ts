@@ -167,7 +167,6 @@ async function setLights(client: any, wanted: any) {
   const [r, g, b] = rgb as number[];
   const status = await client.readStatus();
   const memory = `${client.device.productId}:${status.activeProfile ?? 0}`;
-  beforeOff.set(memory, effect);
   const brightness = Math.round((wanted.brightness / 100) * AULA_MAIN_LIGHTING_MAX_BRIGHTNESS);
   const confirmed: AulaLightingState = await client.setLighting("main", {
     mode: wanted.on ? effect : 0,
@@ -178,6 +177,7 @@ async function setLights(client: any, wanted: any) {
     brightness,
     speed: wanted.speed,
   });
+  if (!wanted.on) beforeOff.set(memory, effect);
   return describeMainLighting(confirmed, memory);
 }
 
@@ -361,6 +361,21 @@ async function setActuation(client: any, args: any) {
   let rtMap = new Map((await client.readRapidTrigger(0, system, keyIds) as AulaKeyRapidTriggerEntry[]).map((e) => [e.keyId, e]));
   let dzMap = new Map((await client.readDeadzone(keyIds) as AulaKeyDeadzoneEntry[]).map((e) => [e.keyId, e]));
 
+  let rtEntries: AulaKeyRapidTriggerEntry[] | null = null;
+  if (patch.mode !== undefined || patch.rtPress !== undefined || patch.rtRelease !== undefined) {
+    const editingDistances = patch.rtPress !== undefined || patch.rtRelease !== undefined;
+    rtEntries = keyIds.map((keyId) => {
+      const prev = rtMap.get(keyId);
+      const enabled = patch.mode !== undefined ? patch.mode === 1 : (prev?.enabled ?? false);
+      if (editingDistances && !enabled) {
+        throw new RangeError("Select Rapid trigger mode before changing Rapid trigger distances.");
+      }
+      const pressUm = patch.rtPress !== undefined ? Math.round(patch.rtPress * 1000) : (prev?.pressUm || 100);
+      const releaseUm = patch.rtRelease !== undefined ? Math.round(patch.rtRelease * 1000) : (prev?.releaseUm || 100);
+      return { keyId, enabled, pressUm: enabled ? pressUm : 0, releaseUm: enabled ? releaseUm : 0 };
+    });
+  }
+
   if (patch.travel !== undefined) {
     const travelUm = Math.round(patch.travel * 1000);
     const confirmed: AulaKeyTravelEntry[] = await client.setKeyTravel(
@@ -371,19 +386,8 @@ async function setActuation(client: any, args: any) {
     travelMap = new Map(confirmed.map((e) => [e.keyId, e]));
   }
 
-  if (patch.mode !== undefined || patch.rtPress !== undefined || patch.rtRelease !== undefined) {
-    const editingDistances = patch.rtPress !== undefined || patch.rtRelease !== undefined;
-    const entries: AulaKeyRapidTriggerEntry[] = keyIds.map((keyId) => {
-      const prev = rtMap.get(keyId);
-      const enabled = patch.mode !== undefined ? patch.mode === 1 : (prev?.enabled ?? false);
-      if (editingDistances && !enabled) {
-        throw new RangeError("Select Rapid trigger mode before changing Rapid trigger distances.");
-      }
-      const pressUm = patch.rtPress !== undefined ? Math.round(patch.rtPress * 1000) : (prev?.pressUm || 100);
-      const releaseUm = patch.rtRelease !== undefined ? Math.round(patch.rtRelease * 1000) : (prev?.releaseUm || 100);
-      return { keyId, enabled, pressUm: enabled ? pressUm : 0, releaseUm: enabled ? releaseUm : 0 };
-    });
-    const confirmed: AulaKeyRapidTriggerEntry[] = await client.setRapidTrigger(0, system, entries);
+  if (rtEntries) {
+    const confirmed: AulaKeyRapidTriggerEntry[] = await client.setRapidTrigger(0, system, rtEntries);
     rtMap = new Map(confirmed.map((e) => [e.keyId, e]));
   }
 
