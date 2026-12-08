@@ -17,6 +17,7 @@ import { SUPPORTED_HID_FILTERS } from "@openmouse/keyboard-protocol/drivers/vend
 import { listHidInterfaces, TauriHidDevice, type HidInterfaceInfo } from "./native-hid/tauri-hid-device";
 import { isHidBusyError, withHidOpenLock } from "./native-hid/hid-open-lock";
 import { isLogitechKeyboardControl, logitechKeyboardSections, writeLogitechKeyboard } from "./keyboard-logitech";
+import { isRazerKeyboardControl, razerSections, writeRazerKeyboard } from "./keyboard-razer";
 
 type KeyboardInterface = HidInterfaceInfo & { receiverKey?: string };
 
@@ -176,6 +177,10 @@ function sharedSections(client: any, status: any) {
   return sections;
 }
 
+async function genericSections(client: any, brand: string, status: any) {
+  return [...sharedSections(client, status), ...(brand === "Razer" ? await razerSections(client, status) : [])];
+}
+
 async function writeSharedKeyboard(client: any, action: string, value: unknown): Promise<void> {
   const id = action.slice(`control:${SHARED}`.length);
   if (id === "profile") {
@@ -246,7 +251,7 @@ export async function connectKeyboard(info: KeyboardInterface) {
       ? await logitechKeyboardSections(client, info.key, status.logitech)
       : brand === "MCHOSE" ? await mchoseSections(client)
       : brand === "AULA" ? aulaSections(status) : [];
-    const sections = brandSections.length || brand === "VIA" ? brandSections : sharedSections(client, status);
+    const sections = brandSections.length || brand === "VIA" ? brandSections : await genericSections(client, brand, status);
     const readout = describeKeyboard(info.key, brand, {
       ...status, pollingRateHz: rates.pollingRateHz, supportedPollingRates: rates.supportedPollingRates,
       ui: brandSections.length ? { ...status.ui, settingsReady: true, statusNote: undefined }
@@ -332,12 +337,17 @@ export async function writeKeyboard(info: KeyboardInterface, action: string, val
       };
     });
   }
-  if (isSharedKeyboardControl(action)) {
+  if (isSharedKeyboardControl(action) || isRazerKeyboardControl(action)) {
     return withKeyboard(info, async (client, brand) => {
-      await writeSharedKeyboard(client, action, value);
+      if (isRazerKeyboardControl(action)) {
+        if (brand !== "Razer") throw new Error("This control requires a Razer keyboard.");
+        await writeRazerKeyboard(client, action, value);
+      } else {
+        await writeSharedKeyboard(client, action, value);
+      }
       const status = await client.readStatus();
       const readout = describeKeyboard(info.key, brand, status);
-      return { tabs: { ...readout.tabs, advanced: [...sharedSections(client, status), ...readout.tabs.advanced] } };
+      return { tabs: { ...readout.tabs, advanced: [...await genericSections(client, brand, status), ...readout.tabs.advanced] } };
     });
   }
   if (action !== "pollingRate") throw new Error("This app can't change that on a keyboard yet.");
