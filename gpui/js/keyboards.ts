@@ -11,6 +11,8 @@ import { VIA_USAGE, VIA_USAGE_PAGE } from "@openmouse/keyboard-protocol/via";
 import { WUQUE_FEATURES, wuqueOp } from "./keyboard-wuque";
 import { VIA_FEATURES, viaMacroOp, viaMacroPanel, viaOp, viaSections, viaWrite } from "./keyboard-via";
 import { isMchoseKeyboardControl, MCHOSE_FEATURES, mchoseOp, mchoseSections, writeMchoseKeyboard } from "./keyboard-mchose";
+import { AULA_FEATURES, aulaLightingSections, aulaOp, aulaSections, isAulaKeyboardControl, writeAulaKeyboard } from "./keyboard-aula";
+import { AULA_POLLING_RATES } from "@openmouse/keyboard-protocol/aula";
 import { DEVICE_DRIVERS, type DeviceDriver } from "@openmouse/keyboard-protocol/drivers/registry";
 import { SUPPORTED_HID_FILTERS } from "@openmouse/keyboard-protocol/drivers/vendors";
 import { listHidInterfaces, TauriHidDevice, type HidInterfaceInfo } from "./native-hid/tauri-hid-device";
@@ -156,6 +158,9 @@ export function describeKeyboard(key: string, brand: string, status: any) {
     facts.push(["VIA protocol", String(status.via.protocolVersion)]);
     facts.push(["Layers", status.via.layerCount == null ? null : String(status.via.layerCount)]);
   }
+  if (status.aula) {
+    facts.push(["Model ID", status.aula.modelId]);
+  }
   const controls = facts
     .filter(([, value]) => value)
     .map(([label, value], i) => ({ id: `kb.info.${i}`, label, kind: "info", current: String(value) }));
@@ -168,7 +173,11 @@ export function describeKeyboard(key: string, brand: string, status: any) {
     status: {
       ...status,
       firmware: version ? [version] : status.firmware ?? [],
-      keyboardFeatures: brand === "Wuque Studio" ? WUQUE_FEATURES : brand === "VIA" ? VIA_FEATURES : brand === "MCHOSE" ? MCHOSE_FEATURES : null,
+      ...(status.aula?.battery ? {
+        batteryPercent: status.aula.battery.percent,
+        batteryState: status.aula.battery.full ? "Full" : status.aula.battery.charging ? "Charging" : "Discharging",
+      } : {}),
+      keyboardFeatures: brand === "Wuque Studio" ? WUQUE_FEATURES : brand === "VIA" ? VIA_FEATURES : brand === "MCHOSE" ? MCHOSE_FEATURES : brand === "AULA" ? AULA_FEATURES : null,
     },
     controls: null,
     tabs: {
@@ -184,16 +193,21 @@ export function describeKeyboard(key: string, brand: string, status: any) {
 export async function connectKeyboard(info: KeyboardInterface) {
   return withKeyboard(info, async (client, brand) => {
     const status = await client.readStatus();
-    const rates = status.logitech ?? await polling(client);
+    const rates = status.logitech
+      ?? (status.aula ? { pollingRateHz: status.aula.pollingRateHz, supportedPollingRates: [...AULA_POLLING_RATES] } : await polling(client));
     const sections = status.logitech?.onboardMemory
       ? await logitechKeyboardSections(client, info.key, status.logitech)
-      : brand === "MCHOSE" ? await mchoseSections(client) : [];
+      : brand === "MCHOSE" ? await mchoseSections(client)
+      : brand === "AULA" ? aulaSections(status) : [];
     const readout = describeKeyboard(info.key, brand, {
       ...status, pollingRateHz: rates.pollingRateHz, supportedPollingRates: rates.supportedPollingRates,
       // These controls are offered only after the hardware returns a profile.
       ui: sections.length ? { ...status.ui, settingsReady: true, statusNote: undefined } : brand === "VIA" ? { ...status.ui, settingsReady: true } : status.ui,
     });
     readout.tabs.advanced.unshift(...sections);
+    if (brand === "AULA") {
+      (readout.tabs as any).keyboardLighting = aulaLightingSections(status);
+    }
     if (brand === "VIA") {
       const via = await viaSections(client, info).catch(() => null);
       if (via) {
@@ -218,6 +232,7 @@ export async function keyboardOp(info: HidInterfaceInfo, op: string, args: any):
     if (brand === "VIA") return viaOp(client, info, op, args);
     if (brand === "Wuque Studio") return wuqueOp(client, op, args);
     if (brand === "MCHOSE") return mchoseOp(client, op, args);
+    if (brand === "AULA") return aulaOp(client, op, args);
     throw new Error("This app can't change that on this keyboard yet.");
   });
 }
@@ -253,8 +268,27 @@ export async function writeKeyboard(info: KeyboardInterface, action: string, val
       return { tabs: { ...readout.tabs, advanced: [...await mchoseSections(client), ...readout.tabs.advanced] } };
     });
   }
+  if (isAulaKeyboardControl(action)) {
+    return withKeyboard(info, async (client, brand) => {
+      if (brand !== "AULA") throw new Error("This control requires an AULA keyboard.");
+      await writeAulaKeyboard(client, action, value);
+      const status = await client.readStatus();
+      const readout = describeKeyboard(info.key, brand, status);
+      return {
+        tabs: {
+          ...readout.tabs,
+          advanced: [...aulaSections(status), ...readout.tabs.advanced],
+          keyboardLighting: aulaLightingSections(status),
+        },
+      };
+    });
+  }
   if (action !== "pollingRate") throw new Error("This app can't change that on a keyboard yet.");
   return withKeyboard(info, async (client, brand) => {
+    if (brand === "AULA") {
+      const rate = Number(value);
+      return await client.setPollingRate(rate);
+    }
     if (brand === "Logitech") {
       const { logitech } = await client.readStatus();
       const rate = Number(value);
