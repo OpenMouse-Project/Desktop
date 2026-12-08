@@ -22,8 +22,8 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import type { MouseLighting, MouseStatus } from "@openmouse/protocol/drivers/mouse-types";
-import { candidatesForDevice } from "./brands";
-import { TauriHidDevice, type HidInterfaceInfo } from "./tauri-hid-device";
+import { candidatesForDevice, createCandidateClient, dropRetainedClients, isTransportDisconnectError } from "./brands";
+import type { HidInterfaceInfo } from "./tauri-hid-device";
 import { isQueuedNotProcessedError, withHidOpenLockRetrying } from "./hid-open-lock";
 
 /**
@@ -85,7 +85,7 @@ export function deviceCapabilities(info: HidInterfaceInfo): DeviceCapabilities {
   // class, so a getter that throws must read as "capability not offered"
   // rather than take the whole device page down with it.
   try {
-    const client = candidate.create(new TauriHidDevice(info)) as unknown as {
+    const client = createCandidateClient(info, candidate) as unknown as {
       getSleepOptions?: () => readonly number[];
       getLowPowerOptions?: () => readonly number[];
       getDebounceMaxMs?: () => number;
@@ -278,8 +278,7 @@ async function withClientLocked<T>(
     throw new Error(`This device's driver doesn't support ${label}.`);
   }
   for (const candidate of candidates) {
-    const device = new TauriHidDevice(info, candidate.preferredCollection);
-    const client = candidate.create(device) as unknown as WritableClient | null;
+    const client = createCandidateClient(info, candidate) as unknown as WritableClient | null;
     if (!client) continue;
     const name = client.constructor.name || candidate.brand;
     let message = "";
@@ -308,7 +307,10 @@ async function withClientLocked<T>(
       } catch (error) {
         await client.close().catch(() => undefined);
         message = error instanceof Error ? error.message : String(error);
-        if (!isQueuedNotProcessedError(message)) break;
+        if (!isQueuedNotProcessedError(message)) {
+          if (isTransportDisconnectError(message)) dropRetainedClients(info.key);
+          break;
+        }
         if (attempt < DEVICE_BUSY_RETRIES - 1) {
           await delay(DEVICE_BUSY_RETRY_DELAY_MS);
         }

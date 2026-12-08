@@ -189,3 +189,50 @@ function brandServesVendor(brand: string, vendorId: number): boolean {
     ([key, id]) => normalise(key) === normalise(brand) && id === vendorId,
   );
 }
+
+/**
+ * Drivers that attach model-specific setters during `readStatus()` and retain
+ * write-only shadow state (DPI table, button map, lighting) across calls.
+ * Keep the JS instance per interface while still opening/closing its HID
+ * transport around every read or write.
+ */
+const RETAINED_DRIVER_NAMES = new Set(["KmartHidClient"]);
+const retainedClients = new Map<string, { interfaceKey: string; connectionToken: string; client: SupportedClient }>();
+
+export function createCandidateClient(
+  info: HidInterfaceInfo,
+  candidate: BrandedCandidate,
+): SupportedClient | null {
+  const cacheKey = `${info.key}::${candidate.brand}`;
+  const token = info.connectionToken ?? "";
+  const existing = retainedClients.get(cacheKey);
+  if (existing && existing.connectionToken === token) return existing.client;
+  if (existing) retainedClients.delete(cacheKey);
+  const client = candidate.create(new TauriHidDevice(info, candidate.preferredCollection));
+  if (client && RETAINED_DRIVER_NAMES.has(client.constructor.name)) {
+    retainedClients.set(cacheKey, { interfaceKey: info.key, connectionToken: token, client });
+  }
+  return client;
+}
+
+/** Drop all retained driver instances for an interface (on disconnect / transport loss). */
+export function dropRetainedClients(interfaceKey: string): void {
+  for (const [cacheKey, entry] of retainedClients) {
+    if (entry.interfaceKey === interfaceKey) retainedClients.delete(cacheKey);
+  }
+}
+
+/** Evict retained driver instances whose physical interface disappeared or changed connection token. */
+export function pruneRetainedClients(activeTokens: ReadonlyMap<string, string>): void {
+  for (const [cacheKey, entry] of retainedClients) {
+    const token = activeTokens.get(entry.interfaceKey);
+    if (token === undefined || token !== entry.connectionToken) {
+      retainedClients.delete(cacheKey);
+    }
+  }
+}
+
+/** True only when an error indicates physical disconnect / transport loss (not sleep or validation). */
+export function isTransportDisconnectError(message: string): boolean {
+  return /disconnect|no such device|not found|not open|gone|input\/output error|io error|device.*closed|failed to open/i.test(message);
+}

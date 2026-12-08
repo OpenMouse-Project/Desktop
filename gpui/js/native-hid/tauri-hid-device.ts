@@ -41,6 +41,8 @@ export interface HidInterfaceInfo {
    * this to decide whether they can drive the device.
    */
   collections: HIDCollectionInfo[];
+  /** Physical connection fingerprint from Rust `hid_list_interfaces` (sorted OS paths + serials). */
+  connectionToken?: string;
 }
 
 interface HidInputReportPayload {

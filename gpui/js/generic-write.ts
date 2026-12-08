@@ -5,8 +5,8 @@
 // and a few delayed re-runs when a wireless mouse had the command queued rather
 // than processed.
 
-import { candidatesForDevice } from "./native-hid/brands";
-import { TauriHidDevice, type HidInterfaceInfo } from "./native-hid/tauri-hid-device";
+import { candidatesForDevice, createCandidateClient, dropRetainedClients, isTransportDisconnectError } from "./native-hid/brands";
+import type { HidInterfaceInfo } from "./native-hid/tauri-hid-device";
 import { isQueuedNotProcessedError, withHidOpenLockRetrying } from "./native-hid/hid-open-lock";
 
 const OPEN_TIMEOUT_MS = 3000;
@@ -35,7 +35,7 @@ export function callClientMethod(info: HidInterfaceInfo, method: string, ...args
     if (candidates.length === 0) throw new Error(`This device's driver doesn't support ${method}.`);
     const attempts: string[] = [];
     for (const candidate of candidates) {
-      const client = candidate.create(new TauriHidDevice(info, candidate.preferredCollection)) as any;
+      const client = createCandidateClient(info, candidate) as any;
       if (!client) continue;
       const name = client.constructor.name || candidate.brand;
       let message = "";
@@ -56,7 +56,10 @@ export function callClientMethod(info: HidInterfaceInfo, method: string, ...args
         } catch (error) {
           await client.close().catch(() => undefined);
           message = error instanceof Error ? error.message : String(error);
-          if (!isQueuedNotProcessedError(message)) break;
+          if (!isQueuedNotProcessedError(message)) {
+            if (isTransportDisconnectError(message)) dropRetainedClients(info.key);
+            break;
+          }
           if (attempt < BUSY_RETRIES - 1) await delay(BUSY_RETRY_DELAY_MS);
         }
       }
