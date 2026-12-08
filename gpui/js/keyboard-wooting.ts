@@ -279,6 +279,16 @@ const info = (id: string, label: string, current: string) => ({ id: PREFIX + id,
 const number = (id: string, label: string, current: number, min: number, max: number, step: number, unit?: string) =>
   ({ id: PREFIX + id, label, kind: "number", current, min, max, step, decimals: step < 1 ? 2 : 0, ...(unit ? { unit } : {}) });
 
+const DKS_POINTS = ["Start of press", "Fully pressed", "Released from fully pressed", "Fully released"];
+
+async function confirmAkc(client: any, keyIndex: number, layer: number, present: boolean) {
+  const combos = (await client.readStatus()).akc?.combos;
+  if (!Array.isArray(combos)) throw new Error("The keyboard didn't report its advanced keys after the change.");
+  if (combos.some((combo: any) => combo.keyIndex === keyIndex && combo.layer === layer) !== present) {
+    throw new Error(present ? "The keyboard didn't keep the advanced key." : "The keyboard still has that advanced key.");
+  }
+}
+
 function akcControls(draft: AkcDraft) {
   const value = (name: string, fallback: unknown = "") => draft.values[name] ?? fallback;
   const raw = (name: string, label: string, description?: string) => text(`akc.f.${name}`, label, value(name), description, description?.startsWith("Leave empty") ?? false);
@@ -302,7 +312,7 @@ function akcControls(draft: AkcDraft) {
     for (const action of [0, 1, 2, 3]) {
       controls.push(raw(`dksKey${action}`, `Action ${action + 1} keybind`, "Leave empty for no key."));
       for (const point of [0, 1, 2, 3]) {
-        controls.push(pick(`dksTransition${action}-${point}`, `Action ${action + 1}: ${wootingDksChangeLabel(point)}`, [0, 1, 2, 3], wootingDksChangeLabel));
+        controls.push(pick(`dksTransition${action}-${point}`, `Action ${action + 1}: ${DKS_POINTS[point]}`, [0, 1, 2, 3], wootingDksChangeLabel));
       }
     }
     controls.push(raw("secondaryActuation", "Secondary actuation (raw)", "Leave empty for the keyboard's default."));
@@ -515,6 +525,7 @@ export async function writeWootingKeyboard(client: any, action: string, value: u
     const replacing = combos.some((combo) => combo.keyIndex === draft.key && combo.layer === draft.layer);
     if (payload && !replacing && combos.length >= AKC_LIMIT) throw new RangeError(`The advanced-key list is full (${AKC_LIMIT}).`);
     await client.editAkcItem(0, draft.key, draft.layer, payload, true);
+    await confirmAkc(client, draft.key, draft.layer, payload !== null);
     return;
   }
   const remove = /^akc\.delete\.(\d+)\.(\d+)$/.exec(id);
@@ -523,6 +534,7 @@ export async function writeWootingKeyboard(client: any, action: string, value: u
     const combo = ((await client.readStatus()).akc?.combos ?? []).find((entry: any) => entry.keyIndex === keyIndex && entry.layer === layer);
     if (!combo) throw new RangeError("That advanced key is no longer there.");
     await client.editAkcItem(0, combo.keyIndex, combo.layer, null, true);
+    await confirmAkc(client, keyIndex, layer, false);
     return;
   }
   throw new Error(`Unknown Wooting keyboard control ${id}.`);
