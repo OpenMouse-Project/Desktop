@@ -75,6 +75,8 @@ pub(super) struct Field {
     max: f64,
     #[serde(default)]
     step: Option<f64>,
+    #[serde(default)]
+    unit: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -105,7 +107,7 @@ impl Board {
         }
         FIELDS
             .iter()
-            .map(|&(id, name, hint, min, max)| Field { id: id.into(), name: name.into(), hint: hint.into(), min, max, step: None })
+            .map(|&(id, name, hint, min, max)| Field { id: id.into(), name: name.into(), hint: hint.into(), min, max, step: None, unit: None })
             .collect()
     }
 }
@@ -242,9 +244,19 @@ fn nudged(from: f64, by: f64, fine: f64, min: f64, max: f64) -> f64 {
     ((snapped * 1e6).round() / 1e6).clamp(min, max)
 }
 
-/// Decimal places that show a value on `fine` steps, at least two.
+/// A step size as written on its button, without trailing zeros.
+fn step_text(by: f64) -> String {
+    let text = format!("{:.*}", places(by).min(3), by);
+    if text.contains('.') { text.trim_end_matches('0').trim_end_matches('.').to_string() } else { text }
+}
+
+/// Decimal places that show a value on `fine` steps: none for whole steps, else at least two.
 fn places(fine: f64) -> usize {
-    (-fine.log10()).ceil().max(2.0) as usize
+    if fine >= 1.0 {
+        0
+    } else {
+        (-fine.log10()).ceil().max(2.0) as usize
+    }
 }
 
 impl AppView {
@@ -659,7 +671,8 @@ impl AppView {
                     .child(chips),
             );
         }
-        for Field { id: field, name, hint, min, max, step: fine } in board.fields() {
+        for Field { id: field, name, hint, min, max, step: fine, unit } in board.fields() {
+            let unit = unit.unwrap_or_else(|| "mm".to_string());
             let fine = fine.filter(|f| *f > 0.0).unwrap_or(0.01);
             let coarse = fine * 10.0;
             let digits = places(fine);
@@ -672,7 +685,7 @@ impl AppView {
             });
             let step = |by: f64, cx: &mut Context<Self>| {
                 let field = field.clone();
-                let label = format!("{}{}", if by < 0.0 { "−" } else { "+" }, format!("{:.*}", places(by.abs()).min(3), by.abs()).trim_end_matches('0').trim_end_matches('.'));
+                let label = format!("{}{}", if by < 0.0 { "−" } else { "+" }, step_text(by.abs()));
                 self.chip(format!("kb-{field}-{label}"), label, false, cx, move |this, cx| {
                     this.keyboard.draft.insert(field.clone(), nudged(from, by, fine, min, max));
                     cx.notify();
@@ -689,7 +702,7 @@ impl AppView {
                         .text_sm()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(if draft.is_some() { cx.theme().primary } else { fg })
-                        .child(shown.map_or_else(|| "Mixed".to_string(), |mm| format!("{mm:.digits$} mm"))),
+                        .child(shown.map_or_else(|| "Mixed".to_string(), |mm| format!("{mm:.digits$} {unit}").trim_end().to_string())),
                 )
                 .child(step(fine, cx))
                 .child(step(coarse, cx));
@@ -1062,7 +1075,7 @@ impl AppView {
 
 #[cfg(test)]
 mod tests {
-    use super::{hsla_rgb, nudged, places, rgb_hsla, Board, Key, KeyboardPanel, Lights};
+    use super::{hsla_rgb, nudged, places, rgb_hsla, step_text, Board, Key, KeyboardPanel, Lights};
     use std::collections::{BTreeMap, BTreeSet};
 
     #[test]
@@ -1072,7 +1085,9 @@ mod tests {
         assert_eq!(nudged(3.99, 0.1, 0.01, 0.1, 4.0), 4.0);
         assert_eq!(nudged(1.0, 0.001, 0.001, 0.1, 4.0), 1.001);
         assert_eq!(nudged(1.23, 0.0, 0.1, 0.1, 4.0), 1.2);
-        assert_eq!((places(0.01), places(0.001), places(0.1)), (2, 3, 2));
+        assert_eq!((places(0.01), places(0.001), places(0.1), places(1.0)), (2, 3, 2, 0));
+        assert_eq!(nudged(12.0, 10.0, 1.0, 0.0, 255.0), 22.0);
+        assert_eq!([step_text(10.0), step_text(1.0), step_text(0.1), step_text(0.01), step_text(0.001)], ["10", "1", "0.1", "0.01", "0.001"]);
     }
 
     #[test]
