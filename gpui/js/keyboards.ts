@@ -18,6 +18,7 @@ import { listHidInterfaces, TauriHidDevice, type HidInterfaceInfo } from "./nati
 import { isHidBusyError, withHidOpenLock } from "./native-hid/hid-open-lock";
 import { isLogitechKeyboardControl, logitechKeyboardSections, writeLogitechKeyboard } from "./keyboard-logitech";
 import { isRazerKeyboardControl, razerSections, writeRazerKeyboard } from "./keyboard-razer";
+import { KEYCHRON_FEATURES, keychronOp } from "./keyboard-keychron";
 
 type KeyboardInterface = HidInterfaceInfo & { receiverKey?: string };
 
@@ -230,7 +231,7 @@ export function describeKeyboard(key: string, brand: string, status: any) {
         batteryPercent: status.aula.battery.percent,
         batteryState: status.aula.battery.full ? "Full" : status.aula.battery.charging ? "Charging" : "Discharging",
       } : {}),
-      keyboardFeatures: brand === "Wuque Studio" ? WUQUE_FEATURES : brand === "VIA" ? VIA_FEATURES : brand === "MCHOSE" ? MCHOSE_FEATURES : brand === "AULA" ? AULA_FEATURES : null,
+      keyboardFeatures: brand === "Wuque Studio" ? WUQUE_FEATURES : brand === "VIA" ? VIA_FEATURES : brand === "MCHOSE" ? MCHOSE_FEATURES : brand === "AULA" ? AULA_FEATURES : brand === "Keychron" ? KEYCHRON_FEATURES : null,
     },
     controls: null,
     tabs: {
@@ -287,6 +288,7 @@ export async function keyboardOp(info: HidInterfaceInfo, op: string, args: any):
     if (brand === "Wuque Studio") return wuqueOp(client, op, args);
     if (brand === "MCHOSE") return mchoseOp(client, op, args);
     if (brand === "AULA") return aulaOp(client, op, args);
+    if (brand === "Keychron") return keychronOp(client, op, args);
     throw new Error("This app can't change that on this keyboard yet.");
   });
 }
