@@ -62,6 +62,14 @@ impl Activity {
         Some(receiver)
     }
 
+    /// Suspends until the main window is active, returning immediately if it
+    /// already is.
+    pub async fn wait_until_active(&self) {
+        if let Some(woken) = self.until_active() {
+            let _ = woken.await;
+        }
+    }
+
     /// Waits `active_for` while the window is active, `inactive_for` while it
     /// is not, ending early if it becomes active during the longer wait.
     pub async fn sleep(
