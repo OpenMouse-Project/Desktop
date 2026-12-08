@@ -18,6 +18,7 @@ import { listHidInterfaces, TauriHidDevice, type HidInterfaceInfo } from "./nati
 import { isHidBusyError, withHidOpenLock } from "./native-hid/hid-open-lock";
 import { isLogitechKeyboardControl, logitechKeyboardSections, writeLogitechKeyboard } from "./keyboard-logitech";
 import { isRazerKeyboardControl, razerSections, writeRazerKeyboard } from "./keyboard-razer";
+import { KEYCHRON_FEATURES, isKeychronKeyboardControl, keychronOp, keychronSections, writeKeychronKeyboard } from "./keyboard-keychron";
 
 type KeyboardInterface = HidInterfaceInfo & { receiverKey?: string };
 
@@ -177,8 +178,11 @@ function sharedSections(client: any, status: any) {
   return sections;
 }
 
-async function genericSections(client: any, brand: string, status: any) {
-  return [...sharedSections(client, status), ...(brand === "Razer" ? await razerSections(client, status) : [])];
+const connectionScope = (info: KeyboardInterface) => `${info.key}|${info.connectionToken ?? ""}`;
+
+async function genericSections(client: any, brand: string, status: any, scope: string) {
+  const extras = brand === "Razer" ? await razerSections(client, status) : brand === "Keychron" ? await keychronSections(client, status, scope) : [];
+  return [...sharedSections(client, status), ...extras];
 }
 
 async function writeSharedKeyboard(client: any, action: string, value: unknown): Promise<void> {
@@ -230,7 +234,7 @@ export function describeKeyboard(key: string, brand: string, status: any) {
         batteryPercent: status.aula.battery.percent,
         batteryState: status.aula.battery.full ? "Full" : status.aula.battery.charging ? "Charging" : "Discharging",
       } : {}),
-      keyboardFeatures: brand === "Wuque Studio" ? WUQUE_FEATURES : brand === "VIA" ? VIA_FEATURES : brand === "MCHOSE" ? MCHOSE_FEATURES : brand === "AULA" ? AULA_FEATURES : null,
+      keyboardFeatures: brand === "Wuque Studio" ? WUQUE_FEATURES : brand === "VIA" ? VIA_FEATURES : brand === "MCHOSE" ? MCHOSE_FEATURES : brand === "AULA" ? AULA_FEATURES : brand === "Keychron" ? KEYCHRON_FEATURES : null,
     },
     controls: null,
     tabs: {
@@ -251,7 +255,7 @@ export async function connectKeyboard(info: KeyboardInterface) {
       ? await logitechKeyboardSections(client, info.key, status.logitech)
       : brand === "MCHOSE" ? await mchoseSections(client)
       : brand === "AULA" ? aulaSections(status) : [];
-    const sections = brandSections.length || brand === "VIA" ? brandSections : await genericSections(client, brand, status);
+    const sections = brandSections.length || brand === "VIA" ? brandSections : await genericSections(client, brand, status, connectionScope(info));
     const readout = describeKeyboard(info.key, brand, {
       ...status, pollingRateHz: rates.pollingRateHz, supportedPollingRates: rates.supportedPollingRates,
       ui: brandSections.length ? { ...status.ui, settingsReady: true, statusNote: undefined }
@@ -287,6 +291,7 @@ export async function keyboardOp(info: HidInterfaceInfo, op: string, args: any):
     if (brand === "Wuque Studio") return wuqueOp(client, op, args);
     if (brand === "MCHOSE") return mchoseOp(client, op, args);
     if (brand === "AULA") return aulaOp(client, op, args);
+    if (brand === "Keychron") return keychronOp(client, op, args, connectionScope(info));
     throw new Error("This app can't change that on this keyboard yet.");
   });
 }
@@ -337,17 +342,20 @@ export async function writeKeyboard(info: KeyboardInterface, action: string, val
       };
     });
   }
-  if (isSharedKeyboardControl(action) || isRazerKeyboardControl(action)) {
+  if (isSharedKeyboardControl(action) || isRazerKeyboardControl(action) || isKeychronKeyboardControl(action)) {
     return withKeyboard(info, async (client, brand) => {
       if (isRazerKeyboardControl(action)) {
         if (brand !== "Razer") throw new Error("This control requires a Razer keyboard.");
         await writeRazerKeyboard(client, action, value);
+      } else if (isKeychronKeyboardControl(action)) {
+        if (brand !== "Keychron") throw new Error("This control requires a Keychron keyboard.");
+        await writeKeychronKeyboard(client, action, value, connectionScope(info));
       } else {
         await writeSharedKeyboard(client, action, value);
       }
       const status = await client.readStatus();
       const readout = describeKeyboard(info.key, brand, status);
-      return { tabs: { ...readout.tabs, advanced: [...await genericSections(client, brand, status), ...readout.tabs.advanced] } };
+      return { tabs: { ...readout.tabs, advanced: [...await genericSections(client, brand, status, connectionScope(info)), ...readout.tabs.advanced] } };
     });
   }
   if (action !== "pollingRate") throw new Error("This app can't change that on a keyboard yet.");
