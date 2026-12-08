@@ -392,6 +392,9 @@ pub struct ControlSpec {
     /// Shown instead of the number when it sits at the minimum (a slider whose lowest stop is "Off").
     #[serde(rename = "zeroLabel", default)]
     pub zero_label: Option<String>,
+    /// A text control that may be saved empty.
+    #[serde(default)]
+    pub optional: bool,
     #[serde(default)]
     pub current: Value,
 }

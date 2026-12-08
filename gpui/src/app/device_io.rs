@@ -695,7 +695,7 @@ impl AppView {
                         // The typed expression may differ from the value stored by the device.
                         let confirmed_tabs = id.starts_with("logi.keyboard.")
                             || id.starts_with("via.")
-                            || (["mchose.kb.", "kb.shared.", "razer.kb.", "keychron.kb.", "steelseries.kb.", "wooting.kb."]
+                            || (["mchose.kb.", "razer.kb.", "keychron.kb.", "steelseries.kb.", "wooting.kb."]
                                 .iter()
                                 .any(|prefix| id.starts_with(prefix))
                                 && applied.get("tabs").is_some());

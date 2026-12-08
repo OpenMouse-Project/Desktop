@@ -195,20 +195,33 @@ async function setActuation(client: any, args: any) {
       }
     }
   }
-  if (!failure) {
-    for (const { target, keys: group } of groups.values()) {
-      await client.editPerKeyRapidTrigger(group, target, true);
-    }
-  }
-
-  const confirmed = await freshStatus(client);
-  if (actuationMm !== undefined) {
+  const checkActuation = (status: any) => {
+    if (actuationMm === undefined) return;
     for (const matrix of targets) {
-      const actual = confirmed.perKeyActuation?.overrides?.find((entry: any) => entry.key === matrix)?.actuationMm ?? null;
+      const actual = status.perKeyActuation?.overrides?.find((entry: any) => entry.key === matrix)?.actuationMm ?? null;
       const matches = actuationMm === null ? actual === null : actual !== null && Math.round(actual * 100) === Math.round(actuationMm * 100);
       if (!matches) {
         const reason = failure instanceof Error ? `${failure.message} ` : "";
         throw new Error(`${reason}The ${LABEL_BY_MATRIX.get(matrix)} key reads ${actual === null ? "the profile default" : `${actual.toFixed(2)} mm`}.`);
+      }
+    }
+  };
+  if (failure) checkActuation(await freshStatus(client));
+  for (const { target, keys: group } of groups.values()) {
+    await client.editPerKeyRapidTrigger(group, target, true);
+  }
+
+  const confirmed = await freshStatus(client);
+  checkActuation(confirmed);
+  if (groups.size > 0) {
+    const after = rtStates(confirmed);
+    for (const { target, keys: group } of groups.values()) {
+      for (const matrix of group) {
+        const state = after.get(matrix) ?? { mode: FOLLOW, sensitivityMm: null, secondarySensitivityMm: null };
+        const mode = target === null ? FOLLOW : target.enabled === false ? OFF : target.continuous ? CUSTOM : CUSTOM_STRICT;
+        const kept = state.mode === mode
+          && (target?.sensitivityMm === undefined || (state.sensitivityMm !== null && Math.round(state.sensitivityMm * 100) === Math.round(target.sensitivityMm * 100)));
+        if (!kept) throw new Error(`The ${LABEL_BY_MATRIX.get(matrix)} key kept a different rapid trigger setting.`);
       }
     }
   }
@@ -259,16 +272,16 @@ const draftFor = (scope: string) => {
 
 const choice = (id: string, label: string, current: unknown, options: { value: number | string; label: string }[], description?: string) =>
   ({ id: PREFIX + id, label, kind: "choice", current, options, description });
-const text = (id: string, label: string, current: unknown, description?: string) =>
-  ({ id: PREFIX + id, label, kind: "text", current: current === undefined || current === null ? "" : String(current), description });
+const text = (id: string, label: string, current: unknown, description?: string, optional = false) =>
+  ({ id: PREFIX + id, label, kind: "text", current: current === undefined || current === null ? "" : String(current), description, ...(optional ? { optional } : {}) });
 const button = (id: string, label: string, action: string) => ({ id: PREFIX + id, label, kind: "button", current: 1, options: [{ value: 1, label: action }] });
 const info = (id: string, label: string, current: string) => ({ id: PREFIX + id, label, kind: "info", current });
 const number = (id: string, label: string, current: number, min: number, max: number, step: number, unit?: string) =>
-  ({ id: PREFIX + id, label, kind: "number", current, min, max, step, ...(unit ? { unit } : {}) });
+  ({ id: PREFIX + id, label, kind: "number", current, min, max, step, decimals: step < 1 ? 2 : 0, ...(unit ? { unit } : {}) });
 
 function akcControls(draft: AkcDraft) {
   const value = (name: string, fallback: unknown = "") => draft.values[name] ?? fallback;
-  const raw = (name: string, label: string, description?: string) => text(`akc.f.${name}`, label, value(name), description);
+  const raw = (name: string, label: string, description?: string) => text(`akc.f.${name}`, label, value(name), description, description?.startsWith("Leave empty") ?? false);
   const pick = (name: string, label: string, values: number[], nameOf: (v: number) => string, fallback = 0) =>
     choice(`akc.f.${name}`, label, value(name, fallback), values.map((v) => ({ value: v, label: nameOf(v) })));
   const controls: any[] = [
@@ -354,14 +367,14 @@ export async function wootingSections(client: any, status: any, scope: string) {
       ] });
       layers.forEach((effect, index) => {
         const controls: any[] = wootingRgbEffectFields(effect.kind).map((field) => {
-          const id = `rgb.layer.${index}.${field.key}`;
+          const id = `rgb.layer.${index}.${effect.kind}.${field.key}`;
           const current = effect[field.key];
           if (field.kind === "boolean") return { id: PREFIX + id, label: field.label, kind: "toggle", current: Boolean(current) };
           if (field.kind === "enum") return choice(id, field.label, Number(current ?? 0), Object.entries(field.options ?? {}).map(([value, label]) => ({ value: Number(value), label })));
           if (field.kind === "color") return { id: PREFIX + id, label: field.label, kind: "color", current: current == null ? "" : colourHex(Number(current)) };
           return text(id, field.label, current ?? 0, "Raw value.");
         });
-        controls.push(button(`rgb.layer.${index}.remove`, "Remove this effect", "Remove"));
+        controls.push(button(`rgb.layer.${index}.${effect.kind}.remove.${effectPrint(effect)}`, "Remove this effect", "Remove"));
         sections.push({ title: `Effect ${index + 1}: ${EFFECT_LABELS[effect.kind] ?? effect.kind}`, controls });
       });
     }
@@ -372,7 +385,7 @@ export async function wootingSections(client: any, status: any, scope: string) {
     sections.push({ title: "Advanced keys", controls: akcControls(draft) });
     const combos: any[] = status.akc?.combos ?? [];
     sections.push({ title: `Advanced keys on this profile (${combos.length} of ${AKC_LIMIT})`, controls: combos.length
-      ? combos.map((combo, index) => button(`akc.delete.${index}`,
+      ? combos.map((combo) => button(`akc.delete.${combo.keyIndex}.${combo.layer}`,
         `${AKC_KINDS[combo.kind] ?? "Unknown"} · ${LABEL_BY_MATRIX.get(combo.keyIndex) ?? `0x${combo.keyIndex.toString(16)}`} · Layer ${combo.layer + 1}`, "Remove"))
       : [info("akc.none", "Advanced keys", "None yet")] });
   }
@@ -388,13 +401,21 @@ export async function wootingSections(client: any, status: any, scope: string) {
   return sections;
 }
 
+const effectPrint = (effect: unknown) => {
+  let hash = 0;
+  for (const char of JSON.stringify(effect)) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
+  return hash.toString(36);
+};
+
+const lightingOf = (core: any) => JSON.stringify({ base: core?.base ?? null, legacy: core?.legacy ?? null, layers: core?.layers ?? null });
+
 async function writeRgb(client: any, change: (core: any) => any) {
   const core = await client.readRgbCore();
   if (!core?.base) throw new Error("The keyboard did not report its lighting.");
-  const next = change({ base: core.base, layers: core.layers ?? [] });
+  const next = change({ base: core.base, legacy: core.legacy ?? null, layers: core.layers ?? null });
   await client.writeRgbCore(next);
   const confirmed = await client.readRgbCore();
-  if (JSON.stringify({ base: confirmed?.base, layers: confirmed?.layers ?? [] }) !== JSON.stringify({ base: next.base, layers: next.layers })) {
+  if (lightingOf(confirmed) !== lightingOf(next)) {
     throw new Error("The keyboard reported different lighting after the write.");
   }
 }
@@ -421,16 +442,19 @@ export async function writeWootingKeyboard(client: any, action: string, value: u
     if (typeof value !== "string" || !(value in EFFECT_LABELS)) throw new RangeError("Pick an effect.");
     const limit = wootingRgbLayerLimit(client.device.productId);
     return writeRgb(client, (core) => {
-      if (core.layers.length >= limit) throw new RangeError("All effect layers are in use.");
-      return { ...core, layers: [...core.layers, wootingRgbEffectDefaults(value as any)] };
+      const layers = core.layers ?? [];
+      if (layers.length >= limit) throw new RangeError("All effect layers are in use.");
+      return { ...core, legacy: null, layers: [...layers, wootingRgbEffectDefaults(value as any)] };
     });
   }
-  const layer = /^rgb\.layer\.(\d+)\.(.+)$/.exec(id);
+  const layer = /^rgb\.layer\.(\d+)\.([^.]+)\.([^.]+)(?:\.([0-9a-z]+))?$/.exec(id);
   if (layer) {
-    const index = Number(layer[1]), key = layer[2]!;
+    const index = Number(layer[1]), kind = layer[2]!, key = layer[3]!, print = layer[4];
     return writeRgb(client, (core) => {
-      const effect = core.layers[index];
-      if (!effect) throw new RangeError("That effect is no longer there.");
+      const effect = core.layers?.[index];
+      if (!effect || effect.kind !== kind || (key === "remove" && effectPrint(effect) !== print)) {
+        throw new RangeError("That effect has changed since the list was shown. Try again.");
+      }
       if (key === "remove") return { ...core, layers: core.layers.filter((_: unknown, i: number) => i !== index) };
       const field = wootingRgbEffectFields(effect.kind).find((entry) => entry.key === key);
       if (!field) throw new RangeError("That effect has no such setting.");
@@ -449,7 +473,7 @@ export async function writeWootingKeyboard(client: any, action: string, value: u
     const colour = hexColour(value);
     const [pages1, pages2] = await Promise.all([client.readRgbColors(1), client.readRgbColors(2)]);
     if (!pages1 || !pages2) throw new Error("The keyboard did not report its key colours.");
-    await writeRgb(client, (core) => ({ ...core, layers: [{ kind: "analogBomb", baseBrightness: 127, useAnalogCurve: false }] }));
+    await writeRgb(client, (core) => ({ ...core, legacy: null, layers: [{ kind: "analogBomb", baseBrightness: 127, useAnalogCurve: false }] }));
     await client.writeRgbColors(1, pages1.rows.map((row: number[]) => row.map(() => colour)), true);
     await client.writeRgbColors(2, pages2.rows.map((row: number[]) => row.map(() => colour)), true);
     return;
@@ -493,9 +517,10 @@ export async function writeWootingKeyboard(client: any, action: string, value: u
     await client.editAkcItem(0, draft.key, draft.layer, payload, true);
     return;
   }
-  const remove = /^akc\.delete\.(\d+)$/.exec(id);
+  const remove = /^akc\.delete\.(\d+)\.(\d+)$/.exec(id);
   if (remove) {
-    const combo = ((await client.readStatus()).akc?.combos ?? [])[Number(remove[1])];
+    const keyIndex = Number(remove[1]), layer = Number(remove[2]);
+    const combo = ((await client.readStatus()).akc?.combos ?? []).find((entry: any) => entry.keyIndex === keyIndex && entry.layer === layer);
     if (!combo) throw new RangeError("That advanced key is no longer there.");
     await client.editAkcItem(0, combo.keyIndex, combo.layer, null, true);
     return;
