@@ -5,7 +5,7 @@
 // and a few delayed re-runs when a wireless mouse had the command queued rather
 // than processed.
 
-import { candidatesForDevice, createCandidateClient, dropRetainedClients } from "./native-hid/brands";
+import { candidatesForDevice, createCandidateClient, dropRetainedClients, isTransportDisconnectError } from "./native-hid/brands";
 import type { HidInterfaceInfo } from "./native-hid/tauri-hid-device";
 import { isQueuedNotProcessedError, withHidOpenLockRetrying } from "./native-hid/hid-open-lock";
 
@@ -57,7 +57,7 @@ export function callClientMethod(info: HidInterfaceInfo, method: string, ...args
           await client.close().catch(() => undefined);
           message = error instanceof Error ? error.message : String(error);
           if (!isQueuedNotProcessedError(message)) {
-            if (!(error instanceof RangeError)) dropRetainedClients(info.key);
+            if (isTransportDisconnectError(message)) dropRetainedClients(info.key);
             break;
           }
           if (attempt < BUSY_RETRIES - 1) await delay(BUSY_RETRY_DELAY_MS);

@@ -22,7 +22,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import type { MouseLighting, MouseStatus } from "@openmouse/protocol/drivers/mouse-types";
-import { candidatesForDevice, createCandidateClient, dropRetainedClients } from "./brands";
+import { candidatesForDevice, createCandidateClient, dropRetainedClients, isTransportDisconnectError } from "./brands";
 import type { HidInterfaceInfo } from "./tauri-hid-device";
 import { isQueuedNotProcessedError, withHidOpenLockRetrying } from "./hid-open-lock";
 
@@ -308,7 +308,7 @@ async function withClientLocked<T>(
         await client.close().catch(() => undefined);
         message = error instanceof Error ? error.message : String(error);
         if (!isQueuedNotProcessedError(message)) {
-          if (!(error instanceof RangeError)) dropRetainedClients(info.key);
+          if (isTransportDisconnectError(message)) dropRetainedClients(info.key);
           break;
         }
         if (attempt < DEVICE_BUSY_RETRIES - 1) {

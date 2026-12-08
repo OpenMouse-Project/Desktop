@@ -16,7 +16,7 @@
 // apply.mjs uses.
 
 import type { MouseStatus } from "@openmouse/protocol/drivers/mouse-types";
-import { allKnownVendorIds, candidatesForDevice, createCandidateClient, dropRetainedClients, pruneRetainedClients, type SupportedClient } from "./brands";
+import { allKnownVendorIds, candidatesForDevice, createCandidateClient, pruneRetainedClients, type SupportedClient } from "./brands";
 import { listHidInterfaces, type HidInterfaceInfo } from "./tauri-hid-device";
 import { withHidOpenLock } from "./hid-open-lock";
 
@@ -111,7 +111,7 @@ let lastUnmatchedSignature: string | null = null;
  */
 export async function listCandidateInterfaces(): Promise<CandidateInterface[]> {
   const interfaces = await listHidInterfaces(allKnownVendorIds());
-  pruneRetainedClients(new Set(interfaces.map((info) => info.key)));
+  pruneRetainedClients(new Map(interfaces.map((info) => [info.key, info.connectionToken ?? ""])));
   const matched: CandidateInterface[] = [];
   const unmatched: string[] = [];
   for (const info of interfaces) {
@@ -205,9 +205,6 @@ async function readInitialStatus(
 }
 
 async function connectToInterfaceLocked(info: HidInterfaceInfo): Promise<ConnectedDevice> {
-  // Start each connection with a fresh driver instance so write-only shadow state
-  // (such as Kmart/INPHIC verified left-click anchors) never leaks across replugs.
-  dropRetainedClients(info.key);
   const attempts: string[] = [];
   const candidates = candidatesForDevice(info);
   if (candidates.length === 0) {

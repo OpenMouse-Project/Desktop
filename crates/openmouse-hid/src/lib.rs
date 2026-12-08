@@ -430,6 +430,11 @@ pub struct HidInterface {
     /// `src/native-hid/brands.ts` had to hand-copy the library's registry.
     /// Supplying it is what lets the app read the protocols from the library.
     pub collections: Vec<CollectionInfo>,
+    /// Physical connection fingerprint (sorted OS HID paths + serials) so
+    /// stateful JS drivers invalidate across replugs or swapped hardware that
+    /// shares the same VID:PID.
+    #[serde(rename = "connectionToken")]
+    pub connection_token: String,
 }
 
 #[derive(Clone, Serialize)]
@@ -924,6 +929,16 @@ pub fn hid_list_interfaces(
                     .unwrap_or(&[]);
                 #[cfg(not(target_os = "windows"))]
                 let extra: &[String] = &[];
+                let mut identity_parts: Vec<String> = infos
+                    .iter()
+                    .map(|info| {
+                        let serial = info.serial_number().unwrap_or("");
+                        format!("{}|{serial}", info.path().to_string_lossy())
+                    })
+                    .collect();
+                identity_parts.sort();
+                identity_parts.dedup();
+                let connection_token = identity_parts.join("\n");
                 Some(HidInterface {
                     key: interface_key(vendor_id, product_id),
                     vendor_id,
@@ -931,6 +946,7 @@ pub fn hid_list_interfaces(
                     product_string,
                     manufacturer_string,
                     collections: interface_collections(api, vendor_id, product_id, &infos, extra),
+                    connection_token,
                 })
             })
             .collect();
