@@ -28,9 +28,10 @@ const FIELDS = [
 
 const editSlots = new Map<string, number>();
 const sentColours = new Map<string, string>();
+const liveScopes = new Map<string, boolean>();
 
 export function forgetSteelseriesConnections(active: ReadonlySet<string>) {
-  for (const map of [editSlots, sentColours]) {
+  for (const map of [editSlots, sentColours, liveScopes]) {
     for (const scope of map.keys()) if (!active.has(scope)) map.delete(scope);
   }
 }
@@ -85,12 +86,21 @@ async function setActuation(client: any, args: any, scope: string) {
   if (patch.mode !== undefined && !(STEELSERIES_RELEASE_MODES as readonly number[]).includes(patch.mode)) throw new RangeError("That release mode does not exist.");
 
   const slot = editSlot(scope, count);
-  await client.readAnalogProfile(slot);
   const targets = usages as number[];
-  if (tenths !== undefined) await client.setActuation(targets, tenths);
-  if (patch.mode !== undefined) await client.setReleaseMode(targets, patch.mode);
-  if (patch.sensitivity !== undefined) await client.setRapidTriggerSensitivity(targets, patch.sensitivity);
-  await client.saveProfile(slot);
+  if (liveScopes.get(scope)) {
+    await client.readAnalogProfile(slot);
+    if (tenths !== undefined) await client.setActuation(targets, tenths);
+    if (patch.mode !== undefined) await client.setReleaseMode(targets, patch.mode);
+    if (patch.sensitivity !== undefined) await client.setRapidTriggerSensitivity(targets, patch.sensitivity);
+    await client.saveProfile(slot);
+  } else {
+    await client.updateProfileSlot(slot, {
+      usages: targets,
+      ...(tenths === undefined ? {} : { tenthsMm: tenths }),
+      ...(patch.mode === undefined ? {} : { releaseMode: patch.mode }),
+      ...(patch.sensitivity === undefined ? {} : { rapidTriggerSensitivity: patch.sensitivity }),
+    });
+  }
 
   const confirmed = await client.readAnalogProfile(slot);
   return keys.map(([row, col], index) => {
@@ -123,7 +133,10 @@ export async function steelseriesSections(client: any, status: any, scope: strin
     const controls: any[] = [{
       id: `${PREFIX}slot`, label: "Save changes to", kind: "choice", current: slot,
       options: Array.from({ length: count }, (_, i) => ({ value: i, label: `Slot ${i + 1}` })),
-      description: "Each change to key settings or Rapid Tap is written to this on-board slot straight away. The keyboard doesn't report which slot it is using, and an edit also sends this slot's whole key table to the keyboard, so it runs this slot's key settings until it switches profile.",
+      description: "Each change to key settings or Rapid Tap is written to this on-board slot straight away. The keyboard doesn't report which slot it is using.",
+    }, {
+      id: `${PREFIX}live`, label: "Apply live too", kind: "toggle", current: liveScopes.get(scope) ?? false,
+      description: "On: changes take effect straight away, and the keyboard runs this slot's whole key table until it switches profile. Off: only the slot is changed, and if it is the slot in use the keyboard may pick the change up only when it next loads it.",
     }];
     if (typeof profile?.rapidTapEnabled === "boolean") {
       controls.push({ id: `${PREFIX}rapidTap`, label: "Rapid Tap", kind: "toggle", current: profile.rapidTapEnabled });
@@ -151,12 +164,19 @@ export async function writeSteelseriesKeyboard(client: any, action: string, valu
   if (id === "slot") {
     if (!Number.isInteger(value) || (value as number) < 0 || (value as number) >= count) throw new RangeError("Pick a slot.");
     editSlots.set(scope, value as number);
+  } else if (id === "live") {
+    if (typeof value !== "boolean") throw new RangeError("Turn live changes on or off.");
+    liveScopes.set(scope, value);
   } else if (id === "rapidTap") {
     if (typeof value !== "boolean") throw new RangeError("Turn Rapid Tap on or off.");
     const slot = editSlot(scope, count);
-    await client.readAnalogProfile(slot);
-    await client.setRapidTap(value);
-    await client.saveProfile(slot);
+    if (liveScopes.get(scope)) {
+      await client.readAnalogProfile(slot);
+      await client.setRapidTap(value);
+      await client.saveProfile(slot);
+    } else {
+      await client.updateProfileSlot(slot, { rapidTapEnabled: value });
+    }
     if ((await client.readAnalogProfile(slot)).rapidTapEnabled !== value) throw new Error(`Slot ${slot + 1} kept a different Rapid Tap setting.`);
   } else {
     throw new Error(`Unknown SteelSeries keyboard control ${id}.`);
