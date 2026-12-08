@@ -18,7 +18,7 @@ import { listHidInterfaces, TauriHidDevice, type HidInterfaceInfo } from "./nati
 import { isHidBusyError, withHidOpenLock } from "./native-hid/hid-open-lock";
 import { isLogitechKeyboardControl, logitechKeyboardSections, writeLogitechKeyboard } from "./keyboard-logitech";
 import { isRazerKeyboardControl, razerSections, writeRazerKeyboard } from "./keyboard-razer";
-import { KEYCHRON_FEATURES, keychronOp } from "./keyboard-keychron";
+import { KEYCHRON_FEATURES, isKeychronKeyboardControl, keychronOp, keychronSections, writeKeychronKeyboard } from "./keyboard-keychron";
 
 type KeyboardInterface = HidInterfaceInfo & { receiverKey?: string };
 
@@ -179,7 +179,8 @@ function sharedSections(client: any, status: any) {
 }
 
 async function genericSections(client: any, brand: string, status: any) {
-  return [...sharedSections(client, status), ...(brand === "Razer" ? await razerSections(client, status) : [])];
+  const extras = brand === "Razer" ? await razerSections(client, status) : brand === "Keychron" ? await keychronSections(client, status) : [];
+  return [...sharedSections(client, status), ...extras];
 }
 
 async function writeSharedKeyboard(client: any, action: string, value: unknown): Promise<void> {
@@ -339,11 +340,14 @@ export async function writeKeyboard(info: KeyboardInterface, action: string, val
       };
     });
   }
-  if (isSharedKeyboardControl(action) || isRazerKeyboardControl(action)) {
+  if (isSharedKeyboardControl(action) || isRazerKeyboardControl(action) || isKeychronKeyboardControl(action)) {
     return withKeyboard(info, async (client, brand) => {
       if (isRazerKeyboardControl(action)) {
         if (brand !== "Razer") throw new Error("This control requires a Razer keyboard.");
         await writeRazerKeyboard(client, action, value);
+      } else if (isKeychronKeyboardControl(action)) {
+        if (brand !== "Keychron") throw new Error("This control requires a Keychron keyboard.");
+        await writeKeychronKeyboard(client, action, value);
       } else {
         await writeSharedKeyboard(client, action, value);
       }

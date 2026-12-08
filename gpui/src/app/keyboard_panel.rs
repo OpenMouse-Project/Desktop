@@ -393,8 +393,17 @@ impl AppView {
     }
 
     fn assign_key(&mut self, row: u8, col: u8, code: u32, cx: &mut Context<Self>) {
+        self.write_key(row, col, code, false, cx);
+    }
+
+    pub(super) fn write_key(&mut self, row: u8, col: u8, code: u32, confirmed: bool, cx: &mut Context<Self>) {
         let Some(layer) = self.keyboard.board.as_ref().map(|b| b.layer) else { return };
-        self.keyboard_run("setKey", json!({ "layer": layer, "row": row, "col": col, "code": code }), cx, move |v, value, _| {
+        let args = json!({ "layer": layer, "row": row, "col": col, "code": code, "confirmed": confirmed });
+        self.keyboard_run("setKey", args, cx, move |v, value, cx| {
+            if let Some(warnings) = value.get("warnings").and_then(|w| serde_json::from_value::<Vec<String>>(w.clone()).ok()) {
+                v.ask_before_key(row, col, code, warnings, cx);
+                return Ok(());
+            }
             let done: Choice = serde_json::from_value(value).map_err(|e| e.to_string())?;
             let key = v.keyboard.board.as_mut().and_then(|b| b.keys.iter_mut().find(|k| (k.row, k.col) == (row, col)));
             if let Some(key) = key {

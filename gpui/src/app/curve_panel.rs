@@ -8,10 +8,11 @@ use crate::hid::{ControlSpec, Section};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 
 /// Section titles drawn this way, with the control each writes its curve to.
-const CURVES: [(&str, &str); 3] = [
-    ("Dynamic sensitivity", "keychron.curve"),
-    ("Acceleration curve", "x.wall.curve"),
-    ("WLMouse · Dynamic DPI", "wl.curve"),
+const CURVES: [(&str, &str, &str, &str); 4] = [
+    ("Dynamic sensitivity", "keychron.curve", "Speed (IPS)", "Gain"),
+    ("Acceleration curve", "x.wall.curve", "Speed (IPS)", "Gain"),
+    ("WLMouse · Dynamic DPI", "wl.curve", "Speed (IPS)", "Gain"),
+    ("Response curve", "keychron.kb.curve", "Travel (0.1 mm)", "Output"),
 ];
 const GRAPH_HEIGHT: f32 = 200.0;
 
@@ -33,7 +34,7 @@ struct Limits {
 }
 
 pub(super) fn is_curve(section: &Section) -> bool {
-    CURVES.iter().any(|(title, _)| *title == section.title)
+    CURVES.iter().any(|(title, ..)| *title == section.title)
         && section.controls.iter().any(|c| c.id.contains("point/0/") || c.id.contains("curve.0."))
 }
 
@@ -139,7 +140,10 @@ impl AppView {
         let fg = cx.theme().foreground;
         let muted = cx.theme().muted_foreground;
         let pairs = points(section);
-        let write_id = CURVES.iter().find(|(title, _)| *title == section.title).map_or("", |(_, id)| id);
+        let (write_id, x_heading, y_heading) = CURVES
+            .iter()
+            .find(|(title, ..)| *title == section.title)
+            .map_or(("", "", ""), |(_, id, x, y)| (*id, *x, *y));
         let enabled = section.controls.iter().find(|c| c.id.ends_with("/enabled") || c.id == "x.wall.speed");
         let mode = section.controls.iter().find(|c| c.id.ends_with("/mode"));
         // Keychron's presets fix the points; only its custom curve is editable.
@@ -191,7 +195,7 @@ impl AppView {
             .flex_col()
             .gap_1p5()
             .w(px(260.))
-            .child(h_flex().gap_2().child(heading("Speed (IPS)")).child(heading("Gain")));
+            .child(h_flex().gap_2().child(heading(x_heading)).child(heading(y_heading)));
         for [s, g] in &editor.inputs {
             let boxed = |state: &Entity<InputState>| div().flex_1().min_w_0().child(Input::new(state).disabled(!editable));
             table = table.child(h_flex().gap_2().child(boxed(s)).child(boxed(g)));
@@ -235,9 +239,9 @@ fn curve_graph(points: Vec<(f64, f64)>, speed_max: f64, gain_max: f64, cx: &App)
     let muted = cx.theme().muted_foreground;
     let line = cx.theme().primary;
     let grid = Hsla { a: 0.35, ..cx.theme().border };
-    // Whole gains, and the top.
-    let mut marks: Vec<f64> = (0..=gain_max.floor() as i64).map(|n| n as f64).collect();
-    if gain_max.fract() != 0.0 {
+    let step = if gain_max > 10.0 { (gain_max / 4.0).floor() } else { 1.0 };
+    let mut marks: Vec<f64> = (0..=(gain_max / step).floor() as i64).map(|n| n as f64 * step).collect();
+    if marks.last() != Some(&gain_max) {
         marks.push(gain_max);
     }
     let labels = marks.iter().map(|mark| {
