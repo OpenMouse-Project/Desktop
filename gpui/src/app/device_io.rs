@@ -717,10 +717,14 @@ impl AppView {
                         if id == "mchose.kb.calibrate" {
                             v.follow_calibration(key.clone(), cx);
                         }
-                        if matches!(id.as_str(), "mchose.kb.profile" | "mchose.kb.newprofile" | "mchose.kb.loadprofile")
-                            && v.devices.open.as_deref() == Some(key.as_str())
+                        if matches!(
+                            id.as_str(),
+                            "mchose.kb.profile" | "mchose.kb.newprofile" | "mchose.kb.loadprofile"
+                                | "kb.shared.profile" | "keychron.kb.clear" | "steelseries.kb.slot"
+                        ) && v.devices.open.as_deref() == Some(key.as_str())
                         {
                             v.keyboard.forget_device_data();
+                            v.keyboard.clear_selection();
                             if matches!(v.devices.tab, DeviceTab::Actuation | DeviceTab::Keys | DeviceTab::Lighting) {
                                 v.load_keyboard_tab(v.devices.tab, cx);
                             }

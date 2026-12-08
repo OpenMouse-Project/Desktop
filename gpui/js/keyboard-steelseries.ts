@@ -27,6 +27,7 @@ const FIELDS = [
 ];
 
 const editSlots = new Map<string, number>();
+const sentColours = new Map<string, string>();
 const editSlot = (scope: string, count: number) => Math.min(editSlots.get(scope) ?? 0, Math.max(0, count - 1));
 
 const actuationOf = (key: any) => ({
@@ -124,8 +125,8 @@ export async function steelseriesSections(client: any, status: any, scope: strin
     sections.push({ title: "On-board profile", controls });
   }
   sections.push({ title: "Lighting", controls: [{
-    id: `${PREFIX}colour`, label: "Colour for every key", kind: "color", current: "#ffffff",
-    description: "Sent to every key. The keyboard doesn't report its lighting back, and the colour isn't saved to a slot.",
+    id: `${PREFIX}colour`, label: "Colour for every key", kind: "color", current: sentColours.get(scope) ?? "",
+    description: "Sent to every key. The keyboard doesn't report its lighting back, so this shows the last colour sent from here, and it isn't saved to a slot.",
   }] });
   return sections;
 }
@@ -137,6 +138,7 @@ export async function writeSteelseriesKeyboard(client: any, action: string, valu
     if (!match) throw new RangeError("Pick a colour.");
     const [red, green, blue] = match.slice(1).map((part) => parseInt(part, 16));
     await client.setSolidLighting(red, green, blue);
+    sentColours.set(scope, (value as string).toLowerCase());
     return;
   }
   const count = wired(await client.readStatus());
