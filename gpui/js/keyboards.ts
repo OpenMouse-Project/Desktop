@@ -18,6 +18,7 @@ import { listHidInterfaces, TauriHidDevice, type HidInterfaceInfo } from "./nati
 import { isHidBusyError, withHidOpenLock } from "./native-hid/hid-open-lock";
 import { isLogitechKeyboardControl, logitechKeyboardSections, writeLogitechKeyboard } from "./keyboard-logitech";
 import { isRazerKeyboardControl, razerSections, writeRazerKeyboard } from "./keyboard-razer";
+import { isSteelseriesKeyboardControl, steelseriesFeatures, steelseriesOp, steelseriesSections, writeSteelseriesKeyboard } from "./keyboard-steelseries";
 import { KEYCHRON_FEATURES, isKeychronKeyboardControl, keychronOp, keychronSections, writeKeychronKeyboard } from "./keyboard-keychron";
 
 type KeyboardInterface = HidInterfaceInfo & { receiverKey?: string };
@@ -181,7 +182,8 @@ function sharedSections(client: any, status: any) {
 const connectionScope = (info: KeyboardInterface) => `${info.key}|${info.connectionToken ?? ""}`;
 
 async function genericSections(client: any, brand: string, status: any, scope: string) {
-  const extras = brand === "Razer" ? await razerSections(client, status) : brand === "Keychron" ? await keychronSections(client, status, scope) : [];
+  const extras = brand === "Razer" ? await razerSections(client, status) : brand === "Keychron" ? await keychronSections(client, status, scope)
+    : brand === "SteelSeries" ? await steelseriesSections(client, status, scope) : [];
   return [...sharedSections(client, status), ...extras];
 }
 
@@ -234,7 +236,7 @@ export function describeKeyboard(key: string, brand: string, status: any) {
         batteryPercent: status.aula.battery.percent,
         batteryState: status.aula.battery.full ? "Full" : status.aula.battery.charging ? "Charging" : "Discharging",
       } : {}),
-      keyboardFeatures: brand === "Wuque Studio" ? WUQUE_FEATURES : brand === "VIA" ? VIA_FEATURES : brand === "MCHOSE" ? MCHOSE_FEATURES : brand === "AULA" ? AULA_FEATURES : brand === "Keychron" ? KEYCHRON_FEATURES : null,
+      keyboardFeatures: brand === "Wuque Studio" ? WUQUE_FEATURES : brand === "VIA" ? VIA_FEATURES : brand === "MCHOSE" ? MCHOSE_FEATURES : brand === "AULA" ? AULA_FEATURES : brand === "Keychron" ? KEYCHRON_FEATURES : brand === "SteelSeries" ? steelseriesFeatures(status) : null,
     },
     controls: null,
     tabs: {
@@ -292,6 +294,7 @@ export async function keyboardOp(info: HidInterfaceInfo, op: string, args: any):
     if (brand === "MCHOSE") return mchoseOp(client, op, args);
     if (brand === "AULA") return aulaOp(client, op, args);
     if (brand === "Keychron") return keychronOp(client, op, args, connectionScope(info));
+    if (brand === "SteelSeries") return steelseriesOp(client, op, args, connectionScope(info));
     throw new Error("This app can't change that on this keyboard yet.");
   });
 }
@@ -342,7 +345,7 @@ export async function writeKeyboard(info: KeyboardInterface, action: string, val
       };
     });
   }
-  if (isSharedKeyboardControl(action) || isRazerKeyboardControl(action) || isKeychronKeyboardControl(action)) {
+  if (isSharedKeyboardControl(action) || isRazerKeyboardControl(action) || isKeychronKeyboardControl(action) || isSteelseriesKeyboardControl(action)) {
     return withKeyboard(info, async (client, brand) => {
       if (isRazerKeyboardControl(action)) {
         if (brand !== "Razer") throw new Error("This control requires a Razer keyboard.");
@@ -350,6 +353,9 @@ export async function writeKeyboard(info: KeyboardInterface, action: string, val
       } else if (isKeychronKeyboardControl(action)) {
         if (brand !== "Keychron") throw new Error("This control requires a Keychron keyboard.");
         await writeKeychronKeyboard(client, action, value, connectionScope(info));
+      } else if (isSteelseriesKeyboardControl(action)) {
+        if (brand !== "SteelSeries") throw new Error("This control requires a SteelSeries keyboard.");
+        await writeSteelseriesKeyboard(client, action, value, connectionScope(info));
       } else {
         await writeSharedKeyboard(client, action, value);
       }
