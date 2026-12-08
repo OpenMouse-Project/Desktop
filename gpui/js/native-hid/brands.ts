@@ -189,3 +189,26 @@ function brandServesVendor(brand: string, vendorId: number): boolean {
     ([key, id]) => normalise(key) === normalise(brand) && id === vendorId,
   );
 }
+
+/**
+ * Drivers that attach model-specific setters during `readStatus()` and retain
+ * write-only shadow state (DPI table, button map, lighting) across calls.
+ * Keep the JS instance per interface while still opening/closing its HID
+ * transport around every read or write.
+ */
+const RETAINED_DRIVER_NAMES = new Set(["KmartHidClient"]);
+const retainedClients = new Map<string, SupportedClient>();
+
+export function createCandidateClient(
+  info: HidInterfaceInfo,
+  candidate: BrandedCandidate,
+): SupportedClient | null {
+  const cacheKey = `${info.key}::${candidate.brand}`;
+  const existing = retainedClients.get(cacheKey);
+  if (existing) return existing;
+  const client = candidate.create(new TauriHidDevice(info, candidate.preferredCollection));
+  if (client && RETAINED_DRIVER_NAMES.has(client.constructor.name)) {
+    retainedClients.set(cacheKey, client);
+  }
+  return client;
+}

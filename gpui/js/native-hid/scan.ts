@@ -16,8 +16,8 @@
 // apply.mjs uses.
 
 import type { MouseStatus } from "@openmouse/protocol/drivers/mouse-types";
-import { allKnownVendorIds, candidatesForDevice, type SupportedClient } from "./brands";
-import { listHidInterfaces, TauriHidDevice, type HidInterfaceInfo } from "./tauri-hid-device";
+import { allKnownVendorIds, candidatesForDevice, createCandidateClient, type SupportedClient } from "./brands";
+import { listHidInterfaces, type HidInterfaceInfo } from "./tauri-hid-device";
 import { withHidOpenLock } from "./hid-open-lock";
 
 // `open()` never touches the wire (see TauriHidDevice.open()/LogitechHidppClient.open())
@@ -210,8 +210,7 @@ async function connectToInterfaceLocked(info: HidInterfaceInfo): Promise<Connect
     throw new Error("No driver claims this interface.");
   }
   for (const candidate of candidates) {
-    const device = new TauriHidDevice(info, candidate.preferredCollection);
-    const client = candidate.create(device);
+    const client = createCandidateClient(info, candidate);
     if (!client) continue;
     const name = client.constructor.name || candidate.brand;
     try {

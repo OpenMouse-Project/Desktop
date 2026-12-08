@@ -3,8 +3,8 @@
 // colours, and which one is active. What is offered depends on what the driver
 // that answered can write; the rules follow the web app's DPI card.
 
-import { candidatesForDevice } from "./native-hid/brands";
-import { TauriHidDevice, type HidInterfaceInfo } from "./native-hid/tauri-hid-device";
+import { candidatesForDevice, createCandidateClient } from "./native-hid/brands";
+import type { HidInterfaceInfo } from "./native-hid/tauri-hid-device";
 import { callClientMethod } from "./generic-write";
 import type { Control, Section } from "./controls";
 
@@ -28,7 +28,7 @@ function clientOf(info: HidInterfaceInfo, driver: string): any {
   for (const candidate of candidatesForDevice(info)) {
     try {
       // Constructing a client only stores the device; nothing is opened.
-      const client = candidate.create(new TauriHidDevice(info, candidate.preferredCollection)) as any;
+      const client = createCandidateClient(info, candidate) as any;
       if (client && (client.constructor.name || candidate.brand) === driver) return client;
     } catch {
       continue;
