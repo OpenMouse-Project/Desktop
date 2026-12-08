@@ -218,6 +218,12 @@ async function curveMaxX(client: any, state: any): Promise<number> {
 let travelCheck: { scope: string; text: string } | null = null;
 let calibration: { scope: string; text: string } | null = null;
 
+export function forgetKeychronConnections(active: ReadonlySet<string>) {
+  for (const id of originals.keys()) if (![...active].some((scope) => id.startsWith(`${scope}:`))) originals.delete(id);
+  if (travelCheck && !active.has(travelCheck.scope)) travelCheck = null;
+  if (calibration && !active.has(calibration.scope)) calibration = null;
+}
+
 const choice = (id: string, label: string, options: { value: number; label: string }[], description?: string) =>
   ({ id: PREFIX + id, label, kind: "choice", current: -1, options: [{ value: -1, label: "Choose…" }, ...options], description });
 const info = (id: string, label: string, current: string) => ({ id: PREFIX + id, label, kind: "info", current });

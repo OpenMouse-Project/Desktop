@@ -695,7 +695,10 @@ impl AppView {
                         // The typed expression may differ from the value stored by the device.
                         let confirmed_tabs = id.starts_with("logi.keyboard.")
                             || id.starts_with("via.")
-                            || (id.starts_with("mchose.kb.") && applied.get("tabs").is_some());
+                            || (["mchose.kb.", "kb.shared.", "razer.kb.", "keychron.kb.", "steelseries.kb.", "wooting.kb."]
+                                .iter()
+                                .any(|prefix| id.starts_with(prefix))
+                                && applied.get("tabs").is_some());
                         if !confirmed_tabs {
                             expected.push(Expected { action: format!("control:{id}"), value: value.clone() });
                         }
@@ -721,6 +724,7 @@ impl AppView {
                             id.as_str(),
                             "mchose.kb.profile" | "mchose.kb.newprofile" | "mchose.kb.loadprofile"
                                 | "kb.shared.profile" | "keychron.kb.clear" | "steelseries.kb.slot"
+                                | "wooting.kb.default.actuation" | "wooting.kb.default.rt" | "wooting.kb.default.rtSensitivity"
                         ) && v.devices.open.as_deref() == Some(key.as_str())
                         {
                             v.keyboard.forget_device_data();
