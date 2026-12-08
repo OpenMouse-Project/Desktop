@@ -197,7 +197,7 @@ function brandServesVendor(brand: string, vendorId: number): boolean {
  * transport around every read or write.
  */
 const RETAINED_DRIVER_NAMES = new Set(["KmartHidClient"]);
-const retainedClients = new Map<string, SupportedClient>();
+const retainedClients = new Map<string, { interfaceKey: string; client: SupportedClient }>();
 
 export function createCandidateClient(
   info: HidInterfaceInfo,
@@ -205,10 +205,24 @@ export function createCandidateClient(
 ): SupportedClient | null {
   const cacheKey = `${info.key}::${candidate.brand}`;
   const existing = retainedClients.get(cacheKey);
-  if (existing) return existing;
+  if (existing) return existing.client;
   const client = candidate.create(new TauriHidDevice(info, candidate.preferredCollection));
   if (client && RETAINED_DRIVER_NAMES.has(client.constructor.name)) {
-    retainedClients.set(cacheKey, client);
+    retainedClients.set(cacheKey, { interfaceKey: info.key, client });
   }
   return client;
+}
+
+/** Drop all retained driver instances for an interface (on reconnect or transport error). */
+export function dropRetainedClients(interfaceKey: string): void {
+  for (const [cacheKey, entry] of retainedClients) {
+    if (entry.interfaceKey === interfaceKey) retainedClients.delete(cacheKey);
+  }
+}
+
+/** Evict retained driver instances whose physical interface is no longer present. */
+export function pruneRetainedClients(activeKeys: ReadonlySet<string>): void {
+  for (const [cacheKey, entry] of retainedClients) {
+    if (!activeKeys.has(entry.interfaceKey)) retainedClients.delete(cacheKey);
+  }
 }
