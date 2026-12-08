@@ -18,7 +18,7 @@ import { listHidInterfaces, TauriHidDevice, type HidInterfaceInfo } from "./nati
 import { isHidBusyError, withHidOpenLock } from "./native-hid/hid-open-lock";
 import { isLogitechKeyboardControl, logitechKeyboardSections, writeLogitechKeyboard } from "./keyboard-logitech";
 import { isRazerKeyboardControl, razerSections, writeRazerKeyboard } from "./keyboard-razer";
-import { isSteelseriesKeyboardControl, steelseriesFeatures, steelseriesOp, steelseriesSections, writeSteelseriesKeyboard } from "./keyboard-steelseries";
+import { forgetSteelseriesConnections, isSteelseriesKeyboardControl, steelseriesFeatures, steelseriesOp, steelseriesSections, writeSteelseriesKeyboard } from "./keyboard-steelseries";
 import { KEYCHRON_FEATURES, isKeychronKeyboardControl, keychronOp, keychronSections, writeKeychronKeyboard } from "./keyboard-keychron";
 
 type KeyboardInterface = HidInterfaceInfo & { receiverKey?: string };
@@ -111,6 +111,7 @@ export async function listKeyboards(taken: Set<string>, previous: ReadonlyMap<st
     const driver = driverFor(info);
     if (driver) found.push({ info, brands: [driver.brand], kind: "keyboard" });
   }
+  forgetSteelseriesConnections(new Set(found.map((candidate) => connectionScope(candidate.info))));
   return found;
 }
 

@@ -28,6 +28,12 @@ const FIELDS = [
 
 const editSlots = new Map<string, number>();
 const sentColours = new Map<string, string>();
+
+export function forgetSteelseriesConnections(active: ReadonlySet<string>) {
+  for (const map of [editSlots, sentColours]) {
+    for (const scope of map.keys()) if (!active.has(scope)) map.delete(scope);
+  }
+}
 const editSlot = (scope: string, count: number) => Math.min(editSlots.get(scope) ?? 0, Math.max(0, count - 1));
 
 const actuationOf = (key: any) => ({
@@ -117,7 +123,7 @@ export async function steelseriesSections(client: any, status: any, scope: strin
     const controls: any[] = [{
       id: `${PREFIX}slot`, label: "Save changes to", kind: "choice", current: slot,
       options: Array.from({ length: count }, (_, i) => ({ value: i, label: `Slot ${i + 1}` })),
-      description: "Each change to key settings or Rapid Tap is written to this on-board slot straight away. The keyboard doesn't report which slot it is using.",
+      description: "Each change to key settings or Rapid Tap is written to this on-board slot straight away. The keyboard doesn't report which slot it is using, and an edit also sends this slot's whole key table to the keyboard, so it runs this slot's key settings until it switches profile.",
     }];
     if (typeof profile?.rapidTapEnabled === "boolean") {
       controls.push({ id: `${PREFIX}rapidTap`, label: "Rapid Tap", kind: "toggle", current: profile.rapidTapEnabled });
