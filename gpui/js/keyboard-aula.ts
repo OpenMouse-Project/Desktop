@@ -165,6 +165,9 @@ async function setLights(client: any, wanted: any) {
     throw new RangeError("That lighting value is out of range.");
   }
   const [r, g, b] = rgb as number[];
+  const status = await client.readStatus();
+  const memory = `${client.device.productId}:${status.activeProfile ?? 0}`;
+  beforeOff.set(memory, effect);
   const brightness = Math.round((wanted.brightness / 100) * AULA_MAIN_LIGHTING_MAX_BRIGHTNESS);
   const confirmed: AulaLightingState = await client.setLighting("main", {
     mode: wanted.on ? effect : 0,
@@ -175,7 +178,7 @@ async function setLights(client: any, wanted: any) {
     brightness,
     speed: wanted.speed,
   });
-  return describeMainLighting(confirmed, `${client.device.productId}:0`);
+  return describeMainLighting(confirmed, memory);
 }
 
 async function readKeyColours(client: any) {
@@ -215,9 +218,10 @@ async function setKeyColours(client: any, args: any) {
     (keyIds as number[]).map((keyId) => ({ keyId, r, g, b })),
   );
   const status = await client.readStatus();
-  let main: AulaLightingState = status.aula?.mainLighting ?? {
-    mode: CUSTOM_EFFECT, colorful: false, r: 255, g: 255, b: 255, brightness: 12, speed: 0,
-  };
+  let main: AulaLightingState | null = status.aula?.mainLighting ?? null;
+  if (!main) {
+    throw new Error("Per-key colours were saved, but the keyboard did not report its lighting mode. Retry to switch to Custom lighting.");
+  }
   if (main.mode !== CUSTOM_EFFECT) {
     main = await client.setLighting("main", { ...main, mode: CUSTOM_EFFECT });
   }
@@ -368,9 +372,13 @@ async function setActuation(client: any, args: any) {
   }
 
   if (patch.mode !== undefined || patch.rtPress !== undefined || patch.rtRelease !== undefined) {
+    const editingDistances = patch.rtPress !== undefined || patch.rtRelease !== undefined;
     const entries: AulaKeyRapidTriggerEntry[] = keyIds.map((keyId) => {
       const prev = rtMap.get(keyId);
-      const enabled = patch.mode !== undefined ? patch.mode === 1 : (prev?.enabled ?? true);
+      const enabled = patch.mode !== undefined ? patch.mode === 1 : (prev?.enabled ?? false);
+      if (editingDistances && !enabled) {
+        throw new RangeError("Select Rapid trigger mode before changing Rapid trigger distances.");
+      }
       const pressUm = patch.rtPress !== undefined ? Math.round(patch.rtPress * 1000) : (prev?.pressUm || 100);
       const releaseUm = patch.rtRelease !== undefined ? Math.round(patch.rtRelease * 1000) : (prev?.releaseUm || 100);
       return { keyId, enabled, pressUm: enabled ? pressUm : 0, releaseUm: enabled ? releaseUm : 0 };
