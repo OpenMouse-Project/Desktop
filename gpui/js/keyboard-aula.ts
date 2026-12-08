@@ -1,6 +1,6 @@
 // AULA HERO 68 XS (8K wireless receiver, 372E:106C, Bytech V3 / Wireless8K):
 // main & side lighting, per-key RGB, 68-key actuation / rapid trigger /
-// deadzone, key remapping, polling rate, onboard profile and OS mode.
+// deadzone, key remapping, onboard profile and OS mode.
 // Every write is confirmed by independent read-back in the driver.
 
 import {
@@ -8,7 +8,6 @@ import {
   AULA_LIGHTING_MAX_SPEED,
   AULA_MAIN_LIGHTING_MAX_BRIGHTNESS,
   AULA_MAIN_LIGHTING_MODES,
-  AULA_POLLING_RATES,
   AULA_SIDE_LIGHTING_MAX_BRIGHTNESS,
   AULA_SIDE_LIGHTING_MODES,
   type AulaKeyDeadzoneEntry,
@@ -444,18 +443,6 @@ export function aulaSections(status: any) {
       ],
     },
     {
-      title: "Performance",
-      controls: [
-        choice(
-          "polling",
-          "Polling rate",
-          aula.pollingRateHz ?? 1000,
-          AULA_POLLING_RATES.map((hz) => ({ value: hz, label: `${hz} Hz` })),
-          "Confirmed by read-back on the 8K wireless receiver.",
-        ),
-      ],
-    },
-    {
       title: "System",
       controls: [
         choice(
@@ -505,11 +492,6 @@ export async function writeAulaKeyboard(client: any, action: string, value: unkn
   if (id === "profile") {
     if (!Number.isInteger(value)) throw new RangeError("Pick a profile.");
     await client.setActiveProfile(value);
-    return;
-  }
-  if (id === "polling") {
-    if (!Number.isInteger(value)) throw new RangeError("Pick a polling rate.");
-    await client.setPollingRate(value);
     return;
   }
   if (id === "system") {
