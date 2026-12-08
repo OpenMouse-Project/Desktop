@@ -32,11 +32,11 @@ export function travelBounds(state: any) {
 }
 
 function fields(state: any) {
-  const { min, max } = travelBounds(state);
+  const { step, min, max } = travelBounds(state);
   return [
-    { id: "travel", name: "Actuation point", hint: "How far a key goes down before it registers.", min, max },
-    { id: "rtPress", name: "Rapid trigger: press", hint: "How far back down it registers again.", min, max },
-    { id: "rtRelease", name: "Rapid trigger: release", hint: "How far up it lets go.", min, max },
+    { id: "travel", name: "Actuation point", hint: "How far a key goes down before it registers.", min, max, step },
+    { id: "rtPress", name: "Rapid trigger: press", hint: "How far back down it registers again.", min, max, step },
+    { id: "rtRelease", name: "Rapid trigger: release", hint: "How far up it lets go.", min, max, step },
   ];
 }
 
@@ -53,7 +53,7 @@ function keychronState(status: any) {
 }
 
 const originals = new Map<string, number>();
-const originalId = (productId: number, layer: number, row: number, col: number) => `${productId}:${layer}:${row}:${col}`;
+const originalId = (scope: string, layer: number, row: number, col: number) => `${scope}:${layer}:${row}:${col}`;
 
 async function keymapContext(client: any) {
   const keymapReadable = await client.readViaProtocol().then(() => true, () => false);
@@ -63,7 +63,7 @@ async function keymapContext(client: any) {
   return { context, layers };
 }
 
-async function readKeys(client: any, requested: number) {
+async function readKeys(client: any, requested: number, scope: string) {
   const state = keychronState(await client.readStatus());
   const profile = await client.readProfile();
   const layout = keychronLayoutFor(client.device.productId);
@@ -90,7 +90,7 @@ async function readKeys(client: any, requested: number) {
     keys: shapes.map((key) => {
       const code = keymap?.[key.row]?.[key.col] ?? 0;
       const label = keymap ? legend(code) : `${key.row},${key.col}`;
-      const standard = originals.get(originalId(state.productId, layer, key.row, key.col)) ?? code;
+      const standard = originals.get(originalId(scope, layer, key.row, key.col)) ?? code;
       const slot: Slot | undefined = profile.keys[key.row]?.[key.col];
       return {
         row: key.row, col: key.col, x: key.x, y: key.y, w: key.w, h: key.h,
@@ -101,7 +101,7 @@ async function readKeys(client: any, requested: number) {
   };
 }
 
-async function setKey(client: any, args: any) {
+async function setKey(client: any, args: any, scope: string) {
   const state = keychronState(await client.readStatus());
   const { layer, row, col, code } = args;
   if (![layer, row, col, code].every(Number.isInteger) || row < 0 || row >= state.rows || col < 0 || col >= state.cols) {
@@ -114,7 +114,7 @@ async function setKey(client: any, args: any) {
   const warnings: string[] = await client.remapWarnings(layer, row, col, code);
   if (warnings.length > 0 && args.confirmed !== true) return { warnings };
   const confirmed: number = await client.setKeycode(layer, row, col, code);
-  const id = originalId(state.productId, layer, row, col);
+  const id = originalId(scope, layer, row, col);
   if (originals.get(id) === confirmed) originals.delete(id);
   else if (!originals.has(id)) originals.set(id, previous);
   const context = await client.keycodeContext().catch(() => undefined);
@@ -147,6 +147,9 @@ async function setActuation(client: any, args: any) {
       && key[0] >= 0 && key[0] < state.rows && key[1] >= 0 && key[1] < state.cols)
   ) {
     throw new RangeError("Those keys or values can't be set.");
+  }
+  if (state.heVersion >= 5) {
+    throw new Error("Per-key actuation can't be written on this firmware yet: keyboard-protocol's command v5 per-key frame does not fit one report.");
   }
   const { step, min, max } = travelBounds(state);
   for (const name of ["travel", "rtPress", "rtRelease"]) {
@@ -191,12 +194,12 @@ async function setActuation(client: any, args: any) {
   return changed;
 }
 
-export async function keychronOp(client: any, op: string, args: any): Promise<unknown> {
+export async function keychronOp(client: any, op: string, args: any, scope: string): Promise<unknown> {
   switch (op) {
     case "keys":
-      return readKeys(client, Number(args.layer) || 0);
+      return readKeys(client, Number(args.layer) || 0, scope);
     case "setKey":
-      return setKey(client, args);
+      return setKey(client, args, scope);
     case "setActuation":
       return setActuation(client, args);
     default:
@@ -212,14 +215,14 @@ async function curveMaxX(client: any, state: any): Promise<number> {
   return mm === null || mm <= 0 ? 255 : Math.min(255, Math.floor(mm / 0.1 + 1e-6));
 }
 
-let travelCheck: { productId: number; text: string } | null = null;
-let calibration: { productId: number; text: string } | null = null;
+let travelCheck: { scope: string; text: string } | null = null;
+let calibration: { scope: string; text: string } | null = null;
 
 const choice = (id: string, label: string, options: { value: number; label: string }[], description?: string) =>
   ({ id: PREFIX + id, label, kind: "choice", current: -1, options: [{ value: -1, label: "Choose…" }, ...options], description });
 const info = (id: string, label: string, current: string) => ({ id: PREFIX + id, label, kind: "info", current });
 
-export async function keychronSections(client: any, status: any) {
+export async function keychronSections(client: any, status: any, scope: string) {
   const state = status.keychron;
   if (!state) return [];
   const sections: any[] = [];
@@ -249,8 +252,8 @@ export async function keychronSections(client: any, status: any) {
     const row = Math.floor(i / state.cols), col = i % state.cols;
     return { value: row * 256 + col, label: `Row ${row + 1}, column ${col + 1}` };
   });
-  const travel = travelCheck?.productId === state.productId ? travelCheck.text : "Not checked yet";
-  const calibrated = calibration?.productId === state.productId ? calibration.text : "Not checked yet";
+  const travel = travelCheck?.scope === scope ? travelCheck.text : "Not checked yet";
+  const calibrated = calibration?.scope === scope ? calibration.text : "Not checked yet";
   sections.push({ title: "Calibration", controls: [
     choice("calibrate", "Calibration", [{ value: 0, label: "Start" }, { value: 1, label: "Stop" }, { value: 2, label: "Check status" }],
       "Start, press every key all the way down, then Stop. The keyboard doesn't report when it is done, so check its status after."),
@@ -261,7 +264,7 @@ export async function keychronSections(client: any, status: any) {
   return sections;
 }
 
-export async function writeKeychronKeyboard(client: any, action: string, value: unknown): Promise<void> {
+export async function writeKeychronKeyboard(client: any, action: string, value: unknown, scope: string): Promise<void> {
   const id = action.slice(`control:${PREFIX}`.length);
   const status = await client.readStatus();
   const state = keychronState(status);
@@ -291,21 +294,21 @@ export async function writeKeychronKeyboard(client: any, action: string, value: 
   } else if (id === "calibrate") {
     if (value === 0) {
       await client.startCalibration();
-      calibration = { productId: state.productId, text: "Started. Press every key all the way down, then Stop." };
+      calibration = { scope, text: "Started. Press every key all the way down, then Stop." };
     } else if (value === 1) {
       await client.stopCalibration();
-      calibration = { productId: state.productId, text: "Stopped. Check status to see what the keyboard reports." };
+      calibration = { scope, text: "Stopped. Check status to see what the keyboard reports." };
     } else if (value === 2) {
       const result = await client.readCalibration();
       const done = result.keys.filter(Boolean).length;
-      calibration = { productId: state.productId, text: `${done} ${done === 1 ? "key" : "keys"} marked, state ${result.state}` };
+      calibration = { scope, text: `${done} ${done === 1 ? "key" : "keys"} marked, state ${result.state}` };
     }
   } else if (id === "travel") {
     if (!Number.isInteger(value) || (value as number) < 0) return;
     const row = Math.floor((value as number) / 256), col = (value as number) % 256;
     if (row >= state.rows || col >= state.cols) throw new RangeError("That key is outside the keyboard's matrix.");
     const steps: number = await client.readKeyTravel(row, col);
-    travelCheck = { productId: state.productId, text: `Row ${row + 1}, column ${col + 1}: ${round(steps * state.unit)} mm` };
+    travelCheck = { scope, text: `Row ${row + 1}, column ${col + 1}: ${round(steps * state.unit)} mm` };
   } else {
     throw new Error(`Unknown Keychron keyboard control ${id}.`);
   }

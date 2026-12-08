@@ -178,8 +178,10 @@ function sharedSections(client: any, status: any) {
   return sections;
 }
 
-async function genericSections(client: any, brand: string, status: any) {
-  const extras = brand === "Razer" ? await razerSections(client, status) : brand === "Keychron" ? await keychronSections(client, status) : [];
+const connectionScope = (info: KeyboardInterface) => `${info.key}|${info.connectionToken ?? ""}`;
+
+async function genericSections(client: any, brand: string, status: any, scope: string) {
+  const extras = brand === "Razer" ? await razerSections(client, status) : brand === "Keychron" ? await keychronSections(client, status, scope) : [];
   return [...sharedSections(client, status), ...extras];
 }
 
@@ -253,7 +255,7 @@ export async function connectKeyboard(info: KeyboardInterface) {
       ? await logitechKeyboardSections(client, info.key, status.logitech)
       : brand === "MCHOSE" ? await mchoseSections(client)
       : brand === "AULA" ? aulaSections(status) : [];
-    const sections = brandSections.length || brand === "VIA" ? brandSections : await genericSections(client, brand, status);
+    const sections = brandSections.length || brand === "VIA" ? brandSections : await genericSections(client, brand, status, connectionScope(info));
     const readout = describeKeyboard(info.key, brand, {
       ...status, pollingRateHz: rates.pollingRateHz, supportedPollingRates: rates.supportedPollingRates,
       ui: brandSections.length ? { ...status.ui, settingsReady: true, statusNote: undefined }
@@ -289,7 +291,7 @@ export async function keyboardOp(info: HidInterfaceInfo, op: string, args: any):
     if (brand === "Wuque Studio") return wuqueOp(client, op, args);
     if (brand === "MCHOSE") return mchoseOp(client, op, args);
     if (brand === "AULA") return aulaOp(client, op, args);
-    if (brand === "Keychron") return keychronOp(client, op, args);
+    if (brand === "Keychron") return keychronOp(client, op, args, connectionScope(info));
     throw new Error("This app can't change that on this keyboard yet.");
   });
 }
@@ -347,13 +349,13 @@ export async function writeKeyboard(info: KeyboardInterface, action: string, val
         await writeRazerKeyboard(client, action, value);
       } else if (isKeychronKeyboardControl(action)) {
         if (brand !== "Keychron") throw new Error("This control requires a Keychron keyboard.");
-        await writeKeychronKeyboard(client, action, value);
+        await writeKeychronKeyboard(client, action, value, connectionScope(info));
       } else {
         await writeSharedKeyboard(client, action, value);
       }
       const status = await client.readStatus();
       const readout = describeKeyboard(info.key, brand, status);
-      return { tabs: { ...readout.tabs, advanced: [...await genericSections(client, brand, status), ...readout.tabs.advanced] } };
+      return { tabs: { ...readout.tabs, advanced: [...await genericSections(client, brand, status, connectionScope(info)), ...readout.tabs.advanced] } };
     });
   }
   if (action !== "pollingRate") throw new Error("This app can't change that on a keyboard yet.");

@@ -73,6 +73,8 @@ pub(super) struct Field {
     hint: String,
     min: f64,
     max: f64,
+    #[serde(default)]
+    step: Option<f64>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -103,7 +105,7 @@ impl Board {
         }
         FIELDS
             .iter()
-            .map(|&(id, name, hint, min, max)| Field { id: id.into(), name: name.into(), hint: hint.into(), min, max })
+            .map(|&(id, name, hint, min, max)| Field { id: id.into(), name: name.into(), hint: hint.into(), min, max, step: None })
             .collect()
     }
 }
@@ -234,9 +236,15 @@ fn hsla_rgb(colour: Hsla) -> [u8; 3] {
     [part(rgb.r), part(rgb.g), part(rgb.b)]
 }
 
-/// A step from `from`, kept in range and on whole hundredths.
-fn nudged(from: f64, by: f64, min: f64, max: f64) -> f64 {
-    (((from + by) * 100.0).round() / 100.0).clamp(min, max)
+/// A step from `from`, kept in range and on whole multiples of `fine`.
+fn nudged(from: f64, by: f64, fine: f64, min: f64, max: f64) -> f64 {
+    let snapped = ((from + by) / fine).round() * fine;
+    ((snapped * 1e6).round() / 1e6).clamp(min, max)
+}
+
+/// Decimal places that show a value on `fine` steps, at least two.
+fn places(fine: f64) -> usize {
+    (-fine.log10()).ceil().max(2.0) as usize
 }
 
 impl AppView {
@@ -651,7 +659,10 @@ impl AppView {
                     .child(chips),
             );
         }
-        for Field { id: field, name, hint, min, max } in board.fields() {
+        for Field { id: field, name, hint, min, max, step: fine } in board.fields() {
+            let fine = fine.filter(|f| *f > 0.0).unwrap_or(0.01);
+            let coarse = fine * 10.0;
+            let digits = places(fine);
             let draft = self.keyboard.draft.get(&field).copied();
             let shown = draft.or_else(|| self.keyboard.shared(&field));
             // A mixed selection steps from the first key's value.
@@ -659,17 +670,18 @@ impl AppView {
                 let first = board.keys.iter().find(|k| self.keyboard.selected.contains(&(k.row, k.col)));
                 first.and_then(|k| k.actuation.as_ref()?.get(&field).copied()).unwrap_or(min)
             });
-            let step = |label: &'static str, by: f64, cx: &mut Context<Self>| {
+            let step = |by: f64, cx: &mut Context<Self>| {
                 let field = field.clone();
-                self.chip(format!("kb-{field}-{label}"), label.to_string(), false, cx, move |this, cx| {
-                    this.keyboard.draft.insert(field.clone(), nudged(from, by, min, max));
+                let label = format!("{}{}", if by < 0.0 { "−" } else { "+" }, format!("{:.*}", places(by.abs()).min(3), by.abs()).trim_end_matches('0').trim_end_matches('.'));
+                self.chip(format!("kb-{field}-{label}"), label, false, cx, move |this, cx| {
+                    this.keyboard.draft.insert(field.clone(), nudged(from, by, fine, min, max));
                     cx.notify();
                 })
             };
             let stepper = segmented(cx)
                 .items_center()
-                .child(step("−0.1", -0.1, cx))
-                .child(step("−0.01", -0.01, cx))
+                .child(step(-coarse, cx))
+                .child(step(-fine, cx))
                 .child(
                     div()
                         .min_w(px(84.))
@@ -677,10 +689,10 @@ impl AppView {
                         .text_sm()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(if draft.is_some() { cx.theme().primary } else { fg })
-                        .child(shown.map_or_else(|| "Mixed".to_string(), |mm| format!("{mm:.2} mm"))),
+                        .child(shown.map_or_else(|| "Mixed".to_string(), |mm| format!("{mm:.digits$} mm"))),
                 )
-                .child(step("+0.01", 0.01, cx))
-                .child(step("+0.1", 0.1, cx));
+                .child(step(fine, cx))
+                .child(step(coarse, cx));
             editor = editor.child(super::device_page::divider(cx)).child(
                 h_flex()
                     .justify_between()
@@ -1050,14 +1062,17 @@ impl AppView {
 
 #[cfg(test)]
 mod tests {
-    use super::{hsla_rgb, nudged, rgb_hsla, Board, Key, KeyboardPanel, Lights};
+    use super::{hsla_rgb, nudged, places, rgb_hsla, Board, Key, KeyboardPanel, Lights};
     use std::collections::{BTreeMap, BTreeSet};
 
     #[test]
     fn steps_stay_in_range_and_on_hundredths() {
-        assert_eq!(nudged(0.1 + 0.2, 0.1, 0.1, 4.0), 0.4);
-        assert_eq!(nudged(0.1, -0.1, 0.1, 4.0), 0.1);
-        assert_eq!(nudged(3.99, 0.1, 0.1, 4.0), 4.0);
+        assert_eq!(nudged(0.1 + 0.2, 0.1, 0.01, 0.1, 4.0), 0.4);
+        assert_eq!(nudged(0.1, -0.1, 0.01, 0.1, 4.0), 0.1);
+        assert_eq!(nudged(3.99, 0.1, 0.01, 0.1, 4.0), 4.0);
+        assert_eq!(nudged(1.0, 0.001, 0.001, 0.1, 4.0), 1.001);
+        assert_eq!(nudged(1.23, 0.0, 0.1, 0.1, 4.0), 1.2);
+        assert_eq!((places(0.01), places(0.001), places(0.1)), (2, 3, 2));
     }
 
     #[test]
