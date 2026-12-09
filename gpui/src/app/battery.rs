@@ -514,12 +514,16 @@ struct BatteryInsights {
     drain_per_hour: Option<f64>,
     /// Estimated remaining active time in seconds at current discharge rate.
     est_remaining_secs: Option<u64>,
+    /// Active charge rate in percentage points per hour.
+    charge_per_hour: Option<f64>,
+    /// Estimated time to reach 100% in seconds while charging.
+    est_to_full_secs: Option<u64>,
     /// Timestamp of the most recent observed charging reading or charge jump.
     last_charged: Option<u64>,
 }
 
-/// Computes active drain rate, estimated time remaining, and last-charged time
-/// from recorded samples, ignoring overnight sleep gaps and charging periods.
+/// Computes active drain/charge rates, estimated time remaining or to full, and
+/// last-charged time from recorded samples, ignoring sleep gaps and 100% plateaus.
 fn compute_battery_insights(
     samples: &[BatterySample],
     now: u64,
@@ -528,15 +532,22 @@ fn compute_battery_insights(
 ) -> BatteryInsights {
     const MAX_ACTIVE_GAP_SECS: u64 = 30 * 60;
     const MIN_ACTIVE_SECS: u64 = 30 * 60;
+    const MIN_CHARGE_SECS: u64 = 5 * 60;
     const LOOKBACK_SECS: u64 = 7 * 86_400;
 
     let cutoff = now.saturating_sub(LOOKBACK_SECS);
     let mut total_drop = 0.0_f64;
-    let mut total_secs = 0_u64;
-    let mut run_start: Option<BatterySample> = None;
-    let mut run_prev: Option<BatterySample> = None;
+    let mut total_drain_secs = 0_u64;
+    let mut drain_start: Option<BatterySample> = None;
+    let mut drain_prev: Option<BatterySample> = None;
 
-    let flush_run = |start: Option<BatterySample>, end: Option<BatterySample>, drop: &mut f64, secs: &mut u64| {
+    let mut total_gain = 0.0_f64;
+    let mut total_charge_secs = 0_u64;
+    let mut charge_start: Option<BatterySample> = None;
+    let mut charge_prev: Option<BatterySample> = None;
+    let mut charge_peak: Option<BatterySample> = None;
+
+    let flush_drain = |start: Option<BatterySample>, end: Option<BatterySample>, drop: &mut f64, secs: &mut u64| {
         if let (Some(s), Some(e)) = (start, end) {
             if e.at > s.at && s.percent > e.percent {
                 *drop += s.percent - e.percent;
@@ -545,29 +556,61 @@ fn compute_battery_insights(
         }
     };
 
+    let flush_charge = |start: Option<BatterySample>, peak: Option<BatterySample>, gain: &mut f64, secs: &mut u64| {
+        if let (Some(s), Some(p)) = (start, peak) {
+            if p.at > s.at && p.percent > s.percent {
+                *gain += p.percent - s.percent;
+                *secs += p.at - s.at;
+            }
+        }
+    };
+
     for &s in samples.iter().filter(|s| s.at >= cutoff && s.at <= now.saturating_add(60)) {
         if s.charging {
-            flush_run(run_start.take(), run_prev.take(), &mut total_drop, &mut total_secs);
+            flush_drain(drain_start.take(), drain_prev.take(), &mut total_drop, &mut total_drain_secs);
+            if let Some(prev) = charge_prev {
+                let dt = s.at.saturating_sub(prev.at);
+                if dt > MAX_ACTIVE_GAP_SECS || s.percent < prev.percent - 2.0 {
+                    flush_charge(charge_start.take(), charge_peak.take(), &mut total_gain, &mut total_charge_secs);
+                    charge_start = Some(s);
+                    charge_prev = Some(s);
+                    charge_peak = Some(s);
+                } else {
+                    charge_prev = Some(s);
+                    if charge_peak.is_none_or(|p| s.percent > p.percent) {
+                        charge_peak = Some(s);
+                    }
+                }
+            } else {
+                charge_start = Some(s);
+                charge_prev = Some(s);
+                charge_peak = Some(s);
+            }
             continue;
         }
-        if let Some(prev) = run_prev {
+
+        flush_charge(charge_start.take(), charge_peak.take(), &mut total_gain, &mut total_charge_secs);
+        charge_prev = None;
+
+        if let Some(prev) = drain_prev {
             let dt = s.at.saturating_sub(prev.at);
             if dt > MAX_ACTIVE_GAP_SECS || s.percent > prev.percent + 2.0 {
-                flush_run(run_start.take(), Some(prev), &mut total_drop, &mut total_secs);
-                run_start = Some(s);
-                run_prev = Some(s);
+                flush_drain(drain_start.take(), Some(prev), &mut total_drop, &mut total_drain_secs);
+                drain_start = Some(s);
+                drain_prev = Some(s);
             } else {
-                run_prev = Some(s);
+                drain_prev = Some(s);
             }
         } else {
-            run_start = Some(s);
-            run_prev = Some(s);
+            drain_start = Some(s);
+            drain_prev = Some(s);
         }
     }
-    flush_run(run_start, run_prev, &mut total_drop, &mut total_secs);
+    flush_drain(drain_start, drain_prev, &mut total_drop, &mut total_drain_secs);
+    flush_charge(charge_start, charge_peak, &mut total_gain, &mut total_charge_secs);
 
-    let drain_per_hour = if total_secs >= MIN_ACTIVE_SECS && total_drop >= 1.0 {
-        Some(total_drop / (total_secs as f64 / 3600.0))
+    let drain_per_hour = if total_drain_secs >= MIN_ACTIVE_SECS && total_drop >= 1.0 {
+        Some(total_drop / (total_drain_secs as f64 / 3600.0))
     } else {
         None
     };
@@ -576,6 +619,23 @@ fn compute_battery_insights(
         match (current_percent, drain_per_hour) {
             (Some(pct), Some(rate)) if pct > 0.0 && rate >= 0.1 => {
                 Some(((pct / rate) * 3600.0).round() as u64)
+            }
+            _ => None,
+        }
+    } else {
+        None
+    };
+
+    let charge_per_hour = if total_charge_secs >= MIN_CHARGE_SECS && total_gain >= 2.0 {
+        Some(total_gain / (total_charge_secs as f64 / 3600.0))
+    } else {
+        None
+    };
+
+    let est_to_full_secs = if charging {
+        match (current_percent, charge_per_hour) {
+            (Some(pct), Some(rate)) if pct < 99.5 && rate >= 1.0 => {
+                Some((((100.0 - pct) / rate) * 3600.0).round() as u64)
             }
             _ => None,
         }
@@ -599,6 +659,8 @@ fn compute_battery_insights(
     BatteryInsights {
         drain_per_hour,
         est_remaining_secs,
+        charge_per_hour,
+        est_to_full_secs,
         last_charged,
     }
 }
@@ -1062,20 +1124,55 @@ impl AppView {
         let insights = compute_battery_insights(&full_samples, now, latest_level, charging);
         let is_low = !charging
             && latest_level.is_some_and(|pct| pct <= f64::from(low_threshold));
+        let is_full = charging && latest_level.is_some_and(|pct| pct >= 99.5);
 
         let primary_stat: Option<Div> = if charging {
-            Some(
-                div().flex().flex_col()
-                    .gap(px(2.))
-                    .child(div().text_xs().text_color(muted).child("Status"))
-                    .child(
-                        div()
-                            .text_lg()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(green)
-                            .child("Charging"),
-                    ),
-            )
+            if is_full {
+                Some(
+                    div().flex().flex_col()
+                        .gap(px(2.))
+                        .child(div().text_xs().text_color(muted).child("Status"))
+                        .child(
+                            div()
+                                .text_lg()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(green)
+                                .child("Fully charged"),
+                        ),
+                )
+            } else if let Some(to_full) = insights.est_to_full_secs {
+                Some(
+                    div().flex().flex_col()
+                        .gap(px(2.))
+                        .child(div().text_xs().text_color(muted).child("Est. to full"))
+                        .child(
+                            h_flex()
+                                .items_baseline()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_lg()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(green)
+                                        .child(format!("~{}", format_duration_short(to_full))),
+                                )
+                                .child(div().text_xs().text_color(muted).child("charging")),
+                        ),
+                )
+            } else {
+                Some(
+                    div().flex().flex_col()
+                        .gap(px(2.))
+                        .child(div().text_xs().text_color(muted).child("Status"))
+                        .child(
+                            div()
+                                .text_lg()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(green)
+                                .child("Charging"),
+                        ),
+                )
+            }
         } else {
             insights.est_remaining_secs.map(|rem| {
                 div().flex().flex_col()
@@ -1098,6 +1195,27 @@ impl AppView {
         };
 
         let mut secondary_stats: Vec<Div> = Vec::new();
+        if charging && !is_full {
+            if let Some(rate) = insights.charge_per_hour {
+                let label = if rate >= 10.0 {
+                    format!("~{rate:.0}% / hr")
+                } else {
+                    format!("~{rate:.1}% / hr")
+                };
+                secondary_stats.push(
+                    div().flex().flex_col()
+                        .gap(px(2.))
+                        .child(div().text_xs().text_color(muted).child("Charge rate"))
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(fg)
+                                .child(label),
+                        ),
+                );
+            }
+        }
         if let Some(rate) = insights.drain_per_hour {
             secondary_stats.push(
                 div().flex().flex_col()
@@ -1139,7 +1257,9 @@ impl AppView {
                 .rounded_md()
                 .bg(Hsla { a: 0.04, ..fg })
                 .border_1()
-                .border_color(if is_low {
+                .border_color(if charging {
+                    Hsla { a: 0.22, ..green }
+                } else if is_low {
                     Hsla { a: 0.22, ..danger }
                 } else {
                     Hsla { a: 0.08, ..fg }
@@ -1283,6 +1403,29 @@ mod tests {
         assert_eq!(format_duration_short(3 * 3600 + 15 * 60), "3h 15m");
         assert_eq!(format_duration_short(30 * 3600), "1d 6h");
         assert_eq!(format_duration_short(72 * 3600), "3d");
+    }
+
+    #[test]
+    fn computes_charge_rate_and_time_to_full_ignoring_plateau() {
+        let now = 1_700_100_000u64;
+        let samples = vec![
+            // Prior charge session: 20% -> 100% in 40 minutes (120%/h), followed by 20m at 100%.
+            BatterySample { at: now - 3 * 3600, percent: 20.0, charging: true },
+            BatterySample { at: now - 3 * 3600 + 20 * 60, percent: 60.0, charging: true },
+            BatterySample { at: now - 3 * 3600 + 40 * 60, percent: 100.0, charging: true },
+            BatterySample { at: now - 3 * 3600 + 60 * 60, percent: 100.0, charging: true },
+            // Currently plugged in at 40%.
+            BatterySample { at: now, percent: 40.0, charging: true },
+        ];
+        let insights = compute_battery_insights(&samples, now, Some(40.0), true);
+        let rate = insights.charge_per_hour.expect("charge rate");
+        assert!((rate - 120.0).abs() < 0.5, "unexpected charge rate: {rate}");
+        // 60% remaining at 120%/h -> 30 minutes.
+        let to_full = insights.est_to_full_secs.expect("est to full");
+        assert!((to_full as i64 - 1800).abs() < 30, "unexpected to_full: {to_full}");
+        // At 100%, est_to_full_secs is None.
+        let full_insights = compute_battery_insights(&samples, now, Some(100.0), true);
+        assert_eq!(full_insights.est_to_full_secs, None);
     }
 
     #[test]
