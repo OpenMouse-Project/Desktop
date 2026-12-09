@@ -52,6 +52,9 @@ impl AppView {
         if self.wired_twin(i).is_some() {
             return true;
         }
+        if self.superseding_twin(i).is_some() {
+            return true;
+        }
         let tiles = &self.devices.tiles;
         let Some(tile) = tiles.get(i) else { return false };
         if self.twins.exhausted(&tile.key) {
@@ -60,6 +63,16 @@ impl AppView {
         matches!(tile.status, TileStatus::Idle | TileStatus::Connecting)
             && self.devices.open.as_deref() != Some(tile.key.as_str())
             && tiles.iter().any(|t| readout(t).is_some() && same_mouse(tile, t))
+    }
+
+    /// The same mouse in use over Bluetooth, while tile `i` is its receiver
+    /// (which then has no mouse behind it).
+    pub(super) fn superseding_twin(&self, i: usize) -> Option<usize> {
+        let tiles = &self.devices.tiles;
+        let tile = tiles.get(i).filter(|t| readout(t).is_some_and(|r| !r.supersedes_receiver))?;
+        tiles.iter().position(|t| {
+            t.key != tile.key && t.brand == tile.brand && t.default_name == tile.default_name && readout(t).is_some_and(|r| r.supersedes_receiver)
+        })
     }
 
     pub(super) fn wired_twin(&self, i: usize) -> Option<usize> {
@@ -82,6 +95,7 @@ impl AppView {
                 let present: std::collections::HashSet<String> = v.devices.tiles.iter().map(|t| t.key.clone()).collect();
                 v.twins.failed.retain(|k, _| present.contains(k));
                 v.follow_wired_twin(cx);
+                v.refresh_bluetooth_batteries(cx);
                 let connected_brands: Vec<String> = v
                     .devices
                     .tiles
@@ -217,6 +231,14 @@ impl AppView {
         }
         let Some(open) = self.devices.open.clone() else { return };
         let Some(i) = self.devices.tiles.iter().position(|t| t.key == open) else { return };
+        if let Some(twin) = self.superseding_twin(i) {
+            let key = self.devices.tiles[twin].key.clone();
+            crate::logging::log(&format!("[device] {open} is idle, its mouse is on {key}; showing {key}"));
+            // Paired like a cable twin, so leaving Bluetooth goes back to the receiver.
+            self.twins.pair = Some((key.clone(), open.clone()));
+            self.handoff_device(&open, &key, false, cx);
+            return;
+        }
         if let Some(wired) = self.wired_twin(i) {
             let key = self.devices.tiles[wired].key.clone();
             crate::logging::log(&format!("[device] {open} is on its cable now; showing {key}"));
@@ -226,7 +248,9 @@ impl AppView {
         }
         if self.twins.pair.is_none() {
             let wired = &self.devices.tiles[i];
-            if let Some(twin) = (0..self.devices.tiles.len()).find(|&j| self.wired_twin(j) == Some(i)) {
+            if let Some(twin) =
+                (0..self.devices.tiles.len()).find(|&j| self.wired_twin(j) == Some(i) || self.superseding_twin(j) == Some(i))
+            {
                 self.twins.pair = Some((wired.key.clone(), self.devices.tiles[twin].key.clone()));
             }
         }

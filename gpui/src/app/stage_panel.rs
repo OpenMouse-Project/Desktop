@@ -37,7 +37,14 @@ impl AppView {
         let accent = cx.theme().primary;
         let find = |id: String| section.controls.iter().find(|c| c.id == id);
         let active_control = find("perf.dpiStage".into());
-        let active = active_control.and_then(|c| c.current.as_u64()).map(|n| n as usize);
+        // A choice holds the stage's index; a read-only one (a mouse that picks
+        // its stage with its own button) says "Stage N · ... DPI".
+        let active = active_control.and_then(|c| {
+            c.current.as_u64().map(|n| n as usize).or_else(|| {
+                let shown = c.current.as_str()?.strip_prefix("Stage ")?;
+                shown.split(' ').next()?.parse::<usize>().ok()?.checked_sub(1)
+            })
+        });
         // Every stage has a value, editable or only shown.
         let count = (0..)
             .take_while(|i| {
@@ -181,7 +188,7 @@ impl AppView {
                     .child(swatches),
             );
         }
-        if let Some(c) = active_control.filter(|_| active != Some(picked)) {
+        if let Some(c) = active_control.filter(|c| c.kind == "choice" && active != Some(picked)) {
             let id = c.id.clone();
             editor = editor.child(
                 h_flex().justify_end().child(

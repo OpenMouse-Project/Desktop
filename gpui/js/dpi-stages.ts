@@ -112,7 +112,16 @@ export function stageSections(status: any): Section[] {
         current: stages.length,
       });
     }
-    if (stages.length > 1) {
+    if (stages.length > 1 && !support.active) {
+      // The mouse picks its stage itself (its DPI button); say which, don't offer a choice.
+      const active = status.activeDpiStage;
+      controls.push({
+        id: "perf.dpiStage",
+        label: "Active stage",
+        kind: "info",
+        current: typeof active === "number" && stages[active] != null ? `Stage ${active + 1} · ${stages[active]} DPI` : "Unknown until the DPI button is pressed",
+      });
+    } else if (stages.length > 1) {
       controls.push({
         id: "perf.dpiStage",
         label: "Active stage",

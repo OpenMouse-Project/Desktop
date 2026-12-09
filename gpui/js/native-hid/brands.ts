@@ -192,11 +192,12 @@ function brandServesVendor(brand: string, vendorId: number): boolean {
 
 /**
  * Drivers that attach model-specific setters during `readStatus()` and retain
- * write-only shadow state (DPI table, button map, lighting) across calls.
+ * write-only shadow state (DPI table, button map, lighting) across calls, or
+ * that remember what the mouse announced (the Amkette XS Flow's DPI stage).
  * Keep the JS instance per interface while still opening/closing its HID
  * transport around every read or write.
  */
-const RETAINED_DRIVER_NAMES = new Set(["KmartHidClient"]);
+const RETAINED_DRIVER_NAMES = new Set(["KmartHidClient", "AmketteXsFlowHidClient"]);
 const retainedClients = new Map<string, { interfaceKey: string; connectionToken: string; client: SupportedClient }>();
 
 export function createCandidateClient(

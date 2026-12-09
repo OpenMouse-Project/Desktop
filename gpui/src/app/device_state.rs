@@ -192,6 +192,12 @@ pub(super) struct DeviceReadout {
     pub(super) firmware: Vec<String>,
     /// `ui.settingsReady` reported by the protocol driver (`true` when absent).
     pub(super) settings_ready: bool,
+    /// The driver announces its own changes, so the page follows them live.
+    pub(super) live_status: bool,
+    /// This Bluetooth connection is where the mouse is in use: its receiver twin is idle.
+    pub(super) supersedes_receiver: bool,
+    /// The Bluetooth device whose Battery Service holds the level (`ui.bluetoothBattery`).
+    pub(super) bluetooth_battery: Option<String>,
     /// `ui.valuesVerified` reported by the protocol driver (`true` when absent).
     /// `false` for write-only drivers (e.g. SteelSeries Prime Mini Wireless)
     /// whose status read returns fallback defaults rather than hardware state.
@@ -265,7 +271,9 @@ impl DeviceReadout {
             lod: s.get("liftOffDistance").and_then(|v| v.as_str()).map(str::to_string),
             lod_options: strings("supportedLiftOffDistances"),
             surface: s.get("gamingSurfaceMode").and_then(|v| v.as_str()).map(str::to_string),
-            battery: num("batteryPercent"),
+            battery: num("batteryPercent").or_else(|| {
+                s.get("bluetoothKey").and_then(|v| v.as_str()).and_then(crate::ble_battery::level)
+            }),
             charging: s
                 .get("batteryState")
                 .and_then(|v| v.as_str())
@@ -279,6 +287,9 @@ impl DeviceReadout {
                 .and_then(|v| v.as_array())
                 .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
                 .unwrap_or_default(),
+            live_status: s.get("liveStatus").and_then(|v| v.as_bool()).unwrap_or(false),
+            supersedes_receiver: ui_flag("supersedesReceiver"),
+            bluetooth_battery: s.get("bluetoothKey").and_then(|v| v.as_str()).map(str::to_string),
             settings_ready: s
                 .get("ui")
                 .and_then(|u| u.get("settingsReady"))

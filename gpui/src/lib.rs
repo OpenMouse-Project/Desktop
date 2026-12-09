@@ -6,6 +6,7 @@ pub mod changelog;
 pub mod conflict_apps;
 pub mod credits;
 pub mod autostart;
+pub mod ble_battery;
 mod game_watcher;
 pub mod games;
 mod fine_timer;

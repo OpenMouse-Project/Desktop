@@ -35,6 +35,10 @@ ashpd = { version = "0.13", default-features = false, features = ["async-io", "g
 [target.'cfg(target_os = "macos")'.dependencies]
 cocoa = "=0.25.0"
 objc = "=0.2.7"
+# Bluetooth LE battery (ble_battery.rs); the same objc2 family GPUI already pulls in.
+objc2 = "0.6"
+objc2-foundation = "0.3"
+objc2-core-bluetooth = "0.3"
 tray-icon = { version = "0.24", default-features = false }
 
 [dev-dependencies]
