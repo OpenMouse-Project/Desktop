@@ -52,21 +52,38 @@ impl AppView {
         if self.wired_twin(i).is_some() {
             return true;
         }
-        let tiles = &self.devices.tiles;
-        let Some(tile) = tiles.get(i) else { return false };
-        // The same mouse in use over Bluetooth: its receiver has no mouse behind it.
-        let in_use_elsewhere = |t: &Tile| {
-            t.key != tile.key && t.brand == tile.brand && t.default_name == tile.default_name && readout(t).is_some_and(|r| r.supersedes_receiver)
-        };
-        if readout(tile).is_some_and(|r| !r.supersedes_receiver) && tiles.iter().any(in_use_elsewhere) {
+        if self.superseding_twin(i).is_some() {
             return true;
         }
+        let tiles = &self.devices.tiles;
+        let Some(tile) = tiles.get(i) else { return false };
         if self.twins.exhausted(&tile.key) {
             return false;
         }
         matches!(tile.status, TileStatus::Idle | TileStatus::Connecting)
             && self.devices.open.as_deref() != Some(tile.key.as_str())
             && tiles.iter().any(|t| readout(t).is_some() && same_mouse(tile, t))
+    }
+
+    /// The same mouse in use over Bluetooth, while tile `i` is its receiver
+    /// (which then has no mouse behind it).
+    pub(super) fn superseding_twin(&self, i: usize) -> Option<usize> {
+        let tiles = &self.devices.tiles;
+        let tile = tiles.get(i).filter(|t| readout(t).is_some_and(|r| !r.supersedes_receiver))?;
+        tiles.iter().position(|t| {
+            t.key != tile.key && t.brand == tile.brand && t.default_name == tile.default_name && readout(t).is_some_and(|r| r.supersedes_receiver)
+        })
+    }
+
+    /// The receiver of a mouse that just left Bluetooth (`gone` superseded it):
+    /// the same brand and name, still connected.
+    pub(super) fn receiver_twin(&self, gone: &Tile) -> Option<String> {
+        readout(gone).filter(|r| r.supersedes_receiver)?;
+        self.devices
+            .tiles
+            .iter()
+            .find(|t| t.key != gone.key && t.brand == gone.brand && t.default_name == gone.default_name && readout(t).is_some())
+            .map(|t| t.key.clone())
     }
 
     pub(super) fn wired_twin(&self, i: usize) -> Option<usize> {
@@ -89,6 +106,7 @@ impl AppView {
                 let present: std::collections::HashSet<String> = v.devices.tiles.iter().map(|t| t.key.clone()).collect();
                 v.twins.failed.retain(|k, _| present.contains(k));
                 v.follow_wired_twin(cx);
+                v.refresh_bluetooth_batteries(cx);
                 let connected_brands: Vec<String> = v
                     .devices
                     .tiles
@@ -224,6 +242,12 @@ impl AppView {
         }
         let Some(open) = self.devices.open.clone() else { return };
         let Some(i) = self.devices.tiles.iter().position(|t| t.key == open) else { return };
+        if let Some(twin) = self.superseding_twin(i) {
+            let key = self.devices.tiles[twin].key.clone();
+            crate::logging::log(&format!("[device] {open} is idle, its mouse is on {key}; showing {key}"));
+            self.handoff_device(&open, &key, false, cx);
+            return;
+        }
         if let Some(wired) = self.wired_twin(i) {
             let key = self.devices.tiles[wired].key.clone();
             crate::logging::log(&format!("[device] {open} is on its cable now; showing {key}"));
@@ -239,7 +263,7 @@ impl AppView {
         }
     }
 
-    fn handoff_device(&mut self, from: &str, to: &str, refresh: bool, cx: &mut Context<Self>) {
+    pub(super) fn handoff_device(&mut self, from: &str, to: &str, refresh: bool, cx: &mut Context<Self>) {
         let staged = self.devices.staged.clone();
         let unlinked_axes = self.devices.unlinked_axes;
         let mut queued = std::mem::take(&mut self.devices.queued);

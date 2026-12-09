@@ -194,7 +194,14 @@ impl AppView {
     /// holds the tiles the last scan did not find.
     fn close_unplugged_page(&mut self, gone: &[Tile], cx: &mut Context<Self>) {
         let Some(open) = self.devices.open.as_deref() else { return };
-        let Some(name) = gone.iter().find(|t| t.key == open).map(|t| t.name.clone()) else { return };
+        let Some(tile) = gone.iter().find(|t| t.key == open) else { return };
+        // The same mouse is still here another way (it moved off Bluetooth): follow it, quietly.
+        if let Some(twin) = self.receiver_twin(tile) {
+            let open = open.to_string();
+            crate::logging::log(&format!("[device] {open} went away, its mouse is still on {twin}; showing {twin}"));
+            return self.handoff_device(&open, &twin, true, cx);
+        }
+        let name = tile.name.clone();
         self.devices.open = None;
         self.devices.staged = Staged::default();
         self.show_toast(format!("{name} was disconnected."), false, cx);
