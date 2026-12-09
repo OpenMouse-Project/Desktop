@@ -342,7 +342,7 @@ impl AppView {
                     .iter()
                     .find(|o| o.value == c.current)
                     .map(|o| o.label.clone())
-                    .unwrap_or_else(|| "Custom".to_string());
+                    .unwrap_or_else(|| if c.current.is_null() { "Choose" } else { "Custom" }.to_string());
                 if open {
                     let mut grid = segmented(cx).justify_end().self_end();
                     for option in &c.options {
