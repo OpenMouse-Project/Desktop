@@ -146,6 +146,8 @@ struct StoredSettings {
     /// Show an on-screen warning when a wireless mouse drops below the threshold.
     #[serde(default = "default_true")]
     low_battery_alert: bool,
+    #[serde(default = "default_true")]
+    full_charge_alert: bool,
     /// Percentage at or below which a low-battery alert fires.
     #[serde(default = "default_low_battery_threshold")]
     low_battery_threshold: u8,
@@ -217,6 +219,7 @@ impl Default for StoredSettings {
             tray_battery_theme: default_tray_battery_theme(),
             tray_pinned: false,
             low_battery_alert: true,
+            full_charge_alert: true,
             low_battery_threshold: default_low_battery_threshold(),
             auto_check_updates: true,
         }
@@ -269,6 +272,7 @@ pub struct Settings {
     pub tray_battery_theme: TrayBatteryTheme,
     pub tray_pinned: bool,
     pub low_battery_alert: bool,
+    pub full_charge_alert: bool,
     pub low_battery_threshold: u8,
     pub auto_check_updates: bool,
 }
@@ -362,6 +366,7 @@ impl Settings {
             tray_battery_theme: TrayBatteryTheme::parse(&stored.tray_battery_theme),
             tray_pinned: stored.tray_pinned,
             low_battery_alert: stored.low_battery_alert,
+            full_charge_alert: stored.full_charge_alert,
             low_battery_threshold: stored.low_battery_threshold.clamp(5, 50),
             auto_check_updates: stored.auto_check_updates,
         }
@@ -410,6 +415,7 @@ impl Settings {
             tray_battery_theme: self.tray_battery_theme.as_str().to_string(),
             tray_pinned: self.tray_pinned,
             low_battery_alert: self.low_battery_alert,
+            full_charge_alert: self.full_charge_alert,
             low_battery_threshold: self.low_battery_threshold,
             auto_check_updates: self.auto_check_updates,
         };

@@ -180,6 +180,8 @@ impl AppView {
                     this.settings.low_battery_alert = *enabled;
                     this.battery.reset_alerts();
                     this.check_low_battery_alerts(cx);
+                } else if switch_id == "full-charge-switch" {
+                    this.settings.full_charge_alert = *enabled;
                 } else if switch_id == "instant-apply-switch" {
                     this.settings.instant_apply = *enabled;
                     if *enabled {
@@ -519,6 +521,15 @@ impl AppView {
         }
 
         card = card.child(settings_divider(cx)).child(self.render_switch_row(
+            "full-charge-switch",
+            IconName::BatteryFull,
+            "Fully charged alerts",
+            "Show an on-screen notice when a charging mouse reaches 100%.",
+            self.settings.full_charge_alert,
+            cx,
+        ));
+
+        card = card.child(settings_divider(cx)).child(self.render_switch_row(
             "overlay-switch",
             IconName::Bell,
             "Game notifications",
@@ -527,7 +538,7 @@ impl AppView {
             cx,
         ));
 
-        if self.settings.overlay_enabled || self.settings.low_battery_alert {
+        if self.settings.overlay_enabled || self.settings.low_battery_alert || self.settings.full_charge_alert {
             let mut corners = segmented(cx);
             for corner in crate::native_window::OverlayCorner::ALL {
                 corners = corners.child(self.chip(

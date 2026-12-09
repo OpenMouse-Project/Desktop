@@ -151,6 +151,7 @@ pub(super) struct BatteryLog {
     /// Devices that already fired a low-battery alert; cleared once they
     /// start charging or rise comfortably above the threshold.
     alerted: std::collections::HashSet<String>,
+    charged: std::collections::HashSet<String>,
     /// Whether changes should be written to disk (off in `Default::default()` for tests).
     persist: bool,
 }
@@ -295,6 +296,14 @@ impl BatteryLog {
 
     pub(super) fn reset_alerts(&mut self) {
         self.alerted.clear();
+    }
+
+    pub(super) fn should_alert_full(&mut self, key: &str, percent: u8, charging: bool) -> bool {
+        if percent < 95 {
+            self.charged.remove(key);
+            return false;
+        }
+        charging && percent >= 100 && self.charged.insert(key.to_string())
     }
 }
 
@@ -917,11 +926,14 @@ impl AppView {
 
     /// Fires a one-shot alert for any connected wireless mouse at or below the
     /// configured low-battery threshold.
-    pub(super) fn check_low_battery_alerts(&mut self, cx: &mut Context<Self>) {
-        if !self.settings.low_battery_alert {
-            self.battery.reset_alerts();
-            return;
+    pub(super) fn notify_full_charge(&mut self, name: &str, cx: &mut Context<Self>) {
+        self.overlay = crate::overlay::show_charged(cx, self.overlay.take(), name.to_string(), self.settings.overlay_corner);
+        if self.settings.overlay_sound {
+            crate::audio::play(crate::audio::Chime::Success);
         }
+    }
+
+    pub(super) fn check_low_battery_alerts(&mut self, cx: &mut Context<Self>) {
         let threshold = self.settings.low_battery_threshold;
         let readings: Vec<(String, String, u8, bool)> = self
             .devices
@@ -936,8 +948,15 @@ impl AppView {
                 Some((t.key.clone(), t.name.clone(), percent, r.charging))
             })
             .collect();
+        if !self.settings.low_battery_alert {
+            self.battery.reset_alerts();
+        }
         for (key, name, percent, charging) in readings {
-            if self.battery.should_alert(&key, percent, charging, threshold) {
+            let full = self.battery.should_alert_full(&key, percent, charging);
+            if full && self.settings.full_charge_alert {
+                self.notify_full_charge(&name, cx);
+            }
+            if self.settings.low_battery_alert && self.battery.should_alert(&key, percent, charging, threshold) {
                 self.notify_low_battery(&name, percent, cx);
             }
         }
@@ -1614,6 +1633,21 @@ mod tests {
         // Rising above threshold + 5 also re-arms.
         assert!(!log.should_alert("m", 26, false, 20));
         assert!(log.should_alert("m", 20, false, 20));
+    }
+
+    #[test]
+    fn full_charge_alert_fires_once_and_rearms_below_95() {
+        let mut log = BatteryLog::default();
+        assert!(!log.should_alert_full("m", 99, true));
+        assert!(!log.should_alert_full("m", 100, false));
+        assert!(log.should_alert_full("m", 100, true));
+        assert!(!log.should_alert_full("m", 100, true));
+        assert!(!log.should_alert_full("m", 100, false));
+        assert!(!log.should_alert_full("m", 97, false));
+        assert!(!log.should_alert_full("m", 100, true));
+        assert!(!log.should_alert_full("m", 94, false));
+        assert!(log.should_alert_full("m", 100, true));
+        assert!(log.should_alert_full("other", 100, true));
     }
 
     #[test]
