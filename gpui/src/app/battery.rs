@@ -151,6 +151,7 @@ pub(super) struct BatteryLog {
     /// Devices that already fired a low-battery alert; cleared once they
     /// start charging or rise comfortably above the threshold.
     alerted: std::collections::HashSet<String>,
+    charged: std::collections::HashSet<String>,
     /// Whether changes should be written to disk (off in `Default::default()` for tests).
     persist: bool,
 }
@@ -295,6 +296,14 @@ impl BatteryLog {
 
     pub(super) fn reset_alerts(&mut self) {
         self.alerted.clear();
+    }
+
+    pub(super) fn should_alert_full(&mut self, key: &str, percent: u8, charging: bool) -> bool {
+        if percent < 95 {
+            self.charged.remove(key);
+            return false;
+        }
+        charging && percent >= 100 && self.charged.insert(key.to_string())
     }
 }
 
@@ -804,6 +813,15 @@ fn format_duration_short(secs: u64) -> String {
     }
 }
 
+fn tray_estimate(samples: &[BatterySample], now: u64, percent: f64, charging: bool) -> Option<String> {
+    let insights = compute_battery_insights(samples, now, Some(percent), charging);
+    if charging {
+        insights.est_to_full_secs.map(|secs| format!("full in {}", format_duration_short(secs)))
+    } else {
+        insights.est_remaining_secs.map(|secs| format!("about {} left", format_duration_short(secs)))
+    }
+}
+
 /// Picks the mouse whose battery should be shown in the system tray.
 ///
 /// Each entry is `(key, is_connected_mouse, has_battery)`.
@@ -855,13 +873,21 @@ impl AppView {
         let status = chosen.and_then(|i| {
             let tile = &self.devices.tiles[i];
             let TileStatus::Connected(r) = &tile.status else { return None };
-            let percent = r.battery?.round().clamp(0.0, 100.0) as u8;
+            let level = r.battery?;
+            let percent = level.round().clamp(0.0, 100.0) as u8;
+            let samples: Vec<BatterySample> = self
+                .battery
+                .samples
+                .get(&tile.key)
+                .map(|s| s.iter().copied().collect())
+                .unwrap_or_default();
             Some(crate::tray::BatteryStatus {
                 name: tile.name.clone(),
                 percent,
                 charging: r.charging,
                 theme: self.settings.tray_battery_theme,
                 alert_threshold: self.settings.low_battery_threshold,
+                estimate: tray_estimate(&samples, now_unix(), level, r.charging),
             })
         });
         crate::tray::set_battery(status);
@@ -900,11 +926,14 @@ impl AppView {
 
     /// Fires a one-shot alert for any connected wireless mouse at or below the
     /// configured low-battery threshold.
-    pub(super) fn check_low_battery_alerts(&mut self, cx: &mut Context<Self>) {
-        if !self.settings.low_battery_alert {
-            self.battery.reset_alerts();
-            return;
+    pub(super) fn notify_full_charge(&mut self, name: &str, cx: &mut Context<Self>) {
+        self.overlay = crate::overlay::show_charged(cx, self.overlay.take(), name.to_string(), self.settings.overlay_corner);
+        if self.settings.overlay_sound {
+            crate::audio::play(crate::audio::Chime::Success);
         }
+    }
+
+    pub(super) fn check_low_battery_alerts(&mut self, cx: &mut Context<Self>) {
         let threshold = self.settings.low_battery_threshold;
         let readings: Vec<(String, String, u8, bool)> = self
             .devices
@@ -919,8 +948,16 @@ impl AppView {
                 Some((t.key.clone(), t.name.clone(), percent, r.charging))
             })
             .collect();
+        if !self.settings.low_battery_alert {
+            self.battery.reset_alerts();
+        }
         for (key, name, percent, charging) in readings {
-            if self.battery.should_alert(&key, percent, charging, threshold) {
+            let overlay_open = self.overlay.is_some_and(|handle| handle.update(cx, |_, _, _| ()).is_ok());
+            let hold_full = self.settings.full_charge_alert && overlay_open;
+            if !hold_full && self.battery.should_alert_full(&key, percent, charging) && self.settings.full_charge_alert {
+                self.notify_full_charge(&name, cx);
+            }
+            if self.settings.low_battery_alert && self.battery.should_alert(&key, percent, charging, threshold) {
                 self.notify_low_battery(&name, percent, cx);
             }
         }
@@ -1427,12 +1464,25 @@ impl AppView {
 mod tests {
     use super::{
         add_calendar_days, build_buckets, choose_tray_battery, compute_battery_insights, format_axis_tick,
-        format_clock_12h, format_duration_short, format_hour_12h, BatteryLog, BatteryRange, BatterySample,
-        MAX_SAMPLES, REFRESH, RETENTION_SECS,
+        format_clock_12h, format_duration_short, format_hour_12h, tray_estimate, BatteryLog, BatteryRange,
+        BatterySample, MAX_SAMPLES, REFRESH, RETENTION_SECS,
     };
 
     fn sample(at: u64, percent: f64, charging: bool) -> BatterySample {
         BatterySample { at, percent, charging, after_sleep: false }
+    }
+
+    #[test]
+    fn tray_estimate_reads_time_left_or_to_full() {
+        let now = 1_700_200_000u64;
+        let draining: Vec<BatterySample> =
+            (0..=4).map(|i| sample(now - 2 * 3600 + i * 1800, 80.0 - i as f64, false)).collect();
+        assert_eq!(tray_estimate(&draining, now, 76.0, false).as_deref(), Some("about 1d 14h left"));
+        assert_eq!(tray_estimate(&draining[..1], now, 80.0, false), None);
+
+        let filling: Vec<BatterySample> =
+            (0..=2).map(|i| sample(now - 1800 + i * 900, 40.0 + i as f64 * 10.0, true)).collect();
+        assert_eq!(tray_estimate(&filling, now, 60.0, true).as_deref(), Some("full in 1h"));
     }
 
     #[test]
@@ -1584,6 +1634,21 @@ mod tests {
         // Rising above threshold + 5 also re-arms.
         assert!(!log.should_alert("m", 26, false, 20));
         assert!(log.should_alert("m", 20, false, 20));
+    }
+
+    #[test]
+    fn full_charge_alert_fires_once_and_rearms_below_95() {
+        let mut log = BatteryLog::default();
+        assert!(!log.should_alert_full("m", 99, true));
+        assert!(!log.should_alert_full("m", 100, false));
+        assert!(log.should_alert_full("m", 100, true));
+        assert!(!log.should_alert_full("m", 100, true));
+        assert!(!log.should_alert_full("m", 100, false));
+        assert!(!log.should_alert_full("m", 97, false));
+        assert!(!log.should_alert_full("m", 100, true));
+        assert!(!log.should_alert_full("m", 94, false));
+        assert!(log.should_alert_full("m", 100, true));
+        assert!(log.should_alert_full("other", 100, true));
     }
 
     #[test]
