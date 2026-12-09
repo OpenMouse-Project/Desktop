@@ -8,6 +8,7 @@
 
 import { isMoreControl, moreControls, writeMore } from "./more-controls";
 import { ATK_R1_BUTTONS, ATK_R1_BUTTON_ACTIONS } from "@openmouse/protocol/atk";
+import { EGG_CPI_DOWNSHIFT_OPTIONS, EGG_SMOOTHING_TUNING_OPTIONS } from "@openmouse/protocol/endgame-gear-op1";
 import { RAZER_TOGGLE_CONTROL_INFO } from "@openmouse/protocol/razer";
 import { callClientMethod } from "./generic-write";
 import { napeSections, writeNape } from "./nape-controls";
@@ -127,6 +128,28 @@ const SPECS: Spec[] = [
     },
   },
   toggle("perf.x.egg.maxFps", "setForceMaxSensorFps", "performance", "Endgame Gear sensor", "eggForceMaxFps", "Force maximum sensor frame rate"),
+  {
+    id: "perf.x.egg.cpiDownshift", method: "setCpiDownshift", tab: "performance", section: "Endgame Gear sensor",
+    control: (s) => (typeof s.eggCpiDownshift === "string"
+      ? { label: "CPI downshift tuning", kind: "choice", options: choices(EGG_CPI_DOWNSHIFT_OPTIONS), current: s.eggCpiDownshift } as any
+      : null),
+    write: async (info, s, value) => {
+      const mode = String(value);
+      await callClientMethod(info, "setCpiDownshift", mode);
+      s.eggCpiDownshift = mode;
+    },
+  },
+  {
+    id: "perf.x.egg.smoothingTuning", method: "setSmoothingTuning", tab: "performance", section: "Endgame Gear sensor",
+    control: (s) => (typeof s.eggSmoothingTuning === "string"
+      ? { label: "Smoothing tuning", kind: "choice", options: choices(EGG_SMOOTHING_TUNING_OPTIONS), current: s.eggSmoothingTuning } as any
+      : null),
+    write: async (info, s, value) => {
+      const mode = String(value);
+      await callClientMethod(info, "setSmoothingTuning", mode);
+      s.eggSmoothingTuning = mode;
+    },
+  },
   toggle("x.egg.ledLiftOff", "setLedLiftOffDisabled", "advanced", "Endgame Gear", "eggLedLiftOffDisabled", "Turn the light off when lifted"),
   toggle("x.egg.leftHanded", "setLeftHanded", "buttons", "Handedness", "eggLeftHanded", "Left-handed", "Swaps the primary buttons."),
   toggle("x.ot.slamClick", "setSlamClickFilter", "advanced", "Endgame Gear", "otSlamClickFilter", "Slam-click filter"),
