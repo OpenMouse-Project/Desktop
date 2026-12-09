@@ -19,6 +19,7 @@ import { deviceCapabilities, dpiBounds } from "./native-hid/write";
 import { DPI_MAX, DPI_MIN, DPI_PRESETS, DPI_STEP, GAMING_SURFACE_MODES } from "./lib/logitech-controls";
 import { withLogitechClient } from "./native-hid/logitech-actions";
 import { LOGITECH_BUTTON_ACTIONS, factoryDirectoryForFormat } from "@openmouse/protocol/drivers/logitech/onboard-profiles";
+import { amketteXsFlowDevicesPresent } from "@openmouse/protocol/drivers/amkette/xs-flow-hid";
 import { LOGITECH_COMMANDS, commandFor } from "./lib/logitech-commands";
 import { applyGameProfile } from "./lib/game-profiles";
 import { describeControls, setPrefs, writeControl, writeLighting } from "./controls";
@@ -72,6 +73,8 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
     }
     candidates.push(...(mockCandidates(mockWanted()) as any[]));
     lastList = new Map(candidates.map((candidate) => [candidate.info.key, candidate]));
+    // Only the device list says when the XS Flow leaves Bluetooth.
+    amketteXsFlowDevicesPresent(candidates.map((candidate) => candidate.info));
     return JSON.stringify(candidates);
   },
   async setPrefs(argsJson: string): Promise<string> {
