@@ -75,17 +75,6 @@ impl AppView {
         })
     }
 
-    /// The receiver of a mouse that just left Bluetooth (`gone` superseded it):
-    /// the same brand and name, still connected.
-    pub(super) fn receiver_twin(&self, gone: &Tile) -> Option<String> {
-        readout(gone).filter(|r| r.supersedes_receiver)?;
-        self.devices
-            .tiles
-            .iter()
-            .find(|t| t.key != gone.key && t.brand == gone.brand && t.default_name == gone.default_name && readout(t).is_some())
-            .map(|t| t.key.clone())
-    }
-
     pub(super) fn wired_twin(&self, i: usize) -> Option<usize> {
         let tiles = &self.devices.tiles;
         let tile = tiles.get(i)?;
@@ -245,6 +234,8 @@ impl AppView {
         if let Some(twin) = self.superseding_twin(i) {
             let key = self.devices.tiles[twin].key.clone();
             crate::logging::log(&format!("[device] {open} is idle, its mouse is on {key}; showing {key}"));
+            // Paired like a cable twin, so leaving Bluetooth goes back to the receiver.
+            self.twins.pair = Some((key.clone(), open.clone()));
             self.handoff_device(&open, &key, false, cx);
             return;
         }
@@ -257,13 +248,15 @@ impl AppView {
         }
         if self.twins.pair.is_none() {
             let wired = &self.devices.tiles[i];
-            if let Some(twin) = (0..self.devices.tiles.len()).find(|&j| self.wired_twin(j) == Some(i)) {
+            if let Some(twin) =
+                (0..self.devices.tiles.len()).find(|&j| self.wired_twin(j) == Some(i) || self.superseding_twin(j) == Some(i))
+            {
                 self.twins.pair = Some((wired.key.clone(), self.devices.tiles[twin].key.clone()));
             }
         }
     }
 
-    pub(super) fn handoff_device(&mut self, from: &str, to: &str, refresh: bool, cx: &mut Context<Self>) {
+    fn handoff_device(&mut self, from: &str, to: &str, refresh: bool, cx: &mut Context<Self>) {
         let staged = self.devices.staged.clone();
         let unlinked_axes = self.devices.unlinked_axes;
         let mut queued = std::mem::take(&mut self.devices.queued);
