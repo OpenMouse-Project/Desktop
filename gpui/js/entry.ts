@@ -223,7 +223,8 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
       // Attack Shark R5 Ultra is driven by the Lamzu driver and says so), which is
       // what a person should be shown.
       displayBrand: device.status.brand || device.brand,
-      controls: { dpi: bounds, dpiPresets: presets, surfaceModes: GAMING_SURFACE_MODES },
+      // A driver with no setters (a listen-only one) gets no DPI or surface editors.
+      controls: mock || methods.length ? { dpi: bounds, dpiPresets: presets, surfaceModes: GAMING_SURFACE_MODES } : null,
       tabs: describeControls(device.brand, device.status, caps),
     };
     lastConnected.set(key, connected);
