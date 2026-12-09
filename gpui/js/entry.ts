@@ -8,7 +8,7 @@ import "./wlmouse-apply";
 import { macroOp } from "./macros";
 import { callClientMethod as genericCall } from "./generic-write";
 import { connectKeyboard, describeKeyboard, listKeyboards, keyboardMacroOp, keyboardOp, writeKeyboard } from "./keyboards";
-import { DepthStream, openTravel } from "./depth-stream";
+import { LIVE_STATUS_DRIVERS, LiveStream, openStatus, openTravel, type Depths } from "./depth-stream";
 import { napeEditedLayer, readNapeLayer } from "./nape-controls";
 import { ALL_STAGE_SUPPORT, driverSetters, stageSupport } from "./dpi-stages";
 import { isMockKey, mockBrand, mockKeyboard, mockKeyboardOp, mockMchoseSections, mockMchoseWrite, mockCandidates, mockDepths, mockOnboard, mockOnboardAction, mockStatus } from "./mock";
@@ -30,11 +30,17 @@ const lastCaps = new Map<string, any>();
 /** What this app has set on each device, for settings a mouse cannot report. */
 const written = new Map<string, Record<string, unknown>>();
 const writtenTo = (key: string) => written.get(key) ?? written.set(key, {}).get(key)!;
-const travel = new DepthStream(async (key, sample) => {
+const infoFor = (key: string) => {
   const info = lastList.get(key)?.info;
   if (!info) throw new Error("The mouse isn't connected.");
-  return openTravel(info)(sample);
-});
+  return info;
+};
+const travel = new LiveStream<Depths>(async (key, sample) => openTravel(infoFor(key))(sample));
+const statuses = new LiveStream<any>(async (key, sample) => openStatus(infoFor(key), lastStatus.get(key)?.driverName)(sample));
+/** What `connect` last answered per device, so a live status change can answer the same way. */
+const lastConnected = new Map<string, any>();
+/** Both streams hold the device open; anything else that opens it closes them first. */
+const stopStreams = async (key?: string) => { await travel.stop(key); await statuses.stop(key); };
 const mockWanted = (): string => String((globalThis as any).__mock ?? "");
 
 /**
@@ -109,17 +115,39 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
     if (isMockKey(key)) return JSON.stringify(mockDepths());
     const s = lastStatus.get(key);
     if (!s?.magneticButtons?.liveDepth && !s?.analogButtonTuning?.buttons?.length) return "[]";
-    return JSON.stringify(await travel.drain(key));
+    await statuses.stop(key);
+    return JSON.stringify((await travel.drain(key)).map(({ ageMs, value }) => ({ ageMs, depths: value })));
   },
   async stopButtonDepth(): Promise<string> {
     await travel.stop();
+    return "{}";
+  },
+  /**
+   * The device as `connect` answers it, once its driver reports a change (a
+   * DPI-button press, a pairing change); "null" while nothing changed. Asking
+   * keeps the device open; it closes by itself shortly after the asking stops.
+   */
+  async liveStatus(key: string): Promise<string> {
+    const connected = lastConnected.get(key);
+    if (!connected?.status?.liveStatus) return "null";
+    await travel.stop(key);
+    const latest = (await statuses.drain(key)).at(-1)?.value;
+    if (!latest) return "null";
+    const status = { ...lastStatus.get(key), ...latest };
+    lastStatus.set(key, status);
+    const updated = { ...connected, status, displayBrand: status.brand || connected.brand, tabs: describeControls(connected.brand, status, lastCaps.get(key)) };
+    lastConnected.set(key, updated);
+    return JSON.stringify(updated);
+  },
+  async stopLiveStatus(): Promise<string> {
+    await statuses.stop();
     return "{}";
   },
   /** Reads or saves one of a mouse's on-board macros. */
   async macros(argsJson: string): Promise<string> {
     const { key, action, args } = JSON.parse(argsJson) as { key: string; action: string; args: any };
     const candidate = await resolveCandidate(key);
-    await travel.stop(key);
+    await stopStreams(key);
     if (isMockKey(key)) return JSON.stringify(action === "read" ? [] : true);
     if (candidate.kind === "keyboard") return JSON.stringify(await keyboardMacroOp(candidate.info, action, args));
     return JSON.stringify(await macroOp(candidate.info, lastStatus.get(key) ?? {}, action, args));
@@ -132,7 +160,7 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
     return JSON.stringify(await keyboardOp(candidate.info, action, args));
   },
   async connect(key: string): Promise<string> {
-    await travel.stop(key);
+    await stopStreams(key);
     const candidate = await resolveCandidate(key);
     const mock = isMockKey(key);
     if ((candidate as any).kind === "keyboard") {
@@ -172,6 +200,7 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
       driverName: device.driver,
       methods: mock ? [] : driverSetters(candidate.info, device.driver),
       written: writtenTo(key),
+      liveStatus: !mock && LIVE_STATUS_DRIVERS.has(device.driver),
     });
     // The Nape layer being edited, which reading the status does not include.
     const methods: string[] = (device.status as any).methods;
@@ -187,7 +216,7 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
     }
     lastStatus.set(key, device.status);
     lastCaps.set(key, caps);
-    return JSON.stringify({
+    const connected = {
       ...device,
       // `brand` is the registry's label for the driver that answered and what the
       // app's own gating compares against; a product can carry its own brand (an
@@ -196,12 +225,14 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
       displayBrand: device.status.brand || device.brand,
       controls: { dpi: bounds, dpiPresets: presets, surfaceModes: GAMING_SURFACE_MODES },
       tabs: describeControls(device.brand, device.status, caps),
-    });
+    };
+    lastConnected.set(key, connected);
+    return JSON.stringify(connected);
   },
   /** Logitech onboard profiles, read on demand (a full pass is ~80 round trips). */
   async onboardProfiles(argsJson: string): Promise<string> {
     const { key } = JSON.parse(argsJson) as { key: string };
-    await travel.stop(key);
+    await stopStreams(key);
     if (isMockKey(key)) return JSON.stringify({ ...mockOnboard(LOGITECH_BUTTON_ACTIONS as string[]), commands: LOGITECH_COMMANDS });
     const candidate = await resolveCandidate(key);
     const profiles: any[] = await withLogitechClient(candidate.info, "readOnboardProfiles", (client: any) => client.readOnboardProfiles());
@@ -218,7 +249,7 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
   /** Switch the running onboard profile (volatile, no flash write) or Onboard/Host mode. */
   async onboardAction(argsJson: string): Promise<string> {
     const { key, action, value } = JSON.parse(argsJson) as { key: string; action: "useProfile" | "mode" | "stages" | "rename" | "factory" | "enable"; value: any };
-    await travel.stop(key);
+    await stopStreams(key);
     if (isMockKey(key)) return JSON.stringify(mockOnboardAction(action, value));
     const candidate = await resolveCandidate(key);
     return JSON.stringify(
@@ -283,7 +314,7 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
   /** A game profile, applied in one device session (the Tauri app's own applyGameProfile), plus any extra control and lighting overrides. Resolves to the values that were applied. */
   async applyProfile(argsJson: string): Promise<string> {
     const { key, profile } = JSON.parse(argsJson) as { key: string; profile: any };
-    await travel.stop(key);
+    await stopStreams(key);
     const candidate = await resolveCandidate(key);
     if (isMockKey(key)) return "{}";
     const applied: Record<string, unknown> = {};
@@ -337,7 +368,7 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
       value: any;
     };
     const candidate = await resolveCandidate(key);
-    await travel.stop(key);
+    await stopStreams(key);
     if ((candidate as any).kind === "keyboard") {
       if (key === "mock:mchose") return JSON.stringify(mockMchoseWrite(action, value));
       return JSON.stringify(isMockKey(key) ? value : await writeKeyboard(candidate.info, action, value));

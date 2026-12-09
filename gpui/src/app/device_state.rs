@@ -192,6 +192,8 @@ pub(super) struct DeviceReadout {
     pub(super) firmware: Vec<String>,
     /// `ui.settingsReady` reported by the protocol driver (`true` when absent).
     pub(super) settings_ready: bool,
+    /// The driver announces its own changes, so the page follows them live.
+    pub(super) live_status: bool,
     /// `ui.valuesVerified` reported by the protocol driver (`true` when absent).
     /// `false` for write-only drivers (e.g. SteelSeries Prime Mini Wireless)
     /// whose status read returns fallback defaults rather than hardware state.
@@ -279,6 +281,7 @@ impl DeviceReadout {
                 .and_then(|v| v.as_array())
                 .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
                 .unwrap_or_default(),
+            live_status: s.get("liveStatus").and_then(|v| v.as_bool()).unwrap_or(false),
             settings_ready: s
                 .get("ui")
                 .and_then(|u| u.get("settingsReady"))

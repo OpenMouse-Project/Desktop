@@ -627,6 +627,19 @@ impl HidService {
         drop(self.call("stopButtonDepth", None, |_| Ok(())));
     }
 
+    /// The device again, as `connect` answers it, once its driver has reported
+    /// a change; `None` while nothing changed. Asking keeps the device open; it
+    /// closes by itself shortly after the asking stops.
+    pub fn live_status(&self, key: &str) -> oneshot::Receiver<Result<Option<ConnectedDevice>, String>> {
+        self.call("liveStatus", Some(key.to_string()), |json| {
+            serde_json::from_str(&json).map_err(|e| e.to_string())
+        })
+    }
+
+    pub fn stop_live_status(&self) {
+        drop(self.call("stopLiveStatus", None, |_| Ok(())));
+    }
+
     /// The Logitech mouse's stored (onboard) profiles. Read on demand - a full
     /// pass is dozens of round trips.
     pub fn onboard_profiles(&self, key: &str) -> oneshot::Receiver<Result<OnboardProfiles, String>> {
