@@ -107,8 +107,13 @@ function genericButtons(s: any): Section[] {
  */
 function logitechRemap(s: any): Section[] {
   const all: any[] = Array.isArray(s.logitechButtons) ? s.logitechButtons : [];
+  // Buttons already exposed via 0x1C00 persistent remapping are edited there so
+  // the user doesn't see duplicate rows for the same physical button.
+  const persistentCids = new Set<number>(
+    Array.isArray(s.logitechPersistentButtons) ? s.logitechPersistentButtons.map((b: any) => Number(b.controlId)) : [],
+  );
   const name = (id: number) => all.find((b) => b.controlId === id)?.name ?? `Control 0x${id.toString(16).padStart(4, "0").toUpperCase()}`;
-  const controls: Control[] = all.filter((b) => !b.virtual).map((b) =>
+  const controls: Control[] = all.filter((b) => !b.virtual && !persistentCids.has(Number(b.controlId))).map((b) =>
     b.reprogrammable && b.remappableTo.length > 0
       ? { id: `logi.remap.${b.controlId}`, label: b.name, kind: "choice" as const, options: b.remappableTo.map((t: number) => ({ value: t, label: name(t) })), current: b.mappedTo }
       : { id: `logi.fixed.${b.controlId}`, label: b.name, description: "Fixed by the mouse's firmware.", kind: "info" as const, current: b.taskName },

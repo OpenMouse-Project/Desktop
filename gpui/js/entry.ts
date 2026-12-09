@@ -185,6 +185,24 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
       (device.status as any).logitechButtons = await withLogitechClient(candidate.info, "readButtons", (client: any) => client.readButtons())
         .catch(() => null);
     }
+    // Logitech Options+ mice with 0x1C00 store persistent onboard remaps separately.
+    if (!mock && device.brand === "Logitech" && (device.status as any).logitechPersistentButtonsSupported === true) {
+      (device.status as any).logitechPersistentButtons = await withLogitechClient(
+        candidate.info,
+        "readPersistentButtons",
+        (client: any) => client.readPersistentButtons(),
+      ).catch(() => null);
+    }
+    // Razer mice with a structured class 0x02 button layout (Basilisk, Naga,
+    // DeathAdder, Viper, Cobra, Orochi) read their live assignments on connect
+    // when they are not already using the legacy `razerButtonMappings` picker.
+    if (!mock && device.brand === "Razer" && (device.status as any).razerButtonLayout && !(device.status as any).razerButtonMappings) {
+      (device.status as any).razerLayoutButtons = await genericCall(
+        candidate.info,
+        "readLayoutButtonActions",
+        { profile: 1 },
+      ).catch(() => null);
+    }
     lastStatus.set(key, device.status);
     lastCaps.set(key, caps);
     return JSON.stringify({

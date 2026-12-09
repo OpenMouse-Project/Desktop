@@ -109,6 +109,48 @@ const SPECS: Spec[] = [
     },
   })),
 
+  // ── Logitech Options / Options+ ─────────────────────────────────────────
+  {
+    id: "perf.x.lg.pointerSpeed", method: "setPointerSpeed", tab: "performance", section: "Pointer speed",
+    control: (s) => (typeof s.logitechPointerSpeed === "number"
+      ? {
+        label: "Pointer speed",
+        description: "Sensitivity scaling on Logitech mice without adjustable DPI (256 is 100%).",
+        kind: "number", min: 46, max: 511, step: 1, current: s.logitechPointerSpeed,
+      } as any
+      : null),
+    write: async (info, s, value) => {
+      const speed = Math.round(Number(value));
+      await callClientMethod(info, "setPointerSpeed", speed);
+      s.logitechPointerSpeed = speed;
+    },
+  },
+
+  // ── Razer HyperScroll wheel ─────────────────────────────────────────────
+  {
+    id: "x.razer.scrollMode", method: "setScrollMode", tab: "buttons", section: "Scroll wheel",
+    control: (s) => (typeof s.razerScrollMode === "string"
+      ? {
+        label: "HyperScroll mode",
+        description: "Switch between notched tactile scrolling and free-spinning.",
+        kind: "choice",
+        options: [
+          { value: "tactile", label: "Tactile" },
+          { value: "freespin", label: "Free-spin" },
+          { value: "precisionTactile", label: "Precision tactile" },
+        ],
+        current: s.razerScrollMode,
+      } as any
+      : null),
+    write: async (info, s, value) => {
+      const mode = String(value);
+      await callClientMethod(info, "setScrollMode", mode);
+      s.razerScrollMode = mode;
+    },
+  },
+  toggle("x.razer.scrollAccel", "setScrollAcceleration", "buttons", "Scroll wheel", "razerScrollAcceleration", "Scroll acceleration", "Increases scroll speed when you flick the wheel quickly."),
+  toggle("x.razer.scrollSmartReel", "setScrollSmartReel", "buttons", "Scroll wheel", "razerScrollSmartReel", "Smart-Reel", "Automatically switches to free-spin when scrolling fast."),
+
   // ── Endgame Gear ────────────────────────────────────────────────────────
   {
     id: "perf.x.egg.lod", method: "setEggLodIndex", tab: "performance", section: "Endgame Gear sensor",

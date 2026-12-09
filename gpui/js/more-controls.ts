@@ -128,6 +128,126 @@ const BHOP: Option[] = [0, 100, 200, 300, 400, 500, 600, 700, 800, 900, 1000]
 const PROXIMITY_STEPS: Option[] = [0, 5, 10, 20, 30, 50, 80, 120, 180, 255].map((v) => ({ value: v, label: String(v) }));
 const SHORTCUT_BUTTONS = (XIAOMI_BUTTON_NAMES as readonly string[]).filter((name) => name !== "Left");
 
+// ── Logitech 0x1C00 persistent button remapping ────────────────────────────
+
+const LOGI_PERSIST_OPTIONS: Option[] = [
+  { value: "reset", label: "Default (reset)" },
+  { value: "mouse:1", label: "Left click" },
+  { value: "mouse:2", label: "Right click" },
+  { value: "mouse:4", label: "Middle click" },
+  { value: "mouse:8", label: "Back" },
+  { value: "mouse:16", label: "Forward" },
+  { value: "hScroll:left", label: "Scroll left" },
+  { value: "hScroll:right", label: "Scroll right" },
+  { value: "key:1:6", label: "Copy (Ctrl+C)" },
+  { value: "key:1:25", label: "Paste (Ctrl+V)" },
+  { value: "key:1:27", label: "Cut (Ctrl+X)" },
+  { value: "key:1:29", label: "Undo (Ctrl+Z)" },
+  { value: "key:1:28", label: "Redo (Ctrl+Y)" },
+  { value: "key:0:40", label: "Key Enter" },
+  { value: "key:0:41", label: "Key Escape" },
+  { value: "key:0:44", label: "Key Space" },
+  { value: "key:0:43", label: "Key Tab" },
+  ...[13, 14, 15, 16].map((n) => ({ value: `key:0:${0x68 + n - 13}`, label: `Key F${n}` })),
+  ...MEDIA.map(([label, code]) => ({ value: `consumer:${code}`, label })),
+  { value: "empty", label: "Disabled" },
+];
+
+function encodeLogiPersist(entry: any): string {
+  if (!entry?.remapped) return "reset";
+  const a = entry.action;
+  if (!a) return "custom";
+  if (a.kind === "empty") return "empty";
+  if (a.kind === "mouse") return `mouse:${a.buttonMask}`;
+  if (a.kind === "hScroll" && (a.direction === "left" || a.direction === "right")) return `hScroll:${a.direction}`;
+  if (a.kind === "key") return `key:${a.modifiers ?? 0}:${a.usage}`;
+  if (a.kind === "consumer") return `consumer:${a.usage}`;
+  return `custom:${entry.label ?? "Custom"}`;
+}
+
+function decodeLogiPersist(value: string): any {
+  if (value === "empty") return { kind: "empty" };
+  const [kind, a, b] = value.split(":");
+  if (kind === "mouse") return { kind: "mouse", buttonMask: Number(a) };
+  if (kind === "hScroll") return { kind: "hScroll", direction: a === "left" ? "left" : "right" };
+  if (kind === "key") return { kind: "key", modifiers: Number(a), usage: Number(b) };
+  if (kind === "consumer") return { kind: "consumer", usage: Number(a) };
+  throw new Error(`Unsupported Logitech persistent action ${value}`);
+}
+
+// ── Razer structured class 0x02 button remapping ───────────────────────────
+
+const RAZER_BUTTON_ACTION_OPTIONS: Option[] = [
+  { value: "mouse:1", label: "Left click" },
+  { value: "mouse:2", label: "Right click" },
+  { value: "mouse:3", label: "Middle click" },
+  { value: "mouse:4", label: "Back" },
+  { value: "mouse:5", label: "Forward" },
+  { value: "mouse:9", label: "Scroll up" },
+  { value: "mouse:10", label: "Scroll down" },
+  { value: "mouse:104", label: "Tilt left" },
+  { value: "mouse:105", label: "Tilt right" },
+  { value: "mouseDoubleClick:1", label: "Double-click" },
+  { value: "dpiStep:up", label: "DPI up" },
+  { value: "dpiStep:down", label: "DPI down" },
+  { value: "dpiStep:cycleUp", label: "Cycle DPI up" },
+  { value: "dpiStep:cycleDown", label: "Cycle DPI down" },
+  { value: "dpiClutch:400", label: "DPI clutch (400 DPI)" },
+  { value: "profileStep:cycleNext", label: "Cycle profile" },
+  { value: "hypershift", label: "Hypershift" },
+  { value: "scrollModeSwitch", label: "Scroll mode switch" },
+  { value: "keyboard:1:6", label: "Copy (Ctrl+C)" },
+  { value: "keyboard:1:25", label: "Paste (Ctrl+V)" },
+  { value: "keyboard:1:27", label: "Cut (Ctrl+X)" },
+  { value: "keyboard:1:29", label: "Undo (Ctrl+Z)" },
+  { value: "keyboard:0:40", label: "Key Enter" },
+  { value: "keyboard:0:41", label: "Key Escape" },
+  { value: "keyboard:0:44", label: "Key Space" },
+  { value: "keyboard:0:43", label: "Key Tab" },
+  ...[13, 14, 15, 16].map((n) => ({ value: `keyboard:0:${0x68 + n - 13}`, label: `Key F${n}` })),
+  ...MEDIA.map(([label, code]) => ({ value: `consumer:${code}`, label })),
+  { value: "disabled", label: "Disabled" },
+];
+
+function encodeRazerAction(action: any, label: string): string {
+  if (!action) return `custom:${label || "Custom"}`;
+  switch (action.kind) {
+    case "disabled": return "disabled";
+    case "mouse": return `mouse:${action.button}`;
+    case "mouseDoubleClick": return `mouseDoubleClick:${action.button}`;
+    case "keyboard": return `keyboard:${action.mods ?? 0}:${action.usage}`;
+    case "consumer": return `consumer:${action.usage}`;
+    case "dpiStep": return `dpiStep:${action.op}`;
+    case "dpiClutch": return `dpiClutch:${action.x}`;
+    case "profileStep": return `profileStep:${action.op}`;
+    case "hypershift": return "hypershift";
+    case "scrollModeSwitch": return "scrollModeSwitch";
+    default: return `custom:${label || action.kind}`;
+  }
+}
+
+function decodeRazerAction(value: string): any {
+  if (value === "disabled") return { kind: "disabled" };
+  if (value === "hypershift") return { kind: "hypershift" };
+  if (value === "scrollModeSwitch") return { kind: "scrollModeSwitch" };
+  const [kind, a, b] = value.split(":");
+  if (kind === "mouse") return { kind: "mouse", button: Number(a) };
+  if (kind === "mouseDoubleClick") return { kind: "mouseDoubleClick", button: Number(a) };
+  if (kind === "keyboard") return { kind: "keyboard", mods: Number(a), usage: Number(b) };
+  if (kind === "consumer") return { kind: "consumer", usage: Number(a) };
+  if (kind === "dpiStep") return { kind: "dpiStep", op: a };
+  if (kind === "dpiClutch") {
+    const dpi = Number(a) || 400;
+    return { kind: "dpiClutch", x: dpi, y: dpi };
+  }
+  if (kind === "profileStep") return { kind: "profileStep", op: a };
+  throw new Error(`Unsupported Razer button action ${value}`);
+}
+
+function withCustomOption(options: Option[], current: string, label: string): Option[] {
+  return options.some((o) => o.value === current) ? options : [{ value: current, label: label || "Custom" }, ...options];
+}
+
 export function moreControls(s: any, written: Record<string, unknown>): Tabs {
   const has = (method: string) => (s.methods ?? []).includes(method);
   const out: Tabs = { performance: [], buttons: [], advanced: [] };
@@ -171,6 +291,61 @@ export function moreControls(s: any, written: Record<string, unknown>): Tabs {
       title: "Haptics test",
       controls: [{ id: "x.lg.hapticTest", label: "Test the haptics", description: "Plays a short buzz at the current strength.", kind: "choice", options: [{ value: "play", label: "Play" }], current: null }],
     });
+  }
+  // Logitech 0x19C0 Force Sensing Button (e.g. MX Master 4 thumb panel).
+  if (logitech && has("setForceButton") && Array.isArray(s.logitechForceButtons) && s.logitechForceButtons.length > 0) {
+    const controls = s.logitechForceButtons
+      .filter((b: any) => b.changeable !== false)
+      .map((b: any): Control => ({
+        id: `x.lg.force.${b.index}`,
+        label: s.logitechForceButtons.length > 1 ? `Force threshold ${b.index + 1}` : "Force threshold",
+        description: "How hard you have to press the force-sensing button to trigger it.",
+        kind: "number",
+        min: b.minForce,
+        max: b.maxForce,
+        step: 1,
+        current: b.currentForce,
+      }));
+    if (controls.length) out.buttons.push({ title: "Force sensing", controls });
+  }
+  // Logitech 0x1C00 Persistent Remappable Action (onboard Options+ button remapping).
+  if (logitech && has("setPersistentButtonAction") && Array.isArray(s.logitechPersistentButtons) && s.logitechPersistentButtons.length > 0) {
+    const controls: Control[] = s.logitechPersistentButtons.map((entry: any) => {
+      const current = encodeLogiPersist(entry);
+      return {
+        id: `x.lg.persist.${entry.controlId}`,
+        label: entry.name || `Control 0x${Number(entry.controlId).toString(16).toUpperCase()}`,
+        description: "Saved directly in the mouse's memory.",
+        kind: "choice",
+        options: withCustomOption(LOGI_PERSIST_OPTIONS, current, entry.label),
+        current,
+      };
+    });
+    out.buttons.push({ title: "Buttons (onboard)", controls });
+  }
+  // Razer structured class 0x02 button remapping (Basilisk, Naga, DeathAdder, Viper, Cobra, Orochi).
+  if (s.driverName === "RazerHidClient" && has("setButtonAction") && Array.isArray(s.razerLayoutButtons) && s.razerLayoutButtons.length > 0) {
+    const controls: Control[] = s.razerLayoutButtons.map((entry: any) => {
+      if (entry.control?.id === 0x01) {
+        return {
+          id: `x.rzbtn.fixed.${entry.control.id}`,
+          label: entry.control.label || "Left Click",
+          description: "Primary click stays locked so you don't lose pointer control.",
+          kind: "info",
+          current: entry.label || "Left Click",
+        };
+      }
+      const current = encodeRazerAction(entry.action, entry.label);
+      return {
+        id: `x.rzbtn.${entry.control.id}`,
+        label: entry.control.label || `Button 0x${Number(entry.control.id).toString(16).toUpperCase()}`,
+        description: "Choose what this button sends.",
+        kind: "choice",
+        options: withCustomOption(RAZER_BUTTON_ACTION_OPTIONS, current, entry.label),
+        current,
+      };
+    });
+    out.buttons.push({ title: "Razer - Buttons", controls });
   }
   // Bunny hop lives in the stored profile, or in the mouse's memory while the
   // computer is in charge of it.
@@ -226,7 +401,7 @@ export function moreControls(s: any, written: Record<string, unknown>): Tabs {
   return out;
 }
 
-export const isMoreControl = (id: string) => /^x\.(lg|fmp|prox|xm|map)\./.test(id);
+export const isMoreControl = (id: string) => /^x\.(lg|fmp|prox|xm|map|rzbtn)\./.test(id);
 
 export async function writeMore(info: HidInterfaceInfo, s: any, id: string, value: any): Promise<void> {
   if (id.startsWith("x.map.")) return writeMap(info, s, id, String(value));
@@ -240,6 +415,41 @@ export async function writeMore(info: HidInterfaceInfo, s: any, id: string, valu
     s.logitechButtons = await withLogitechClient(info, "give buttons back", (client: any) => client.clearButtonDiversion());
   } else if (id === "x.lg.hapticTest") {
     await withLogitechClient(info, "play haptics", (client: any) => client.playHapticEffect());
+  } else if (id.startsWith("x.lg.force.")) {
+    const index = Number(id.slice("x.lg.force.".length));
+    const force = Math.round(Number(value));
+    const updated = await withLogitechClient(info, "set force button", (client: any) => client.setForceButton(index, force));
+    if (Array.isArray(s.logitechForceButtons)) {
+      const target = s.logitechForceButtons.find((b: any) => b.index === index);
+      if (target) target.currentForce = typeof updated === "number" ? updated : force;
+    }
+  } else if (id.startsWith("x.lg.persist.")) {
+    const cid = Number(id.slice("x.lg.persist.".length));
+    const encoded = String(value);
+    if (encoded.startsWith("custom:")) return;
+    const entry = await withLogitechClient(info, "remap persistent button", (client: any) =>
+      encoded === "reset"
+        ? client.resetPersistentButtonAction(cid)
+        : client.setPersistentButtonAction(cid, decodeLogiPersist(encoded)),
+    );
+    if (entry && Array.isArray(s.logitechPersistentButtons)) {
+      s.logitechPersistentButtons = s.logitechPersistentButtons.map((b: any) => (b.controlId === cid ? entry : b));
+    }
+  } else if (id.startsWith("x.rzbtn.fixed.")) {
+    return;
+  } else if (id.startsWith("x.rzbtn.")) {
+    const buttonId = Number(id.slice("x.rzbtn.".length));
+    const encoded = String(value);
+    if (encoded.startsWith("custom:")) return;
+    const action = decodeRazerAction(encoded);
+    const updated = await callClientMethod(info, "setButtonAction", buttonId, action, { profile: 1 }) as any;
+    if (Array.isArray(s.razerLayoutButtons)) {
+      s.razerLayoutButtons = s.razerLayoutButtons.map((entry: any) =>
+        entry.control?.id === buttonId
+          ? { ...entry, action: updated?.action ?? action, label: updated?.label ?? entry.label }
+          : entry,
+      );
+    }
   } else if (id === "x.lg.hop" || id === "x.lg.hostHop") {
     const method = id === "x.lg.hop" ? "setBunnyHoppingMs" : "setHostBunnyHopMs";
     await withLogitechClient(info, "set bunny hop", (client: any) => client[method](Number(value)));

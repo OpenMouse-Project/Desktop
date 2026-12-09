@@ -19,12 +19,15 @@ const MEDIA = "Media: ";
 const shortcut = (label: string, keys: string) => ({ value: KEY + keys, label: `${label}  ${keys}` });
 const key = (keys: string) => ({ value: KEY + keys, label: keys });
 const media = (label: string, usage: number) => ({ value: `${MEDIA}${usage}`, label });
-const actions = (...names: LogitechButtonAction[]) => names.map((name) => ({ value: name, label: name }));
+const actions = (...names: string[]) =>
+  names
+    .filter((name) => (LOGITECH_BUTTON_ACTIONS as readonly string[]).includes(name))
+    .map((name) => ({ value: name, label: name }));
 
 export const LOGITECH_COMMANDS: readonly CommandSection[] = [
-  { title: "Mouse", options: actions("Left click", "Right click", "Middle click", "Back", "Forward", "Tilt left", "Tilt right", "Disabled") },
+  { title: "Mouse", options: actions("Left click", "Right click", "Middle click", "Back", "Forward", "Tilt left", "Tilt right", "Scroll up", "Scroll down", "Disabled") },
   { title: "DPI", options: actions("Next DPI", "Previous DPI", "Cycle DPI", "Default DPI", "DPI Shift") },
-  { title: "Profiles", options: actions("Next profile", "Previous profile", "Cycle profiles", "G-Shift", "Battery indicator") },
+  { title: "Profiles", options: actions("Next profile", "Previous profile", "Cycle profiles", "G-Shift", "Toggle performance mode", "Host button", "Battery indicator") },
   {
     title: "Editing",
     options: [
