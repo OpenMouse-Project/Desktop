@@ -652,7 +652,7 @@ function performanceExtras(brand: string, status: any, caps: DeviceCapabilities)
   const toggles: { key: string; label: string; description: string; hidden: boolean }[] = [
     { key: "motionSync", label: "Motion sync", description: "Synchronizes X/Y sensor sampling for smoother diagonals.", hidden: !!ui.hideMotionSync },
     { key: "angleSnapping", label: "Angle snapping", description: "Rounds movement to straight lines and diagonals for a steadier cursor.", hidden: !!ui.hideAngleSnapping },
-    { key: "rippleControl", label: "Ripple control", description: "Filters sensor ripple at high polling rates for more stable tracking.", hidden: !!ui.hideRippleControl },
+    { key: "rippleControl", label: "Ripple control", description: "Filters sensor ripple at high polling rates for more stable tracking.", hidden: !!ui.hideRippleControl || status.eggSmoothingTuning != null },
     { key: "performanceMode", label: "Performance / hyper mode", description: "Runs the sensor at its full performance setting.", hidden: false },
   ];
   if (!ui.hideProcessingCard) {
