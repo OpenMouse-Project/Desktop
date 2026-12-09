@@ -347,8 +347,9 @@ fn epic_matches_appname_and_rejects_incomplete_stale_and_missing_payloads() {
     scan_epic(&roots.epic, None, &mut found);
     assert_eq!(
         found.keys().cloned().collect::<HashSet<_>>(),
-        HashSet::from(["Fortnite".to_owned()])
+        HashSet::from(["fortnite".to_owned()])
     );
+    assert_eq!(found["fortnite"].app_name, "Fortnite");
     std::fs::remove_file(f.path("Games/ArbitraryFolder/Binaries/Game.exe")).unwrap();
     mark_with_roots(&mut games, &roots);
     assert!(!games[0].installed);
@@ -612,7 +613,7 @@ fn discovers_non_catalog_steam_and_epic_games_without_duplicating_catalog() {
         epic: vec![f.path("epic")],
         ..Roots::default()
     };
-    let discovered = scan_with_roots(&mut catalog, &roots);
+    let discovered = scan_with_roots(&mut catalog, &roots).discovered;
 
     assert!(catalog[0].installed);
     assert!(catalog[1].installed);
@@ -689,7 +690,8 @@ fn filters_out_steam_tools_and_epic_engines_and_dlcs() {
             epic: vec![f.path("epic")],
             ..Roots::default()
         },
-    );
+    )
+    .discovered;
     assert_eq!(discovered.len(), 1);
     assert_eq!(discovered[0].id, "steam-999003");
     assert_eq!(discovered[0].name, "Proton Bus Simulator");
@@ -761,7 +763,8 @@ fn discovers_heroic_and_legendary_epic_games_with_metadata_artwork() {
             legendary_installed: vec![installed_json],
             ..Roots::default()
         },
-    );
+    )
+    .discovered;
     assert!(catalog[0].installed);
     assert_eq!(discovered.len(), 1);
     assert_eq!(discovered[0].id, "epic-dc9d2e595d0e4650b35d659f90d41059");
@@ -796,7 +799,8 @@ fn discovers_epic_games_inside_wine_prefixes() {
             wine_prefixes: vec![f.path("wine")],
             ..Roots::default()
         },
-    );
+    )
+    .discovered;
     assert_eq!(discovered.len(), 1);
     assert_eq!(discovered[0].id, "epic-hadesii");
     assert_eq!(discovered[0].name, "Hades II");
@@ -805,4 +809,238 @@ fn discovers_epic_games_inside_wine_prefixes() {
         .install_dir
         .as_ref()
         .is_some_and(|p| p.ends_with("drive_c/Program Files/Epic Games/HadesII")));
+}
+
+#[test]
+fn epic_case_insensitive_lookup_matches_catalog_without_suppressing_or_duplicating() {
+    let f = Fixture::new();
+    let dir = f
+        .file("Epic/Fortnite/FortniteClient-Win64-Shipping.exe", "bin")
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    f.file(
+        "epic/fortnite.item",
+        serde_json::to_vec(&serde_json::json!({
+            "AppName": "fortnite",
+            "DisplayName": "Fortnite",
+            "InstallLocation": dir,
+            "LaunchExecutable": "FortniteClient-Win64-Shipping.exe",
+            "AppCategories": ["public", "games"]
+        }))
+        .unwrap(),
+    );
+    let mut catalog = [game(None, Some("Fortnite"), None)];
+    let result = scan_with_roots(
+        &mut catalog,
+        &Roots {
+            epic: vec![f.path("epic")],
+            ..Roots::default()
+        },
+    );
+    assert!(catalog[0].installed);
+    assert!(catalog[0].install_dir.is_some());
+    assert!(result.discovered.is_empty());
+}
+
+#[test]
+fn distinct_epic_app_names_produce_distinct_deterministic_ids() {
+    let f = Fixture::new();
+    let dir_a = f.file("Epic/A/a.exe", "bin").parent().unwrap().to_path_buf();
+    let dir_b = f.file("Epic/B/b.exe", "bin").parent().unwrap().to_path_buf();
+    f.file(
+        "epic/a.item",
+        serde_json::to_vec(&serde_json::json!({
+            "AppName": "Foo-Bar",
+            "DisplayName": "Foo Dash Bar",
+            "InstallLocation": dir_a,
+            "LaunchExecutable": "a.exe",
+            "AppCategories": ["public", "games"]
+        }))
+        .unwrap(),
+    );
+    f.file(
+        "epic/b.item",
+        serde_json::to_vec(&serde_json::json!({
+            "AppName": "Foo.Bar",
+            "DisplayName": "Foo Dot Bar",
+            "InstallLocation": dir_b,
+            "LaunchExecutable": "b.exe",
+            "AppCategories": ["public", "games"]
+        }))
+        .unwrap(),
+    );
+    assert_ne!(epic_game_id("Foo-Bar"), epic_game_id("Foo.Bar"));
+    assert_ne!(epic_game_id("Foo-Bar"), epic_game_id("Foo--Bar"));
+    assert_eq!(epic_game_id("Foo-Bar"), epic_game_id("foo-bar"));
+
+    let mut catalog = [];
+    let discovered = scan_with_roots(
+        &mut catalog,
+        &Roots {
+            epic: vec![f.path("epic")],
+            ..Roots::default()
+        },
+    )
+    .discovered;
+    assert_eq!(discovered.len(), 2);
+    assert_ne!(discovered[0].id, discovered[1].id);
+}
+
+#[test]
+fn wine_resolve_install_location_accepts_mapped_drive_root_and_rejects_traversal() {
+    let f = Fixture::new();
+    f.file("wine/dosdevices/d:/Game.exe", "bin");
+    f.file(
+        "wine/drive_c/ProgramData/Epic/EpicGamesLauncher/Data/Manifests/rootgame.item",
+        serde_json::to_vec(&serde_json::json!({
+            "AppName": "RootGame",
+            "DisplayName": "Root Game",
+            "InstallLocation": r"D:\",
+            "LaunchExecutable": "Game.exe",
+            "AppCategories": ["public", "games"]
+        }))
+        .unwrap(),
+    );
+    let prefix = f.path("wine");
+    assert_eq!(
+        resolve_install_location(r"D:\", Some(&prefix)),
+        Some(prefix.join("dosdevices/d:"))
+    );
+    assert_eq!(
+        resolve_install_location(r"D:\Games", Some(&prefix)),
+        Some(prefix.join("dosdevices/d:/Games"))
+    );
+    assert_eq!(resolve_install_location(r"D:\..\Escape", Some(&prefix)), None);
+    assert_eq!(resolve_install_location(r"D:\Games\..\Escape", Some(&prefix)), None);
+
+    let mut catalog = [];
+    let discovered = scan_with_roots(
+        &mut catalog,
+        &Roots {
+            wine_prefixes: vec![prefix],
+            ..Roots::default()
+        },
+    )
+    .discovered;
+    assert_eq!(discovered.len(), 1);
+    assert_eq!(discovered[0].id, "epic-rootgame");
+    assert_eq!(discovered[0].executables, vec!["Game.exe"]);
+}
+
+#[test]
+fn legendary_backfills_artwork_without_overwriting_wine_install_or_existing_art() {
+    let f = Fixture::new();
+    f.file("wine/drive_c/Games/HadesII/Ship/Hades2.exe", "bin");
+    f.file(
+        "wine/drive_c/ProgramData/Epic/EpicGamesLauncher/Data/Manifests/hades2.item",
+        serde_json::to_vec(&serde_json::json!({
+            "AppName": "HadesII",
+            "DisplayName": "Hades II",
+            "InstallLocation": r"C:\Games\HadesII",
+            "LaunchExecutable": r"Ship\Hades2.exe",
+            "AppCategories": ["public", "games"]
+        }))
+        .unwrap(),
+    );
+    let leg_dir = f.file("legendary/HadesII/Other.exe", "bin").parent().unwrap().to_path_buf();
+    let installed_json = f.file(
+        "heroic/legendary/installed.json",
+        serde_json::to_vec(&serde_json::json!({
+            "hadesii": {
+                "app_name": "hadesii",
+                "title": "Hades II Legendary",
+                "install_path": leg_dir,
+                "executable": "Other.exe",
+                "is_dlc": false
+            }
+        }))
+        .unwrap(),
+    );
+    f.file(
+        "heroic/legendary/metadata/hadesii.json",
+        serde_json::to_vec(&serde_json::json!({
+            "metadata": {
+                "keyImages": [
+                    { "type": "DieselGameBoxTall", "url": "https://cdn1.epicgames.com/hades2.jpg" }
+                ]
+            }
+        }))
+        .unwrap(),
+    );
+    let second_installed = f.file(
+        "heroic2/legendary/installed.json",
+        serde_json::to_vec(&serde_json::json!({
+            "hadesii": {
+                "app_name": "hadesii",
+                "title": "Hades II Second",
+                "install_path": leg_dir,
+                "executable": "Other.exe",
+                "is_dlc": false
+            }
+        }))
+        .unwrap(),
+    );
+    f.file(
+        "heroic2/legendary/metadata/hadesii.json",
+        serde_json::to_vec(&serde_json::json!({
+            "metadata": {
+                "keyImages": [
+                    { "type": "DieselGameBoxTall", "url": "https://cdn1.epicgames.com/second.jpg" }
+                ]
+            }
+        }))
+        .unwrap(),
+    );
+
+    let mut catalog = [];
+    let discovered = scan_with_roots(
+        &mut catalog,
+        &Roots {
+            wine_prefixes: vec![f.path("wine")],
+            legendary_installed: vec![installed_json, second_installed],
+            ..Roots::default()
+        },
+    )
+    .discovered;
+    assert_eq!(discovered.len(), 1);
+    assert_eq!(discovered[0].executables, vec!["Hades2.exe"]);
+    assert!(discovered[0]
+        .install_dir
+        .as_ref()
+        .is_some_and(|p| p.ends_with("drive_c/Games/HadesII")));
+    assert_eq!(
+        discovered[0].artwork.as_deref(),
+        Some("https://cdn1.epicgames.com/hades2.jpg")
+    );
+}
+
+#[test]
+fn collect_bottles_prefixes_distinguishes_absent_dir_from_read_error() {
+    let f = Fixture::new();
+    // Absent directory is not an error.
+    let (prefixes, incomplete) = collect_bottles_prefixes(&[f.path("does-not-exist")]);
+    assert!(prefixes.is_empty());
+    assert!(!incomplete);
+
+    // Passing a regular file where a Bottles directory is expected causes
+    // `read_dir` to fail with a non-NotFound error, flagging an incomplete scan.
+    let not_a_dir = f.file("bottles-not-a-dir", "x");
+    let (_, incomplete) = collect_bottles_prefixes(&[not_a_dir]);
+    assert!(incomplete);
+
+    // Incomplete Epic scan preserves a previously installed Epic catalog game.
+    let mut catalog = [game(None, Some("Fortnite"), None)];
+    catalog[0].installed = true;
+    catalog[0].install_dir = Some(f.path("prev/Fortnite"));
+    let result = scan_with_roots(
+        &mut catalog,
+        &Roots {
+            incomplete_epic_scan: true,
+            ..Roots::default()
+        },
+    );
+    assert!(result.incomplete_epic_scan);
+    assert!(catalog[0].installed);
+    assert_eq!(catalog[0].install_dir, Some(f.path("prev/Fortnite")));
 }

@@ -7,6 +7,7 @@ use crate::games::{self, Game};
 use gpui_kit::{Context, Task};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use sysinfo::{ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System, UpdateKind};
@@ -15,10 +16,52 @@ const PROCESS_INTERVAL: Duration = Duration::from_secs(2);
 const INSTALL_INTERVAL: Duration = Duration::from_secs(10);
 const PROCESS_INTERVAL_INACTIVE: Duration = Duration::from_secs(2);
 
+/// Serializes periodic and manual install scans so an earlier scan can never
+/// race past a newer scan and overwrite freshly discovered games.
+static INSTALL_SCAN_LOCK: Mutex<()> = Mutex::new(());
+static INSTALL_SCAN_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Pending catalog replacement queued from the UI thread for the process watcher.
+/// Tracks IDs that disappeared in any intermediate sync so removing and
+/// re-adding an entry before the next poll cannot inherit its old `running`
+/// baseline.
+struct PendingCatalog {
+    catalog: Option<Vec<Game>>,
+    reset_running_ids: HashSet<String>,
+    last_ids: HashSet<String>,
+}
+
+impl PendingCatalog {
+    fn new(initial: &[Game]) -> Self {
+        Self {
+            catalog: None,
+            reset_running_ids: HashSet::new(),
+            last_ids: initial.iter().map(|g| g.id.clone()).collect(),
+        }
+    }
+
+    fn push(&mut self, games: Vec<Game>) {
+        let next_ids: HashSet<String> = games.iter().map(|g| g.id.clone()).collect();
+        for id in &self.last_ids {
+            if !next_ids.contains(id) {
+                self.reset_running_ids.insert(id.clone());
+            }
+        }
+        self.last_ids = next_ids;
+        self.catalog = Some(games);
+    }
+
+    fn take(&mut self) -> Option<(Vec<Game>, HashSet<String>)> {
+        let catalog = self.catalog.take()?;
+        let reset_ids = std::mem::take(&mut self.reset_running_ids);
+        Some((catalog, reset_ids))
+    }
+}
+
 /// Dropping the view drops these tasks, including any awaited background task.
 /// The foreground callbacks capture only the weak entity supplied by GPUI.
 pub(crate) struct GameWatcher {
-    pending_catalog: Arc<Mutex<Option<Vec<Game>>>>,
+    pending_catalog: Arc<Mutex<PendingCatalog>>,
     _processes: Task<()>,
     _installations: Task<()>,
 }
@@ -26,7 +69,7 @@ pub(crate) struct GameWatcher {
 impl GameWatcher {
     /// Watches `catalog`, taking its installed and running flags as already known.
     pub(crate) fn start(catalog: Vec<Game>, cx: &Context<AppView>) -> Self {
-        let pending_catalog: Arc<Mutex<Option<Vec<Game>>>> = Arc::new(Mutex::new(None));
+        let pending_catalog = Arc::new(Mutex::new(PendingCatalog::new(&catalog)));
         let process_sync = Arc::clone(&pending_catalog);
         let processes = cx.spawn(async move |view, cx| {
             let mut tracker = cx
@@ -42,8 +85,8 @@ impl GameWatcher {
                 let (updated, changes) = cx
                     .background_executor()
                     .spawn(async move {
-                        if let Some(next) = next_catalog {
-                            tracker.sync_catalog(next);
+                        if let Some((next, reset_ids)) = next_catalog {
+                            tracker.sync_catalog(next, &reset_ids);
                         }
                         let changes = tracker.poll();
                         (tracker, changes)
@@ -97,7 +140,7 @@ impl GameWatcher {
                     .await;
                 tracker = updated;
                 if view
-                    .update(cx, |view, cx| view.apply_install_scan(scan, cx))
+                    .update(cx, |view, cx| view.apply_install_scan(scan, false, cx))
                     .is_err()
                 {
                     break;
@@ -119,7 +162,7 @@ impl GameWatcher {
     /// the running-process watcher without restarting the install loop.
     pub(crate) fn sync_catalog(&self, games: Vec<Game>) {
         if let Ok(mut slot) = self.pending_catalog.lock() {
-            *slot = Some(games);
+            slot.push(games);
         }
     }
 }
@@ -135,10 +178,29 @@ pub(crate) struct GameUpdate {
 /// Output of an install + auto-discovery scan.
 #[derive(Debug, Clone)]
 pub(crate) struct InstallScan {
+    /// Monotonic sequence assigned under [`INSTALL_SCAN_LOCK`]; `0` denotes an
+    /// unordered synthetic scan in tests.
+    pub(crate) seq: u64,
     /// Current `installed` flag and optional `install_dir` for static catalog entries.
     pub(crate) catalog_states: Vec<(String, bool, Option<PathBuf>)>,
     /// All currently installed Steam & Epic games outside the static catalog.
     pub(crate) discovered: Vec<Game>,
+    /// True when an optional Epic source directory failed to read, so prior
+    /// Epic installs must be preserved instead of pruned as uninstalled.
+    pub(crate) incomplete_epic_scan: bool,
+}
+
+/// Returns `true` if a scan with sequence `seq` is newer than `*last_seq` and
+/// should be applied, updating `*last_seq`. Stale scans from an older producer
+/// are rejected.
+pub(crate) fn accept_install_scan(last_seq: &mut u64, seq: u64) -> bool {
+    if seq != 0 && seq <= *last_seq {
+        return false;
+    }
+    if seq != 0 {
+        *last_seq = seq;
+    }
+    true
 }
 
 /// Outcome of reconciling an [`InstallScan`] into `AppView.games`.
@@ -147,6 +209,8 @@ pub(crate) struct ReconcileOutcome {
     pub(crate) updated_count: usize,
     pub(crate) matcher_dirty: bool,
     pub(crate) newly_discovered: Vec<Game>,
+    /// Existing discovered games whose artwork URL changed (or appeared).
+    pub(crate) art_updated: Vec<Game>,
 }
 
 pub(crate) fn apply_updates(catalog: &mut [Game], updates: &[GameUpdate]) -> bool {
@@ -167,6 +231,23 @@ pub(crate) fn apply_updates(catalog: &mut [Game], updates: &[GameUpdate]) -> boo
     changed
 }
 
+/// Clear retained `install_dir` on uninstalled discovered games once a poll
+/// confirms they are no longer running. Returns `true` if the matcher needs
+/// to be rebuilt.
+pub(crate) fn clear_stopped_uninstalled_dirs(games: &mut [Game]) -> bool {
+    let mut cleared = false;
+    for game in games.iter_mut() {
+        if game.discovered
+            && !game.installed
+            && !game.running
+            && game.install_dir.take().is_some()
+        {
+            cleared = true;
+        }
+    }
+    cleared
+}
+
 /// Merge an [`InstallScan`] into the live games list, preserving running state
 /// and custom entries while adding/updating/pruning auto-discovered games.
 pub(crate) fn reconcile_install_scan(
@@ -177,12 +258,17 @@ pub(crate) fn reconcile_install_scan(
     let mut changed = false;
     let mut updated_count = 0usize;
     let mut matcher_dirty = false;
+    let mut discovered_order_dirty = false;
     let mut newly_discovered = Vec::new();
+    let mut art_updated = Vec::new();
 
     for (id, installed, install_dir) in scan.catalog_states {
         let Some(game) = games.iter_mut().find(|g| g.id == id && !g.discovered && !g.custom) else {
             continue;
         };
+        if scan.incomplete_epic_scan && !installed && game.installed && game.epic_id.is_some() {
+            continue;
+        }
         if game.installed != installed {
             game.installed = installed;
             changed = true;
@@ -202,30 +288,53 @@ pub(crate) fn reconcile_install_scan(
     let mut remove_ids = HashSet::new();
     for game in games.iter_mut().filter(|g| g.discovered) {
         if let Some(fresh) = incoming.remove(&game.id) {
+            let mut visibly_updated = false;
             if !game.installed {
                 game.installed = true;
                 changed = true;
-                updated_count += 1;
+                visibly_updated = true;
             }
-            if game.name != fresh.name || game.artwork != fresh.artwork {
+            if game.name != fresh.name {
                 game.name = fresh.name;
+                changed = true;
+                visibly_updated = true;
+                discovered_order_dirty = true;
+            }
+            let prev_art_url = game.art_url();
+            if game.artwork != fresh.artwork {
                 game.artwork = fresh.artwork;
                 changed = true;
+                visibly_updated = true;
             }
-            if game.executables != fresh.executables || game.install_dir != fresh.install_dir {
+            if game.executables != fresh.executables
+                || game.install_dir != fresh.install_dir
+                || game.steam_app_id != fresh.steam_app_id
+            {
                 game.executables = fresh.executables;
                 game.install_dir = fresh.install_dir;
                 matcher_dirty = true;
             }
             game.steam_app_id = fresh.steam_app_id;
             game.epic_id = fresh.epic_id;
+            if game.art_url() != prev_art_url && game.art_url().is_some() {
+                art_updated.push(game.clone());
+            }
+            if visibly_updated {
+                updated_count += 1;
+            }
+        } else if scan.incomplete_epic_scan && game.epic_id.is_some() {
+            // An optional Epic source (such as Bottles) could not be read;
+            // keep previously discovered Epic entries intact until readable.
+            continue;
         } else if game.running || keep_missing_discovered(&game.id) {
             if game.installed {
                 game.installed = false;
                 changed = true;
                 updated_count += 1;
             }
-            if game.install_dir.take().is_some() {
+            // Keep the last known install directory while the game is still
+            // running so process matching does not drop mid-session.
+            if !game.running && game.install_dir.take().is_some() {
                 matcher_dirty = true;
             }
         } else {
@@ -256,11 +365,12 @@ pub(crate) fn reconcile_install_scan(
         changed = true;
         updated_count += 1;
         matcher_dirty = true;
+        discovered_order_dirty = true;
     }
 
     // Keep discovered entries sorted alphabetically while leaving static
     // catalog and custom games in their original positions.
-    if !newly_discovered.is_empty() {
+    if discovered_order_dirty {
         let mut discovered_entries: Vec<Game> = Vec::new();
         games.retain(|g| !g.discovered || {
             discovered_entries.push(g.clone());
@@ -280,7 +390,35 @@ pub(crate) fn reconcile_install_scan(
         updated_count,
         matcher_dirty,
         newly_discovered,
+        art_updated,
     }
+}
+
+fn build_install_scan(
+    seq: u64,
+    catalog: &[Game],
+    discovered: Vec<Game>,
+    incomplete_epic_scan: bool,
+) -> InstallScan {
+    let catalog_states = catalog
+        .iter()
+        .map(|game| (game.id.clone(), game.installed, game.install_dir.clone()))
+        .collect();
+    InstallScan {
+        seq,
+        catalog_states,
+        discovered,
+        incomplete_epic_scan,
+    }
+}
+
+fn run_serialized_install_scan(catalog: &mut [Game]) -> InstallScan {
+    let _guard = INSTALL_SCAN_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let seq = INSTALL_SCAN_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
+    let result = games::scan_and_discover_with_status(catalog);
+    build_install_scan(seq, catalog, result.discovered, result.incomplete_epic_scan)
 }
 
 /// One-off install + discovery scan for the Games page's Rescan button.
@@ -288,30 +426,7 @@ pub(crate) fn reconcile_install_scan(
 /// it off the UI thread.
 pub(crate) fn scan_installed() -> InstallScan {
     let mut catalog = games::load_catalog();
-    let discovered = games::scan_and_discover(&mut catalog);
-    let catalog_states = catalog
-        .into_iter()
-        .map(|g| (g.id, g.installed, g.install_dir))
-        .collect();
-    InstallScan {
-        catalog_states,
-        discovered,
-    }
-}
-
-#[cfg(test)]
-fn install_updates(previous: &[Game], scanned: &[Game]) -> Vec<GameUpdate> {
-    previous
-        .iter()
-        .zip(scanned)
-        .filter_map(|(before, after)| {
-            (before.installed != after.installed).then(|| GameUpdate {
-                id: before.id.clone(),
-                installed: Some(after.installed),
-                running: None,
-            })
-        })
-        .collect()
+    run_serialized_install_scan(&mut catalog)
 }
 
 struct RunningTracker {
@@ -327,8 +442,8 @@ impl RunningTracker {
         }
     }
 
-    fn sync_catalog(&mut self, catalog: Vec<Game>) {
-        self.matches.replace_catalog(catalog);
+    fn sync_catalog(&mut self, catalog: Vec<Game>, reset_running_ids: &HashSet<String>) {
+        self.matches.replace_catalog(catalog, reset_running_ids);
     }
 
     fn poll(&mut self) -> Vec<GameUpdate> {
@@ -381,7 +496,12 @@ impl RunningTracker {
                 let cmd = process.cmd();
                 if let Some(arg0) = cmd.first().and_then(|arg| arg.to_str()) {
                     self.matches.observe(arg0);
-                    self.matches.observe_path(arg0);
+                    let wine_prefix = (self.matches.has_wine_installs()
+                        && is_non_z_windows_drive_path(arg0))
+                    .then(|| process_wine_prefix(process.pid()))
+                    .flatten();
+                    self.matches
+                        .observe_path_in_wine_prefix(arg0, wine_prefix.as_deref());
                 }
                 self.matches.observe_cmd(cmd);
             }
@@ -390,12 +510,25 @@ impl RunningTracker {
     }
 }
 
+struct WineDirEntry {
+    /// Normalized Wine prefix roots (case-preserved on Linux, no trailing `/`),
+    /// including canonicalized variants when symlinked.
+    prefixes: Vec<String>,
+    /// Lowercased Windows drive-relative prefix (e.g. `c:/games/game/`).
+    drive_prefix: String,
+    game_index: usize,
+}
+
 struct ProcessMatches {
     game_ids: Vec<String>,
     executables: HashMap<String, Vec<usize>>,
-    /// Normalized install-directory prefixes (lowercased, `/` separators,
-    /// trailing `/`) for auto-discovered games.
+    /// Normalized install-directory prefixes (`/` separators, trailing `/`,
+    /// case-folded for Windows/macOS paths and case-preserved for Linux native
+    /// paths) for auto-discovered games.
     install_dirs: Vec<(String, usize)>,
+    /// Prefix-scoped Wine drive aliases (`C:\...`, `D:\...`) for discovered
+    /// games living inside a Wine prefix.
+    wine_install_dirs: Vec<WineDirEntry>,
     /// Steam AppIDs for auto-discovered Steam games (matched on Linux via
     /// Steam's `reaper SteamLaunch AppId=<id>` wrapper).
     steam_app_ids: HashMap<u32, Vec<usize>>,
@@ -410,6 +543,7 @@ impl ProcessMatches {
     fn new(catalog: Vec<Game>, macos: bool) -> Self {
         let mut executables: HashMap<String, Vec<usize>> = HashMap::new();
         let mut install_dirs: Vec<(String, usize)> = Vec::new();
+        let mut wine_install_dirs: Vec<WineDirEntry> = Vec::new();
         let mut steam_app_ids: HashMap<u32, Vec<usize>> = HashMap::new();
         let mut game_ids = Vec::with_capacity(catalog.len());
         let running: Vec<bool> = catalog.iter().map(|game| game.running).collect();
@@ -419,7 +553,9 @@ impl ProcessMatches {
                 if name.is_empty() {
                     continue;
                 }
-                if game.discovered && is_generic_discovered_executable(&name) {
+                if game.discovered
+                    && (is_generic_discovered_executable(&name) || is_ignored_helper(&name))
+                {
                     continue;
                 }
                 if macos {
@@ -442,7 +578,13 @@ impl ProcessMatches {
             }
             if game.discovered {
                 if let Some(dir) = &game.install_dir {
-                    push_dir_prefixes(&mut install_dirs, dir, index);
+                    push_dir_prefixes(
+                        &mut install_dirs,
+                        &mut wine_install_dirs,
+                        dir,
+                        index,
+                        macos,
+                    );
                 }
                 if let Some(app_id) = game.steam_app_id {
                     steam_app_ids.entry(app_id).or_default().push(index);
@@ -455,6 +597,7 @@ impl ProcessMatches {
             game_ids,
             executables,
             install_dirs,
+            wine_install_dirs,
             steam_app_ids,
             running,
             next_running: vec![false; count],
@@ -464,9 +607,15 @@ impl ProcessMatches {
         }
     }
 
+    #[cfg_attr(not(any(test, target_os = "linux")), allow(dead_code))]
+    fn has_wine_installs(&self) -> bool {
+        !self.wine_install_dirs.is_empty()
+    }
+
     /// Rebuild lookup tables for a newly synced catalog while keeping the
-    /// live `running` baseline for games that were already tracked.
-    fn replace_catalog(&mut self, mut catalog: Vec<Game>) {
+    /// live `running` baseline for games that were already tracked and were not
+    /// removed since the last poll.
+    fn replace_catalog(&mut self, mut catalog: Vec<Game>, reset_running_ids: &HashSet<String>) {
         let previous: HashMap<&str, bool> = self
             .game_ids
             .iter()
@@ -474,8 +623,10 @@ impl ProcessMatches {
             .map(|(id, &running)| (id.as_str(), running))
             .collect();
         for game in &mut catalog {
-            if let Some(&was_running) = previous.get(game.id.as_str()) {
-                game.running = was_running;
+            if !reset_running_ids.contains(&game.id) {
+                if let Some(&was_running) = previous.get(game.id.as_str()) {
+                    game.running = was_running;
+                }
             }
         }
         *self = Self::new(catalog, self.macos);
@@ -498,20 +649,45 @@ impl ProcessMatches {
     }
 
     fn observe_path(&mut self, raw_path: &str) {
-        if self.install_dirs.is_empty() || (!raw_path.contains('/') && !raw_path.contains('\\')) {
+        self.observe_path_in_wine_prefix(raw_path, None);
+    }
+
+    fn observe_path_in_wine_prefix(&mut self, raw_path: &str, wine_prefix: Option<&Path>) {
+        if (self.install_dirs.is_empty() && self.wine_install_dirs.is_empty())
+            || (!raw_path.contains('/') && !raw_path.contains('\\'))
+        {
             return;
         }
         let base = executable_basename(raw_path);
         if base.is_empty() || is_ignored_helper(base) {
             return;
         }
-        normalize_process_path(raw_path, &mut self.path_buffer);
+        normalize_process_path(raw_path, self.macos, &mut self.path_buffer);
         if self.path_buffer.is_empty() {
             return;
         }
         for (prefix, index) in &self.install_dirs {
             if self.path_buffer.starts_with(prefix.as_str()) {
                 self.next_running[*index] = true;
+            }
+        }
+        if !self.wine_install_dirs.is_empty() && is_non_z_windows_drive_path(raw_path) {
+            // Only match a Wine drive alias (`C:\...`, `D:\...`) when we know
+            // the process's Wine prefix; an unscoped drive path is ambiguous
+            // across prefixes and must not be used as positive evidence.
+            let Some(proc_prefix) = wine_prefix else {
+                return;
+            };
+            let proc_prefixes = normalized_prefix_variants(proc_prefix, self.macos);
+            if proc_prefixes.is_empty() {
+                return;
+            }
+            for entry in &self.wine_install_dirs {
+                if self.path_buffer.starts_with(entry.drive_prefix.as_str())
+                    && entry.prefixes.iter().any(|p| proc_prefixes.contains(p))
+                {
+                    self.next_running[entry.game_index] = true;
+                }
             }
         }
     }
@@ -553,7 +729,13 @@ fn executable_basename(name: &str) -> &str {
     name.rsplit(['/', '\\']).next().unwrap_or(name)
 }
 
-fn push_dir_prefixes(out: &mut Vec<(String, usize)>, dir: &Path, index: usize) {
+fn push_dir_prefixes(
+    out: &mut Vec<(String, usize)>,
+    wine_out: &mut Vec<WineDirEntry>,
+    dir: &Path,
+    index: usize,
+    macos: bool,
+) {
     let mut added = Vec::new();
     let mut push_unique = |prefix: String| {
         if !prefix.is_empty() && !added.contains(&prefix) {
@@ -561,35 +743,137 @@ fn push_dir_prefixes(out: &mut Vec<(String, usize)>, dir: &Path, index: usize) {
             out.push((prefix, index));
         }
     };
-    if let Some(raw) = dir.to_str() {
-        let norm = normalize_dir_prefix(raw);
-        if let Some(wine_c) = wine_drive_c_prefix(&norm) {
-            push_unique(wine_c);
+    let mut added_wine: Vec<(Vec<String>, String)> = Vec::new();
+    let mut push_wine = |normalized_dir: &str| {
+        let Some((prefix_root, drive_prefix)) = extract_wine_drive(normalized_dir) else {
+            return;
+        };
+        let prefixes = normalized_prefix_variants(Path::new(&prefix_root), macos);
+        if prefixes.is_empty() {
+            return;
         }
+        if let Some(existing) = added_wine.iter_mut().find(|(_, d)| d == &drive_prefix) {
+            for p in prefixes {
+                if !existing.0.contains(&p) {
+                    existing.0.push(p);
+                }
+            }
+        } else {
+            added_wine.push((prefixes, drive_prefix));
+        }
+    };
+    if let Some(raw) = dir.to_str() {
+        let norm = normalize_dir_prefix(raw, macos);
+        push_wine(&norm);
         push_unique(norm);
     }
     if let Ok(canon) = std::fs::canonicalize(dir) {
         if let Some(raw) = canon.to_str() {
-            let norm = normalize_dir_prefix(raw);
-            if let Some(wine_c) = wine_drive_c_prefix(&norm) {
-                push_unique(wine_c);
-            }
+            let norm = normalize_dir_prefix(raw, macos);
+            push_wine(&norm);
             push_unique(norm);
         }
     }
+    for (prefixes, drive_prefix) in added_wine {
+        wine_out.push(WineDirEntry {
+            prefixes,
+            drive_prefix,
+            game_index: index,
+        });
+    }
 }
 
-/// If a path lives inside a Wine prefix (`.../drive_c/Program Files/...`),
-/// return the matching Windows-style `c:/program files/.../` prefix so Wine's
-/// `argv[0]` (`C:\Program Files\...`) matches too.
-fn wine_drive_c_prefix(normalized_dir: &str) -> Option<String> {
-    let (_, after) = normalized_dir.split_once("/drive_c/")?;
-    (!after.is_empty()).then(|| format!("c:/{after}"))
+fn normalized_prefix_variants(prefix: &Path, macos: bool) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut push = |raw: &str| {
+        let mut norm = String::new();
+        normalize_process_path(raw, macos, &mut norm);
+        while norm.ends_with('/') {
+            norm.pop();
+        }
+        if !norm.is_empty() && !out.contains(&norm) {
+            out.push(norm);
+        }
+    };
+    if let Some(raw) = prefix.to_str() {
+        push(raw);
+    }
+    if let Ok(canon) = std::fs::canonicalize(prefix) {
+        if let Some(raw) = canon.to_str() {
+            push(raw);
+        }
+    }
+    out
 }
 
-fn normalize_dir_prefix(raw: &str) -> String {
+/// If a path lives inside a Wine prefix (`.../drive_c/...` or
+/// `.../dosdevices/<drive>:/...`), return `(prefix_root, drive_prefix)` where
+/// `prefix_root` keeps host case and `drive_prefix` is the lowercased Windows
+/// drive prefix (`c:/program files/.../` or `d:/`).
+fn extract_wine_drive(normalized_dir: &str) -> Option<(String, String)> {
+    if let Some((before, after)) = normalized_dir.split_once("/drive_c/") {
+        if !before.is_empty() {
+            return Some((
+                before.to_string(),
+                format!("c:/{}", after.to_ascii_lowercase()),
+            ));
+        }
+    }
+    if let Some((before, after)) = normalized_dir.split_once("/dosdevices/") {
+        let bytes = after.as_bytes();
+        if !before.is_empty()
+            && bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && bytes[2] == b'/'
+        {
+            let drive = (bytes[0] as char).to_ascii_lowercase();
+            let rest = after[3..].to_ascii_lowercase();
+            return Some((before.to_string(), format!("{drive}:/{rest}")));
+        }
+    }
+    None
+}
+
+fn is_windows_drive_path(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/')
+}
+
+fn is_non_z_windows_drive_path(path: &str) -> bool {
+    let trimmed = path.trim();
+    let trimmed = trimmed
+        .strip_prefix(r"\\?\")
+        .or_else(|| trimmed.strip_prefix("//?/"))
+        .unwrap_or(trimmed);
+    is_windows_drive_path(trimmed) && !matches!(trimmed.as_bytes()[0], b'Z' | b'z')
+}
+
+#[cfg(target_os = "linux")]
+fn process_wine_prefix(pid: sysinfo::Pid) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    let raw = std::fs::read(format!("/proc/{}/environ", pid.as_u32())).ok()?;
+    let mut home: Option<&[u8]> = None;
+    for entry in raw.split(|&b| b == 0) {
+        if let Some(val) = entry.strip_prefix(b"WINEPREFIX=") {
+            if !val.is_empty() {
+                return Some(PathBuf::from(std::ffi::OsStr::from_bytes(val)));
+            }
+        } else if let Some(val) = entry.strip_prefix(b"HOME=") {
+            if !val.is_empty() {
+                home = Some(val);
+            }
+        }
+    }
+    home.map(|val| PathBuf::from(std::ffi::OsStr::from_bytes(val)).join(".wine"))
+}
+
+fn normalize_dir_prefix(raw: &str, macos: bool) -> String {
     let mut buf = String::new();
-    normalize_process_path(raw, &mut buf);
+    normalize_process_path(raw, macos, &mut buf);
     while buf.ends_with('/') {
         buf.pop();
     }
@@ -599,31 +883,36 @@ fn normalize_dir_prefix(raw: &str) -> String {
     buf
 }
 
-fn normalize_process_path(raw: &str, out: &mut String) {
+fn normalize_process_path(raw: &str, macos: bool, out: &mut String) {
     out.clear();
-    let trimmed = raw
-        .trim()
+    let trimmed = raw.trim();
+    let trimmed = trimmed
         .strip_prefix(r"\\?\")
-        .or_else(|| raw.trim().strip_prefix("//?/"))
-        .unwrap_or(raw.trim());
-    // In Wine/Proton on Linux, Z:\ maps to the host root `/`.
-    let trimmed = {
-        let bytes = trimmed.as_bytes();
-        if bytes.len() >= 3
-            && (bytes[0] == b'Z' || bytes[0] == b'z')
-            && bytes[1] == b':'
-            && matches!(bytes[2], b'\\' | b'/')
-        {
-            &trimmed[2..]
-        } else {
-            trimmed
-        }
+        .or_else(|| trimmed.strip_prefix("//?/"))
+        .unwrap_or(trimmed);
+    // In Wine/Proton on Linux, Z:\ maps to the host root `/`, which is
+    // case-sensitive on Linux; preserve case for POSIX host paths while
+    // folding case for Windows-style paths (and macOS).
+    let bytes = trimmed.as_bytes();
+    let (trimmed, is_windows_style) = if bytes.len() >= 3
+        && matches!(bytes[0], b'Z' | b'z')
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/')
+    {
+        (&trimmed[2..], false)
+    } else {
+        let win = is_windows_drive_path(trimmed)
+            || trimmed.starts_with(r"\\")
+            || trimmed.starts_with("//");
+        (trimmed, win)
     };
+    let fold_case = is_windows_style || macos;
     for ch in trimmed.chars() {
-        out.push(if ch == '\\' {
-            '/'
-        } else {
+        let ch = if ch == '\\' { '/' } else { ch };
+        out.push(if fold_case {
             ch.to_ascii_lowercase()
+        } else {
+            ch
         });
     }
 }
@@ -745,29 +1034,7 @@ impl InstallationTracker {
     }
 
     fn poll(&mut self) -> InstallScan {
-        let discovered = games::scan_and_discover(&mut self.catalog);
-        let catalog_states = self
-            .catalog
-            .iter()
-            .map(|game| (game.id.clone(), game.installed, game.install_dir.clone()))
-            .collect();
-        InstallScan {
-            catalog_states,
-            discovered,
-        }
-    }
-
-    /// Every game's current installed state, not just transitions.
-    #[cfg(test)]
-    fn state_updates(&self) -> Vec<GameUpdate> {
-        self.catalog
-            .iter()
-            .map(|game| GameUpdate {
-                id: game.id.clone(),
-                installed: Some(game.installed),
-                running: None,
-            })
-            .collect()
+        run_serialized_install_scan(&mut self.catalog)
     }
 }
 
@@ -918,37 +1185,49 @@ mod tests {
         let mut tracker = InstallationTracker::new(vec![game("cs2", "cs2.exe")]);
         let mut catalog = vec![game("cs2", "cs2.exe")];
         catalog[0].running = true;
-        // Unchanged values are reported too, but applying them is a no-op.
-        assert_eq!(tracker.state_updates().len(), 1);
-        assert!(!apply_updates(&mut catalog, &tracker.state_updates()));
+
+        // Unchanged scan built through the production InstallScan conversion is a no-op.
+        let scan = build_install_scan(1, &tracker.catalog, Vec::new(), false);
+        assert_eq!(scan.catalog_states.len(), 1);
+        let outcome = reconcile_install_scan(&mut catalog, scan, |_| false);
+        assert!(!outcome.changed);
+        assert_eq!(outcome.updated_count, 0);
 
         // A manual rescan marks it installed; it is then uninstalled before
-        // the periodic scan runs. The next poll must still clear the UI flag.
+        // the periodic scan runs. The next periodic InstallScan must still
+        // clear the UI flag while preserving running state.
         catalog[0].installed = true;
         tracker.catalog[0].installed = false;
-        assert!(apply_updates(&mut catalog, &tracker.state_updates()));
+        let scan = build_install_scan(2, &tracker.catalog, Vec::new(), false);
+        let outcome = reconcile_install_scan(&mut catalog, scan, |_| false);
+        assert!(outcome.changed);
+        assert_eq!(outcome.updated_count, 1);
         assert!(!catalog[0].installed && catalog[0].running);
-        assert!(!apply_updates(&mut catalog, &tracker.state_updates()));
+
+        // Re-applying the same state is a no-op.
+        let scan = build_install_scan(3, &tracker.catalog, Vec::new(), false);
+        let outcome = reconcile_install_scan(&mut catalog, scan, |_| false);
+        assert!(!outcome.changed);
+        assert_eq!(outcome.updated_count, 0);
     }
 
     #[test]
     fn manual_install_scan_reports_only_installed_changes() {
         let mut before = vec![game("cs2", "cs2.exe"), game("valorant", "VALORANT.exe")];
         before[0].running = true;
-        let mut after = before.clone();
-        after[0].installed = true;
-        let updates = install_updates(&before, &after);
-        assert_eq!(
-            updates,
-            vec![GameUpdate {
-                id: "cs2".into(),
-                installed: Some(true),
-                running: None,
-            }]
-        );
-        assert!(apply_updates(&mut before, &updates));
+        let mut scanned = before.clone();
+        scanned[0].installed = true;
+
+        let scan = build_install_scan(1, &scanned, Vec::new(), false);
+        let outcome = reconcile_install_scan(&mut before, scan.clone(), |_| false);
+        assert!(outcome.changed);
+        assert_eq!(outcome.updated_count, 1);
         assert!(before[0].installed && before[0].running, "running state survives");
-        assert!(!apply_updates(&mut before, &updates), "no duplicate change");
+        assert!(!before[1].installed);
+
+        let repeat = reconcile_install_scan(&mut before, scan, |_| false);
+        assert!(!repeat.changed, "no duplicate change");
+        assert_eq!(repeat.updated_count, 0);
     }
 
     #[test]
@@ -1005,7 +1284,10 @@ mod tests {
         matcher.observe_path(r"C:\Program Files (x86)\Steam\steamapps\common\Hades\x64\Hades.exe");
         matcher.observe_path("/Users/alice/Library/Application Support/Steam/steamapps/common/Hollow Knight/hollow_knight.app/Contents/MacOS/hollow_knight");
         matcher.observe_path(r"Z:\home\alice\.local\share\Steam\steamapps\common\Elden Ring\Game\eldenring.exe");
-        matcher.observe_path(r"C:\Program Files\Epic Games\HadesII\Ship\Hades2.exe");
+        matcher.observe_path_in_wine_prefix(
+            r"C:\Program Files\Epic Games\HadesII\Ship\Hades2.exe",
+            Some(Path::new("/home/alice/.wine")),
+        );
         let updates = matcher.finish_poll();
         let ids: HashSet<&str> = updates.iter().map(|u| u.id.as_str()).collect();
         assert_eq!(
@@ -1064,8 +1346,10 @@ mod tests {
         let outcome = reconcile_install_scan(
             &mut games,
             InstallScan {
+                seq: 1,
                 catalog_states: vec![("counter-strike-2".into(), true, None)],
                 discovered: vec![hades.clone(), rl.clone()],
+                incomplete_epic_scan: false,
             },
             |_| false,
         );
@@ -1078,7 +1362,7 @@ mod tests {
 
         // Syncing into ProcessMatches preserves CS2's running state without double-firing.
         let mut matcher = ProcessMatches::new(vec![games[0].clone()], false);
-        matcher.replace_catalog(games.clone());
+        matcher.replace_catalog(games.clone(), &HashSet::new());
         matcher.begin_poll();
         matcher.observe("cs2.exe");
         matcher.observe("RocketLeague.exe");
@@ -1096,8 +1380,10 @@ mod tests {
         let outcome = reconcile_install_scan(
             &mut games,
             InstallScan {
+                seq: 2,
                 catalog_states: vec![("counter-strike-2".into(), true, None)],
                 discovered: vec![],
+                incomplete_epic_scan: false,
             },
             |id| id == "steam-1145360",
         );
@@ -1108,5 +1394,305 @@ mod tests {
         assert!(!kept.installed);
         assert!(kept.install_dir.is_none());
         assert!(games.iter().all(|g| g.id != "epic-sugar"));
+    }
+
+    #[test]
+    fn removing_and_readding_custom_app_before_poll_does_not_inherit_running_state() {
+        let mut custom = game("custom-myapp", "myapp.exe");
+        custom.custom = true;
+        custom.installed = true;
+        custom.running = true;
+
+        let mut stable = game("custom-other", "other.exe");
+        stable.custom = true;
+        stable.installed = true;
+        stable.running = true;
+
+        let initial = vec![custom.clone(), stable.clone()];
+        let mut pending = PendingCatalog::new(&initial);
+        let mut matcher = ProcessMatches::new(initial, false);
+
+        // Remove `custom-myapp`, then re-add it (same ID, running=false) and rename `custom-other`
+        // all before the next watcher poll.
+        pending.push(vec![stable.clone()]);
+        let mut readded = game("custom-myapp", "myapp.exe");
+        readded.custom = true;
+        readded.installed = true;
+        readded.running = false;
+        let mut renamed = stable.clone();
+        renamed.name = "Renamed Other".into();
+        pending.push(vec![renamed, readded]);
+
+        let (next_catalog, reset_ids) = pending.take().unwrap();
+        assert!(reset_ids.contains("custom-myapp"));
+        assert!(!reset_ids.contains("custom-other"));
+
+        matcher.replace_catalog(next_catalog, &reset_ids);
+        matcher.begin_poll();
+        matcher.observe("myapp.exe");
+        matcher.observe("other.exe");
+        let updates = matcher.finish_poll();
+        assert_eq!(
+            updates,
+            vec![GameUpdate {
+                id: "custom-myapp".into(),
+                installed: None,
+                running: Some(true),
+            }]
+        );
+    }
+
+    #[test]
+    fn running_discovered_game_keeps_install_dir_until_poll_confirms_close() {
+        let mut hades = game("steam-1145360", "");
+        hades.discovered = true;
+        hades.installed = true;
+        hades.running = true;
+        hades.steam_app_id = Some(1145360);
+        hades.install_dir = Some(PathBuf::from(r"C:\Steam\steamapps\common\Hades"));
+        let mut games = vec![hades];
+
+        // Manifest temporarily disappears while the game is still running.
+        let outcome = reconcile_install_scan(
+            &mut games,
+            InstallScan {
+                seq: 1,
+                catalog_states: vec![],
+                discovered: vec![],
+                incomplete_epic_scan: false,
+            },
+            |_| false,
+        );
+        assert!(!games[0].installed);
+        assert!(games[0].running);
+        assert!(games[0].install_dir.is_some(), "install_dir must stay while running");
+        assert!(!outcome.matcher_dirty);
+
+        // Matcher continues recognizing the running process via its retained install_dir.
+        let mut matcher = ProcessMatches::new(games.clone(), false);
+        matcher.begin_poll();
+        matcher.observe_path(r"C:\Steam\steamapps\common\Hades\x64\Hades.exe");
+        assert!(matcher.finish_poll().is_empty());
+
+        // Once the process exits, the poll reports close and stale install_dir is cleared.
+        matcher.begin_poll();
+        let updates = matcher.finish_poll();
+        assert_eq!(
+            updates,
+            vec![GameUpdate {
+                id: "steam-1145360".into(),
+                installed: None,
+                running: Some(false),
+            }]
+        );
+        assert!(apply_updates(&mut games, &updates));
+        assert!(clear_stopped_uninstalled_dirs(&mut games));
+        assert!(games[0].install_dir.is_none());
+    }
+
+    #[test]
+    fn reconcile_counts_metadata_updates_once_resorts_on_rename_and_tracks_art_updates() {
+        let catalog_entry = game("cs2", "cs2.exe");
+        let mut alpha = game("epic-alpha", "alpha.exe");
+        alpha.name = "Alpha".into();
+        alpha.artwork = None;
+        alpha.discovered = true;
+        alpha.installed = true;
+
+        let mut beta = game("epic-beta", "beta.exe");
+        beta.name = "Beta".into();
+        beta.artwork = None;
+        beta.discovered = true;
+        beta.installed = true;
+
+        let mut games = vec![catalog_entry, alpha.clone(), beta.clone()];
+
+        let mut renamed_alpha = alpha;
+        renamed_alpha.name = "Zulu".into();
+        renamed_alpha.artwork = Some("https://cdn.example.com/zulu.jpg".into());
+
+        let outcome = reconcile_install_scan(
+            &mut games,
+            InstallScan {
+                seq: 1,
+                catalog_states: vec![("cs2".into(), false, None)],
+                discovered: vec![renamed_alpha, beta],
+                incomplete_epic_scan: false,
+            },
+            |_| false,
+        );
+        assert!(outcome.changed);
+        assert_eq!(outcome.updated_count, 1, "metadata change counted once");
+        assert_eq!(outcome.art_updated.len(), 1);
+        assert_eq!(outcome.art_updated[0].id, "epic-alpha");
+        let order: Vec<&str> = games.iter().map(|g| g.id.as_str()).collect();
+        assert_eq!(order, vec!["cs2", "epic-beta", "epic-alpha"]);
+    }
+
+    #[test]
+    fn discovered_helper_basenames_are_not_indexed() {
+        let mut app = game("epic-bundle", "GameMain");
+        app.discovered = true;
+        app.executables = vec!["GameMain".into(), "crashpad_handler".into()];
+        let mut matcher = ProcessMatches::new(vec![app], true);
+
+        assert!(poll(&mut matcher, &["crashpad_handler"]).is_empty());
+        assert_eq!(
+            poll(&mut matcher, &["GameMain"]),
+            vec![GameUpdate {
+                id: "epic-bundle".into(),
+                installed: None,
+                running: Some(true),
+            }]
+        );
+        // When main game closes and crashpad_handler outlives it, game closes.
+        assert_eq!(
+            poll(&mut matcher, &["crashpad_handler"]),
+            vec![GameUpdate {
+                id: "epic-bundle".into(),
+                installed: None,
+                running: Some(false),
+            }]
+        );
+    }
+
+    #[test]
+    fn wine_drive_aliases_are_scoped_to_process_prefix_and_reject_unknown_prefix() {
+        let mut game_a = game("epic-a", "Launcher.exe");
+        game_a.discovered = true;
+        game_a.install_dir = Some(PathBuf::from("/home/alice/prefix-a/drive_c/Games/Game"));
+
+        let mut game_b = game("epic-b", "Launcher.exe");
+        game_b.discovered = true;
+        game_b.install_dir = Some(PathBuf::from("/home/alice/prefix-b/drive_c/Games/Game"));
+
+        let mut matcher = ProcessMatches::new(vec![game_a, game_b], false);
+
+        // Unknown prefix must not match ambiguous drive alias.
+        matcher.begin_poll();
+        matcher.observe_path_in_wine_prefix(r"C:\Games\Game\launch.exe", None);
+        assert!(matcher.finish_poll().is_empty());
+
+        // Prefix A matches only game A.
+        matcher.begin_poll();
+        matcher.observe_path_in_wine_prefix(
+            r"C:\Games\Game\launch.exe",
+            Some(Path::new("/home/alice/prefix-a")),
+        );
+        assert_eq!(
+            matcher.finish_poll(),
+            vec![GameUpdate {
+                id: "epic-a".into(),
+                installed: None,
+                running: Some(true),
+            }]
+        );
+
+        // Prefix B matches only game B (and closes A).
+        matcher.begin_poll();
+        matcher.observe_path_in_wine_prefix(
+            r"C:\Games\Game\launch.exe",
+            Some(Path::new("/home/alice/prefix-b")),
+        );
+        let updates = matcher.finish_poll();
+        assert_eq!(
+            updates,
+            vec![
+                GameUpdate {
+                    id: "epic-a".into(),
+                    installed: None,
+                    running: Some(false),
+                },
+                GameUpdate {
+                    id: "epic-b".into(),
+                    installed: None,
+                    running: Some(true),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn native_linux_install_paths_preserve_case_while_windows_paths_fold_case() {
+        let mut upper = game("steam-1", "");
+        upper.discovered = true;
+        upper.install_dir = Some(PathBuf::from("/home/alice/Steam/steamapps/common/Game"));
+
+        let mut lower = game("steam-2", "");
+        lower.discovered = true;
+        lower.install_dir = Some(PathBuf::from("/home/alice/Steam/steamapps/common/game"));
+
+        let mut win = game("steam-3", "");
+        win.discovered = true;
+        win.install_dir = Some(PathBuf::from(r"C:\Games\MyTitle"));
+
+        let mut matcher = ProcessMatches::new(vec![upper, lower, win], false);
+
+        matcher.begin_poll();
+        matcher.observe_path("/home/alice/Steam/steamapps/common/Game/game.bin");
+        matcher.observe_path(r"c:\games\mytitle\BIN\play.exe");
+        let updates = matcher.finish_poll();
+        let ids: HashSet<&str> = updates.iter().map(|u| u.id.as_str()).collect();
+        assert_eq!(ids, HashSet::from(["steam-1", "steam-3"]));
+
+        // Proton Z:\ also preserves Linux host case.
+        matcher.begin_poll();
+        matcher.observe_path(r"Z:\home\alice\Steam\steamapps\common\game\play.exe");
+        let updates = matcher.finish_poll();
+        assert!(updates.contains(&GameUpdate {
+            id: "steam-2".into(),
+            installed: None,
+            running: Some(true),
+        }));
+        assert!(updates.contains(&GameUpdate {
+            id: "steam-1".into(),
+            installed: None,
+            running: Some(false),
+        }));
+    }
+
+    #[test]
+    fn stale_install_scan_sequence_is_rejected() {
+        let mut last_seq = 0;
+        assert!(accept_install_scan(&mut last_seq, 2));
+        assert_eq!(last_seq, 2);
+        assert!(!accept_install_scan(&mut last_seq, 1));
+        assert!(!accept_install_scan(&mut last_seq, 2));
+        assert!(accept_install_scan(&mut last_seq, 3));
+        assert_eq!(last_seq, 3);
+    }
+
+    #[test]
+    fn incomplete_epic_scan_preserves_epic_games_while_pruning_uninstalled_steam() {
+        let mut cat_epic = game("fortnite", "Fortnite.exe");
+        cat_epic.epic_id = Some("Fortnite".into());
+        cat_epic.installed = true;
+
+        let mut disc_epic = game("epic-hadesii", "Hades2.exe");
+        disc_epic.discovered = true;
+        disc_epic.installed = true;
+        disc_epic.epic_id = Some("HadesII".into());
+
+        let mut disc_steam = game("steam-100", "");
+        disc_steam.discovered = true;
+        disc_steam.installed = true;
+        disc_steam.steam_app_id = Some(100);
+
+        let mut games = vec![cat_epic, disc_epic, disc_steam];
+
+        let outcome = reconcile_install_scan(
+            &mut games,
+            InstallScan {
+                seq: 1,
+                catalog_states: vec![("fortnite".into(), false, None)],
+                discovered: vec![],
+                incomplete_epic_scan: true,
+            },
+            |_| false,
+        );
+        assert!(outcome.changed);
+        assert!(games.iter().any(|g| g.id == "fortnite" && g.installed));
+        assert!(games.iter().any(|g| g.id == "epic-hadesii" && g.installed));
+        assert!(games.iter().all(|g| g.id != "steam-100"));
     }
 }

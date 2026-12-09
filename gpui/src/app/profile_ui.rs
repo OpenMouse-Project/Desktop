@@ -105,6 +105,92 @@ pub(super) struct ProfileOverride {
     pub(super) device: String,
 }
 
+const ART_RETRY_COOLDOWN: Duration = Duration::from_secs(60);
+const ART_MANUAL_RETRY_COOLDOWN: Duration = Duration::from_secs(15);
+const ART_MAX_AUTO_ATTEMPTS: u32 = 3;
+
+struct ArtAttempt {
+    last_attempt: std::time::Instant,
+    attempts: u32,
+    in_flight: bool,
+}
+
+/// Bounded retry state for discovered game artwork downloads so covers that
+/// fail offline or appear later in launcher metadata are retried after a
+/// cooldown without repeatedly fetching permanently missing covers.
+#[derive(Default)]
+pub(super) struct ArtRetryTracker {
+    entries: std::collections::HashMap<(String, String), ArtAttempt>,
+}
+
+impl ArtRetryTracker {
+    pub(super) fn select_due(
+        &mut self,
+        games: &[Game],
+        manual: bool,
+        now: std::time::Instant,
+        is_cached: impl Fn(&Game) -> bool,
+    ) -> Vec<Game> {
+        let active_keys: std::collections::HashSet<(String, String)> = games
+            .iter()
+            .filter(|g| g.discovered && g.installed)
+            .filter_map(|g| g.art_url().map(|url| (g.id.clone(), url)))
+            .collect();
+        self.entries.retain(|k, _| active_keys.contains(k));
+
+        let mut due = Vec::new();
+        for game in games.iter().filter(|g| g.discovered && g.installed) {
+            let Some(url) = game.art_url() else { continue };
+            let key = (game.id.clone(), url);
+            if is_cached(game) {
+                self.entries.remove(&key);
+                continue;
+            }
+            let eligible = match self.entries.get(&key) {
+                None => true,
+                Some(state) if state.in_flight => false,
+                Some(state) if manual => {
+                    now.saturating_duration_since(state.last_attempt) >= ART_MANUAL_RETRY_COOLDOWN
+                }
+                Some(state) => {
+                    state.attempts < ART_MAX_AUTO_ATTEMPTS
+                        && now.saturating_duration_since(state.last_attempt) >= ART_RETRY_COOLDOWN
+                }
+            };
+            if eligible {
+                let entry = self.entries.entry(key).or_insert(ArtAttempt {
+                    last_attempt: now,
+                    attempts: 0,
+                    in_flight: false,
+                });
+                entry.last_attempt = now;
+                entry.attempts = entry.attempts.saturating_add(1);
+                entry.in_flight = true;
+                due.push(game.clone());
+            }
+        }
+        due
+    }
+
+    pub(super) fn finish_batch(
+        &mut self,
+        batch: &[Game],
+        now: std::time::Instant,
+        is_cached: impl Fn(&Game) -> bool,
+    ) {
+        for game in batch {
+            let Some(url) = game.art_url() else { continue };
+            let key = (game.id.clone(), url);
+            if is_cached(game) {
+                self.entries.remove(&key);
+            } else if let Some(state) = self.entries.get_mut(&key) {
+                state.in_flight = false;
+                state.last_attempt = now;
+            }
+        }
+    }
+}
+
 impl AppView {
     /// Returns `(game_id, device_key)` when the Games profile editor is active,
     /// so device controls route edits into the profile instead of hardware.
@@ -174,6 +260,11 @@ impl AppView {
             }
         }
         if crate::game_watcher::apply_updates(&mut self.games, updates) {
+            if crate::game_watcher::clear_stopped_uninstalled_dirs(&mut self.games) {
+                if let Some(watcher) = &self._game_watcher {
+                    watcher.sync_catalog(self.games.clone());
+                }
+            }
             cx.notify();
             self.refresh_presence(cx);
         }
@@ -188,8 +279,12 @@ impl AppView {
     pub(crate) fn apply_install_scan(
         &mut self,
         scan: crate::game_watcher::InstallScan,
+        manual: bool,
         cx: &mut Context<Self>,
     ) -> usize {
+        if !crate::game_watcher::accept_install_scan(&mut self.last_install_scan_seq, scan.seq) {
+            return 0;
+        }
         let outcome = crate::game_watcher::reconcile_install_scan(&mut self.games, scan, |id| {
             self.profiles.has_any(id) || self.profile_editor.as_deref() == Some(id)
         });
@@ -198,8 +293,15 @@ impl AppView {
                 watcher.sync_catalog(self.games.clone());
             }
         }
-        if !outcome.newly_discovered.is_empty() {
-            self.prefetch_discovered_art(outcome.newly_discovered, cx);
+        let _ = (&outcome.newly_discovered, &outcome.art_updated);
+        let to_fetch = self.art_retries.select_due(
+            &self.games,
+            manual,
+            std::time::Instant::now(),
+            |g| crate::games::card_art_path(g).is_some(),
+        );
+        if !to_fetch.is_empty() {
+            self.prefetch_discovered_art(to_fetch, cx);
         }
         if outcome.changed {
             cx.notify();
@@ -207,11 +309,7 @@ impl AppView {
         outcome.updated_count
     }
 
-    fn prefetch_discovered_art(&self, games: Vec<Game>, cx: &mut Context<Self>) {
-        let to_fetch: Vec<Game> = games
-            .into_iter()
-            .filter(|g| g.art_url().is_some())
-            .collect();
+    fn prefetch_discovered_art(&self, to_fetch: Vec<Game>, cx: &mut Context<Self>) {
         if to_fetch.is_empty() {
             return;
         }
@@ -220,10 +318,21 @@ impl AppView {
             // large Steam libraries instead of waiting for every download.
             for chunk in to_fetch.chunks(8) {
                 let batch = chunk.to_vec();
+                let completed = batch.clone();
                 cx.background_executor()
                     .spawn(async move { crate::games::prefetch_art(&batch) })
                     .await;
-                if view.update(cx, |_, cx| cx.notify()).is_err() {
+                if view
+                    .update(cx, |this, cx| {
+                        this.art_retries.finish_batch(
+                            &completed,
+                            std::time::Instant::now(),
+                            |g| crate::games::card_art_path(g).is_some(),
+                        );
+                        cx.notify();
+                    })
+                    .is_err()
+                {
                     break;
                 }
             }
@@ -770,4 +879,78 @@ fn onboard_buttons(list: &crate::hid::OnboardProfiles) -> std::collections::BTre
         .enumerate()
         .filter_map(|(n, a)| a.get("action").and_then(|v| v.as_str()).filter(|a| *a != "Custom").map(|a| (format!("{ONBOARD_BUTTON}{n}"), serde_json::json!(a))))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ArtRetryTracker;
+    use crate::games::Game;
+    use std::time::{Duration, Instant};
+
+    fn discovered_game(id: &str, steam: Option<u32>, artwork: Option<&str>) -> Game {
+        Game {
+            id: id.into(),
+            name: id.into(),
+            artwork: artwork.map(str::to_string),
+            steam_app_id: steam,
+            epic_id: None,
+            riot_id: None,
+            executables: vec![],
+            installed: true,
+            running: false,
+            custom: false,
+            discovered: true,
+            install_dir: None,
+        }
+    }
+
+    #[test]
+    fn art_retry_tracker_retries_failed_covers_after_cooldown_and_tracks_url_updates() {
+        let mut tracker = ArtRetryTracker::default();
+        let t0 = Instant::now();
+        let steam_game = discovered_game("steam-100", Some(100), None);
+        let mut epic_game = discovered_game("epic-foo", None, None);
+
+        // Initial discovery selects Steam game (has CDN URL), skips Epic game (no art URL yet).
+        let due = tracker.select_due(&[steam_game.clone(), epic_game.clone()], false, t0, |_| false);
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].id, "steam-100");
+
+        // While in flight, it is not selected again.
+        assert!(tracker.select_due(&[steam_game.clone()], true, t0 + Duration::from_secs(30), |_| false).is_empty());
+
+        // Download failed offline.
+        tracker.finish_batch(&due, t0 + Duration::from_secs(1), |_| false);
+
+        // Before cooldown expires, neither periodic nor manual retries it.
+        assert!(tracker.select_due(&[steam_game.clone()], false, t0 + Duration::from_secs(10), |_| false).is_empty());
+        assert!(tracker.select_due(&[steam_game.clone()], true, t0 + Duration::from_secs(10), |_| false).is_empty());
+
+        // Manual rescan after manual cooldown retries it.
+        let retry = tracker.select_due(&[steam_game.clone()], true, t0 + Duration::from_secs(20), |_| false);
+        assert_eq!(retry.len(), 1);
+        tracker.finish_batch(&retry, t0 + Duration::from_secs(21), |_| false);
+
+        // Auto retries stop after ART_MAX_AUTO_ATTEMPTS.
+        let retry2 = tracker.select_due(&[steam_game.clone()], false, t0 + Duration::from_secs(90), |_| false);
+        assert_eq!(retry2.len(), 1);
+        tracker.finish_batch(&retry2, t0 + Duration::from_secs(91), |_| false);
+        assert!(tracker.select_due(&[steam_game.clone()], false, t0 + Duration::from_secs(200), |_| false).is_empty());
+
+        // Once cached, even manual rescan skips it.
+        assert!(tracker.select_due(&[steam_game.clone()], true, t0 + Duration::from_secs(300), |_| true).is_empty());
+
+        // When Epic game gains an artwork URL later, it is immediately scheduled.
+        epic_game.artwork = Some("https://cdn.epicgames.com/v1.jpg".into());
+        let epic_due = tracker.select_due(&[epic_game.clone()], false, t0 + Duration::from_secs(300), |_| false);
+        assert_eq!(epic_due.len(), 1);
+        assert_eq!(epic_due[0].id, "epic-foo");
+        tracker.finish_batch(&epic_due, t0 + Duration::from_secs(301), |_| true);
+
+        // When its artwork URL changes to a new cover, the new URL is immediately scheduled.
+        epic_game.artwork = Some("https://cdn.epicgames.com/v2.jpg".into());
+        let epic_v2 = tracker.select_due(&[epic_game], false, t0 + Duration::from_secs(302), |_| false);
+        assert_eq!(epic_v2.len(), 1);
+        assert_eq!(epic_v2[0].artwork.as_deref(), Some("https://cdn.epicgames.com/v2.jpg"));
+    }
 }

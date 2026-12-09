@@ -152,7 +152,8 @@ fn shrink_card_art(original: &std::path::Path) -> Option<std::path::PathBuf> {
     );
     // JPEG has no alpha; RGB also halves the transient buffer for big covers.
     let resized = image::imageops::resize(&img.to_rgb8(), w, h, image::imageops::FilterType::Lanczos3);
-    let tmp = small.with_extension("part.jpg");
+    let seq = PART_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = small.with_extension(format!("{seq}.part.jpg"));
     let file = std::fs::File::create(&tmp).ok()?;
     let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(std::io::BufWriter::new(file), 88);
     if resized.write_with_encoder(encoder).is_err() {
@@ -173,11 +174,21 @@ pub fn cached_art_path(game: &Game) -> Option<std::path::PathBuf> {
     path.is_file().then_some(path)
 }
 
-/// In-memory cache of resolved card-art paths so `render()` does not issue
-/// 100+ synchronous filesystem `stat()` calls per frame on the Games page.
+/// Monotonic sequence for temporary download/resize filenames so concurrent
+/// art jobs for the same game never race on the same `.part` path.
+static PART_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// In-memory cache of resolved card-art paths keyed by `(game_id, art_url)` so
+/// `render()` does not issue 100+ synchronous filesystem `stat()` calls per
+/// frame on the Games page, and artwork URL updates are never masked by an old
+/// hit or miss.
 static CARD_ART_CACHE: std::sync::LazyLock<
-    std::sync::Mutex<std::collections::HashMap<String, Option<std::path::PathBuf>>>,
+    std::sync::Mutex<std::collections::HashMap<(String, Option<String>), Option<std::path::PathBuf>>>,
 > = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+fn card_art_key(game: &Game) -> (String, Option<String>) {
+    (game.id.clone(), game.art_url())
+}
 
 /// Art file cards should load: only the card-sized copy.
 ///
@@ -186,8 +197,9 @@ static CARD_ART_CACHE: std::sync::LazyLock<
 /// cache exists to avoid. Until the copy lands the card shows its letter tile,
 /// then repaints when prefetch notifies.
 pub fn card_art_path(game: &Game) -> Option<std::path::PathBuf> {
+    let key = card_art_key(game);
     if let Ok(cache) = CARD_ART_CACHE.lock() {
-        if let Some(cached) = cache.get(&game.id) {
+        if let Some(cached) = cache.get(&key) {
             return cached.clone();
         }
     }
@@ -195,9 +207,18 @@ pub fn card_art_path(game: &Game) -> Option<std::path::PathBuf> {
         .map(|original| card_art_file(&original))
         .filter(|small| small.is_file());
     if let Ok(mut cache) = CARD_ART_CACHE.lock() {
-        cache.insert(game.id.clone(), resolved.clone());
+        cache.insert(key, resolved.clone());
     }
     resolved
+}
+
+fn finalize_download(ok: bool, tmp: &std::path::Path, target: &std::path::Path) -> bool {
+    if ok && tmp.is_file() && std::fs::rename(tmp, target).is_ok() {
+        true
+    } else {
+        let _ = std::fs::remove_file(tmp);
+        false
+    }
 }
 
 fn download_art(url: &str, tmp: &std::path::Path, target: &std::path::Path) -> bool {
@@ -223,12 +244,7 @@ fn download_art(url: &str, tmp: &std::path::Path, target: &std::path::Path) -> b
             .stderr(std::process::Stdio::null()),
     )
     .status();
-    if status.is_ok_and(|s| s.success()) && tmp.is_file() {
-        std::fs::rename(tmp, target).is_ok()
-    } else {
-        let _ = std::fs::remove_file(tmp);
-        false
-    }
+    finalize_download(status.is_ok_and(|s| s.success()), tmp, target)
 }
 
 /// Download missing art for all games with a resolvable URL using a small
@@ -247,10 +263,13 @@ pub fn prefetch_art(games: &[Game]) {
                 let Some(url) = game.art_url() else { continue };
                 let target = art_cache_path(&dir, game);
                 if !target.is_file() {
-                    let tmp = dir.join(format!("{}.part", game.id));
+                    let seq = PART_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let tmp = dir.join(format!("{}.{}.part", game.id, seq));
                     if !download_art(&url, &tmp, &target) {
                         if let Some(fallback) = game.fallback_art_url() {
-                            let _ = download_art(&fallback, &tmp, &target);
+                            let seq = PART_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            let fallback_tmp = dir.join(format!("{}.{}.part", game.id, seq));
+                            let _ = download_art(&fallback, &fallback_tmp, &target);
                         }
                     }
                 }
@@ -258,7 +277,7 @@ pub fn prefetch_art(games: &[Game]) {
                     match shrink_card_art(&target) {
                         Some(small) => {
                             if let Ok(mut cache) = CARD_ART_CACHE.lock() {
-                                cache.insert(game.id.clone(), Some(small));
+                                cache.insert(card_art_key(game), Some(small));
                             }
                         }
                         None => {
@@ -302,16 +321,24 @@ pub fn mark_installed(games: &mut [Game]) {
     let _ = scan_and_discover(games);
 }
 
+pub(crate) use install_scan::ScanResult;
+
 /// Refresh installed state on `games` and return all additionally installed
 /// Steam and Epic games discovered from launcher manifests. Blocking; callers
 /// must run this off the UI thread.
 pub fn scan_and_discover(games: &mut [Game]) -> Vec<Game> {
-    let discovered = install_scan::scan_and_discover(games);
+    scan_and_discover_with_status(games).discovered
+}
+
+/// Same as [`scan_and_discover`], also reporting whether an optional Epic
+/// source directory failed to read so reconciliation can defer pruning.
+pub(crate) fn scan_and_discover_with_status(games: &mut [Game]) -> ScanResult {
+    let result = install_scan::scan_and_discover(games);
     // No launcher knows about user-added custom entries.
     for game in games.iter_mut().filter(|g| g.custom) {
         game.installed = true;
     }
-    discovered
+    result
 }
 
 /// The catalog followed by the user's own entries.
@@ -402,5 +429,45 @@ mod tests {
         assert_eq!(image::image_dimensions(&small).unwrap(), (267, 400));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn finalize_download_removes_temp_file_when_rename_fails() {
+        let dir = std::env::temp_dir().join(format!("openmouse-art-rename-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("target/nested")).unwrap();
+        let tmp = dir.join("game.0.part");
+        let target = dir.join("target");
+        std::fs::write(&tmp, b"downloaded").unwrap();
+
+        assert!(!finalize_download(true, &tmp, &target));
+        assert!(!tmp.exists(), "temp file must be removed when rename fails");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn card_art_cache_key_tracks_artwork_url_changes() {
+        let mut g = Game {
+            id: "epic-cache-key-test".into(),
+            name: "Test".into(),
+            artwork: None,
+            steam_app_id: None,
+            epic_id: Some("Test".into()),
+            riot_id: None,
+            executables: vec![],
+            installed: true,
+            running: false,
+            custom: false,
+            discovered: true,
+            install_dir: None,
+        };
+        let key_none = card_art_key(&g);
+        g.artwork = Some("https://cdn.example.com/v1.jpg".into());
+        let key_v1 = card_art_key(&g);
+        g.artwork = Some("https://cdn.example.com/v2.jpg".into());
+        let key_v2 = card_art_key(&g);
+        assert_ne!(key_none, key_v1);
+        assert_ne!(key_v1, key_v2);
     }
 }

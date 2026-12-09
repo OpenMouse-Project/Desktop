@@ -148,6 +148,10 @@ pub struct AppView {
     games: Vec<Game>,
     /// True while the Games page's manual rescan runs off the UI thread.
     games_scanning: bool,
+    /// Sequence number of the newest applied [`InstallScan`]; older scans are dropped.
+    last_install_scan_seq: u64,
+    /// Bounded retry state for discovered game artwork downloads.
+    art_retries: ArtRetryTracker,
     devices: Devices,
     /// Linux `/dev/hidraw*` mouse nodes blocked by permissions (always empty off Linux).
     hid_blocked: Vec<String>,
@@ -319,6 +323,8 @@ impl AppView {
             settings,
             games,
             games_scanning: false,
+            last_install_scan_seq: 0,
+            art_retries: ArtRetryTracker::default(),
             devices: Devices::default(),
             hid_blocked: Vec::new(),
             udev_fix: UdevFix::Idle,
@@ -534,6 +540,8 @@ impl Default for AppView {
             settings: Settings::default(),
             games: Vec::new(),
             games_scanning: false,
+            last_install_scan_seq: 0,
+            art_retries: ArtRetryTracker::default(),
             devices: Devices::default(),
             hid_blocked: Vec::new(),
             udev_fix: UdevFix::Idle,

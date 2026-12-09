@@ -41,7 +41,7 @@ impl AppView {
                 .await;
             let _ = view.update(cx, |this, cx| {
                 this.games_scanning = false;
-                let changed = this.apply_install_scan(scan, cx);
+                let changed = this.apply_install_scan(scan, true, cx);
                 let message = if changed == 0 {
                     "Games rescanned — no changes found".to_string()
                 } else {

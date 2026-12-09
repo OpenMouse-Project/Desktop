@@ -15,6 +15,10 @@ struct Roots {
     /// Wine prefixes whose `drive_c/ProgramData/Epic/EpicGamesLauncher/Data/Manifests`
     /// may contain Windows Epic Games Launcher `.item` manifests.
     wine_prefixes: Vec<PathBuf>,
+    /// True when an existing Bottles directory (or an entry inside it) failed
+    /// to read with a non-NotFound I/O error; callers should preserve prior
+    /// Epic installs rather than pruning them as uninstalled.
+    incomplete_epic_scan: bool,
     riot: Vec<PathBuf>,
     league_bundles: Vec<PathBuf>,
 }
@@ -88,7 +92,9 @@ impl Roots {
                 roots
                     .legendary_installed
                     .extend(linux_legendary_files(&home, config.as_deref()));
-                roots.wine_prefixes.extend(linux_wine_prefixes(&home));
+                let (wine_prefixes, incomplete_epic_scan) = linux_wine_prefixes(&home);
+                roots.wine_prefixes.extend(wine_prefixes);
+                roots.incomplete_epic_scan |= incomplete_epic_scan;
             }
             roots
         }
@@ -128,26 +134,43 @@ fn linux_legendary_files(home: &Path, config_dir: Option<&Path>) -> Vec<PathBuf>
 }
 
 #[cfg(target_os = "linux")]
-fn linux_wine_prefixes(home: &Path) -> Vec<PathBuf> {
+fn linux_wine_prefixes(home: &Path) -> (Vec<PathBuf>, bool) {
     let mut prefixes = vec![
         home.join(".wine"),
         home.join("Games/epic-games-store"),
     ];
-    for bottles_dir in [
+    let (bottles, incomplete) = collect_bottles_prefixes(&[
         home.join(".local/share/bottles/bottles"),
         home.join(".var/app/com.usebottles.bottles/data/bottles/bottles"),
-    ] {
-        let Ok(entries) = std::fs::read_dir(bottles_dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                prefixes.push(path);
+    ]);
+    prefixes.extend(bottles);
+    (prefixes, incomplete)
+}
+
+#[cfg_attr(not(any(test, target_os = "linux")), allow(dead_code))]
+fn collect_bottles_prefixes(bottles_dirs: &[PathBuf]) -> (Vec<PathBuf>, bool) {
+    let mut prefixes = Vec::new();
+    let mut incomplete = false;
+    for bottles_dir in bottles_dirs {
+        match std::fs::read_dir(bottles_dir) {
+            Ok(entries) => {
+                for entry in entries {
+                    match entry {
+                        Ok(entry) => {
+                            let path = entry.path();
+                            if path.is_dir() {
+                                prefixes.push(path);
+                            }
+                        }
+                        Err(_) => incomplete = true,
+                    }
+                }
             }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => incomplete = true,
         }
     }
-    prefixes
+    (prefixes, incomplete)
 }
 
 #[cfg(target_os = "windows")]
@@ -185,7 +208,15 @@ struct Installed {
     programs: HashSet<String>,
 }
 
-pub(super) fn scan_and_discover(games: &mut [Game]) -> Vec<Game> {
+pub(crate) struct ScanResult {
+    pub(crate) discovered: Vec<Game>,
+    /// True when an optional Epic source directory (such as Bottles) existed
+    /// but failed to read, so missing Epic entries must not be pruned as
+    /// uninstalled on this pass.
+    pub(crate) incomplete_epic_scan: bool,
+}
+
+pub(super) fn scan_and_discover(games: &mut [Game]) -> ScanResult {
     scan_with_roots(games, &Roots::discover())
 }
 
@@ -194,7 +225,7 @@ fn mark_with_roots(games: &mut [Game], roots: &Roots) {
     let _ = scan_with_roots(games, roots);
 }
 
-fn scan_with_roots(games: &mut [Game], roots: &Roots) -> Vec<Game> {
+fn scan_with_roots(games: &mut [Game], roots: &Roots) -> ScanResult {
     let mut installed = Installed::default();
     scan_steam(&roots.steam, &mut installed.steam);
     scan_epic(&roots.epic, None, &mut installed.epic);
@@ -228,18 +259,26 @@ fn scan_with_roots(games: &mut [Game], roots: &Roots) -> Vec<Game> {
         let epic = game
             .epic_id
             .as_deref()
-            .and_then(|id| installed.epic.get(id));
+            .and_then(|id| installed.epic.get(&id.to_ascii_lowercase()));
         let riot = game
             .riot_id
             .as_deref()
             .is_some_and(|id| installed.riot.contains(id));
+        let preserve_epic =
+            roots.incomplete_epic_scan && game.installed && game.epic_id.is_some() && epic.is_none();
         game.installed = steam.is_some()
             || epic.is_some()
             || riot
-            || installed.programs.contains(&game.id);
-        game.install_dir = steam
+            || installed.programs.contains(&game.id)
+            || preserve_epic;
+        if let Some(dir) = steam
             .map(|entry| entry.install_dir.clone())
-            .or_else(|| epic.map(|entry| entry.install_location.clone()));
+            .or_else(|| epic.map(|entry| entry.install_location.clone()))
+        {
+            game.install_dir = Some(dir);
+        } else if !preserve_epic {
+            game.install_dir = None;
+        }
     }
 
     let mut discovered = Vec::new();
@@ -311,32 +350,58 @@ fn scan_with_roots(games: &mut [Game], roots: &Roots) -> Vec<Game> {
             .cmp(&b.name.to_ascii_lowercase())
             .then_with(|| a.id.cmp(&b.id))
     });
-    discovered
+    ScanResult {
+        discovered,
+        incomplete_epic_scan: roots.incomplete_epic_scan,
+    }
 }
 
-/// Stable, filesystem-safe ID for an auto-discovered Epic Games title.
+/// Stable, collision-free, filesystem-safe ID for an auto-discovered Epic Games
+/// title. Pure `[a-z0-9_]` names map directly to `epic-<name>`; any other name
+/// includes a deterministic 64-bit FNV-1a hash of the full canonical app name
+/// after a `-` separator so distinct names like `Foo-Bar` and `Foo.Bar` never
+/// collide and never depend on scan order.
 fn epic_game_id(app_name: &str) -> String {
-    let mut slug = String::with_capacity(app_name.len());
+    let canonical = app_name.trim().to_ascii_lowercase();
+    if !canonical.is_empty()
+        && canonical
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    {
+        return format!("epic-{canonical}");
+    }
+    let mut slug = String::with_capacity(canonical.len().min(40));
     let mut prev_dash = false;
-    for ch in app_name.chars() {
+    for ch in canonical.chars() {
         if ch.is_ascii_alphanumeric() || ch == '_' {
-            slug.push(ch.to_ascii_lowercase());
+            slug.push(ch);
             prev_dash = false;
         } else if !prev_dash && !slug.is_empty() {
             slug.push('-');
             prev_dash = true;
         }
+        if slug.len() >= 40 {
+            break;
+        }
     }
     while slug.ends_with('-') {
         slug.pop();
     }
+    let hash = fnv1a_64(canonical.as_bytes());
     if slug.is_empty() {
-        use std::hash::{Hash, Hasher};
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        app_name.hash(&mut hasher);
-        return format!("epic-{:016x}", hasher.finish());
+        format!("epic--{hash:016x}")
+    } else {
+        format!("epic-{slug}-{hash:016x}")
     }
-    format!("epic-{slug}")
+}
+
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for &b in bytes {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x00000100000001b3);
+    }
+    hash
 }
 
 /// Steam tools, runtimes, and redistributables that live in `steamapps/`
@@ -724,7 +789,8 @@ fn scan_epic(roots: &[PathBuf], wine_prefix: Option<&Path>, found: &mut HashMap<
             let Ok(manifest) = serde_json::from_str::<EpicManifest>(&text) else {
                 continue;
             };
-            if manifest.app_name.trim().is_empty() || manifest.incomplete {
+            let app_name = manifest.app_name.trim();
+            if app_name.is_empty() || manifest.incomplete {
                 continue;
             }
             let Some(install_location) =
@@ -746,7 +812,7 @@ fn scan_epic(roots: &[PathBuf], wine_prefix: Option<&Path>, found: &mut HashMap<
                 .main_game_app_name
                 .as_deref()
                 .map(str::trim)
-                .is_some_and(|main| !main.is_empty() && main != manifest.app_name);
+                .is_some_and(|main| !main.is_empty() && !main.eq_ignore_ascii_case(app_name));
             let is_non_game = !manifest.app_categories.is_empty()
                 && !manifest
                     .app_categories
@@ -754,9 +820,9 @@ fn scan_epic(roots: &[PathBuf], wine_prefix: Option<&Path>, found: &mut HashMap<
                     .any(|c| c.eq_ignore_ascii_case("games"));
             let discoverable = !is_dlc && !is_non_game;
             found
-                .entry(manifest.app_name.clone())
+                .entry(app_name.to_ascii_lowercase())
                 .or_insert(EpicInstall {
-                    app_name: manifest.app_name,
+                    app_name: app_name.to_string(),
                     display_name: manifest
                         .display_name
                         .map(|s| s.trim().to_string())
@@ -787,12 +853,17 @@ fn resolve_install_location(raw: &str, wine_prefix: Option<&Path>) -> Option<Pat
         && matches!(bytes[2], b'\\' | b'/')
     {
         let drive = (bytes[0] as char).to_ascii_lowercase();
-        let rest = safe_relative(&trimmed[3..])?;
-        return match drive {
-            'c' => Some(prefix.join("drive_c").join(rest)),
-            'z' => Some(PathBuf::from("/").join(rest)),
-            other => Some(prefix.join("dosdevices").join(format!("{other}:")).join(rest)),
+        let root = match drive {
+            'c' => prefix.join("drive_c"),
+            'z' => PathBuf::from("/"),
+            other => prefix.join("dosdevices").join(format!("{other}:")),
         };
+        let tail = trimmed[3..].trim_start_matches(['\\', '/']);
+        if tail.is_empty() {
+            return Some(root);
+        }
+        let rest = safe_relative(tail)?;
+        return Some(root.join(rest));
     }
     let direct = PathBuf::from(trimmed);
     direct.is_absolute().then_some(direct)
@@ -891,14 +962,23 @@ fn scan_legendary(files: &[PathBuf], found: &mut HashMap<String, EpicInstall>) {
                 let title = entry.title.trim();
                 (!title.is_empty()).then(|| title.to_string())
             };
-            found.entry(app_name.clone()).or_insert(EpicInstall {
-                app_name,
-                display_name,
-                install_location,
-                executables,
-                artwork,
-                discoverable: !entry.is_dlc,
-            });
+            match found.entry(app_name.to_ascii_lowercase()) {
+                std::collections::hash_map::Entry::Occupied(mut existing) => {
+                    if existing.get().artwork.is_none() && artwork.is_some() {
+                        existing.get_mut().artwork = artwork;
+                    }
+                }
+                std::collections::hash_map::Entry::Vacant(slot) => {
+                    slot.insert(EpicInstall {
+                        app_name,
+                        display_name,
+                        install_location,
+                        executables,
+                        artwork,
+                        discoverable: !entry.is_dlc,
+                    });
+                }
+            }
         }
     }
 }
