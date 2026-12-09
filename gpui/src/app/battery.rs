@@ -804,6 +804,15 @@ fn format_duration_short(secs: u64) -> String {
     }
 }
 
+fn tray_estimate(samples: &[BatterySample], now: u64, percent: f64, charging: bool) -> Option<String> {
+    let insights = compute_battery_insights(samples, now, Some(percent), charging);
+    if charging {
+        insights.est_to_full_secs.map(|secs| format!("full in {}", format_duration_short(secs)))
+    } else {
+        insights.est_remaining_secs.map(|secs| format!("about {} left", format_duration_short(secs)))
+    }
+}
+
 /// Picks the mouse whose battery should be shown in the system tray.
 ///
 /// Each entry is `(key, is_connected_mouse, has_battery)`.
@@ -855,13 +864,21 @@ impl AppView {
         let status = chosen.and_then(|i| {
             let tile = &self.devices.tiles[i];
             let TileStatus::Connected(r) = &tile.status else { return None };
-            let percent = r.battery?.round().clamp(0.0, 100.0) as u8;
+            let level = r.battery?;
+            let percent = level.round().clamp(0.0, 100.0) as u8;
+            let samples: Vec<BatterySample> = self
+                .battery
+                .samples
+                .get(&tile.key)
+                .map(|s| s.iter().copied().collect())
+                .unwrap_or_default();
             Some(crate::tray::BatteryStatus {
                 name: tile.name.clone(),
                 percent,
                 charging: r.charging,
                 theme: self.settings.tray_battery_theme,
                 alert_threshold: self.settings.low_battery_threshold,
+                estimate: tray_estimate(&samples, now_unix(), level, r.charging),
             })
         });
         crate::tray::set_battery(status);
@@ -1427,12 +1444,25 @@ impl AppView {
 mod tests {
     use super::{
         add_calendar_days, build_buckets, choose_tray_battery, compute_battery_insights, format_axis_tick,
-        format_clock_12h, format_duration_short, format_hour_12h, BatteryLog, BatteryRange, BatterySample,
-        MAX_SAMPLES, REFRESH, RETENTION_SECS,
+        format_clock_12h, format_duration_short, format_hour_12h, tray_estimate, BatteryLog, BatteryRange,
+        BatterySample, MAX_SAMPLES, REFRESH, RETENTION_SECS,
     };
 
     fn sample(at: u64, percent: f64, charging: bool) -> BatterySample {
         BatterySample { at, percent, charging, after_sleep: false }
+    }
+
+    #[test]
+    fn tray_estimate_reads_time_left_or_to_full() {
+        let now = 1_700_200_000u64;
+        let draining: Vec<BatterySample> =
+            (0..=4).map(|i| sample(now - 2 * 3600 + i * 1800, 80.0 - i as f64, false)).collect();
+        assert_eq!(tray_estimate(&draining, now, 76.0, false).as_deref(), Some("about 1d 14h left"));
+        assert_eq!(tray_estimate(&draining[..1], now, 80.0, false), None);
+
+        let filling: Vec<BatterySample> =
+            (0..=2).map(|i| sample(now - 1800 + i * 900, 40.0 + i as f64 * 10.0, true)).collect();
+        assert_eq!(tray_estimate(&filling, now, 60.0, true).as_deref(), Some("full in 1h"));
     }
 
     #[test]
