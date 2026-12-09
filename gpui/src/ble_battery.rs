@@ -17,7 +17,7 @@ pub fn level(_key: &str) -> Option<f64> {
 mod mac {
     use objc2::rc::Retained;
     use objc2::runtime::ProtocolObject;
-    use objc2::{define_class, msg_send, DefinedClass, MainThreadMarker, MainThreadOnly};
+    use objc2::{define_class, msg_send, MainThreadMarker, MainThreadOnly};
     use objc2_core_bluetooth::{
         CBCentralManager, CBCentralManagerDelegate, CBCharacteristic, CBCharacteristicProperties, CBManagerState,
         CBPeripheral, CBPeripheralDelegate, CBService, CBUUID,
