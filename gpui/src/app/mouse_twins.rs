@@ -54,6 +54,13 @@ impl AppView {
         }
         let tiles = &self.devices.tiles;
         let Some(tile) = tiles.get(i) else { return false };
+        // The same mouse in use over Bluetooth: its receiver has no mouse behind it.
+        let in_use_elsewhere = |t: &Tile| {
+            t.key != tile.key && t.brand == tile.brand && t.default_name == tile.default_name && readout(t).is_some_and(|r| r.supersedes_receiver)
+        };
+        if readout(tile).is_some_and(|r| !r.supersedes_receiver) && tiles.iter().any(in_use_elsewhere) {
+            return true;
+        }
         if self.twins.exhausted(&tile.key) {
             return false;
         }

@@ -201,6 +201,8 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
       methods: mock ? [] : driverSetters(candidate.info, device.driver),
       written: writtenTo(key),
       liveStatus: !mock && LIVE_STATUS_DRIVERS.has(device.driver),
+      // The app reads this device's battery over Bluetooth itself (see ble_battery.rs).
+      ...((device.status as any).ui?.bluetoothBattery ? { bluetoothKey: key } : {}),
     });
     // The Nape layer being edited, which reading the status does not include.
     const methods: string[] = (device.status as any).methods;

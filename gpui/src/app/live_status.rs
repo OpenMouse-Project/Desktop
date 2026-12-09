@@ -50,7 +50,18 @@ impl AppView {
                         }
                     });
                 }
-                Ok(Ok(None)) => {}
+                // Nothing new from the mouse; its Bluetooth battery may still have moved.
+                Ok(Ok(None)) => {
+                    let _ = view.update(cx, |v: &mut Self, cx| {
+                        let Some(tile) = v.devices.tiles.iter_mut().find(|t| t.key == key) else { return };
+                        let TileStatus::Connected(r) = &mut tile.status else { return };
+                        let level = r.bluetooth_battery.as_deref().and_then(crate::ble_battery::level);
+                        if level.is_some() && level != r.battery {
+                            r.battery = level;
+                            cx.notify();
+                        }
+                    });
+                }
                 // Something else may have the device for a moment; try again shortly.
                 Ok(Err(_)) => cx.background_executor().timer(Duration::from_secs(1)).await,
                 Err(_) => return,
