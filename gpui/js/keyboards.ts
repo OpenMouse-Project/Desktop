@@ -11,11 +11,16 @@ import { VIA_USAGE, VIA_USAGE_PAGE } from "@openmouse/keyboard-protocol/via";
 import { WUQUE_FEATURES, wuqueOp } from "./keyboard-wuque";
 import { VIA_FEATURES, viaMacroOp, viaMacroPanel, viaOp, viaSections, viaWrite } from "./keyboard-via";
 import { isMchoseKeyboardControl, MCHOSE_FEATURES, mchoseOp, mchoseSections, writeMchoseKeyboard } from "./keyboard-mchose";
+import { AULA_FEATURES, aulaLightingSections, aulaOp, aulaSections, isAulaKeyboardControl, writeAulaKeyboard } from "./keyboard-aula";
 import { DEVICE_DRIVERS, type DeviceDriver } from "@openmouse/keyboard-protocol/drivers/registry";
 import { SUPPORTED_HID_FILTERS } from "@openmouse/keyboard-protocol/drivers/vendors";
 import { listHidInterfaces, TauriHidDevice, type HidInterfaceInfo } from "./native-hid/tauri-hid-device";
 import { isHidBusyError, withHidOpenLock } from "./native-hid/hid-open-lock";
 import { isLogitechKeyboardControl, logitechKeyboardSections, writeLogitechKeyboard } from "./keyboard-logitech";
+import { isRazerKeyboardControl, razerSections, writeRazerKeyboard } from "./keyboard-razer";
+import { forgetWootingConnections, isWootingKeyboardControl, wootingFeatures, wootingOp, wootingSections, writeWootingKeyboard } from "./keyboard-wooting";
+import { forgetSteelseriesConnections, isSteelseriesKeyboardControl, steelseriesFeatures, steelseriesOp, steelseriesSections, writeSteelseriesKeyboard } from "./keyboard-steelseries";
+import { KEYCHRON_FEATURES, forgetKeychronConnections, isKeychronKeyboardControl, keychronOp, keychronSections, writeKeychronKeyboard } from "./keyboard-keychron";
 
 type KeyboardInterface = HidInterfaceInfo & { receiverKey?: string };
 
@@ -107,6 +112,10 @@ export async function listKeyboards(taken: Set<string>, previous: ReadonlyMap<st
     const driver = driverFor(info);
     if (driver) found.push({ info, brands: [driver.brand], kind: "keyboard" });
   }
+  const active = new Set(found.map((candidate) => connectionScope(candidate.info)));
+  forgetSteelseriesConnections(active);
+  forgetWootingConnections(active);
+  forgetKeychronConnections(active);
   return found;
 }
 
@@ -142,6 +151,64 @@ async function polling(client: any): Promise<{ pollingRateHz: number | null; sup
   };
 }
 
+const SHARED = "kb.shared.";
+const isSharedKeyboardControl = (action: string) => action.startsWith(`control:${SHARED}`);
+
+function sharedRates(status: any): { pollingRateHz: number | null; supportedPollingRates: number[] } | null {
+  if (!status.supportedPollingRates?.length) return null;
+  return { pollingRateHz: status.pollingRateHz ?? null, supportedPollingRates: [...status.supportedPollingRates] };
+}
+
+function sharedSections(client: any, status: any) {
+  const sections: { title: string; controls: any[] }[] = [];
+  const count = status.profileCount ?? 0;
+  if (count > 1 && typeof client.setActiveProfile === "function") {
+    sections.push({ title: "Profile", controls: [{
+      id: `${SHARED}profile`, label: "Active profile", kind: "choice", current: status.activeProfile ?? null,
+      options: Array.from({ length: count }, (_, slot) => ({ value: slot, label: status.profileNames?.[slot] || `Profile ${slot + 1}` })),
+    }] });
+  }
+  const lighting: any[] = [];
+  if (status.brightness && typeof client.setBrightness === "function") {
+    const { value, min, max } = status.brightness;
+    lighting.push({ id: `${SHARED}brightness`, label: "Brightness", kind: "number", min, max, step: 1, current: value });
+  }
+  if (status.lightingEffects?.length && typeof client.setLightingEffect === "function") {
+    lighting.push({
+      id: `${SHARED}effect`, label: "Effect", kind: "choice", current: status.lightingEffect ?? null,
+      options: status.lightingEffects.map(({ id, label }: { id: string; label: string }) => ({ value: id, label })),
+      description: status.lightingEffect == null ? "The keyboard does not report which effect is active." : undefined,
+    });
+  }
+  if (lighting.length) sections.push({ title: "Lighting", controls: lighting });
+  return sections;
+}
+
+const connectionScope = (info: KeyboardInterface) => `${info.key}|${info.connectionToken ?? ""}`;
+
+async function genericSections(client: any, brand: string, status: any, scope: string) {
+  const extras = brand === "Razer" ? await razerSections(client, status) : brand === "Keychron" ? await keychronSections(client, status, scope)
+    : brand === "SteelSeries" ? await steelseriesSections(client, status, scope)
+    : brand === "Wooting" ? await wootingSections(client, status, scope) : [];
+  return [...sharedSections(client, status), ...extras];
+}
+
+async function writeSharedKeyboard(client: any, action: string, value: unknown): Promise<void> {
+  const id = action.slice(`control:${SHARED}`.length);
+  if (id === "profile") {
+    if (!Number.isInteger(value)) throw new RangeError("Pick a profile.");
+    await client.setActiveProfile(value);
+  } else if (id === "brightness") {
+    if (!Number.isInteger(value)) throw new RangeError("Pick a whole-number brightness.");
+    await client.setBrightness(value);
+  } else if (id === "effect") {
+    if (typeof value !== "string") throw new RangeError("Pick an effect.");
+    await client.setLightingEffect(value);
+  } else {
+    throw new Error(`Unknown keyboard control ${id}.`);
+  }
+}
+
 /** A board's status in the shape the app's pages read. */
 export function describeKeyboard(key: string, brand: string, status: any) {
   const info = status.wuque?.device?.info;
@@ -156,6 +223,9 @@ export function describeKeyboard(key: string, brand: string, status: any) {
     facts.push(["VIA protocol", String(status.via.protocolVersion)]);
     facts.push(["Layers", status.via.layerCount == null ? null : String(status.via.layerCount)]);
   }
+  if (status.aula) {
+    facts.push(["Model ID", status.aula.modelId]);
+  }
   const controls = facts
     .filter(([, value]) => value)
     .map(([label, value], i) => ({ id: `kb.info.${i}`, label, kind: "info", current: String(value) }));
@@ -168,7 +238,11 @@ export function describeKeyboard(key: string, brand: string, status: any) {
     status: {
       ...status,
       firmware: version ? [version] : status.firmware ?? [],
-      keyboardFeatures: brand === "Wuque Studio" ? WUQUE_FEATURES : brand === "VIA" ? VIA_FEATURES : brand === "MCHOSE" ? MCHOSE_FEATURES : null,
+      ...(status.aula?.battery ? {
+        batteryPercent: status.aula.battery.percent,
+        batteryState: status.aula.battery.full ? "Full" : status.aula.battery.charging ? "Charging" : "Discharging",
+      } : {}),
+      keyboardFeatures: brand === "Wuque Studio" ? WUQUE_FEATURES : brand === "VIA" ? VIA_FEATURES : brand === "MCHOSE" ? MCHOSE_FEATURES : brand === "AULA" ? AULA_FEATURES : brand === "Keychron" ? KEYCHRON_FEATURES : brand === "SteelSeries" ? steelseriesFeatures(status) : brand === "Wooting" ? wootingFeatures(status) : null,
     },
     controls: null,
     tabs: {
@@ -184,16 +258,22 @@ export function describeKeyboard(key: string, brand: string, status: any) {
 export async function connectKeyboard(info: KeyboardInterface) {
   return withKeyboard(info, async (client, brand) => {
     const status = await client.readStatus();
-    const rates = status.logitech ?? await polling(client);
-    const sections = status.logitech?.onboardMemory
+    const rates = sharedRates(status) ?? await polling(client);
+    const brandSections = status.logitech?.onboardMemory
       ? await logitechKeyboardSections(client, info.key, status.logitech)
-      : brand === "MCHOSE" ? await mchoseSections(client) : [];
+      : brand === "MCHOSE" ? await mchoseSections(client)
+      : brand === "AULA" ? aulaSections(status) : [];
+    const sections = brandSections.length || brand === "VIA" ? brandSections : await genericSections(client, brand, status, connectionScope(info));
     const readout = describeKeyboard(info.key, brand, {
       ...status, pollingRateHz: rates.pollingRateHz, supportedPollingRates: rates.supportedPollingRates,
-      // These controls are offered only after the hardware returns a profile.
-      ui: sections.length ? { ...status.ui, settingsReady: true, statusNote: undefined } : brand === "VIA" ? { ...status.ui, settingsReady: true } : status.ui,
+      ui: brandSections.length ? { ...status.ui, settingsReady: true, statusNote: undefined }
+        : brand === "VIA" || sections.length || rates.supportedPollingRates.length ? { ...status.ui, settingsReady: true }
+        : status.ui,
     });
     readout.tabs.advanced.unshift(...sections);
+    if (brand === "AULA") {
+      (readout.tabs as any).keyboardLighting = aulaLightingSections(status);
+    }
     if (brand === "VIA") {
       const via = await viaSections(client, info).catch(() => null);
       if (via) {
@@ -218,6 +298,10 @@ export async function keyboardOp(info: HidInterfaceInfo, op: string, args: any):
     if (brand === "VIA") return viaOp(client, info, op, args);
     if (brand === "Wuque Studio") return wuqueOp(client, op, args);
     if (brand === "MCHOSE") return mchoseOp(client, op, args);
+    if (brand === "AULA") return aulaOp(client, op, args);
+    if (brand === "Keychron") return keychronOp(client, op, args, connectionScope(info));
+    if (brand === "SteelSeries") return steelseriesOp(client, op, args, connectionScope(info));
+    if (brand === "Wooting") return wootingOp(client, op, args);
     throw new Error("This app can't change that on this keyboard yet.");
   });
 }
@@ -253,14 +337,52 @@ export async function writeKeyboard(info: KeyboardInterface, action: string, val
       return { tabs: { ...readout.tabs, advanced: [...await mchoseSections(client), ...readout.tabs.advanced] } };
     });
   }
+  if (isAulaKeyboardControl(action)) {
+    return withKeyboard(info, async (client, brand) => {
+      if (brand !== "AULA") throw new Error("This control requires an AULA keyboard.");
+      await writeAulaKeyboard(client, action, value);
+      const status = await client.readStatus();
+      const readout = describeKeyboard(info.key, brand, status);
+      return {
+        tabs: {
+          ...readout.tabs,
+          advanced: [...aulaSections(status), ...readout.tabs.advanced],
+          keyboardLighting: aulaLightingSections(status),
+        },
+      };
+    });
+  }
+  if (isSharedKeyboardControl(action) || isRazerKeyboardControl(action) || isKeychronKeyboardControl(action) || isSteelseriesKeyboardControl(action) || isWootingKeyboardControl(action)) {
+    return withKeyboard(info, async (client, brand) => {
+      if (isRazerKeyboardControl(action)) {
+        if (brand !== "Razer") throw new Error("This control requires a Razer keyboard.");
+        await writeRazerKeyboard(client, action, value);
+      } else if (isKeychronKeyboardControl(action)) {
+        if (brand !== "Keychron") throw new Error("This control requires a Keychron keyboard.");
+        await writeKeychronKeyboard(client, action, value, connectionScope(info));
+      } else if (isSteelseriesKeyboardControl(action)) {
+        if (brand !== "SteelSeries") throw new Error("This control requires a SteelSeries keyboard.");
+        await writeSteelseriesKeyboard(client, action, value, connectionScope(info));
+      } else if (isWootingKeyboardControl(action)) {
+        if (brand !== "Wooting") throw new Error("This control requires a Wooting keyboard.");
+        await writeWootingKeyboard(client, action, value, connectionScope(info));
+      } else {
+        await writeSharedKeyboard(client, action, value);
+      }
+      const status = await client.readStatus();
+      const readout = describeKeyboard(info.key, brand, status);
+      return { tabs: { ...readout.tabs, advanced: [...await genericSections(client, brand, status, connectionScope(info)), ...readout.tabs.advanced] } };
+    });
+  }
   if (action !== "pollingRate") throw new Error("This app can't change that on a keyboard yet.");
-  return withKeyboard(info, async (client, brand) => {
-    if (brand === "Logitech") {
-      const { logitech } = await client.readStatus();
-      const rate = Number(value);
-      if (!logitech?.supportedPollingRates.includes(rate)) throw new Error(`This keyboard can't be set to ${value} Hz here.`);
+  return withKeyboard(info, async (client) => {
+    const rate = Number(value);
+    const shared = sharedRates(await client.readStatus());
+    if (shared && typeof client.setPollingRate === "function") {
+      if (!shared.supportedPollingRates.includes(rate)) throw new Error(`This keyboard can't be set to ${value} Hz here.`);
       await client.setPollingRate(rate);
-      if ((await client.readStatus()).logitech?.pollingRateHz !== rate) throw new Error("The keyboard did not confirm the polling rate.");
+      const confirmed = (await client.readStatus()).pollingRateHz;
+      if (confirmed !== rate) throw new Error(`The keyboard still reports ${confirmed ?? "no"} Hz.`);
       return rate;
     }
     const name = Object.keys(RATES).find((key) => RATES[key] === Number(value));

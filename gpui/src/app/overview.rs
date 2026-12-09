@@ -4,8 +4,8 @@ use super::*;
 
 /// Compact card width on the Overview page (matches the WebUI card proportions
 /// so a single device never stretches into a giant full-window box).
-pub(super) const CARD_W: f32 = 340.0;
-pub(super) const CARD_ART_SIDE: f32 = 240.0;
+pub(super) const CARD_W: f32 = 380.0;
+pub(super) const CARD_ART_SIDE: f32 = 270.0;
 
 impl AppView {
     /// Overview: the connected mouse and its artwork, read through the shared
@@ -185,8 +185,10 @@ impl AppView {
             // overview instead of stretching one card across the whole window.
             let sidebar = if self.sidebar_collapsed { SIDEBAR_COLLAPSED_W } else { SIDEBAR_W };
             let avail = (view_width - sidebar - 2.0 * PAGE_PAD).max(220.0);
-            let card_w = CARD_W.min(avail);
-            let mut grid = div().flex().flex_row().flex_wrap().gap_4().w_full();
+            let scale = ((view_width - sidebar) / 1656.0).clamp(0.85, 1.2);
+            let card_w = (CARD_W * scale).min(avail).floor();
+            let art_side = (CARD_ART_SIDE * card_w / CARD_W).floor();
+            let mut grid = div().flex().flex_row().flex_wrap().justify_center().gap_4().w_full();
             for (i, t) in devices.tiles.iter().enumerate() {
                 if self.hidden_twin(i) {
                     continue;
@@ -314,17 +316,18 @@ impl AppView {
                         .child(
                             div()
                                 .w_full()
-                                .h(px(CARD_ART_SIDE + 16.0))
+                                .h(px(art_side + 16.0))
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .child(self.device_art(t, CARD_ART_SIDE, 1.3)),
+                                .child(self.device_art(t, art_side, 1.3)),
                         )
                         .child(action_btn)
                         .on_click(cx.listener(move |this, _, _, cx| this.open_device(&open_key, cx))),
                 );
             }
             let col = div()
+                .my_auto()
                 .flex()
                 .flex_col()
                 .gap_4()

@@ -128,7 +128,7 @@ impl AppView {
     }
 
     pub(super) fn render_receiver(&self, sections: &[Section], cx: &mut Context<Self>) -> AnyElement {
-        let mut col = div().flex().flex_col().gap_3().flex_1().min_w_0().max_w(px(720.));
+        let mut col = div().flex().flex_col().gap_3().flex_1().min_w_0();
         col = col.child(self.render_receiver_buttons(sections, cx));
         if let Some(lights) = sections.iter().find(|s| s.title == "Receiver lighting") {
             let mut card = panel(cx).child(

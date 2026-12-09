@@ -16,8 +16,8 @@
 // apply.mjs uses.
 
 import type { MouseStatus } from "@openmouse/protocol/drivers/mouse-types";
-import { allKnownVendorIds, candidatesForDevice, type SupportedClient } from "./brands";
-import { listHidInterfaces, TauriHidDevice, type HidInterfaceInfo } from "./tauri-hid-device";
+import { allKnownVendorIds, candidatesForDevice, createCandidateClient, pruneRetainedClients, type SupportedClient } from "./brands";
+import { listHidInterfaces, type HidInterfaceInfo } from "./tauri-hid-device";
 import { withHidOpenLock } from "./hid-open-lock";
 
 // `open()` never touches the wire (see TauriHidDevice.open()/LogitechHidppClient.open())
@@ -111,6 +111,7 @@ let lastUnmatchedSignature: string | null = null;
  */
 export async function listCandidateInterfaces(): Promise<CandidateInterface[]> {
   const interfaces = await listHidInterfaces(allKnownVendorIds());
+  pruneRetainedClients(new Map(interfaces.map((info) => [info.key, info.connectionToken ?? ""])));
   const matched: CandidateInterface[] = [];
   const unmatched: string[] = [];
   for (const info of interfaces) {
@@ -210,8 +211,7 @@ async function connectToInterfaceLocked(info: HidInterfaceInfo): Promise<Connect
     throw new Error("No driver claims this interface.");
   }
   for (const candidate of candidates) {
-    const device = new TauriHidDevice(info, candidate.preferredCollection);
-    const client = candidate.create(device);
+    const client = createCandidateClient(info, candidate);
     if (!client) continue;
     const name = client.constructor.name || candidate.brand;
     try {

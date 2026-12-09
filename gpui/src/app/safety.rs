@@ -63,6 +63,7 @@ pub(super) enum Pending {
     Onboard { key: String, action: &'static str, value: Value },
     ClearProfile { game: String, device: String },
     RemoveGame(String),
+    KeyboardKey { key: String, row: u8, col: u8, code: u32 },
 }
 
 impl AppView {
@@ -344,6 +345,17 @@ impl AppView {
         cx.notify();
     }
 
+    pub(super) fn ask_before_key(&mut self, row: u8, col: u8, code: u32, warnings: Vec<String>, cx: &mut Context<Self>) {
+        let Some(key) = self.devices.open.clone() else { return };
+        self.confirm = Some(Confirm {
+            title: "Change this key?".into(),
+            detail: warnings.join(" "),
+            proceed: "Change key",
+            then: Pending::KeyboardKey { key, row, col, code },
+        });
+        cx.notify();
+    }
+
     pub(super) fn ask_before_clearing_profile(&mut self, game: &str, device: &str, cx: &mut Context<Self>) {
         self.confirm = Some(Confirm {
             title: "Clear this profile?".into(),
@@ -387,6 +399,13 @@ impl AppView {
                 }
             }
             Pending::RemoveGame(game) => self.remove_custom_game(&game, cx),
+            Pending::KeyboardKey { key, row, col, code } => {
+                if self.devices.open.as_deref() == Some(key.as_str()) {
+                    self.write_key(row, col, code, true, cx);
+                } else {
+                    self.show_toast("That device is no longer open. Nothing was changed.", true, cx);
+                }
+            }
             Pending::ClearProfile { game, device } => {
                 self.profiles.clear(&game, &device);
                 self.profiles.save();

@@ -144,11 +144,23 @@ impl AppView {
                     && (matches!(self.devices.tab, DeviceTab::Actuation | DeviceTab::Keys)
                         || (self.devices.tab == DeviceTab::Lighting && r.keyboard.lighting)) =>
             {
-                self.render_keyboard(cx)
+                if self.devices.tab == DeviceTab::Lighting && !r.tabs.keyboard_lighting.is_empty() {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_3()
+                        .flex_1()
+                        .min_w_0()
+                        .child(self.render_keyboard(cx))
+                        .child(self.render_extra_tab(r, cx))
+                        .into_any_element()
+                } else {
+                    self.render_keyboard(cx)
+                }
             }
             TileStatus::Connected(r) if self.devices.tab != DeviceTab::Performance => self.render_extra_tab(r, cx),
             TileStatus::Connected(r) => {
-                let mut col = div().flex().flex_col().gap_3().flex_1().min_w_0().max_w(px(720.));
+                let mut col = div().flex().flex_col().gap_3().flex_1().min_w_0();
 
                 if let Some(banner) = self.render_status_banner(&tile.key, r, cx) {
                     col = col.child(banner);
@@ -417,8 +429,6 @@ impl AppView {
             TileStatus::Connected(r) if tile.keyboard => r.keyboard,
             _ => Default::default(),
         };
-        // The key pages take the whole width; the picture makes way for them.
-        let wide = tile.keyboard && (matches!(self.devices.tab, DeviceTab::Actuation | DeviceTab::Keys) || (self.devices.tab == DeviceTab::Lighting && features.lighting));
         let tabs: Vec<DeviceTab> = [
             (DeviceTab::Overview, !profile_mode),
             // A keyboard's polling rate is on its Overview.
@@ -427,7 +437,7 @@ impl AppView {
             (DeviceTab::Keys, features.remap),
             (DeviceTab::Lighting, features.lighting),
             (DeviceTab::Buttons, has_buttons),
-            (DeviceTab::Lighting, has_lighting),
+            (DeviceTab::Lighting, has_lighting && !features.lighting),
             (DeviceTab::Receiver, has_receiver),
             (DeviceTab::Advanced, has_advanced),
             (DeviceTab::Profiles, has_profiles && !profile_mode),
@@ -488,7 +498,6 @@ impl AppView {
                     .min_w_0()
                     .min_h_0()
                     .h_full()
-                    .max_w(px(if wide { 900. } else { 720. }))
                     .child(h_flex().flex_none().child(tab_bar))
                     .child(
                         div()

@@ -73,6 +73,12 @@ pub(super) struct Field {
     hint: String,
     min: f64,
     max: f64,
+    #[serde(default)]
+    step: Option<f64>,
+    #[serde(default)]
+    unit: Option<String>,
+    #[serde(default)]
+    reset: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -94,6 +100,10 @@ pub(super) struct Board {
     /// Changes are in the keyboard as soon as they are made, so nothing needs saving.
     #[serde(default)]
     stored: bool,
+    #[serde(default, rename = "modeTitle")]
+    mode_title: Option<String>,
+    #[serde(default, rename = "modeHint")]
+    mode_hint: Option<String>,
 }
 
 impl Board {
@@ -103,7 +113,7 @@ impl Board {
         }
         FIELDS
             .iter()
-            .map(|&(id, name, hint, min, max)| Field { id: id.into(), name: name.into(), hint: hint.into(), min, max })
+            .map(|&(id, name, hint, min, max)| Field { id: id.into(), name: name.into(), hint: hint.into(), min, max, step: None, unit: None, reset: None })
             .collect()
     }
 }
@@ -234,9 +244,25 @@ fn hsla_rgb(colour: Hsla) -> [u8; 3] {
     [part(rgb.r), part(rgb.g), part(rgb.b)]
 }
 
-/// A step from `from`, kept in range and on whole hundredths.
-fn nudged(from: f64, by: f64, min: f64, max: f64) -> f64 {
-    (((from + by) * 100.0).round() / 100.0).clamp(min, max)
+/// A step from `from`, kept in range and on whole multiples of `fine`.
+fn nudged(from: f64, by: f64, fine: f64, min: f64, max: f64) -> f64 {
+    let snapped = ((from + by) / fine).round() * fine;
+    ((snapped * 1e6).round() / 1e6).clamp(min, max)
+}
+
+/// A step size as written on its button, without trailing zeros.
+fn step_text(by: f64) -> String {
+    let text = format!("{:.*}", places(by).min(3), by);
+    if text.contains('.') { text.trim_end_matches('0').trim_end_matches('.').to_string() } else { text }
+}
+
+/// Decimal places that show a value on `fine` steps: none for whole steps, else at least two.
+fn places(fine: f64) -> usize {
+    if fine >= 1.0 {
+        0
+    } else {
+        (-fine.log10()).ceil().max(2.0) as usize
+    }
 }
 
 impl AppView {
@@ -393,8 +419,17 @@ impl AppView {
     }
 
     fn assign_key(&mut self, row: u8, col: u8, code: u32, cx: &mut Context<Self>) {
+        self.write_key(row, col, code, false, cx);
+    }
+
+    pub(super) fn write_key(&mut self, row: u8, col: u8, code: u32, confirmed: bool, cx: &mut Context<Self>) {
         let Some(layer) = self.keyboard.board.as_ref().map(|b| b.layer) else { return };
-        self.keyboard_run("setKey", json!({ "layer": layer, "row": row, "col": col, "code": code }), cx, move |v, value, _| {
+        let args = json!({ "layer": layer, "row": row, "col": col, "code": code, "confirmed": confirmed });
+        self.keyboard_run("setKey", args, cx, move |v, value, cx| {
+            if let Some(warnings) = value.get("warnings").and_then(|w| serde_json::from_value::<Vec<String>>(w.clone()).ok()) {
+                v.ask_before_key(row, col, code, warnings, cx);
+                return Ok(());
+            }
             let done: Choice = serde_json::from_value(value).map_err(|e| e.to_string())?;
             let key = v.keyboard.board.as_mut().and_then(|b| b.keys.iter_mut().find(|k| (k.row, k.col) == (row, col)));
             if let Some(key) = key {
@@ -520,7 +555,7 @@ impl AppView {
 
     pub(super) fn render_keyboard(&self, cx: &mut Context<Self>) -> AnyElement {
         let muted = cx.theme().muted_foreground;
-        let mut col = div().flex().flex_col().gap_3().flex_1().min_w_0().max_w(px(900.));
+        let mut col = div().flex().flex_col().gap_3().flex_1().min_w_0();
         let lighting = self.devices.tab == DeviceTab::Lighting;
         let ready = if lighting { self.keyboard.lights.is_some() } else { self.keyboard.board.is_some() };
         if !ready {
@@ -636,13 +671,21 @@ impl AppView {
                         div()
                             .flex()
                             .flex_col()
-                            .child(div().text_sm().text_color(fg).child("Trigger"))
-                            .child(div().text_xs().text_color(muted).child("Off keeps one actuation point. The trigger modes move it with the key.")),
+                            .child(div().text_sm().text_color(fg).child(board.mode_title.clone().unwrap_or_else(|| "Trigger".into())))
+                            .child(div().text_xs().text_color(muted).child(board.mode_hint.clone().unwrap_or_else(|| {
+                                "Off keeps one actuation point. The trigger modes move it with the key.".into()
+                            }))),
                     )
                     .child(chips),
             );
         }
-        for Field { id: field, name, hint, min, max } in board.fields() {
+        for Field { id: field, name, hint, min, max, step: fine, unit, reset } in board.fields() {
+            let reset_key = format!("{field}Reset");
+            let resetting = self.keyboard.draft.contains_key(&reset_key);
+            let unit = unit.unwrap_or_else(|| "mm".to_string());
+            let fine = fine.filter(|f| *f > 0.0).unwrap_or(0.01);
+            let coarse = fine * 10.0;
+            let digits = places(fine);
             let draft = self.keyboard.draft.get(&field).copied();
             let shown = draft.or_else(|| self.keyboard.shared(&field));
             // A mixed selection steps from the first key's value.
@@ -650,28 +693,51 @@ impl AppView {
                 let first = board.keys.iter().find(|k| self.keyboard.selected.contains(&(k.row, k.col)));
                 first.and_then(|k| k.actuation.as_ref()?.get(&field).copied()).unwrap_or(min)
             });
-            let step = |label: &'static str, by: f64, cx: &mut Context<Self>| {
+            let step = |by: f64, cx: &mut Context<Self>| {
                 let field = field.clone();
-                self.chip(format!("kb-{field}-{label}"), label.to_string(), false, cx, move |this, cx| {
-                    this.keyboard.draft.insert(field.clone(), nudged(from, by, min, max));
+                let label = format!("{}{}", if by < 0.0 { "−" } else { "+" }, step_text(by.abs()));
+                self.chip(format!("kb-{field}-{label}"), label, false, cx, move |this, cx| {
+                    this.keyboard.draft.remove(&format!("{field}Reset"));
+                    this.keyboard.draft.insert(field.clone(), nudged(from, by, fine, min, max));
                     cx.notify();
                 })
             };
             let stepper = segmented(cx)
                 .items_center()
-                .child(step("−0.1", -0.1, cx))
-                .child(step("−0.01", -0.01, cx))
+                .child(step(-coarse, cx))
+                .child(step(-fine, cx))
                 .child(
                     div()
                         .min_w(px(84.))
                         .text_center()
                         .text_sm()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(if draft.is_some() { cx.theme().primary } else { fg })
-                        .child(shown.map_or_else(|| "Mixed".to_string(), |mm| format!("{mm:.2} mm"))),
+                        .text_color(if draft.is_some() || resetting { cx.theme().primary } else { fg })
+                        .child(if resetting {
+                            reset.clone().unwrap_or_default()
+                        } else {
+                            shown.map_or_else(|| "Mixed".to_string(), |mm| format!("{mm:.digits$} {unit}").trim_end().to_string())
+                        }),
                 )
-                .child(step("+0.01", 0.01, cx))
-                .child(step("+0.1", 0.1, cx));
+                .child(step(fine, cx))
+                .child(step(coarse, cx));
+            let stepper = match reset {
+                Some(label) => h_flex().gap_2().items_center().child(stepper).child(self.chip(
+                    format!("kb-{field}-reset"),
+                    label,
+                    resetting,
+                    cx,
+                    {
+                        let (field, reset_key) = (field.clone(), reset_key.clone());
+                        move |this, cx| {
+                            this.keyboard.draft.remove(&field);
+                            this.keyboard.draft.insert(reset_key.clone(), 1.0);
+                            cx.notify();
+                        }
+                    },
+                )),
+                None => h_flex().child(stepper),
+            };
             editor = editor.child(super::device_page::divider(cx)).child(
                 h_flex()
                     .justify_between()
@@ -1041,20 +1107,25 @@ impl AppView {
 
 #[cfg(test)]
 mod tests {
-    use super::{hsla_rgb, nudged, rgb_hsla, Board, Key, KeyboardPanel, Lights};
+    use super::{hsla_rgb, nudged, places, rgb_hsla, step_text, Board, Key, KeyboardPanel, Lights};
     use std::collections::{BTreeMap, BTreeSet};
 
     #[test]
     fn steps_stay_in_range_and_on_hundredths() {
-        assert_eq!(nudged(0.1 + 0.2, 0.1, 0.1, 4.0), 0.4);
-        assert_eq!(nudged(0.1, -0.1, 0.1, 4.0), 0.1);
-        assert_eq!(nudged(3.99, 0.1, 0.1, 4.0), 4.0);
+        assert_eq!(nudged(0.1 + 0.2, 0.1, 0.01, 0.1, 4.0), 0.4);
+        assert_eq!(nudged(0.1, -0.1, 0.01, 0.1, 4.0), 0.1);
+        assert_eq!(nudged(3.99, 0.1, 0.01, 0.1, 4.0), 4.0);
+        assert_eq!(nudged(1.0, 0.001, 0.001, 0.1, 4.0), 1.001);
+        assert_eq!(nudged(1.23, 0.0, 0.1, 0.1, 4.0), 1.2);
+        assert_eq!((places(0.01), places(0.001), places(0.1), places(1.0)), (2, 3, 2, 0));
+        assert_eq!(nudged(12.0, 10.0, 1.0, 0.0, 255.0), 22.0);
+        assert_eq!([step_text(10.0), step_text(1.0), step_text(0.1), step_text(0.01), step_text(0.001)], ["10", "1", "0.1", "0.01", "0.001"]);
     }
 
     #[test]
     fn a_selection_shows_a_value_only_when_it_agrees() {
         let key = |col: u8, travel: f64| Key { col, actuation: Some(BTreeMap::from([("travel".to_string(), travel)])), ..Default::default() };
-        let board = Board { layer: 0, layers: 4, width: 15.0, keys: vec![key(0, 1.5), key(1, 1.5), key(2, 0.4)], categories: Vec::new(), fields: Vec::new(), modes: Vec::new(), layer_names: Vec::new(), stored: false };
+        let board = Board { layer: 0, layers: 4, width: 15.0, keys: vec![key(0, 1.5), key(1, 1.5), key(2, 0.4)], categories: Vec::new(), fields: Vec::new(), modes: Vec::new(), layer_names: Vec::new(), stored: false, mode_title: None, mode_hint: None };
         let mut panel = KeyboardPanel { board: Some(board), selected: BTreeSet::from([(0, 0), (0, 1)]), ..Default::default() };
         assert_eq!(panel.shared("travel"), Some(1.5));
         panel.selected.insert((0, 2));

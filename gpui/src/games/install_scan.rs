@@ -139,6 +139,9 @@ fn scan_installed_programs(games: &[Game], ids: &mut HashSet<String>) {
     use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ};
     use winreg::RegKey;
 
+    let index = build_executable_index(games);
+    let mut seen_dirs = HashSet::new();
+
     for (root, path) in [
         (
             HKEY_LOCAL_MACHINE,
@@ -158,65 +161,94 @@ fn scan_installed_programs(games: &[Game], ids: &mut HashSet<String>) {
         };
         for name in key.enum_keys().flatten() {
             let Ok(entry) = key.open_subkey(&name) else { continue };
-            let location = entry
-                .get_value::<String, _>("InstallLocation")
-                .ok()
-                .map(PathBuf::from);
             // `DisplayIcon` may point at a .ico resource; that is not evidence
             // the game is installed. Only an executable counts, otherwise look
             // in InstallLocation (also covers Store entries with no icon).
             let icon = entry
                 .get_value::<String, _>("DisplayIcon")
                 .ok()
-                .map(|value| icon_file(&value).to_path_buf())
-                .filter(|path| path.is_file() && is_executable(path));
-            if let Some(id) = installed_program(games, icon.as_deref(), location.as_deref()) {
+                .map(|value| icon_file(&value).to_path_buf());
+            if let Some(id) = icon
+                .as_deref()
+                .and_then(|path| match_executable_icon(&index, path))
+            {
+                ids.insert(id.to_string());
+                continue;
+            }
+            let Some(location) = entry
+                .get_value::<String, _>("InstallLocation")
+                .ok()
+                .filter(|value| !value.trim().is_empty())
+                .map(PathBuf::from)
+            else {
+                continue;
+            };
+            if !seen_dirs.insert(location.clone()) {
+                continue;
+            }
+            if let Some(id) = match_install_dir(&index, &location) {
                 ids.insert(id.to_string());
             }
         }
     }
 }
 
+fn build_executable_index(games: &[Game]) -> HashMap<String, &str> {
+    let mut index = HashMap::new();
+    for game in games {
+        for candidate in &game.executables {
+            index
+                .entry(executable_key(candidate))
+                .or_insert(game.id.as_str());
+        }
+    }
+    index
+}
+
+fn match_executable_icon<'a>(index: &HashMap<String, &'a str>, path: &Path) -> Option<&'a str> {
+    if !is_executable(path) {
+        return None;
+    }
+    let id = index.get(&executable_key(path)).copied()?;
+    path.is_file().then_some(id)
+}
+
+/// The display name may differ from the catalog's, so also check the install
+/// directory for one of the executables the catalog knows.
+fn match_install_dir<'a>(index: &HashMap<String, &'a str>, dir: &Path) -> Option<&'a str> {
+    let entries = std::fs::read_dir(dir).ok()?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !is_executable(&path) {
+            continue;
+        }
+        let Some(&id) = index.get(&executable_key(&path)) else {
+            continue;
+        };
+        if entry.file_type().is_ok_and(|ft| ft.is_file()) {
+            return Some(id);
+        }
+    }
+    None
+}
+
 /// Pure part of the uninstall scan, kept separate so it can be tested
 /// without touching the real registry. The display name is irrelevant: a
 /// catalog executable must exist, either as the icon target itself or in the
 /// install directory. No executable match means not installed.
+#[cfg_attr(not(any(test, target_os = "windows")), allow(dead_code))]
 fn installed_program<'a>(
     games: &'a [Game],
     icon: Option<&Path>,
     install_dir: Option<&Path>,
 ) -> Option<&'a str> {
-    let key = icon
-        .filter(|path| path.is_file() && is_executable(path))
-        .map(executable_key);
-    games
-        .iter()
-        .find(|game| {
-            key.as_deref().is_some_and(|key| {
-                game.executables.iter().any(|candidate| executable_key(candidate) == key)
-            }) || install_dir.is_some_and(|dir| has_catalog_executable(game, dir))
-        })
-        .map(|game| game.id.as_str())
+    let index = build_executable_index(games);
+    icon.and_then(|path| match_executable_icon(&index, path))
+        .or_else(|| install_dir.and_then(|dir| match_install_dir(&index, dir)))
 }
 
 fn is_executable(path: &Path) -> bool {
     path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
-}
-
-/// The display name may differ from the catalog's, so also check the install
-/// directory for one of the executables the catalog knows.
-fn has_catalog_executable(game: &Game, dir: &Path) -> bool {
-    std::fs::read_dir(dir).ok().is_some_and(|entries| {
-        entries.flatten().any(|entry| {
-            let path = entry.path();
-            path.is_file()
-                && is_executable(&path)
-                && game
-                    .executables
-                    .iter()
-                    .any(|candidate| executable_key(candidate) == executable_key(&path))
-        })
-    })
 }
 
 /// `DisplayIcon` is often `"C:\...\game.exe"` or `"...\game.exe",0`.

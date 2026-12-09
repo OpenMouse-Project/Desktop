@@ -115,12 +115,12 @@ impl AppView {
             return div().into_any_element();
         };
         let state = state.clone();
-        let (id, most) = (c.id.clone(), c.max.map(|m| m as usize));
+        let (id, most, optional) = (c.id.clone(), c.max.map(|m| m as usize), c.optional);
         let save = Button::new(SharedString::from(format!("save-{id}"))).compact().label("Save").on_click(cx.listener({
             let state = state.clone();
             move |this, _, _, cx| {
                 let text = state.read(cx).value().trim().to_string();
-                if text.is_empty() {
+                if text.is_empty() && !optional {
                     this.show_toast("Type a name first.", true, cx);
                 } else if most.is_some_and(|most| text.chars().count() > most) {
                     this.show_toast(format!("Use at most {} characters.", most.unwrap_or_default()), true, cx);

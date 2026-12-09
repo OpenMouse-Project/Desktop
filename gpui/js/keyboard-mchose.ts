@@ -9,7 +9,7 @@
 import {
   MCHOSE_LIGHT_OFF, MCHOSE_MAX_PROFILES, MCHOSE_SPEED_MAX,
   MCHOSE_ACTION_TYPE, MCHOSE_MEDIA_NAMES, MCHOSE_MODIFIER, MCHOSE_MOUSE_NAMES, MCHOSE_SPECIAL_NAMES, MCHOSE_SYSTEM_NAMES, MCHOSE_USAGE_NAMES,
-  mchoseActionFromValue, mchoseActionLabel, mchoseActionValue, mchoseDisplayProfileName, mchoseKeyAction, mchoseLayoutFromDefaults, mchoseMmToSteps, mchoseModel, mchoseProduct, mchoseRapidTriggerStep, mchoseStepsToMm,
+  mchoseActionFromValue, mchoseActionLabel, mchoseActionValue, mchoseDisplayProfileName, mchoseKeyAction, mchoseLayoutFromDefaults, mchoseMmToSteps, mchoseModel, mchoseRapidTriggerStep, mchoseStepsToMm,
   type MchoseAction, type MchoseKeyTravel, type MchoseMacro, type MchoseKeyTravelUpdate, type MchoseLighting, type MchoseSettings,
 } from "@openmouse/keyboard-protocol/mchose";
 import {
@@ -361,10 +361,8 @@ const SLEEP_MINUTES = [1, 2, 5, 10, 30, 60];
 
 export async function mchoseSections(client: any) {
   const { activeProfile, profileCount, order } = await client.readBase();
-  const product = mchoseProduct(client.device.vendorId, client.device.productId);
-  const [settings, performance, names]: [MchoseSettings, any, (string | null)[]] = await Promise.all([
+  const [settings, names]: [MchoseSettings, (string | null)[]] = await Promise.all([
     client.readSettings(activeProfile),
-    client.readPerformance(activeProfile),
     client.readProfileNames().catch(() => []),
   ]);
   const macros: MchoseMacro[] = await client.readMacros().catch(() => []);
@@ -379,8 +377,6 @@ export async function mchoseSections(client: any) {
   ]);
   const pairs = await readPairs(client, activeProfile);
   const saved = savedProfileControls();
-  const rates = new Set<number>(product?.pollingRatesHz ?? []);
-  if (performance.pollingHz) rates.add(performance.pollingHz);
   const sleeps = new Set<number>([...SLEEP_MINUTES.map((m) => m * 2), settings.sleepTime]);
   const others = (order as number[]).slice(0, profileCount)
     .filter((slot) => slot !== activeProfile)
@@ -408,7 +404,6 @@ export async function mchoseSections(client: any) {
     { title: "Calibration", controls: [await calibrationControl(client, activeProfile)] },
     { title: "Macros", controls: macroControls },
     { title: "Performance", controls: [
-      choice("polling", "Polling rate", performance.pollingHz ?? 0, [...rates].sort((a, b) => a - b).map((hz) => ({ value: hz, label: `${hz} Hz` }))),
       choice("scan", "Key scan rate", settings.scanRateRaw, [0, 1, 2, 3].map((n) => ({ value: n, label: `${[1, 2, 4, 8][n]} kHz` })),
         "How often the keyboard checks its keys."),
       toggle("debounce", "Debounce optimisation", settings.debounce),
@@ -496,11 +491,6 @@ export async function writeMchoseKeyboard(client: any, action: string, value: un
       macros[index] = { mode: macros[index].mode, steps: parseMacro(typeof value === "string" ? value : "") };
     }
     await client.setMacros(macros);
-    return;
-  }
-  if (id === "polling") {
-    if (!Number.isInteger(value)) throw new RangeError("Pick a polling rate.");
-    await client.setPollingRate(activeProfile, value);
     return;
   }
   const setting = SETTINGS[id];
