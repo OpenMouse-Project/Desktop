@@ -3,7 +3,8 @@
 //! Mirrors `use-game-watcher.ts`'s `Game` shape and `public/games.json`.
 //! The catalog ships embedded (no network at startup); artwork URLs resolve
 //! lazily per card via `img()`. Native install detection reads launcher
-//! manifests on macOS and Windows without touching artwork or running state.
+//! manifests on Linux, macOS, and Windows and discovers additional installed
+//! Steam and Epic games without touching artwork or running state.
 
 use serde::{Deserialize, Serialize};
 
@@ -33,6 +34,12 @@ pub struct Game {
     /// Added by the user (see [`custom`]).
     #[serde(skip)]
     pub custom: bool,
+    /// Auto-discovered from an installed Steam or Epic manifest.
+    #[serde(skip)]
+    pub discovered: bool,
+    /// On-disk install directory discovered from a launcher manifest.
+    #[serde(skip)]
+    pub install_dir: Option<std::path::PathBuf>,
 }
 
 impl Game {
@@ -44,6 +51,17 @@ impl Game {
         }
         self.steam_app_id.map(|id| {
             format!("https://cdn.cloudflare.steamstatic.com/steam/apps/{id}/library_600x900_2x.jpg")
+        })
+    }
+
+    /// Secondary cover URL when the primary Steam portrait capsule is missing
+    /// (common for older Steam titles).
+    pub fn fallback_art_url(&self) -> Option<String> {
+        if self.artwork.is_some() {
+            return None;
+        }
+        self.steam_app_id.map(|id| {
+            format!("https://cdn.cloudflare.steamstatic.com/steam/apps/{id}/header.jpg")
         })
     }
 
@@ -182,6 +200,37 @@ pub fn card_art_path(game: &Game) -> Option<std::path::PathBuf> {
     resolved
 }
 
+fn download_art(url: &str, tmp: &std::path::Path, target: &std::path::Path) -> bool {
+    let status = crate::proc::quiet(
+        std::process::Command::new("curl")
+            .args([
+                "-sSfL",
+                "--proto",
+                "=https",
+                "--proto-redir",
+                "=https",
+                "--max-filesize",
+                "20971520",
+                "-m",
+                "20",
+                "-o",
+            ])
+            .arg(tmp)
+            .arg("--")
+            .arg(url)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null()),
+    )
+    .status();
+    if status.is_ok_and(|s| s.success()) && tmp.is_file() {
+        std::fs::rename(tmp, target).is_ok()
+    } else {
+        let _ = std::fs::remove_file(tmp);
+        false
+    }
+}
+
 /// Download missing art for all games with a resolvable URL using a small
 /// bounded worker pool so first-launch cover art populates quickly without
 /// hammering the CDN. Blocking; callers must run this off the UI thread.
@@ -199,32 +248,10 @@ pub fn prefetch_art(games: &[Game]) {
                 let target = art_cache_path(&dir, game);
                 if !target.is_file() {
                     let tmp = dir.join(format!("{}.part", game.id));
-                    let status = crate::proc::quiet(
-                        std::process::Command::new("curl")
-                            .args([
-                                "-sSfL",
-                                "--proto",
-                                "=https",
-                                "--proto-redir",
-                                "=https",
-                                "--max-filesize",
-                                "20971520",
-                                "-m",
-                                "20",
-                                "-o",
-                            ])
-                            .arg(&tmp)
-                            .arg("--")
-                            .arg(&url)
-                            .stdin(std::process::Stdio::null())
-                            .stdout(std::process::Stdio::null())
-                            .stderr(std::process::Stdio::null()),
-                    )
-                    .status();
-                    if status.is_ok_and(|s| s.success()) && tmp.is_file() {
-                        let _ = std::fs::rename(&tmp, &target);
-                    } else {
-                        let _ = std::fs::remove_file(&tmp);
+                    if !download_art(&url, &tmp, &target) {
+                        if let Some(fallback) = game.fallback_art_url() {
+                            let _ = download_art(&fallback, &tmp, &target);
+                        }
                     }
                 }
                 if target.is_file() {
@@ -272,11 +299,19 @@ pub fn load_catalog() -> Vec<Game> {
 /// Refresh installed state from Steam, Epic, and Riot manifests. Blocking;
 /// callers must run this off the UI thread. Missing launchers clear old state.
 pub fn mark_installed(games: &mut [Game]) {
-    install_scan::mark_installed(games);
-    // No launcher knows about these.
+    let _ = scan_and_discover(games);
+}
+
+/// Refresh installed state on `games` and return all additionally installed
+/// Steam and Epic games discovered from launcher manifests. Blocking; callers
+/// must run this off the UI thread.
+pub fn scan_and_discover(games: &mut [Game]) -> Vec<Game> {
+    let discovered = install_scan::scan_and_discover(games);
+    // No launcher knows about user-added custom entries.
     for game in games.iter_mut().filter(|g| g.custom) {
         game.installed = true;
     }
+    discovered
 }
 
 /// The catalog followed by the user's own entries.
@@ -347,6 +382,8 @@ mod tests {
             installed: false,
             running: false,
             custom: false,
+            discovered: false,
+            install_dir: None,
         };
         assert_eq!(game.art_url().as_deref(), Some("https://example.com/a.jpg"));
     }

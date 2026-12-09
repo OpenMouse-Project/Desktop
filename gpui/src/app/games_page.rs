@@ -23,9 +23,10 @@ fn badge(text: &'static str, accent: Hsla, cx: &App) -> Div {
 
 impl AppView {
     /// Re-read the launcher manifests right now. The scan is blocking, so it
-    /// runs on the background executor; back on the UI thread only the
-    /// `installed` flags are applied, leaving running games, profiles and the
-    /// periodic watchers untouched. One scan at a time, like device rescan.
+    /// runs on the background executor; back on the UI thread installed flags
+    /// and newly discovered Steam/Epic games are reconciled, leaving running
+    /// games, profiles and the periodic watchers untouched. One scan at a time,
+    /// like device rescan.
     pub(super) fn rescan_games(&mut self, cx: &mut Context<Self>) {
         if self.games_scanning {
             return;
@@ -33,16 +34,14 @@ impl AppView {
         crate::logging::log("[games] manual rescan requested");
         self.games_scanning = true;
         cx.notify();
-        let catalog = self.games.clone();
         cx.spawn(async move |view, cx| {
-            let updates = cx
+            let scan = cx
                 .background_executor()
-                .spawn(async move { crate::game_watcher::scan_installed(&catalog) })
+                .spawn(async move { crate::game_watcher::scan_installed() })
                 .await;
             let _ = view.update(cx, |this, cx| {
                 this.games_scanning = false;
-                let changed = updates.iter().filter(|update| update.installed.is_some()).count();
-                this.apply_game_updates(&updates, cx);
+                let changed = this.apply_install_scan(scan, cx);
                 let message = if changed == 0 {
                     "Games rescanned — no changes found".to_string()
                 } else {

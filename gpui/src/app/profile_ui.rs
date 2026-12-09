@@ -185,6 +185,52 @@ impl AppView {
         }
     }
 
+    pub(crate) fn apply_install_scan(
+        &mut self,
+        scan: crate::game_watcher::InstallScan,
+        cx: &mut Context<Self>,
+    ) -> usize {
+        let outcome = crate::game_watcher::reconcile_install_scan(&mut self.games, scan, |id| {
+            self.profiles.has_any(id) || self.profile_editor.as_deref() == Some(id)
+        });
+        if outcome.matcher_dirty {
+            if let Some(watcher) = &self._game_watcher {
+                watcher.sync_catalog(self.games.clone());
+            }
+        }
+        if !outcome.newly_discovered.is_empty() {
+            self.prefetch_discovered_art(outcome.newly_discovered, cx);
+        }
+        if outcome.changed {
+            cx.notify();
+        }
+        outcome.updated_count
+    }
+
+    fn prefetch_discovered_art(&self, games: Vec<Game>, cx: &mut Context<Self>) {
+        let to_fetch: Vec<Game> = games
+            .into_iter()
+            .filter(|g| g.art_url().is_some())
+            .collect();
+        if to_fetch.is_empty() {
+            return;
+        }
+        cx.spawn(async move |view, cx| {
+            // Fetch in small batches so cover art populates progressively on
+            // large Steam libraries instead of waiting for every download.
+            for chunk in to_fetch.chunks(8) {
+                let batch = chunk.to_vec();
+                cx.background_executor()
+                    .spawn(async move { crate::games::prefetch_art(&batch) })
+                    .await;
+                if view.update(cx, |_, cx| cx.notify()).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
     // ── toasts ───────────────────────────────────────────────────────────
 
     /// The device that inherits a profile saved before profiles were per-device:

@@ -80,6 +80,8 @@ fn game(steam: Option<u32>, epic: Option<&str>, riot: Option<&str>) -> Game {
         installed: false,
         running: false,
         custom: false,
+        discovered: false,
+        install_dir: None,
     }
 }
 
@@ -179,15 +181,17 @@ fn steam_scans_modern_and_legacy_extra_libraries_and_deduplicates_roots() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn linux_steam_roots_include_native_flatpak_and_symlinked_defaults() {
+fn linux_steam_roots_include_native_flatpak_snap_and_symlinked_defaults() {
     let f = Fixture::new();
-    let roots = linux_steam_roots(&f.path("home"));
+    let roots = linux_steam_roots(&f.path("home"), None);
     assert_eq!(
         roots,
         vec![
             f.path("home/.local/share/Steam"),
             f.path("home/.steam/steam"),
+            f.path("home/.steam/root"),
             f.path("home/.var/app/com.valvesoftware.Steam/.local/share/Steam"),
+            f.path("home/snap/steam/common/.local/share/Steam"),
         ]
     );
 
@@ -199,10 +203,15 @@ fn linux_steam_roots_include_native_flatpak_and_symlinked_defaults() {
     )
     .unwrap();
     f.steam("home/.var/app/com.valvesoftware.Steam/.local/share/Steam", 50, "Flatpak");
+    f.steam("home/snap/steam/common/.local/share/Steam", 60, "Snap");
 
     let libraries = steam_libraries(&roots);
-    assert_eq!(libraries.len(), 2);
-    let mut games = [game(Some(40), None, None), game(Some(50), None, None)];
+    assert_eq!(libraries.len(), 3);
+    let mut games = [
+        game(Some(40), None, None),
+        game(Some(50), None, None),
+        game(Some(60), None, None),
+    ];
     mark_with_roots(&mut games, &Roots { steam: roots, ..Roots::default() });
     assert!(games.iter().all(|game| game.installed));
 }
@@ -273,9 +282,9 @@ fn steam_rejects_stale_incomplete_malformed_mismatched_and_traversing_manifests(
         "Steam/steamapps/appmanifest_70.acf",
         r#""AppState" { "appid" "70" "installdir" "Valid" "StateFlags" "invalid" }"#,
     );
-    let mut ids = HashSet::new();
-    scan_steam(&[f.path("Steam")], &mut ids);
-    assert_eq!(ids, HashSet::from([10]));
+    let mut found = HashMap::new();
+    scan_steam(&[f.path("Steam")], &mut found);
+    assert_eq!(found.keys().copied().collect::<HashSet<_>>(), HashSet::from([10]));
     std::fs::remove_dir(f.path("Steam/steamapps/common/Valid")).unwrap();
     let mut games = [game(Some(10), None, None)];
     games[0].installed = true;
@@ -334,9 +343,12 @@ fn epic_matches_appname_and_rejects_incomplete_stale_and_missing_payloads() {
     assert!(games[0].installed);
     assert!(!games[1].installed);
     assert!(!games[2].installed);
-    let mut ids = HashSet::new();
-    scan_epic(&roots.epic, &mut ids);
-    assert_eq!(ids, HashSet::from(["Fortnite".to_owned()]));
+    let mut found = HashMap::new();
+    scan_epic(&roots.epic, None, &mut found);
+    assert_eq!(
+        found.keys().cloned().collect::<HashSet<_>>(),
+        HashSet::from(["Fortnite".to_owned()])
+    );
     std::fs::remove_file(f.path("Games/ArbitraryFolder/Binaries/Game.exe")).unwrap();
     mark_with_roots(&mut games, &roots);
     assert!(!games[0].installed);
@@ -518,6 +530,7 @@ fn missing_launchers_and_malformed_manifests_clear_installed_only() {
             epic: vec![f.path("epic")],
             riot: vec![f.path("riot")],
             league_bundles: vec![f.path("Absent.app")],
+            ..Roots::default()
         },
     );
     assert!(!games[0].installed);
@@ -526,4 +539,270 @@ fn missing_launchers_and_malformed_manifests_clear_installed_only() {
         games[0].art_url().as_deref(),
         Some("https://example.com/art.jpg")
     );
+}
+
+#[test]
+fn discovers_non_catalog_steam_and_epic_games_without_duplicating_catalog() {
+    let f = Fixture::new();
+    // Catalog Steam game (CS2) + discovered Steam game (Hades)
+    f.file(
+        "Steam/steamapps/appmanifest_730.acf",
+        r#""AppState" { "appid" "730" "name" "Counter-Strike 2" "installdir" "CS2" "StateFlags" "4" }"#,
+    );
+    std::fs::create_dir_all(f.path("Steam/steamapps/common/CS2")).unwrap();
+    f.file(
+        "Steam/steamapps/appmanifest_1145360.acf",
+        r#""AppState" { "appid" "1145360" "name" "Hades" "installdir" "Hades" "StateFlags" "4" }"#,
+    );
+    std::fs::create_dir_all(f.path("Steam/steamapps/common/Hades")).unwrap();
+
+    // Catalog Epic game (Fortnite) + discovered Epic game (Rocket League) + macOS .app Epic game
+    let fortnite_dir = f
+        .file("Epic/Fortnite/FortniteClient-Win64-Shipping.exe", "bin")
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    f.file(
+        "epic/fortnite.item",
+        serde_json::to_vec(&serde_json::json!({
+            "AppName": "Fortnite",
+            "DisplayName": "Fortnite",
+            "InstallLocation": fortnite_dir,
+            "LaunchExecutable": "FortniteClient-Win64-Shipping.exe",
+            "AppCategories": ["public", "games"]
+        }))
+        .unwrap(),
+    );
+    let rl_dir = f
+        .file("Epic/RocketLeague/Binaries/Win64/RocketLeague.exe", "bin")
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    f.file(
+        "epic/rocketleague.item",
+        serde_json::to_vec(&serde_json::json!({
+            "AppName": "Sugar",
+            "DisplayName": "Rocket League",
+            "InstallLocation": rl_dir,
+            "LaunchExecutable": "Binaries/Win64/RocketLeague.exe",
+            "AppCategories": ["public", "games"]
+        }))
+        .unwrap(),
+    );
+    f.app("Epic/MacGame/Celeste.app");
+    f.file(
+        "epic/celeste.item",
+        serde_json::to_vec(&serde_json::json!({
+            "AppName": "CelesteApp",
+            "DisplayName": "Celeste",
+            "InstallLocation": f.path("Epic/MacGame"),
+            "LaunchExecutable": "Celeste.app",
+            "AppCategories": ["public", "games"]
+        }))
+        .unwrap(),
+    );
+
+    let mut catalog = [game(Some(730), None, None), game(None, Some("Fortnite"), None)];
+    let roots = Roots {
+        steam: vec![f.path("Steam")],
+        epic: vec![f.path("epic")],
+        ..Roots::default()
+    };
+    let discovered = scan_with_roots(&mut catalog, &roots);
+
+    assert!(catalog[0].installed);
+    assert!(catalog[1].installed);
+    let ids: Vec<&str> = discovered.iter().map(|g| g.id.as_str()).collect();
+    assert_eq!(ids, vec!["epic-celesteapp", "steam-1145360", "epic-sugar"]);
+
+    let hades = discovered.iter().find(|g| g.id == "steam-1145360").unwrap();
+    assert_eq!(hades.name, "Hades");
+    assert!(hades.discovered && hades.installed);
+    assert_eq!(hades.steam_app_id, Some(1145360));
+    assert!(hades.install_dir.as_ref().is_some_and(|p| p.ends_with("Hades")));
+    assert!(hades.art_url().is_some());
+
+    let rl = discovered.iter().find(|g| g.id == "epic-sugar").unwrap();
+    assert_eq!(rl.name, "Rocket League");
+    assert_eq!(rl.epic_id.as_deref(), Some("Sugar"));
+    assert_eq!(rl.executables, vec!["RocketLeague.exe"]);
+
+    let celeste = discovered.iter().find(|g| g.id == "epic-celesteapp").unwrap();
+    assert_eq!(celeste.executables, vec!["Game"]);
+}
+
+#[test]
+fn filters_out_steam_tools_and_epic_engines_and_dlcs() {
+    let f = Fixture::new();
+    for (id, name, dir) in [
+        (228980, "Steamworks Common Redistributables", "Steamworks Shared"),
+        (1493710, "Proton Experimental", "Proton - Experimental"),
+        (2805730, "Proton 9.0", "Proton 9.0"),
+        (1628350, "Steam Linux Runtime 3.0 (sniper)", "SteamLinuxRuntime_sniper"),
+        (999001, "Proton 11.0", "Proton 11.0"),
+        (999002, "Valheim Dedicated Server", "Valheim dedicated server"),
+        (999003, "Proton Bus Simulator", "ProtonBus"),
+    ] {
+        f.file(
+            &format!("Steam/steamapps/appmanifest_{id}.acf"),
+            format!(r#""AppState" {{ "appid" "{id}" "name" "{name}" "installdir" "{dir}" "StateFlags" "4" }}"#),
+        );
+        std::fs::create_dir_all(f.path(&format!("Steam/steamapps/common/{dir}"))).unwrap();
+    }
+
+    let ue_dir = f.file("Epic/UE_5.4/Engine/UnrealEditor.exe", "bin")
+        .parent().unwrap().parent().unwrap().to_path_buf();
+    f.file(
+        "epic/ue.item",
+        serde_json::to_vec(&serde_json::json!({
+            "AppName": "UE_5.4",
+            "DisplayName": "Unreal Engine 5.4",
+            "InstallLocation": ue_dir,
+            "LaunchExecutable": "Engine/UnrealEditor.exe",
+            "AppCategories": ["public", "engines"]
+        }))
+        .unwrap(),
+    );
+    let dlc_dir = f.file("Epic/GameDLC/pack.exe", "bin").parent().unwrap().to_path_buf();
+    f.file(
+        "epic/dlc.item",
+        serde_json::to_vec(&serde_json::json!({
+            "AppName": "BaseGameDLC1",
+            "MainGameAppName": "BaseGame",
+            "DisplayName": "Base Game Soundtrack",
+            "InstallLocation": dlc_dir,
+            "LaunchExecutable": "pack.exe",
+            "AppCategories": ["public", "games"]
+        }))
+        .unwrap(),
+    );
+
+    let mut catalog = [];
+    let discovered = scan_with_roots(
+        &mut catalog,
+        &Roots {
+            steam: vec![f.path("Steam")],
+            epic: vec![f.path("epic")],
+            ..Roots::default()
+        },
+    );
+    assert_eq!(discovered.len(), 1);
+    assert_eq!(discovered[0].id, "steam-999003");
+    assert_eq!(discovered[0].name, "Proton Bus Simulator");
+}
+
+#[test]
+fn discovers_heroic_and_legendary_epic_games_with_metadata_artwork() {
+    let f = Fixture::new();
+    let aw2_dir = f
+        .file("Games/AlanWake2/AlanWake2.exe", "bin")
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let fn_dir = f
+        .file("Games/Fortnite/FortniteClient-Win64-Shipping.exe", "bin")
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let dlc_dir = f
+        .file("Games/AlanWake2DLC/dlc.exe", "bin")
+        .parent()
+        .unwrap()
+        .to_path_buf();
+
+    let installed_json = f.file(
+        "heroic/legendary/installed.json",
+        serde_json::to_vec(&serde_json::json!({
+            "Fortnite": {
+                "app_name": "Fortnite",
+                "title": "Fortnite",
+                "install_path": fn_dir,
+                "executable": "FortniteClient-Win64-Shipping.exe",
+                "is_dlc": false
+            },
+            "dc9d2e595d0e4650b35d659f90d41059": {
+                "app_name": "dc9d2e595d0e4650b35d659f90d41059",
+                "title": "Alan Wake 2",
+                "install_path": aw2_dir,
+                "executable": "AlanWake2.exe",
+                "is_dlc": false
+            },
+            "aw2_dlc": {
+                "app_name": "aw2_dlc",
+                "title": "Night Springs DLC",
+                "install_path": dlc_dir,
+                "executable": "dlc.exe",
+                "is_dlc": true
+            }
+        }))
+        .unwrap(),
+    );
+    f.file(
+        "heroic/legendary/metadata/dc9d2e595d0e4650b35d659f90d41059.json",
+        serde_json::to_vec(&serde_json::json!({
+            "metadata": {
+                "keyImages": [
+                    { "type": "DieselGameBox", "url": "https://cdn1.epicgames.com/wide.jpg" },
+                    { "type": "DieselGameBoxTall", "url": "https://cdn1.epicgames.com/tall.jpg" }
+                ]
+            }
+        }))
+        .unwrap(),
+    );
+
+    let mut catalog = [game(None, Some("Fortnite"), None)];
+    let discovered = scan_with_roots(
+        &mut catalog,
+        &Roots {
+            legendary_installed: vec![installed_json],
+            ..Roots::default()
+        },
+    );
+    assert!(catalog[0].installed);
+    assert_eq!(discovered.len(), 1);
+    assert_eq!(discovered[0].id, "epic-dc9d2e595d0e4650b35d659f90d41059");
+    assert_eq!(discovered[0].name, "Alan Wake 2");
+    assert_eq!(discovered[0].executables, vec!["AlanWake2.exe"]);
+    assert_eq!(
+        discovered[0].artwork.as_deref(),
+        Some("https://cdn1.epicgames.com/tall.jpg")
+    );
+}
+
+#[test]
+fn discovers_epic_games_inside_wine_prefixes() {
+    let f = Fixture::new();
+    f.file("wine/drive_c/Program Files/Epic Games/HadesII/Ship/Hades2.exe", "bin");
+    f.file(
+        "wine/drive_c/ProgramData/Epic/EpicGamesLauncher/Data/Manifests/hades2.item",
+        serde_json::to_vec(&serde_json::json!({
+            "AppName": "HadesII",
+            "DisplayName": "Hades II",
+            "InstallLocation": r"C:\Program Files\Epic Games\HadesII",
+            "LaunchExecutable": r"Ship\Hades2.exe",
+            "AppCategories": ["public", "games"]
+        }))
+        .unwrap(),
+    );
+
+    let mut catalog = [];
+    let discovered = scan_with_roots(
+        &mut catalog,
+        &Roots {
+            wine_prefixes: vec![f.path("wine")],
+            ..Roots::default()
+        },
+    );
+    assert_eq!(discovered.len(), 1);
+    assert_eq!(discovered[0].id, "epic-hadesii");
+    assert_eq!(discovered[0].name, "Hades II");
+    assert_eq!(discovered[0].executables, vec!["Hades2.exe"]);
+    assert!(discovered[0]
+        .install_dir
+        .as_ref()
+        .is_some_and(|p| p.ends_with("drive_c/Program Files/Epic Games/HadesII")));
 }
