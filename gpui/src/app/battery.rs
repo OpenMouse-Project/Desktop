@@ -20,8 +20,8 @@ const SLEEP_RETRY_IDLE: Duration = Duration::from_secs(60);
 const RETENTION_SECS: u64 = 30 * 86_400;
 /// Upper bound per device (30 days at 5-minute intervals is 8,640 samples).
 const MAX_SAMPLES: usize = 9_000;
-/// Cap interactive hover targets so 7d/30d views stay light to lay out.
-const MAX_HOVER_TARGETS: usize = 96;
+/// Cap interactive hover targets (unused now that the chart is bucketed, kept
+/// compact via fixed bar counts per range).
 const HEIGHT: f32 = 96.0;
 const HISTORY_FILE: &str = "battery-history.json";
 
@@ -61,22 +61,41 @@ impl BatteryRange {
         }
     }
 
-    fn secs(self) -> u64 {
+    fn bucket_secs(self) -> u64 {
         match self {
-            Self::Day => 86_400,
-            Self::Week => 7 * 86_400,
-            Self::Month => 30 * 86_400,
+            Self::Day => 3600,
+            Self::Week => 6 * 3600,
+            Self::Month => 86_400,
         }
     }
 
-    /// Larger gaps between samples break the line so offline/closed periods read
-    /// as gaps instead of straight bridges.
-    fn gap_secs(self) -> u64 {
+    fn bucket_count(self) -> usize {
         match self {
-            Self::Day => 30 * 60,
-            Self::Week => 3 * 3600,
-            Self::Month => 12 * 3600,
+            Self::Day => 24,
+            Self::Week => 28,
+            Self::Month => 30,
         }
+    }
+
+    /// Snaps the chart window to clean local calendar boundaries so ticks and
+    /// bars land on whole hours (24h), 6-hour blocks (7d), or local days (30d).
+    fn window_bounds(self, now: u64) -> (u64, u64) {
+        let cal = local_calendar(now);
+        let secs_into_hour = u64::from(cal.minute) * 60 + (now % 60);
+        let secs_into_day = u64::from(cal.hour) * 3600 + secs_into_hour;
+        let today_start = now.saturating_sub(secs_into_day);
+        let step = self.bucket_secs();
+        let count = self.bucket_count() as u64;
+        let end = match self {
+            Self::Day => now.saturating_sub(secs_into_hour).saturating_add(step),
+            Self::Week => {
+                let block = (u64::from(cal.hour) / 6) * step;
+                today_start.saturating_add(block).saturating_add(step)
+            }
+            Self::Month => today_start.saturating_add(step),
+        };
+        let start = end.saturating_sub(step * count);
+        (start, end)
     }
 }
 
@@ -92,8 +111,8 @@ pub(super) struct BatteryLog {
     samples: HashMap<String, VecDeque<BatterySample>>,
     /// Selected time window for the graph.
     range: BatteryRange,
-    /// The hovered sample `(device_key, unix_timestamp)`.
-    hover: Option<(String, u64)>,
+    /// The hovered bucket `(device_key, bucket_index)`.
+    hover: Option<(String, usize)>,
     /// Devices that already fired a low-battery alert; cleared once they
     /// start charging or rise comfortably above the threshold.
     alerted: std::collections::HashSet<String>,
@@ -339,6 +358,16 @@ fn short_weekday(weekday: u8) -> &'static str {
     DAYS.get(weekday as usize).copied().unwrap_or("")
 }
 
+fn format_hour_12h(hour: u8) -> String {
+    let (h, suffix) = match hour {
+        0 => (12, "AM"),
+        1..=11 => (hour, "AM"),
+        12 => (12, "PM"),
+        _ => (hour - 12, "PM"),
+    };
+    format!("{h} {suffix}")
+}
+
 fn format_clock_12h(hour: u8, minute: u8) -> String {
     let (h, suffix) = match hour {
         0 => (12, "AM"),
@@ -358,7 +387,13 @@ fn format_axis_tick(unix: u64, range: BatteryRange, is_now: bool) -> String {
     }
     let cal = local_calendar(unix);
     match range {
-        BatteryRange::Day => format_clock_12h(cal.hour, cal.minute),
+        BatteryRange::Day => {
+            if cal.minute == 0 {
+                format_hour_12h(cal.hour)
+            } else {
+                format_clock_12h(cal.hour, cal.minute)
+            }
+        }
         BatteryRange::Week => format!("{} {}", short_weekday(cal.weekday), cal.day),
         BatteryRange::Month => format!("{} {}", short_month(cal.month), cal.day),
     }
@@ -382,56 +417,215 @@ fn format_sample_time(at: u64, now: u64) -> String {
     format!("{} {}, {clock}", short_month(cal.month), cal.day)
 }
 
-/// Splits plotted points into contiguous segments whenever adjacent samples are
-/// separated by more than `max_gap_secs`.
-fn split_segments(samples: &[BatterySample], start: u64, span: f32, max_gap_secs: u64) -> Vec<Vec<(f32, f32)>> {
-    let mut segments: Vec<Vec<(f32, f32)>> = Vec::new();
-    let mut current: Vec<(f32, f32)> = Vec::new();
-    let mut prev_at: Option<u64> = None;
-
-    for s in samples {
-        if let Some(prev) = prev_at {
-            if s.at.saturating_sub(prev) > max_gap_secs && !current.is_empty() {
-                segments.push(std::mem::take(&mut current));
-            }
-        }
-        let x = ((s.at.saturating_sub(start)) as f32 / span).clamp(0.0, 1.0);
-        let y = 1.0 - (s.percent as f32 / 100.0).clamp(0.0, 1.0);
-        current.push((x, y));
-        prev_at = Some(s.at);
-    }
-    if !current.is_empty() {
-        segments.push(current);
-    }
-    segments
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct BatteryBucket {
+    index: usize,
+    start: u64,
+    end: u64,
+    count: usize,
+    min: f64,
+    max: f64,
+    last: f64,
+    charging: bool,
 }
 
-/// Downsamples visible samples to at most `max_targets` evenly distributed hover
-/// targets across the chart, always retaining the newest sample.
-fn downsample_hover_targets(samples: &[BatterySample], start: u64, span: f32, max_targets: usize) -> Vec<(BatterySample, f32, f32)> {
-    let to_point = |s: BatterySample| {
-        let x = ((s.at.saturating_sub(start)) as f32 / span).clamp(0.0, 1.0);
-        let y = 1.0 - (s.percent as f32 / 100.0).clamp(0.0, 1.0);
-        (s, x, y)
-    };
-    if samples.len() <= max_targets || max_targets < 2 {
-        return samples.iter().copied().map(to_point).collect();
-    }
-    let last_idx = samples.len() - 1;
-    let mut out = Vec::with_capacity(max_targets);
-    let mut last_pushed = usize::MAX;
-    for slot in 0..max_targets {
-        let idx = if slot == max_targets - 1 {
-            last_idx
-        } else {
-            (slot * last_idx) / (max_targets - 1)
-        };
-        if idx != last_pushed {
-            out.push(to_point(samples[idx]));
-            last_pushed = idx;
+/// Groups samples into fixed calendar-aligned buckets for the selected range.
+fn build_buckets(samples: &[BatterySample], range: BatteryRange, now: u64) -> (u64, u64, Vec<BatteryBucket>) {
+    let (start, end) = range.window_bounds(now);
+    let step = range.bucket_secs();
+    let count = range.bucket_count();
+    let mut buckets: Vec<BatteryBucket> = (0..count)
+        .map(|index| BatteryBucket {
+            index,
+            start: start + step * index as u64,
+            end: start + step * (index as u64 + 1),
+            count: 0,
+            min: 100.0,
+            max: 0.0,
+            last: 0.0,
+            charging: false,
+        })
+        .collect();
+
+    for &s in samples {
+        if s.at < start || s.at >= end {
+            continue;
+        }
+        let idx = ((s.at - start) / step) as usize;
+        if let Some(b) = buckets.get_mut(idx) {
+            if b.count == 0 {
+                b.min = s.percent;
+                b.max = s.percent;
+            } else {
+                b.min = b.min.min(s.percent);
+                b.max = b.max.max(s.percent);
+            }
+            b.last = s.percent;
+            b.charging |= s.charging;
+            b.count += 1;
         }
     }
-    out
+    (start, end, buckets)
+}
+
+fn format_bucket_label(bucket: &BatteryBucket, range: BatteryRange, now: u64) -> String {
+    let s_cal = local_calendar(bucket.start);
+    let e_cal = local_calendar(bucket.end);
+    let today = local_calendar(now);
+    let yesterday = local_calendar(now.saturating_sub(86_400));
+    let day_prefix = |c: CalendarTime| -> String {
+        if c.year == today.year && c.month == today.month && c.day == today.day {
+            "Today".to_string()
+        } else if c.year == yesterday.year && c.month == yesterday.month && c.day == yesterday.day {
+            "Yesterday".to_string()
+        } else {
+            format!("{} {}", short_month(c.month), c.day)
+        }
+    };
+
+    match range {
+        BatteryRange::Day => {
+            format!(
+                "{} {}–{}",
+                day_prefix(s_cal),
+                format_hour_12h(s_cal.hour),
+                format_hour_12h(e_cal.hour)
+            )
+        }
+        BatteryRange::Week => {
+            let prefix = if s_cal.year == today.year && s_cal.month == today.month && s_cal.day == today.day {
+                "Today".to_string()
+            } else {
+                format!("{} {}", short_weekday(s_cal.weekday), s_cal.day)
+            };
+            format!(
+                "{prefix} {}–{}",
+                format_hour_12h(s_cal.hour),
+                format_hour_12h(e_cal.hour)
+            )
+        }
+        BatteryRange::Month => day_prefix(s_cal),
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct BatteryInsights {
+    /// Active discharge rate in percentage points per hour.
+    drain_per_hour: Option<f64>,
+    /// Estimated remaining active time in seconds at current discharge rate.
+    est_remaining_secs: Option<u64>,
+    /// Timestamp of the most recent observed charging reading or charge jump.
+    last_charged: Option<u64>,
+}
+
+/// Computes active drain rate, estimated time remaining, and last-charged time
+/// from recorded samples, ignoring overnight sleep gaps and charging periods.
+fn compute_battery_insights(
+    samples: &[BatterySample],
+    now: u64,
+    current_percent: Option<f64>,
+    charging: bool,
+) -> BatteryInsights {
+    const MAX_ACTIVE_GAP_SECS: u64 = 30 * 60;
+    const MIN_ACTIVE_SECS: u64 = 30 * 60;
+    const LOOKBACK_SECS: u64 = 7 * 86_400;
+
+    let cutoff = now.saturating_sub(LOOKBACK_SECS);
+    let mut total_drop = 0.0_f64;
+    let mut total_secs = 0_u64;
+    let mut run_start: Option<BatterySample> = None;
+    let mut run_prev: Option<BatterySample> = None;
+
+    let flush_run = |start: Option<BatterySample>, end: Option<BatterySample>, drop: &mut f64, secs: &mut u64| {
+        if let (Some(s), Some(e)) = (start, end) {
+            if e.at > s.at && s.percent > e.percent {
+                *drop += s.percent - e.percent;
+                *secs += e.at - s.at;
+            }
+        }
+    };
+
+    for &s in samples.iter().filter(|s| s.at >= cutoff && s.at <= now.saturating_add(60)) {
+        if s.charging {
+            flush_run(run_start.take(), run_prev.take(), &mut total_drop, &mut total_secs);
+            continue;
+        }
+        if let Some(prev) = run_prev {
+            let dt = s.at.saturating_sub(prev.at);
+            if dt > MAX_ACTIVE_GAP_SECS || s.percent > prev.percent + 2.0 {
+                flush_run(run_start.take(), Some(prev), &mut total_drop, &mut total_secs);
+                run_start = Some(s);
+                run_prev = Some(s);
+            } else {
+                run_prev = Some(s);
+            }
+        } else {
+            run_start = Some(s);
+            run_prev = Some(s);
+        }
+    }
+    flush_run(run_start, run_prev, &mut total_drop, &mut total_secs);
+
+    let drain_per_hour = if total_secs >= MIN_ACTIVE_SECS && total_drop >= 1.0 {
+        Some(total_drop / (total_secs as f64 / 3600.0))
+    } else {
+        None
+    };
+
+    let est_remaining_secs = if !charging {
+        match (current_percent, drain_per_hour) {
+            (Some(pct), Some(rate)) if pct > 0.0 && rate >= 0.1 => {
+                Some(((pct / rate) * 3600.0).round() as u64)
+            }
+            _ => None,
+        }
+    } else {
+        None
+    };
+
+    let mut last_charged = None;
+    for i in (0..samples.len()).rev() {
+        let s = samples[i];
+        if s.charging {
+            last_charged = Some(s.at);
+            break;
+        }
+        if i > 0 && s.percent - samples[i - 1].percent >= 10.0 {
+            last_charged = Some(s.at);
+            break;
+        }
+    }
+
+    BatteryInsights {
+        drain_per_hour,
+        est_remaining_secs,
+        last_charged,
+    }
+}
+
+fn format_duration_short(secs: u64) -> String {
+    let mins = (secs / 60).max(1);
+    let hours = mins / 60;
+    let rem_mins = mins % 60;
+    if hours >= 48 {
+        format!("{}d", hours / 24)
+    } else if hours >= 24 {
+        let days = hours / 24;
+        let rem_hours = hours % 24;
+        if rem_hours == 0 {
+            format!("{days}d")
+        } else {
+            format!("{days}d {rem_hours}h")
+        }
+    } else if hours >= 1 {
+        if rem_mins == 0 {
+            format!("{hours}h")
+        } else {
+            format!("{hours}h {rem_mins}m")
+        }
+    } else {
+        format!("{mins}m")
+    }
 }
 
 /// Picks the mouse whose battery should be shown in the system tray.
@@ -653,14 +847,14 @@ impl AppView {
         let fg = cx.theme().foreground;
         let muted = cx.theme().muted_foreground;
         let accent = cx.theme().primary;
+        let danger = cx.theme().danger;
+        let green = hsla(142.0 / 360.0, 0.72, 0.45, 1.0);
         let border = cx.theme().border;
-        let grid = Hsla { a: 0.12, ..fg };
-        let vgrid = Hsla { a: 0.07, ..fg };
+        let grid = Hsla { a: 0.10, ..fg };
         let range = self.battery.range;
         let now = now_unix();
-        let span_secs = range.secs();
-        let start = now.saturating_sub(span_secs);
-        let span = span_secs as f32;
+        let low_threshold = self.settings.low_battery_threshold;
+        let show_threshold = self.settings.low_battery_alert && low_threshold > 0 && low_threshold < 100;
 
         let full_samples: Vec<BatterySample> = self
             .battery
@@ -668,13 +862,10 @@ impl AppView {
             .get(key)
             .map(|s| s.iter().copied().collect())
             .unwrap_or_default();
-        let visible: Vec<BatterySample> = full_samples
-            .iter()
-            .copied()
-            .filter(|s| s.at >= start && s.at <= now.saturating_add(60))
-            .collect();
+        let (start, end, buckets) = build_buckets(&full_samples, range, now);
+        let has_visible = buckets.iter().any(|b| b.count > 0);
 
-        let title = super::device_overview::card_title("Battery usage", cx);
+        let title = super::device_overview::card_title("Battery history", cx);
         let range_pills = h_flex()
             .gap_1()
             .p(px(2.))
@@ -706,25 +897,30 @@ impl AppView {
                     }))
             }));
 
-        let hovered = self
+        let hovered_idx = self
             .battery
             .hover
             .as_ref()
             .filter(|(device, _)| device == key)
-            .and_then(|(_, at)| visible.iter().copied().find(|s| s.at == *at));
+            .map(|(_, idx)| *idx);
+        let hovered_bucket = hovered_idx.and_then(|idx| buckets.get(idx).copied());
 
-        let latest_level = visible
-            .last()
-            .or_else(|| full_samples.last())
-            .map(|s| s.percent);
+        let latest_level = full_samples.last().map(|s| s.percent);
 
-        let reading = match (hovered, latest_level) {
-            (Some(s), _) => format!(
-                "{:.0}%{} · {}",
-                s.percent,
-                if s.charging { " · charging" } else { "" },
-                format_sample_time(s.at, now)
-            ),
+        let reading = match (hovered_bucket, latest_level) {
+            (Some(b), _) if b.count > 0 => {
+                let level_str = if b.min.round() != b.max.round() {
+                    format!("{:.0}–{:.0}%", b.min, b.max)
+                } else {
+                    format!("{:.0}%", b.last)
+                };
+                format!(
+                    "{level_str}{} · {}",
+                    if b.charging { " · charging" } else { "" },
+                    format_bucket_label(&b, range, now)
+                )
+            }
+            (Some(b), _) => format!("No readings · {}", format_bucket_label(&b, range, now)),
             (None, Some(level)) => format!("{level:.0}%{}", if charging { " · charging" } else { "" }),
             (None, None) => String::new(),
         };
@@ -736,7 +932,7 @@ impl AppView {
             .child(h_flex().items_center().gap_3().child(title).child(range_pills))
             .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(reading));
 
-        if visible.is_empty() {
+        if !has_visible {
             let msg = if full_samples.is_empty() {
                 "No readings yet."
             } else {
@@ -747,9 +943,9 @@ impl AppView {
                 .child(div().text_xs().text_color(muted).child(msg));
         }
 
-        let segments = split_segments(&visible, start, span, range.gap_secs());
-        let plot_segments = segments.clone();
-        let plot = canvas(
+        let threshold_color = Hsla { a: 0.35, ..danger };
+        let threshold_y = 1.0 - (f32::from(low_threshold) / 100.0).clamp(0.0, 1.0);
+        let grid_canvas = canvas(
             |_, _, _| {},
             move |bounds, _, window, _| {
                 let at = |x: f32, y: f32| {
@@ -758,28 +954,19 @@ impl AppView {
                 for y in [0.0, 0.5, 1.0] {
                     window.paint_quad(fill(Bounds::new(at(0.0, y), size(bounds.size.width, px(1.))), grid));
                 }
-                for x in [0.0, 0.25, 0.5, 0.75, 1.0] {
-                    window.paint_quad(fill(Bounds::new(at(x, 0.0), size(px(1.), bounds.size.height)), vgrid));
-                }
-                for seg in &plot_segments {
-                    if seg.len() >= 2 {
-                        let mut path = PathBuilder::stroke(px(2.));
-                        for (i, &(x, y)) in seg.iter().enumerate() {
-                            if i == 0 {
-                                path.move_to(at(x, y));
-                            } else {
-                                path.line_to(at(x, y));
-                            }
-                        }
-                        if let Ok(path) = path.build() {
-                            window.paint_path(path, accent);
-                        }
-                    } else if let Some(&(x, y)) = seg.first() {
-                        let p = at(x, y);
+                if show_threshold {
+                    let y = bounds.origin.y + bounds.size.height * threshold_y;
+                    let width: f32 = bounds.size.width.into();
+                    let dash = 4.0_f32;
+                    let gap = 4.0_f32;
+                    let mut x = 0.0_f32;
+                    while x < width {
+                        let seg_w = dash.min(width - x);
                         window.paint_quad(fill(
-                            Bounds::new(point(p.x - px(2.5), p.y - px(2.5)), size(px(5.), px(5.))),
-                            accent,
+                            Bounds::new(point(bounds.origin.x + px(x), y), size(px(seg_w), px(1.))),
+                            threshold_color,
                         ));
+                        x += dash + gap;
                     }
                 }
             },
@@ -787,36 +974,72 @@ impl AppView {
         .absolute()
         .size_full();
 
-        let targets = downsample_hover_targets(&visible, start, span, MAX_HOVER_TARGETS);
-        let newest_at = visible.last().map(|s| s.at);
-        let mut chart = div().relative().flex_1().h(px(HEIGHT)).child(plot);
-        for (index, &(sample, x, y)) in targets.iter().enumerate() {
-            let shown = hovered.map_or(Some(sample.at) == newest_at, |h| h.at == sample.at);
-            let device = key.to_string();
-            let sample_at = sample.at;
-            chart = chart.child(
+        let any_hovered = hovered_bucket.is_some();
+        let bars = h_flex()
+            .relative()
+            .size_full()
+            .items_end()
+            .gap(px(3.))
+            .children(buckets.iter().copied().map(|bucket| {
+                let is_hovered = hovered_idx == Some(bucket.index);
+                let device = key.to_string();
+                let idx = bucket.index;
+                let bar = if bucket.count > 0 {
+                    let bar_h = ((bucket.last as f32 / 100.0) * HEIGHT).clamp(3.0, HEIGHT);
+                    let base = if bucket.charging {
+                        green
+                    } else if bucket.last <= f64::from(low_threshold) {
+                        danger
+                    } else {
+                        accent
+                    };
+                    let alpha = if is_hovered {
+                        1.0
+                    } else if any_hovered {
+                        0.50
+                    } else {
+                        0.82
+                    };
+                    div()
+                        .w_full()
+                        .h(px(bar_h))
+                        .rounded_t(px(3.))
+                        .bg(Hsla { a: alpha, ..base })
+                } else {
+                    let alpha = if is_hovered { 0.24 } else { 0.08 };
+                    div()
+                        .w_full()
+                        .h(px(3.))
+                        .rounded_t(px(2.))
+                        .bg(Hsla { a: alpha, ..fg })
+                };
+
                 div()
-                    .id(SharedString::from(format!("battery-{key}-{}-{index}", range.label())))
-                    .absolute()
-                    .left(relative(x))
-                    .top(px(y * HEIGHT - 7.0))
-                    .ml(px(-7.))
-                    .size(px(14.))
+                    .id(SharedString::from(format!("battery-bar-{key}-{}-{idx}", range.label())))
+                    .flex_1()
+                    .h_full()
                     .flex()
-                    .items_center()
-                    .justify_center()
-                    .when(shown, |dot| dot.child(div().size(px(7.)).rounded_full().bg(accent)))
+                    .items_end()
+                    .rounded_sm()
+                    .when(is_hovered, |d| d.bg(Hsla { a: 0.06, ..fg }))
+                    .child(bar)
                     .on_hover(cx.listener(move |this, over: &bool, _, cx| {
-                        let here = Some((device.clone(), sample_at));
+                        let here = Some((device.clone(), idx));
                         if *over {
                             this.battery.hover = here;
                         } else if this.battery.hover == here {
                             this.battery.hover = None;
                         }
                         cx.notify();
-                    })),
-            );
-        }
+                    }))
+            }));
+
+        let chart = div()
+            .relative()
+            .flex_1()
+            .h(px(HEIGHT))
+            .child(grid_canvas)
+            .child(bars);
 
         let labels = [100, 50, 0].into_iter().map(|mark| {
             div()
@@ -828,6 +1051,7 @@ impl AppView {
                 .child(mark.to_string())
         });
 
+        let span_secs = end.saturating_sub(start);
         let ticks: Vec<String> = (0..=4)
             .map(|step| {
                 let tick_ts = start + (span_secs * step) / 4;
@@ -835,32 +1059,131 @@ impl AppView {
             })
             .collect();
 
-        panel(cx)
-            .child(header)
-            .child(
-                h_flex()
-                    .gap_3()
-                    .py_2()
-                    .pr_2()
-                    .child(div().relative().w(px(22.)).h(px(HEIGHT)).children(labels))
-                    .child(chart),
+        let insights = compute_battery_insights(&full_samples, now, latest_level, charging);
+        let is_low = !charging
+            && latest_level.is_some_and(|pct| pct <= f64::from(low_threshold));
+
+        let primary_stat: Option<Div> = if charging {
+            Some(
+                div().flex().flex_col()
+                    .gap(px(2.))
+                    .child(div().text_xs().text_color(muted).child("Status"))
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(green)
+                            .child("Charging"),
+                    ),
             )
-            .child(
-                h_flex()
-                    .justify_between()
-                    .pl(px(34.))
-                    .text_xs()
-                    .text_color(muted)
-                    .children(ticks.into_iter().map(|t| div().child(t))),
-            )
+        } else {
+            insights.est_remaining_secs.map(|rem| {
+                div().flex().flex_col()
+                    .gap(px(2.))
+                    .child(div().text_xs().text_color(muted).child("Est. remaining"))
+                    .child(
+                        h_flex()
+                            .items_baseline()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_lg()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(if is_low { danger } else { fg })
+                                    .child(format!("~{}", format_duration_short(rem))),
+                            )
+                            .child(div().text_xs().text_color(muted).child("active")),
+                    )
+            })
+        };
+
+        let mut secondary_stats: Vec<Div> = Vec::new();
+        if let Some(rate) = insights.drain_per_hour {
+            secondary_stats.push(
+                div().flex().flex_col()
+                    .gap(px(2.))
+                    .child(div().text_xs().text_color(muted).child("Active drain"))
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(fg)
+                            .child(format!("~{rate:.1}% / hr")),
+                    ),
+            );
+        }
+        if !charging {
+            if let Some(ts) = insights.last_charged {
+                secondary_stats.push(
+                    div().flex().flex_col()
+                        .gap(px(2.))
+                        .child(div().text_xs().text_color(muted).child("Last charged"))
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(fg)
+                                .child(format_sample_time(ts, now)),
+                        ),
+                );
+            }
+        }
+
+        let summary_strip = if primary_stat.is_some() || !secondary_stats.is_empty() {
+            let mut row = h_flex()
+                .justify_between()
+                .items_center()
+                .gap_4()
+                .px_3()
+                .py_2()
+                .rounded_md()
+                .bg(Hsla { a: 0.04, ..fg })
+                .border_1()
+                .border_color(if is_low {
+                    Hsla { a: 0.22, ..danger }
+                } else {
+                    Hsla { a: 0.08, ..fg }
+                });
+            if let Some(hero) = primary_stat {
+                row = row.child(hero);
+            }
+            if !secondary_stats.is_empty() {
+                row = row.child(h_flex().items_center().gap_5().children(secondary_stats));
+            }
+            Some(row)
+        } else {
+            None
+        };
+
+        let mut card = panel(cx).child(header);
+        if let Some(strip) = summary_strip {
+            card = card.child(strip);
+        }
+        card.child(
+            h_flex()
+                .gap_3()
+                .py_2()
+                .pr_2()
+                .child(div().relative().w(px(22.)).h(px(HEIGHT)).children(labels))
+                .child(chart),
+        )
+        .child(
+            h_flex()
+                .justify_between()
+                .pl(px(34.))
+                .text_xs()
+                .text_color(muted)
+                .children(ticks.into_iter().map(|t| div().child(t))),
+        )
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        choose_tray_battery, downsample_hover_targets, format_axis_tick, format_clock_12h, split_segments, BatteryLog,
-        BatteryRange, BatterySample, MAX_SAMPLES, REFRESH, RETENTION_SECS,
+        build_buckets, choose_tray_battery, compute_battery_insights, format_axis_tick, format_clock_12h,
+        format_duration_short, format_hour_12h, BatteryLog, BatteryRange, BatterySample, MAX_SAMPLES, REFRESH,
+        RETENTION_SECS,
     };
 
     #[test]
@@ -913,25 +1236,53 @@ mod tests {
     }
 
     #[test]
-    fn splits_segments_on_gaps_and_downsamples_hover_targets() {
-        let start = 1_700_000_000u64;
+    fn builds_calendar_aligned_buckets_and_preserves_gaps() {
+        let now = 1_700_000_000u64;
+        let (start, end) = BatteryRange::Day.window_bounds(now);
+        assert_eq!(end - start, 24 * 3600);
         let samples = vec![
             BatterySample { at: start + 600, percent: 90.0, charging: false },
-            BatterySample { at: start + 1200, percent: 89.0, charging: false },
-            // 2-hour gap (> 30 min Day gap threshold)
-            BatterySample { at: start + 8400, percent: 85.0, charging: false },
+            BatterySample { at: start + 1800, percent: 87.0, charging: false },
+            // Skip several hours, then a charging reading in the last bucket.
+            BatterySample { at: end - 1200, percent: 95.0, charging: true },
         ];
-        let segs = split_segments(&samples, start, BatteryRange::Day.secs() as f32, BatteryRange::Day.gap_secs());
-        assert_eq!(segs.len(), 2);
-        assert_eq!(segs[0].len(), 2);
-        assert_eq!(segs[1].len(), 1);
+        let (_, _, buckets) = build_buckets(&samples, BatteryRange::Day, now);
+        assert_eq!(buckets.len(), 24);
+        assert_eq!(buckets[0].count, 2);
+        assert_eq!(buckets[0].min, 87.0);
+        assert_eq!(buckets[0].max, 90.0);
+        assert_eq!(buckets[0].last, 87.0);
+        assert!(!buckets[0].charging);
+        assert_eq!(buckets[1].count, 0);
+        assert_eq!(buckets[23].count, 1);
+        assert!(buckets[23].charging);
+    }
 
-        let many: Vec<BatterySample> = (0..300)
-            .map(|i| BatterySample { at: start + i * 300, percent: 50.0, charging: false })
-            .collect();
-        let targets = downsample_hover_targets(&many, start, BatteryRange::Day.secs() as f32, 96);
-        assert_eq!(targets.len(), 96);
-        assert_eq!(targets.last().unwrap().0.at, many.last().unwrap().at);
+    #[test]
+    fn computes_active_drain_rate_ignoring_sleep_gaps() {
+        let now = 1_700_050_000u64;
+        let samples = vec![
+            // Charge event 6 hours ago.
+            BatterySample { at: now - 6 * 3600, percent: 80.0, charging: true },
+            // Active 2-hour discharge: 80% -> 76% (2%/h).
+            BatterySample { at: now - 5 * 3600, percent: 80.0, charging: false },
+            BatterySample { at: now - 4 * 3600 - 1800, percent: 79.0, charging: false },
+            BatterySample { at: now - 4 * 3600, percent: 78.0, charging: false },
+            BatterySample { at: now - 3 * 3600 - 1800, percent: 77.0, charging: false },
+            BatterySample { at: now - 3 * 3600, percent: 76.0, charging: false },
+            // 3-hour sleep gap should not dilute the active drain rate.
+            BatterySample { at: now, percent: 76.0, charging: false },
+        ];
+        let insights = compute_battery_insights(&samples, now, Some(76.0), false);
+        let rate = insights.drain_per_hour.expect("drain rate");
+        assert!((rate - 2.0).abs() < 0.05, "unexpected rate: {rate}");
+        assert_eq!(insights.last_charged, Some(now - 6 * 3600));
+        let rem = insights.est_remaining_secs.expect("remaining");
+        assert!((rem as i64 - 38 * 3600).abs() < 300);
+        assert_eq!(format_duration_short(45 * 60), "45m");
+        assert_eq!(format_duration_short(3 * 3600 + 15 * 60), "3h 15m");
+        assert_eq!(format_duration_short(30 * 3600), "1d 6h");
+        assert_eq!(format_duration_short(72 * 3600), "3d");
     }
 
     #[test]
@@ -960,6 +1311,9 @@ mod tests {
         assert_eq!(format_axis_tick(1_700_000_000, BatteryRange::Month, true), "Today");
         let day_tick = format_axis_tick(1_700_000_000, BatteryRange::Day, false);
         assert!(day_tick.ends_with(" AM") || day_tick.ends_with(" PM"));
+        assert_eq!(format_hour_12h(0), "12 AM");
+        assert_eq!(format_hour_12h(12), "12 PM");
+        assert_eq!(format_hour_12h(18), "6 PM");
         assert_eq!(format_clock_12h(0, 5), "12:05 AM");
         assert_eq!(format_clock_12h(9, 30), "9:30 AM");
         assert_eq!(format_clock_12h(12, 0), "12:00 PM");
