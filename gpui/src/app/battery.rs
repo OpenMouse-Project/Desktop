@@ -952,8 +952,9 @@ impl AppView {
             self.battery.reset_alerts();
         }
         for (key, name, percent, charging) in readings {
-            let full = self.battery.should_alert_full(&key, percent, charging);
-            if full && self.settings.full_charge_alert {
+            let overlay_open = self.overlay.is_some_and(|handle| handle.update(cx, |_, _, _| ()).is_ok());
+            let hold_full = self.settings.full_charge_alert && overlay_open;
+            if !hold_full && self.battery.should_alert_full(&key, percent, charging) && self.settings.full_charge_alert {
                 self.notify_full_charge(&name, cx);
             }
             if self.settings.low_battery_alert && self.battery.should_alert(&key, percent, charging, threshold) {
