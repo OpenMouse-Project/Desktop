@@ -183,7 +183,7 @@ impl AppView {
 
             // Compact fixed-width cards that wrap naturally, matching the WebUI
             // overview instead of stretching one card across the whole window.
-            let sidebar = if self.sidebar_collapsed { SIDEBAR_COLLAPSED_W } else { SIDEBAR_W };
+            let sidebar = self.sidebar_width();
             let avail = (view_width - sidebar - 2.0 * PAGE_PAD).max(220.0);
             let scale = ((view_width - sidebar) / 1656.0).clamp(0.85, 1.2);
             let card_w = (CARD_W * scale).min(avail).floor();

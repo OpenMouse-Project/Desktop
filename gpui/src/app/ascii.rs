@@ -1,11 +1,10 @@
-//! The ASCII noise backdrop behind every page.
+//! The customizable ASCII art backdrop behind every page.
 
 use super::*;
+use crate::marketplace::{AsciiAnimate, AsciiArtMode, AsciiOrigin, AsciiPattern, AsciiThemeConfig};
 
-/// Background art: a static ASCII density ramp painted behind the shell.
-/// Static (no animation), seeded once per launch, and only regenerated when the
-/// window's character grid changes size.
-pub(super) const ASCII_RAMP: &[u8] = b" .:-=+*x#%@";
+/// Default character ramp (density 0..max).
+pub(super) const DEFAULT_ASCII_RAMP: &str = " .:-=+*x#%@";
 
 /// Cell width as a fraction of the font size. Monospace advances run from
 /// ~0.55em (Consolas) to ~0.6em (Menlo, DejaVu); deliberately under all of
@@ -13,7 +12,7 @@ pub(super) const ASCII_RAMP: &[u8] = b" .:-=+*x#%@";
 /// of leaving a strip of bare background on the right.
 pub(super) const ASCII_CELL_RATIO: f32 = 0.5;
 
-/// Ink opacity at the corner the field starts from.
+/// Default ink opacity at the corner the field starts from.
 pub(super) const ASCII_ALPHA: f32 = 0.09;
 
 /// Alpha multiplier on the OLED theme, where the field would otherwise vanish.
@@ -29,31 +28,53 @@ pub(super) const ASCII_SWEEP_OFFSET: f32 = 220.0;
 /// rows arrive top-down instead of all at once.
 pub(super) const ASCII_SWEEP_STAGGER: f32 = 0.55;
 
-/// How far the falloff reaches, as a fraction of the corner-to-opposite
-/// corner distance.
-pub(super) const ASCII_FADE_REACH: f32 = 0.9;
-
 /// Number of alpha bands per row; each is its own text run.
 pub(super) const ASCII_BANDS: usize = 6;
 
-/// Falloff from the top-right corner, slightly wider than tall. `u` runs
-/// left→right, `v` top→bottom; returns 0..1.
-pub(super) fn ascii_falloff(u: f32, v: f32) -> f32 {
-    let dx = 1.0 - u;
-    let distance = (dx * dx + v * v * 0.8).sqrt();
-    let s = (1.0 - distance / ASCII_FADE_REACH).clamp(0.0, 1.0);
-    // Smoothstep: no hard edge where the field reaches zero.
+/// Fallback custom art shown when `pattern == Custom` and no art has been supplied yet.
+pub(super) const DEFAULT_CUSTOM_ART: &str = "\
+   .---.\n\
+  /  |  \\\n\
+ |   |   |\n\
+ |  (_)  |\n\
+ |       |\n\
+ |       |\n\
+  \\     /\n\
+   '---'";
+
+/// Anchor point `(ox, oy)` in normalized `[0, 1]` viewport coordinates.
+fn origin_point(origin: AsciiOrigin) -> (f32, f32) {
+    match origin {
+        AsciiOrigin::TopRight => (1.0, 0.0),
+        AsciiOrigin::TopLeft => (0.0, 0.0),
+        AsciiOrigin::BottomRight => (1.0, 1.0),
+        AsciiOrigin::BottomLeft => (0.0, 1.0),
+        AsciiOrigin::Center | AsciiOrigin::Full => (0.5, 0.5),
+    }
+}
+
+/// Smooth falloff from the configured origin (`u` left->right, `v` top->bottom; returns `0..=1`).
+pub(super) fn ascii_falloff_for(u: f32, v: f32, origin: AsciiOrigin, reach: f32) -> f32 {
+    if origin == AsciiOrigin::Full {
+        return 1.0;
+    }
+    let (ox, oy) = origin_point(origin);
+    let dx = u - ox;
+    let dy = v - oy;
+    let scale = if origin == AsciiOrigin::Center { 1.45 } else { 1.0 };
+    let distance = ((dx * dx + dy * dy * 0.8).sqrt()) * scale;
+    let reach = reach.clamp(0.2, 2.0);
+    let s = (1.0 - distance / reach).clamp(0.0, 1.0);
     s * s * (3.0 - 2.0 * s)
 }
 
-/// Ink opacity for one cell region. The alpha fades out with the density in
-/// both directions, so the gradient dims the layer instead of veiling the
-/// whole window at one flat opacity.
-pub(super) fn ascii_cell_alpha(u: f32, v: f32) -> f32 {
-    ASCII_ALPHA * ascii_falloff(u, v).sqrt()
+/// Ink opacity for one cell region.
+pub(super) fn ascii_cell_alpha_for(u: f32, v: f32, config: &AsciiThemeConfig) -> f32 {
+    let base = config.opacity.unwrap_or(ASCII_ALPHA).clamp(0.0, 1.0);
+    base * ascii_falloff_for(u, v, config.origin, config.reach).sqrt()
 }
 
-/// Deterministic lattice hash → 0..1.
+/// Deterministic lattice hash -> 0..1.
 pub(super) fn ascii_hash(x: i32, y: i32) -> f32 {
     let mut h = (x as u32).wrapping_mul(0x9E37_79B1) ^ (y as u32).wrapping_mul(0x85EB_CA77);
     h ^= h >> 15;
@@ -75,8 +96,7 @@ pub(super) fn ascii_value_noise(x: f32, y: f32) -> f32 {
     top + (bottom - top) * sy
 }
 
-/// Three-octave fractal noise, 0..1, in cell units (cells are ~2x taller
-/// than wide, so `y` is scaled harder than `x`).
+/// Three-octave fractal noise, 0..1.
 pub(super) fn ascii_fbm(x: f32, y: f32) -> f32 {
     let (mut sum, mut amp, mut freq, mut norm) = (0.0, 1.0, 1.0, 0.0);
     for octave in 0..3 {
@@ -89,16 +109,13 @@ pub(super) fn ascii_fbm(x: f32, y: f32) -> f32 {
     sum / norm
 }
 
-/// Interleaved gradient noise, 0..1: an unstructured dither without the
-/// visible grid a Bayer matrix leaves on flat areas.
+/// Interleaved gradient noise, 0..1.
 pub(super) fn ascii_dither(x: usize, y: usize) -> f32 {
     (52.982_92 * ((0.067_110_56 * x as f32 + 0.005_837_15 * y as f32).fract())).fract()
 }
 
-/// Where in the noise field this launch samples, so the clouds differ every
-/// time the app starts. Fixed for the life of the process: resizing the window
-/// regenerates the grid and must not make the pattern jump.
-pub(super) fn ascii_seed() -> (f32, f32) {
+/// Per-launch default seed so clouds vary across runs but stay steady on resize.
+pub(super) fn ascii_launch_seed() -> (f32, f32) {
     static SEED: std::sync::OnceLock<(f32, f32)> = std::sync::OnceLock::new();
     *SEED.get_or_init(|| {
         let nanos = std::time::SystemTime::now()
@@ -107,6 +124,127 @@ pub(super) fn ascii_seed() -> (f32, f32) {
         let hash = |salt: i32| ascii_hash(nanos as i32, salt) * 1000.0;
         (hash(1), hash(2))
     })
+}
+
+fn resolved_seed(config: &AsciiThemeConfig) -> (f32, f32) {
+    match config.seed {
+        Some(seed) => (
+            ascii_hash(seed as i32, 11) * 1000.0,
+            ascii_hash(seed as i32, 29) * 1000.0,
+        ),
+        None => ascii_launch_seed(),
+    }
+}
+
+fn resolved_ramp(config: &AsciiThemeConfig) -> Vec<char> {
+    let raw = config
+        .chars
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(DEFAULT_ASCII_RAMP);
+    let chars: Vec<char> = raw.chars().collect();
+    if chars.len() >= 2 {
+        chars
+    } else if chars.len() == 1 {
+        vec![' ', chars[0]]
+    } else {
+        DEFAULT_ASCII_RAMP.chars().collect()
+    }
+}
+
+/// Evaluates the normalized intensity `0.0..=1.0` for one procedural pattern cell.
+fn sample_pattern(
+    x: usize,
+    y: usize,
+    u: f32,
+    v: f32,
+    config: &AsciiThemeConfig,
+    seed_x: f32,
+    seed_y: f32,
+) -> f32 {
+    let falloff = ascii_falloff_for(u, v, config.origin, config.reach);
+    if falloff <= 0.001 {
+        return 0.0;
+    }
+    let s = config.scale.clamp(0.3, 3.0);
+    let xf = x as f32;
+    let yf = y as f32;
+    let raw = match config.pattern {
+        AsciiPattern::Clouds => {
+            let cloud = ascii_fbm(xf * 0.07 * s + seed_x, yf * 0.14 * s + seed_y);
+            (falloff * (0.3 + 1.2 * cloud)).clamp(0.0, 1.0).powf(1.25)
+        }
+        AsciiPattern::Matrix => {
+            let col_seed = (seed_x * 13.0) as i32;
+            let col = (xf / (2.0 / s).max(1.0)).floor() as i32;
+            let active = ascii_hash(col, col_seed + 3);
+            if active < 0.36 {
+                return 0.0;
+            }
+            let period = 10.0 + ascii_hash(col, col_seed + 7) * 18.0;
+            let phase = ascii_hash(col, col_seed + 19) * period;
+            let trail = ((yf * s + phase).rem_euclid(period)) / period;
+            // Bright head at bottom of streak, trailing off upward.
+            let streak = trail.powf(2.2);
+            let jitter = 0.72 + 0.28 * ascii_hash(x as i32, y as i32 + col_seed);
+            (falloff * streak * jitter).clamp(0.0, 1.0)
+        }
+        AsciiPattern::Waves => {
+            let w1 = (xf * 0.16 * s + yf * 0.24 * s + seed_x * 0.1).sin();
+            let w2 = (xf * 0.07 * s - yf * 0.36 * s + seed_y * 0.1).sin();
+            let w3 = ((xf * 0.11 - yf * 0.09) * s + (seed_x + seed_y) * 0.05).cos();
+            let wave = ((w1 * 0.45 + w2 * 0.35 + w3 * 0.20) * 0.5 + 0.5).clamp(0.0, 1.0);
+            (falloff * wave.powf(1.35)).clamp(0.0, 1.0)
+        }
+        AsciiPattern::Grid => {
+            let step_x = (6.0 / s).round().max(2.0) as usize;
+            let step_y = (3.0 / s).round().max(2.0) as usize;
+            let on_x = x % step_x == 0;
+            let on_y = y % step_y == 0;
+            let base = if on_x && on_y {
+                1.0
+            } else if on_x || on_y {
+                0.35
+            } else {
+                0.0
+            };
+            let mod_noise = 0.55 + 0.45 * ascii_fbm(xf * 0.05 + seed_x, yf * 0.10 + seed_y);
+            (falloff * base * mod_noise).clamp(0.0, 1.0)
+        }
+        AsciiPattern::Rings => {
+            let (ox, oy) = origin_point(config.origin);
+            let dx = u - ox;
+            let dy = (v - oy) * 0.85;
+            let dist = (dx * dx + dy * dy).sqrt();
+            let ring = (dist * 28.0 * s + seed_x * 0.03).sin() * 0.5 + 0.5;
+            let crisp = ring.powf(2.4);
+            (falloff * crisp).clamp(0.0, 1.0)
+        }
+        AsciiPattern::Topo => {
+            let elev = ascii_fbm(xf * 0.055 * s + seed_x, yf * 0.11 * s + seed_y);
+            let bands = (elev * 6.0 * s).fract();
+            let ridge = 1.0 - (bands - 0.5).abs() * 2.0;
+            let contour = if ridge > 0.72 {
+                ((ridge - 0.72) / 0.28).powf(0.8)
+            } else {
+                0.0
+            };
+            (falloff * contour).clamp(0.0, 1.0)
+        }
+        AsciiPattern::Stars => {
+            let salt = (seed_x * 7.0) as i32;
+            let h = ascii_hash(x as i32 + salt, y as i32 - salt);
+            let threshold = (0.945 - (s - 1.0) * 0.025).clamp(0.84, 0.975);
+            if h < threshold {
+                0.0
+            } else {
+                let sparkle = (h - threshold) / (1.0 - threshold);
+                (falloff * (0.35 + 0.65 * sparkle)).clamp(0.0, 1.0)
+            }
+        }
+        AsciiPattern::Custom => 0.0,
+    };
+    raw
 }
 
 pub(super) struct AsciiBand {
@@ -119,46 +257,149 @@ pub(super) struct AsciiRow {
     pub bands: Vec<AsciiBand>,
 }
 
-/// Build one pre-split row per screen row. Density is highest at the
-/// top-right corner and falls away toward the bottom-left; fractal noise
-/// breaks the gradient into cloud-like contours instead of a clean radial.
-/// Pre-splitting bands and pre-computing alpha once per resize avoids hundreds
-/// of heap allocations and text-shaping runs on every UI frame.
-pub(super) fn ascii_background_rows(cols: usize, rows: usize) -> std::sync::Arc<Vec<AsciiRow>> {
-    let last = (ASCII_RAMP.len() - 1) as f32;
-    let (seed_x, seed_y) = ascii_seed();
+/// Builds a character grid for `AsciiPattern::Custom` from user-supplied multi-line ASCII art.
+fn custom_art_rows(cols: usize, rows: usize, config: &AsciiThemeConfig) -> Vec<Vec<char>> {
+    let raw_art = config
+        .custom_art
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(DEFAULT_CUSTOM_ART);
+    let art_lines: Vec<Vec<char>> = raw_art.lines().map(|l| l.chars().collect()).collect();
+    if art_lines.is_empty() {
+        return vec![vec![' '; cols]; rows];
+    }
+    let art_h = art_lines.len();
+    let art_w = art_lines.iter().map(|l| l.len()).max().unwrap_or(1).max(1);
+
+    let mut grid = vec![vec![' '; cols]; rows];
+    match config.custom_art_mode {
+        AsciiArtMode::Tile => {
+            let pad_x = 4usize;
+            let pad_y = 2usize;
+            let stride_x = art_w + pad_x;
+            let stride_y = art_h + pad_y;
+            for y in 0..rows {
+                let ay = y % stride_y;
+                if ay >= art_h {
+                    continue;
+                }
+                let src = &art_lines[ay];
+                for x in 0..cols {
+                    let ax = x % stride_x;
+                    if ax < src.len() {
+                        grid[y][x] = src[ax];
+                    }
+                }
+            }
+        }
+        AsciiArtMode::Single => {
+            let margin_x = 3usize.min(cols / 6);
+            let margin_y = 2usize.min(rows / 6);
+            let start_x = match config.origin {
+                AsciiOrigin::TopLeft | AsciiOrigin::BottomLeft => margin_x,
+                AsciiOrigin::TopRight | AsciiOrigin::BottomRight => {
+                    cols.saturating_sub(art_w + margin_x)
+                }
+                AsciiOrigin::Center | AsciiOrigin::Full => cols.saturating_sub(art_w) / 2,
+            };
+            let start_y = match config.origin {
+                AsciiOrigin::TopLeft | AsciiOrigin::TopRight => margin_y,
+                AsciiOrigin::BottomLeft | AsciiOrigin::BottomRight => {
+                    rows.saturating_sub(art_h + margin_y)
+                }
+                AsciiOrigin::Center | AsciiOrigin::Full => rows.saturating_sub(art_h) / 2,
+            };
+            for (dy, src) in art_lines.iter().enumerate() {
+                let y = start_y + dy;
+                if y >= rows {
+                    break;
+                }
+                for (dx, &ch) in src.iter().enumerate() {
+                    let x = start_x + dx;
+                    if x >= cols {
+                        break;
+                    }
+                    grid[y][x] = ch;
+                }
+            }
+        }
+    }
+    grid
+}
+
+/// Generates pre-split rows and alpha bands for the viewport grid.
+/// UTF-8 safe: slices by character index, supporting Unicode ramps (`░▒▓█`, Braille, etc.).
+pub(super) fn ascii_background_rows(
+    cols: usize,
+    rows: usize,
+    config: &AsciiThemeConfig,
+) -> std::sync::Arc<Vec<AsciiRow>> {
+    if !config.enabled || cols == 0 || rows == 0 {
+        return std::sync::Arc::new(Vec::new());
+    }
+
+    let ramp = resolved_ramp(config);
+    let last = (ramp.len() - 1) as f32;
+    let (seed_x, seed_y) = resolved_seed(config);
+    let custom_grid = (config.pattern == AsciiPattern::Custom)
+        .then(|| custom_art_rows(cols, rows, config));
+    let use_dither = matches!(
+        config.pattern,
+        AsciiPattern::Clouds | AsciiPattern::Waves | AsciiPattern::Rings
+    );
+
     let mut out = Vec::with_capacity(rows);
     for y in 0..rows {
         let position = (y as f32 + 0.5) / rows as f32;
-        let mut line = String::with_capacity(cols);
-        for x in 0..cols {
-            let u = (x as f32 + 0.5) / cols as f32;
-            let cloud = ascii_fbm(x as f32 * 0.07 + seed_x, y as f32 * 0.14 + seed_y);
-            let t = (ascii_falloff(u, position) * (0.3 + 1.2 * cloud)).clamp(0.0, 1.0).powf(1.25);
-            let dithered = t * last + (ascii_dither(x, y) - 0.5) * 0.9;
-            let index = dithered.round().clamp(0.0, last) as usize;
-            line.push(ASCII_RAMP[index] as char);
-        }
-        // Bottom rows where every character is a space need no text runs at all.
-        if line.bytes().all(|b| b == b' ') {
+        let line_chars: Vec<char> = if let Some(ref grid) = custom_grid {
+            grid[y].clone()
+        } else {
+            let mut chars = Vec::with_capacity(cols);
+            for x in 0..cols {
+                let u = (x as f32 + 0.5) / cols as f32;
+                let t = sample_pattern(x, y, u, position, config, seed_x, seed_y);
+                let val = if use_dither {
+                    t * last + (ascii_dither(x, y) - 0.5) * 0.9
+                } else {
+                    t * last
+                };
+                let index = val.round().clamp(0.0, last) as usize;
+                chars.push(ramp[index]);
+            }
+            chars
+        };
+
+        if line_chars.iter().all(|&c| c == ' ') {
             out.push(AsciiRow { position, bands: Vec::new() });
             continue;
         }
+
         let mut bands = Vec::with_capacity(ASCII_BANDS);
+        let len = line_chars.len();
         for band in 0..ASCII_BANDS {
-            let start = band * line.len() / ASCII_BANDS;
-            let end = (band + 1) * line.len() / ASCII_BANDS;
+            let start = band * len / ASCII_BANDS;
+            let end = (band + 1) * len / ASCII_BANDS;
             if start == end {
                 continue;
             }
-            let u = ((start + end) as f32 * 0.5) / line.len() as f32;
+            let u = ((start + end) as f32 * 0.5) / len as f32;
+            let base_alpha = if config.pattern == AsciiPattern::Custom
+                && config.custom_art_mode == AsciiArtMode::Single
+            {
+                config.opacity.unwrap_or(ASCII_ALPHA).clamp(0.0, 1.0)
+            } else {
+                ascii_cell_alpha_for(u, position, config)
+            };
+            let slice_text: String = line_chars[start..end].iter().collect();
             bands.push(AsciiBand {
-                text: SharedString::from(line[start..end].to_string()),
-                base_alpha: ascii_cell_alpha(u, position),
+                text: SharedString::from(slice_text),
+                base_alpha,
             });
         }
-        // Trim trailing all-space bands so GPUI skips shaping invisible runs.
-        while bands.last().is_some_and(|b| b.base_alpha <= 0.001 || b.text.bytes().all(|c| c == b' ')) {
+        while bands
+            .last()
+            .is_some_and(|b| b.base_alpha <= 0.001 || b.text.chars().all(|c| c == ' '))
+        {
             bands.pop();
         }
         out.push(AsciiRow { position, bands });
@@ -166,32 +407,71 @@ pub(super) fn ascii_background_rows(cols: usize, rows: usize) -> std::sync::Arc<
     std::sync::Arc::new(out)
 }
 
+/// Compact string lines for the Theme Studio live preview mockup.
+pub(super) fn ascii_preview_lines(config: &AsciiThemeConfig, cols: usize, rows: usize) -> Vec<String> {
+    if !config.enabled || cols == 0 || rows == 0 {
+        return Vec::new();
+    }
+    if config.pattern == AsciiPattern::Custom {
+        return custom_art_rows(cols, rows, config)
+            .into_iter()
+            .map(|row| row.into_iter().collect())
+            .collect();
+    }
+    let ramp = resolved_ramp(config);
+    let last = (ramp.len() - 1) as f32;
+    let (seed_x, seed_y) = resolved_seed(config);
+    let mut lines = Vec::with_capacity(rows);
+    for y in 0..rows {
+        let v = (y as f32 + 0.5) / rows as f32;
+        let mut line = String::with_capacity(cols);
+        for x in 0..cols {
+            let u = (x as f32 + 0.5) / cols as f32;
+            let t = sample_pattern(x, y, u, v, config, seed_x, seed_y);
+            let idx = (t * last).round().clamp(0.0, last) as usize;
+            line.push(ramp[idx]);
+        }
+        lines.push(line);
+    }
+    lines
+}
+
 impl AppView {
-    /// Subtle ASCII field behind the whole shell. Rows and bands are cached by
-    /// grid size; the accent color is applied at paint time, so switching themes
-    /// recolors the field without regenerating it. A theme change also
-    /// replays the entrance - the art itself carries the transition, sliding
-    /// back in from the right with the top row arriving first.
+    /// Customizable ASCII art backdrop behind the shell. Rows and bands are cached
+    /// by `(cols, rows, config_fingerprint)` so theme edits regenerate cleanly.
     pub(super) fn render_ascii_background(&mut self, window: &Window, cx: &Context<Self>) -> AnyElement {
-        // Kit's mono family resolves per platform (Menlo / Consolas /
-        // DejaVu) and falls back to an installed family, so the grid always
-        // has a real monospace face whose advance it can rely on.
-        let font_size = cx.theme().mono_font_size;
-        let line_height = font_size.as_f32();
+        let style = crate::theme::active_style();
+        let config = &style.ascii;
+        if !config.enabled {
+            return div().into_any_element();
+        }
+
+        let font_size = config
+            .font_size
+            .map(px)
+            .unwrap_or(cx.theme().mono_font_size);
+        let line_height = font_size.as_f32().max(8.0);
         let viewport = window.viewport_size();
         let cols = ((viewport.width.as_f32() / (line_height * ASCII_CELL_RATIO)).ceil() as usize).max(1);
         let grid_rows = ((viewport.height.as_f32() / line_height).ceil() as usize).max(1);
-        if self.ascii_dims != (cols, grid_rows) {
-            self.ascii_rows = ascii_background_rows(cols, grid_rows);
+        let fingerprint = config.grid_fingerprint();
+        if self.ascii_dims != (cols, grid_rows) || self.ascii_fingerprint != fingerprint {
+            self.ascii_rows = ascii_background_rows(cols, grid_rows, config);
             self.ascii_dims = (cols, grid_rows);
+            self.ascii_fingerprint = fingerprint;
         }
         let font_family = cx.theme().mono_font_family.clone();
-        let color = cx.theme().primary;
-        // On true black the same ink reads far fainter than on the lifted
-        // greys of the other themes, so it gets extra gain there.
-        let gain = if cx.theme().background.l < 0.03 { ASCII_OLED_GAIN } else { 1.0 };
+        let color = config.color.unwrap_or(cx.theme().primary);
+        // Apply OLED gain only when the theme hasn't explicitly overridden opacity.
+        let gain = if config.opacity.is_none() && cx.theme().background.l < 0.03 {
+            ASCII_OLED_GAIN
+        } else {
+            1.0
+        };
         let rows = std::sync::Arc::clone(&self.ascii_rows);
-        div()
+        let animate = config.animate == AsciiAnimate::Sweep && !cx.reduce_motion();
+
+        let container = div()
             .absolute()
             .top(px(0.))
             .left(px(0.))
@@ -199,10 +479,36 @@ impl AppView {
             .h_full()
             .overflow_hidden()
             .flex()
-            .flex_col()
+            .flex_col();
+
+        if !animate {
+            return container
+                .children(rows.iter().map(|row| {
+                    if row.bands.is_empty() {
+                        return div().h(px(line_height)).flex_none();
+                    }
+                    div()
+                        .h(px(line_height))
+                        .flex_none()
+                        .font_family(font_family.clone())
+                        .text_size(font_size)
+                        .line_height(px(line_height))
+                        .whitespace_nowrap()
+                        .child(div().flex().flex_none().children(row.bands.iter().map(|band| {
+                            div()
+                                .flex_none()
+                                .text_color(Hsla {
+                                    a: (band.base_alpha * gain).min(1.0),
+                                    ..color
+                                })
+                                .child(band.text.clone())
+                        })))
+                }))
+                .into_any_element();
+        }
+
+        container
             .with_animation(
-                // The id carries the theme generation: a new one restarts the
-                // entrance instead of leaving the field parked mid-frame.
                 format!("ascii-field-{}", self.theme_seq),
                 Animation::new(Duration::from_millis(ASCII_SWEEP_MS)),
                 move |field, delta| {
@@ -210,8 +516,6 @@ impl AppView {
                         if row.bands.is_empty() {
                             return div().h(px(line_height)).flex_none();
                         }
-                        // The wave reaches each row in turn; a row holds its
-                        // start offset until then.
                         let local = ((delta - row.position * ASCII_SWEEP_STAGGER)
                             / (1.0 - ASCII_SWEEP_STAGGER))
                             .clamp(0.0, 1.0);
