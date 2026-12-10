@@ -522,6 +522,23 @@ export const setButtonMapping = (
   });
 
 /**
+ * A keyboard key on a Razer button. Only the Viper Mini's client carries
+ * `setKeyboardMapping`, and `layer` selects Standard (0) or Hypershift (1).
+ */
+export const setRazerKeyboardMapping = (
+  info: HidInterfaceInfo,
+  control: string,
+  modifiers: number,
+  usage: number,
+  layer = 0,
+): Promise<unknown> =>
+  withClient(info, "setKeyboardMapping", async (client) => {
+    const keyboard = (client as unknown as { setKeyboardMapping?: (c: string, key: { mods: number; usage: number }, layer?: number) => Promise<unknown> }).setKeyboardMapping;
+    if (!keyboard) throw new Error("setKeyboardMapping not supported");
+    return keyboard.call(client, control, { mods: modifiers, usage }, layer);
+  });
+
+/**
  * Scroll-up / scroll-down / sensitivity-button toggles - Razer gives them
  * their own command and deliberately keeps them out of
  * `RAZER_BUTTON_MAPPINGS`, so sending one through `setButtonMapping` always

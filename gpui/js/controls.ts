@@ -10,6 +10,7 @@ import { macroPanel } from "./macros";
 import { extraControls, isExtraControl, writeExtra } from "./extra-controls";
 import { keychronControls, writeKeychron } from "./keychron-controls";
 import { isStageControl, stageSections, writeStage } from "./dpi-stages";
+import { parseShortcut } from "./keys";
 import { RAZER_BUTTON_CONTROLS, RAZER_BUTTON_CONTROL_LABEL, RAZER_BUTTON_MAPPINGS, RAZER_LOCKED_BUTTON_CONTROL, RAZER_TOGGLE_CONTROLS, RAZER_TOGGLE_CONTROL_INFO, VIPER_MINI_BUTTON_CONTROLS, VIPER_MINI_BUTTON_MAPPINGS } from "@openmouse/protocol/razer";
 import { EGG_BUTTON_NAMES, EGG_BUTTON_MAPPINGS } from "@openmouse/protocol/drivers/endgame/egg-op1-hid";
 import { TEEVOLUTION_PERFORMANCE_TIME_LABELS } from "@openmouse/protocol/teevolution";
@@ -26,6 +27,7 @@ type Control =
   | { id: string; label: string; description?: string; kind: "stepped"; options: Option[]; current: string | number | null }
   | { id: string; label: string; description?: string; kind: "toggle"; current: boolean }
   | { id: string; label: string; description?: string; kind: "number"; min: number; max: number; step?: number; decimals?: number; unit?: string; zeroLabel?: string; current: number }
+  | { id: string; label: string; description?: string; kind: "shortcut"; current: string | null }
   | { id: string; label: string; description?: string; kind: "info"; current: string };
 type Section = { title: string; controls: Control[] };
 
@@ -62,6 +64,34 @@ function razerAndEgg(brand: string, s: any): Section[] {
         current: s.razerButtonMappings?.[c] ?? null,
       })),
     });
+    // Keyboard keys, for the models whose client implements `setKeyboardMapping`
+    // (the Viper Mini today). The capture writes the same `Keyboard: Ctrl+F13`
+    // form the Xiaomi and Logitech cards use, and the dispatcher turns it into
+    // the mods+usage pair the mouse stores.
+    if (Array.isArray(s.razerButtonOptions)) {
+      const keyRow = (c: string, prefix: string): Control => ({
+        id: `${prefix}.${c}`,
+        label: (RAZER_BUTTON_CONTROL_LABEL as any)[c],
+        description: "Press this button and it sends the key you capture.",
+        kind: "shortcut" as const,
+        current: s.razerButtonMappings?.[c] ?? null,
+      });
+      out.push({
+        title: "Razer - Keyboard",
+        controls: controls.filter((c: string) => c !== RAZER_LOCKED_BUTTON_CONTROL).map((c: string) => keyRow(c, "razer.key")),
+      });
+      if (s.razerHypershiftWritable === true) {
+        out.push({
+          title: "Razer - Hypershift keyboard",
+          controls: controls
+            .filter((c: string) => c !== RAZER_LOCKED_BUTTON_CONTROL)
+            .map((c: string): Control => ({
+              ...keyRow(c, "razer.hskey"),
+              current: s.razerHypershiftMappings?.[c] ?? null,
+            })),
+        });
+      }
+    }
     // The Hypershift layer is only editable on drivers that accept writes to it.
     // Its values are what this session wrote, never a read: the firmware answers
     // a class 0x02 read with whichever layer was written last.
@@ -1066,6 +1096,10 @@ export async function writeControl(info: HidInterfaceInfo, status: any, id: stri
   if (id.startsWith("lf.debounce.")) return callClientMethod(info, "setLunaFuryButtonDebounce", id.split(".")[2], Number(value));
   if (family === "razer" && kind === "button") return w.setButtonMapping(info, rest as any, value);
   if (family === "razer" && kind === "hypershift") return w.setButtonMapping(info, rest as any, value, 1);
+  if (family === "razer" && (kind === "key" || kind === "hskey")) {
+    const { modifiers, usage } = parseShortcut(String(value));
+    return w.setRazerKeyboardMapping(info, rest as string, modifiers, usage, kind === "hskey" ? 1 : 0);
+  }
   if (family === "egg" && kind === "button") return w.setButtonMapping(info, Number(rest), value);
   if (family === "egg" && kind === "debounce") return w.setMulticlickFilter(info, Number(rest), Number(value));
   throw new Error(`Unknown control ${id}`);
