@@ -22,15 +22,36 @@ import { bindingFor } from "./lib/logitech-commands";
 import type { HidInterfaceInfo } from "./native-hid/tauri-hid-device";
 import type { DeviceCapabilities } from "./native-hid/write";
 
-type Option = { value: string | number; label: string };
-type Control =
-  | { id: string; label: string; description?: string; kind: "choice"; options: Option[]; current: string | number | null }
-  | { id: string; label: string; description?: string; kind: "stepped"; options: Option[]; current: string | number | null }
-  | { id: string; label: string; description?: string; kind: "toggle"; current: boolean }
-  | { id: string; label: string; description?: string; kind: "number"; min: number; max: number; step?: number; decimals?: number; unit?: string; zeroLabel?: string; current: number }
-  | { id: string; label: string; description?: string; kind: "shortcut"; current: string | null }
-  | { id: string; label: string; description?: string; kind: "info"; current: string };
-type Section = { title: string; controls: Control[] };
+export type Option = { value: string | number | boolean; label: string };
+/** Every control kind `render_control` understands; the renderer dispatches on the string. */
+export type ControlKind =
+  | "choice" | "stepped" | "toggle" | "number" | "info" | "shortcut"
+  | "button" | "openFile" | "openImage" | "saveFile" | "text" | "color"
+  | "key" | "keyboard" | "toggleKey" | "socd" | "consumer" | "action";
+
+/**
+ * One editable row. The per-kind shapes are not modelled separately: the Rust
+ * side reads a string kind and the fields it needs, and narrowing this to a
+ * discriminated union only produced casts at every producer without catching a
+ * real mistake. What matters here is that ids, labels and every field a kind
+ * reads are spelled right.
+ */
+export type Control = {
+  id: string;
+  label: string;
+  description?: string;
+  kind: ControlKind;
+  current?: string | number | boolean | null;
+  options?: Option[];
+  min?: number;
+  max?: number;
+  step?: number;
+  decimals?: number;
+  unit?: string;
+  zeroLabel?: string;
+  disabled?: boolean;
+};
+export type Section = { title: string; controls: Control[] };
 
 /** App preferences the layout depends on, pushed in by the host (`setPrefs`). */
 let linkLeftRight: boolean | null = null;

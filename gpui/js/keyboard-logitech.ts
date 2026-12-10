@@ -16,11 +16,13 @@ const selected = new Map<string, number>();
 const liveGameKeys = new Map<string, string>();
 
 export const isLogitechKeyboardControl = (action: string) => action.startsWith(`control:${PREFIX}`);
-const text = (id: string, label: string, current: string, description?: string) => ({ id: PREFIX + id, label, kind: "text", current, description });
-const info = (id: string, label: string, current: string) => ({ id: PREFIX + id, label, kind: "info", current });
-const toggle = (id: string, label: string, current: boolean) => ({ id: PREFIX + id, label, kind: "toggle", current });
+const text = (id: string, label: string, current: string, description?: string) => ({ id: PREFIX + id, label, kind: "text" as const, current, description });
+const info = (id: string, label: string, current: string) => ({ id: PREFIX + id, label, kind: "info" as const, current });
+const toggle = (id: string, label: string, current: boolean) => ({ id: PREFIX + id, label, kind: "toggle" as const, current });
 const choice = (id: string, label: string, current: number, options: { value: number; label: string }[]) =>
-  ({ id: PREFIX + id, label, kind: "choice", current, options });
+  ({ id: PREFIX + id, label, kind: "choice" as const, current, options });
+import type { Section } from "./controls";
+
 const timer = (seconds: number | null) => seconds === null ? "Never" : String(seconds);
 const hex = (color: LogitechRgbColor) => `#${[color.red, color.green, color.blue].map(v => v.toString(16).padStart(2, "0")).join("")}`;
 
@@ -100,7 +102,7 @@ export async function logitechKeyboardSections(client: LogitechKeyboardHidClient
     controls.push(text(profileId + "game", "Store Game Mode keys", "", "Type key names separated by commas, such as A, F5. Use None for factory keys only."));
     if (profile.bindings) controls.push(text(profileId + "binding", "Store key assignment", "", "For example F5 = Ctrl+B, or F5 = Original. Fn+F1 toggles key assignments."));
   }
-  const sections = [
+  const sections: Section[] = [
     { title: "Onboard memory", controls: [
       choice("active", "Active profile", memory.enabled ? memory.activeSlot : 0, [{ value: 0, label: "Software mode" }, ...options]),
       choice("slot", "Edit profile", profile.slot, options),

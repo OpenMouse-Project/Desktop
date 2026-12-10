@@ -121,7 +121,7 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
     const candidate = await resolveCandidate(key);
     await travel.stop(key);
     if (isMockKey(key)) return JSON.stringify(action === "read" ? [] : true);
-    if (candidate.kind === "keyboard") return JSON.stringify(await keyboardMacroOp(candidate.info, action, args));
+    if ((candidate as any).kind === "keyboard") return JSON.stringify(await keyboardMacroOp(candidate.info, action, args));
     return JSON.stringify(await macroOp(candidate.info, lastStatus.get(key) ?? {}, action, args));
   },
   /** Keys, actuation and lighting of a keyboard. */
@@ -155,7 +155,7 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
     });
     if (!mock && device.brand === "Logitech") {
       const status = device.status as any;
-      const options: number[] | null = await withLogitechClient(candidate.info, "getDpiOptions", (client: any) => client.getDpiOptions()).catch(() => null);
+      const options = await withLogitechClient(candidate.info, "getDpiOptions", (client: any) => client.getDpiOptions()).catch(() => null) as number[] | null;
       if (options && options.length > 1) {
         const sorted = [...options].sort((a, b) => a - b);
         status.dpiOptions = sorted;
