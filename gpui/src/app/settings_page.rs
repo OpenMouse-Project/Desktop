@@ -316,7 +316,7 @@ impl AppView {
                 )
                 .children(reset),
             )
-            .child(div().pl(px(ROW_INDENT)).child(accents))
+            .child(h_flex().pl(px(ROW_INDENT)).child(accents))
             .child(settings_divider(cx))
             .child(self.render_effect_slider(
                 IconName::Droplets,
@@ -471,6 +471,15 @@ impl AppView {
         }
 
         card = card.child(settings_divider(cx)).child(self.render_switch_row(
+            "full-charge-switch",
+            IconName::BatteryFull,
+            "Fully charged alerts",
+            "Show an on-screen notice when a charging mouse reaches 100%.",
+            self.settings.full_charge_alert,
+            cx,
+        ));
+
+        card = card.child(settings_divider(cx)).child(self.render_switch_row(
             "low-battery-switch",
             IconName::BatteryLow,
             "Low battery alerts",
@@ -517,17 +526,8 @@ impl AppView {
                     )
                     .child(test),
                 )
-                .child(div().pl(px(ROW_INDENT)).child(chips));
+                .child(h_flex().pl(px(ROW_INDENT)).child(chips));
         }
-
-        card = card.child(settings_divider(cx)).child(self.render_switch_row(
-            "full-charge-switch",
-            IconName::BatteryFull,
-            "Fully charged alerts",
-            "Show an on-screen notice when a charging mouse reaches 100%.",
-            self.settings.full_charge_alert,
-            cx,
-        ));
 
         card = card.child(settings_divider(cx)).child(self.render_switch_row(
             "overlay-switch",
@@ -580,7 +580,7 @@ impl AppView {
                     "Which corner of the screen notifications appear in.",
                     cx,
                 ))
-                .child(div().pl(px(ROW_INDENT)).child(corners));
+                .child(h_flex().pl(px(ROW_INDENT)).child(corners));
         }
 
         card
@@ -606,11 +606,29 @@ impl AppView {
     }
 
     pub(super) fn render_settings(&self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let appearance = self.render_appearance_card(cx);
-        let general = self.render_general_card(cx);
-        let devices = self.render_devices_card(cx);
-        let notifications = self.render_notifications_card(cx);
-        let troubleshooting = self.render_troubleshooting_card(cx);
+        const TABS: [(IconName, &str, &str); 5] = [
+            (IconName::Palette, "Appearance", "Choose a theme and adjust the window backdrop."),
+            (IconName::SlidersHorizontal, "General", "How the app starts."),
+            (IconName::Mouse, "Devices", "How changes reach your mouse."),
+            (IconName::Bell, "Tray & notifications", "Taskbar battery icon, low-battery alerts, and on-screen notifications."),
+            (IconName::Wrench, "Troubleshooting", "Help with finding what went wrong."),
+        ];
+        let selected = self.settings_tab.min(TABS.len() - 1);
+        let body = match selected {
+            0 => self.render_appearance_card(cx),
+            1 => self.render_general_card(cx),
+            2 => self.render_devices_card(cx),
+            3 => self.render_notifications_card(cx),
+            _ => self.render_troubleshooting_card(cx),
+        };
+        let mut tab_bar = segmented(cx);
+        for (index, (_, label, _)) in TABS.iter().enumerate() {
+            tab_bar = tab_bar.child(self.chip(format!("settings-tab-{index}"), label.to_string(), index == selected, cx, move |this, cx| {
+                this.settings_tab = index;
+                cx.notify();
+            }));
+        }
+        let (icon, title, description) = TABS[selected];
         div()
             .size_full()
             .overflow_y_scrollbar()
@@ -620,60 +638,17 @@ impl AppView {
                     .p_6()
                     .flex()
                     .flex_col()
-                    .gap_8()
+                    .gap_6()
                     .child(
                         div()
                             .flex()
                             .flex_col()
                             .gap_1()
-                            .child(
-                                div()
-                                    .text_xl()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child("Settings"),
-                            )
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child("Appearance and app preferences"),
-                            ),
+                            .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child("Settings"))
+                            .child(div().text_sm().text_color(cx.theme().muted_foreground).child("Appearance and app preferences")),
                     )
-                    .child(settings_section(
-                        IconName::Palette,
-                        "Appearance",
-                        "Choose a theme and adjust the window backdrop.",
-                        appearance,
-                        cx,
-                    ))
-                    .child(settings_section(
-                        IconName::SlidersHorizontal,
-                        "General",
-                        "How the app starts.",
-                        general,
-                        cx,
-                    ))
-                    .child(settings_section(
-                        IconName::Mouse,
-                        "Devices",
-                        "How changes reach your mouse.",
-                        devices,
-                        cx,
-                    ))
-                    .child(settings_section(
-                        IconName::Bell,
-                        "Tray & notifications",
-                        "Taskbar battery icon, low-battery alerts, and on-screen notifications.",
-                        notifications,
-                        cx,
-                    ))
-                    .child(settings_section(
-                        IconName::Wrench,
-                        "Troubleshooting",
-                        "Help with finding what went wrong.",
-                        troubleshooting,
-                        cx,
-                    )),
+                    .child(tab_bar)
+                    .child(settings_section(icon, title, description, body, cx)),
             )
             .into_any_element()
     }
