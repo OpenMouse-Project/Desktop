@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::marketplace::{
-    build_theme_css_with_ascii, hsla_to_hex, parse_css_color, parse_css_theme, quote_css_string,
+    build_theme_css_with_ascii, hsla_to_css_hex, parse_css_color, parse_css_theme, quote_css_string,
     sanitize_id, AsciiAnimate, AsciiArtMode, AsciiOrigin, AsciiPattern, AsciiThemeConfig,
     BackdropFit, BackdropThemeConfig, CssTheme, InstalledTheme, LayoutThemeConfig, NavStyle,
     TypographyConfig, UiDensity,
@@ -272,8 +272,22 @@ impl StudioTab {
     }
 }
 
+static STUDIO_SESSION_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Formats a CSS numeric value without rounding away fractional overrides.
+fn fmt_css_num(v: f32) -> String {
+    if (v - v.round()).abs() < 1e-4 {
+        format!("{}", v.round() as i64)
+    } else {
+        let s = format!("{v:.3}");
+        s.trim_end_matches('0').trim_end_matches('.').to_string()
+    }
+}
+
 /// Live state for the open Theme Studio editor.
 pub(super) struct ThemeStudio {
+    session_id: u64,
+    backdrop_image_req_id: u64,
     editing_id: Option<String>,
     tab: StudioTab,
     name: Entity<InputState>,
@@ -342,23 +356,23 @@ impl ThemeStudio {
                     t.description.clone(),
                     t.is_light,
                     [
-                        hsla_to_hex(t.bg),
-                        hsla_to_hex(t.sidebar),
-                        hsla_to_hex(t.muted),
-                        hsla_to_hex(t.border),
-                        hsla_to_hex(t.fg),
-                        hsla_to_hex(t.muted_fg),
-                        hsla_to_hex(t.accent),
-                        hsla_to_hex(t.danger.unwrap_or_else(|| parse_css_color("#f43f5e").unwrap())),
+                        hsla_to_css_hex(t.bg),
+                        hsla_to_css_hex(t.sidebar),
+                        hsla_to_css_hex(t.muted),
+                        hsla_to_css_hex(t.border),
+                        hsla_to_css_hex(t.fg),
+                        hsla_to_css_hex(t.muted_fg),
+                        hsla_to_css_hex(t.accent),
+                        hsla_to_css_hex(t.danger.unwrap_or_else(|| parse_css_color("#f43f5e").unwrap())),
                     ],
                     [
-                        t.card.map(hsla_to_hex).unwrap_or_default(),
-                        t.titlebar.map(hsla_to_hex).unwrap_or_default(),
-                        t.success.map(hsla_to_hex).unwrap_or_default(),
-                        t.warning.map(hsla_to_hex).unwrap_or_default(),
-                        t.info.map(hsla_to_hex).unwrap_or_default(),
-                        t.selection.map(hsla_to_hex).unwrap_or_default(),
-                        t.input.map(hsla_to_hex).unwrap_or_default(),
+                        t.card.map(hsla_to_css_hex).unwrap_or_default(),
+                        t.titlebar.map(hsla_to_css_hex).unwrap_or_default(),
+                        t.success.map(hsla_to_css_hex).unwrap_or_default(),
+                        t.warning.map(hsla_to_css_hex).unwrap_or_default(),
+                        t.info.map(hsla_to_css_hex).unwrap_or_default(),
+                        t.selection.map(hsla_to_css_hex).unwrap_or_default(),
+                        t.input.map(hsla_to_css_hex).unwrap_or_default(),
                     ],
                     t.typography.clone(),
                     t.ascii.clone(),
@@ -434,7 +448,7 @@ impl ThemeStudio {
                 .placeholder(super::ascii::DEFAULT_ASCII_RAMP)
                 .default_value(ascii_chars_val)
         });
-        let ascii_col_val = ascii.color.map(hsla_to_hex).unwrap_or_default();
+        let ascii_col_val = ascii.color.map(hsla_to_css_hex).unwrap_or_default();
         let ascii_color_input = cx.new(|cx| InputState::new(window, cx).placeholder("Follow accent").default_value(ascii_col_val.clone()));
         let ascii_color_picker = {
             let init = ascii.color.unwrap_or_else(|| parse_css_color("#38bdf8").unwrap());
@@ -443,8 +457,8 @@ impl ThemeStudio {
         let ascii_art_val = ascii.custom_art.clone().unwrap_or_default();
         let ascii_art_editor = cx.new(|cx| EditorState::new(window, cx).default_value(ascii_art_val));
 
-        let gf_val = backdrop.gradient_from.map(hsla_to_hex).unwrap_or_default();
-        let gt_val = backdrop.gradient_to.map(hsla_to_hex).unwrap_or_default();
+        let gf_val = backdrop.gradient_from.map(hsla_to_css_hex).unwrap_or_default();
+        let gt_val = backdrop.gradient_to.map(hsla_to_css_hex).unwrap_or_default();
         let grad_from_input = cx.new(|cx| InputState::new(window, cx).placeholder("None").default_value(gf_val));
         let grad_from_picker = {
             let init = backdrop.gradient_from.unwrap_or_else(|| parse_css_color("#38bdf8").unwrap());
@@ -582,6 +596,8 @@ impl ThemeStudio {
             grad_to_picker,
             css_editor,
             syncing: false,
+            session_id: STUDIO_SESSION_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1,
+            backdrop_image_req_id: 0,
             _subs: subs,
         }
     }
@@ -626,10 +642,10 @@ impl ThemeStudio {
             tokens.push(("mono-font-family".to_string(), quote_css_string(&mono_font)));
         }
         if let Some(sz) = self.typography.font_size {
-            tokens.push(("font-size".to_string(), format!("{sz:.0}px")));
+            tokens.push(("font-size".to_string(), format!("{}px", fmt_css_num(sz))));
         }
         if let Some(sz) = self.typography.mono_font_size {
-            tokens.push(("mono-font-size".to_string(), format!("{sz:.0}px")));
+            tokens.push(("mono-font-size".to_string(), format!("{}px", fmt_css_num(sz))));
         }
         if let Some(file) = self.typography.font_file.as_deref().filter(|s| !s.is_empty()) {
             tokens.push(("font-file".to_string(), quote_css_string(file)));
@@ -638,68 +654,68 @@ impl ThemeStudio {
             tokens.push(("mono-font-file".to_string(), quote_css_string(file)));
         }
 
-        // ASCII art.
+        // ASCII art (always preserve configured settings even when currently disabled
+        // or switched away from Custom so re-enabling restores them).
         if !self.ascii.enabled {
             tokens.push(("ascii-enabled".to_string(), "false".to_string()));
-        } else {
-            if self.ascii.pattern != AsciiPattern::Clouds {
-                tokens.push(("ascii-pattern".to_string(), self.ascii.pattern.as_str().to_string()));
-            }
-            let chars_val = self.ascii_chars_input.read(cx).value().to_string();
-            if !chars_val.is_empty() {
-                tokens.push(("ascii-chars".to_string(), quote_css_string(&chars_val)));
-            }
-            if self.ascii.origin != AsciiOrigin::TopRight {
-                tokens.push(("ascii-origin".to_string(), self.ascii.origin.as_str().to_string()));
-            }
-            if let Some(op) = self.ascii.opacity {
-                tokens.push(("ascii-opacity".to_string(), format!("{op:.2}")));
-            }
-            let ascii_col = self.ascii_color_input.read(cx).value().trim().to_string();
-            if !ascii_col.is_empty() {
-                tokens.push(("ascii-color".to_string(), ascii_col));
-            }
-            if let Some(sz) = self.ascii.font_size {
-                tokens.push(("ascii-size".to_string(), format!("{sz:.0}px")));
-            }
-            if (self.ascii.scale - 1.0).abs() > 0.01 {
-                tokens.push(("ascii-scale".to_string(), format!("{:.2}", self.ascii.scale)));
-            }
-            if (self.ascii.reach - 0.9).abs() > 0.01 {
-                tokens.push(("ascii-reach".to_string(), format!("{:.2}", self.ascii.reach)));
-            }
-            if self.ascii.animate != AsciiAnimate::Sweep {
-                tokens.push(("ascii-animate".to_string(), self.ascii.animate.as_str().to_string()));
-            }
-            if let Some(seed) = self.ascii.seed {
-                tokens.push(("ascii-seed".to_string(), seed.to_string()));
-            }
-            if self.ascii.pattern == AsciiPattern::Custom && self.ascii.custom_art_mode != AsciiArtMode::Single {
-                tokens.push(("ascii-art-mode".to_string(), self.ascii.custom_art_mode.as_str().to_string()));
-            }
+        }
+        if self.ascii.pattern != AsciiPattern::Clouds {
+            tokens.push(("ascii-pattern".to_string(), self.ascii.pattern.as_str().to_string()));
+        }
+        let chars_val = self.ascii_chars_input.read(cx).value().to_string();
+        if !chars_val.is_empty() {
+            tokens.push(("ascii-chars".to_string(), quote_css_string(&chars_val)));
+        }
+        if self.ascii.origin != AsciiOrigin::TopRight {
+            tokens.push(("ascii-origin".to_string(), self.ascii.origin.as_str().to_string()));
+        }
+        if let Some(op) = self.ascii.opacity {
+            tokens.push(("ascii-opacity".to_string(), fmt_css_num(op)));
+        }
+        let ascii_col = self.ascii_color_input.read(cx).value().trim().to_string();
+        if !ascii_col.is_empty() {
+            tokens.push(("ascii-color".to_string(), ascii_col));
+        }
+        if let Some(sz) = self.ascii.font_size {
+            tokens.push(("ascii-size".to_string(), format!("{}px", fmt_css_num(sz))));
+        }
+        if (self.ascii.scale - 1.0).abs() > 1e-4 {
+            tokens.push(("ascii-scale".to_string(), fmt_css_num(self.ascii.scale)));
+        }
+        if (self.ascii.reach - 0.9).abs() > 1e-4 {
+            tokens.push(("ascii-reach".to_string(), fmt_css_num(self.ascii.reach)));
+        }
+        if self.ascii.animate != AsciiAnimate::Sweep {
+            tokens.push(("ascii-animate".to_string(), self.ascii.animate.as_str().to_string()));
+        }
+        if let Some(seed) = self.ascii.seed {
+            tokens.push(("ascii-seed".to_string(), seed.to_string()));
+        }
+        if self.ascii.custom_art_mode != AsciiArtMode::Single {
+            tokens.push(("ascii-art-mode".to_string(), self.ascii.custom_art_mode.as_str().to_string()));
         }
 
         // Layout & surfaces.
         if let Some(r) = self.layout.radius {
-            tokens.push(("radius".to_string(), format!("{r:.0}px")));
+            tokens.push(("radius".to_string(), format!("{}px", fmt_css_num(r))));
         }
         if let Some(r) = self.layout.radius_lg {
-            tokens.push(("radius-lg".to_string(), format!("{r:.0}px")));
+            tokens.push(("radius-lg".to_string(), format!("{}px", fmt_css_num(r))));
         }
-        if (self.layout.border_width - 1.0).abs() > 0.01 {
-            tokens.push(("border-width".to_string(), format!("{:.0}px", self.layout.border_width)));
+        if (self.layout.border_width - 1.0).abs() > 1e-4 {
+            tokens.push(("border-width".to_string(), format!("{}px", fmt_css_num(self.layout.border_width))));
         }
         if let Some(op) = self.layout.border_opacity {
-            tokens.push(("border-opacity".to_string(), format!("{op:.2}")));
+            tokens.push(("border-opacity".to_string(), fmt_css_num(op)));
         }
         if let Some(op) = self.layout.card_opacity {
-            tokens.push(("card-opacity".to_string(), format!("{op:.2}")));
+            tokens.push(("card-opacity".to_string(), fmt_css_num(op)));
         }
         if let Some(op) = self.layout.sidebar_opacity {
-            tokens.push(("sidebar-opacity".to_string(), format!("{op:.2}")));
+            tokens.push(("sidebar-opacity".to_string(), fmt_css_num(op)));
         }
         if let Some(w) = self.layout.sidebar_width {
-            tokens.push(("sidebar-width".to_string(), format!("{w:.0}px")));
+            tokens.push(("sidebar-width".to_string(), format!("{}px", fmt_css_num(w))));
         }
         if self.layout.nav_style != NavStyle::Pill {
             tokens.push(("nav-style".to_string(), self.layout.nav_style.as_str().to_string()));
@@ -721,17 +737,17 @@ impl ThemeStudio {
             tokens.push(("bg-gradient-to".to_string(), gt.clone()));
         }
         if !gf.is_empty() || !gt.is_empty() {
-            if (self.backdrop.gradient_angle - 135.0).abs() > 0.5 {
-                tokens.push(("bg-gradient-angle".to_string(), format!("{:.0}", self.backdrop.gradient_angle)));
+            if (self.backdrop.gradient_angle - 135.0).abs() > 1e-4 {
+                tokens.push(("bg-gradient-angle".to_string(), fmt_css_num(self.backdrop.gradient_angle)));
             }
-            if (self.backdrop.gradient_opacity - 0.35).abs() > 0.01 {
-                tokens.push(("bg-gradient-opacity".to_string(), format!("{:.2}", self.backdrop.gradient_opacity)));
+            if (self.backdrop.gradient_opacity - 0.35).abs() > 1e-4 {
+                tokens.push(("bg-gradient-opacity".to_string(), fmt_css_num(self.backdrop.gradient_opacity)));
             }
         }
         if let Some(img) = self.backdrop.image.as_deref().filter(|s| !s.is_empty()) {
             tokens.push(("bg-image".to_string(), quote_css_string(img)));
-            if (self.backdrop.image_opacity - 0.22).abs() > 0.01 {
-                tokens.push(("bg-image-opacity".to_string(), format!("{:.2}", self.backdrop.image_opacity)));
+            if (self.backdrop.image_opacity - 0.22).abs() > 1e-4 {
+                tokens.push(("bg-image-opacity".to_string(), fmt_css_num(self.backdrop.image_opacity)));
             }
             if self.backdrop.image_fit != BackdropFit::Cover {
                 tokens.push(("bg-image-fit".to_string(), self.backdrop.image_fit.as_str().to_string()));
@@ -751,7 +767,7 @@ impl ThemeStudio {
             .map(|(k, v)| (k.as_str(), v.as_str()))
             .collect();
         let art_val = self.ascii_art_editor.read(cx).value().to_string();
-        let art_block = if self.ascii.pattern == AsciiPattern::Custom && !art_val.trim().is_empty() {
+        let art_block = if !art_val.trim().is_empty() {
             Some(art_val.as_str())
         } else {
             None
@@ -818,7 +834,7 @@ impl AppView {
         }
         let Some(input) = studio.colors.get(idx).cloned() else { return };
         studio.syncing = true;
-        input.update(cx, |state, cx| state.set_value(hsla_to_hex(color), window, cx));
+        input.update(cx, |state, cx| state.set_value(hsla_to_css_hex(color), window, cx));
         self.finish_studio_visual_sync(window, cx);
     }
 
@@ -835,7 +851,7 @@ impl AppView {
         }
         let Some(input) = studio.extra_colors.get(idx).cloned() else { return };
         studio.syncing = true;
-        input.update(cx, |state, cx| state.set_value(hsla_to_hex(color), window, cx));
+        input.update(cx, |state, cx| state.set_value(hsla_to_css_hex(color), window, cx));
         self.finish_studio_visual_sync(window, cx);
     }
 
@@ -856,7 +872,7 @@ impl AppView {
             SinglePicker::GradTo => studio.grad_to_input.clone(),
         };
         studio.syncing = true;
-        input.update(cx, |state, cx| state.set_value(hsla_to_hex(color), window, cx));
+        input.update(cx, |state, cx| state.set_value(hsla_to_css_hex(color), window, cx));
         self.finish_studio_visual_sync(window, cx);
     }
 
@@ -965,7 +981,7 @@ impl AppView {
             parsed.danger.unwrap_or_else(|| parse_css_color("#f43f5e").unwrap()),
         ];
         for ((ent, picker), hsla) in color_ents.iter().zip(picker_ents.iter()).zip(core_hsla.into_iter()) {
-            let hex = hsla_to_hex(hsla);
+            let hex = hsla_to_css_hex(hsla);
             if !ent.read(cx).value().trim().eq_ignore_ascii_case(&hex) {
                 ent.update(cx, |s, cx| s.set_value(hex, window, cx));
             }
@@ -984,7 +1000,7 @@ impl AppView {
         for ((ent, picker), opt) in extra_ents.iter().zip(extra_picker_ents.iter()).zip(extra_opts.into_iter()) {
             match opt {
                 Some(hsla) => {
-                    let hex = hsla_to_hex(hsla);
+                    let hex = hsla_to_css_hex(hsla);
                     if !ent.read(cx).value().trim().eq_ignore_ascii_case(&hex) {
                         ent.update(cx, |s, cx| s.set_value(hex, window, cx));
                     }
@@ -998,7 +1014,7 @@ impl AppView {
         set_if_diff(&mono_font_ent, parsed.typography.mono_font_family.as_deref().unwrap_or(""), window, cx);
         set_if_diff(&ascii_chars_ent, parsed.ascii.chars.as_deref().unwrap_or(""), window, cx);
         if let Some(c) = parsed.ascii.color {
-            set_if_diff(&ascii_color_ent, &hsla_to_hex(c), window, cx);
+            set_if_diff(&ascii_color_ent, &hsla_to_css_hex(c), window, cx);
             ascii_picker_ent.update(cx, |s, cx| s.set_value(c, window, cx));
         } else {
             set_if_diff(&ascii_color_ent, "", window, cx);
@@ -1009,13 +1025,13 @@ impl AppView {
             ascii_art_ent.update(cx, |s, cx| s.set_value(owned, window, cx));
         }
         if let Some(c) = parsed.backdrop.gradient_from {
-            set_if_diff(&gf_ent, &hsla_to_hex(c), window, cx);
+            set_if_diff(&gf_ent, &hsla_to_css_hex(c), window, cx);
             gf_picker_ent.update(cx, |s, cx| s.set_value(c, window, cx));
         } else {
             set_if_diff(&gf_ent, "", window, cx);
         }
         if let Some(c) = parsed.backdrop.gradient_to {
-            set_if_diff(&gt_ent, &hsla_to_hex(c), window, cx);
+            set_if_diff(&gt_ent, &hsla_to_css_hex(c), window, cx);
             gt_picker_ent.update(cx, |s, cx| s.set_value(c, window, cx));
         } else {
             set_if_diff(&gt_ent, "", window, cx);
@@ -1107,6 +1123,9 @@ impl AppView {
     }
 
     fn import_studio_font(&mut self, for_mono: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session_id) = self.theme_studio.as_ref().map(|s| s.session_id) else {
+            return;
+        };
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -1123,25 +1142,30 @@ impl AppView {
                 .await;
             let _ = cx.update_window(win, |_, window, cx| {
                 if let Some(entity) = view.upgrade() {
-                    entity.update(cx, |this: &mut Self, cx| match imported {
-                        Ok((filename, dest)) => {
-                            if let Err(err) = crate::theme::load_font_file(&dest, cx) {
-                                this.show_toast(err, true, cx);
-                                return;
-                            }
-                            let updated_fonts = crate::theme::available_font_families(cx);
-                            if let Some(studio) = &mut this.theme_studio {
-                                studio.available_fonts = updated_fonts;
-                                if for_mono {
-                                    studio.typography.mono_font_file = Some(filename.clone());
-                                } else {
-                                    studio.typography.font_file = Some(filename.clone());
-                                }
-                            }
-                            this.sync_studio_visual_to_css(window, cx);
-                            this.show_toast(format!("Loaded font “{filename}” — pick its family name below."), false, cx);
+                    entity.update(cx, |this: &mut Self, cx| {
+                        if this.theme_studio.as_ref().is_none_or(|s| s.session_id != session_id) {
+                            return;
                         }
-                        Err(err) => this.show_toast(err, true, cx),
+                        match imported {
+                            Ok((filename, dest)) => {
+                                if let Err(err) = crate::theme::load_font_file(&dest, cx) {
+                                    this.show_toast(err, true, cx);
+                                    return;
+                                }
+                                let updated_fonts = crate::theme::available_font_families(cx);
+                                if let Some(studio) = &mut this.theme_studio {
+                                    studio.available_fonts = updated_fonts;
+                                    if for_mono {
+                                        studio.typography.mono_font_file = Some(filename.clone());
+                                    } else {
+                                        studio.typography.font_file = Some(filename.clone());
+                                    }
+                                }
+                                this.sync_studio_visual_to_css(window, cx);
+                                this.show_toast(format!("Loaded font “{filename}” — pick its family name below."), false, cx);
+                            }
+                            Err(err) => this.show_toast(err, true, cx),
+                        }
                     });
                 }
             });
@@ -1150,6 +1174,12 @@ impl AppView {
     }
 
     fn import_studio_backdrop_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((session_id, req_id)) = self.theme_studio.as_mut().map(|s| {
+            s.backdrop_image_req_id = s.backdrop_image_req_id.wrapping_add(1);
+            (s.session_id, s.backdrop_image_req_id)
+        }) else {
+            return;
+        };
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -1166,15 +1196,22 @@ impl AppView {
                 .await;
             let _ = cx.update_window(win, |_, window, cx| {
                 if let Some(entity) = view.upgrade() {
-                    entity.update(cx, |this: &mut Self, cx| match imported {
-                        Ok(asset_rel) => {
-                            if let Some(studio) = &mut this.theme_studio {
-                                studio.backdrop.image = Some(asset_rel.clone());
-                            }
-                            this.sync_studio_visual_to_css(window, cx);
-                            this.show_toast(format!("Added backdrop image ({asset_rel})"), false, cx);
+                    entity.update(cx, |this: &mut Self, cx| {
+                        if this.theme_studio.as_ref().is_none_or(|s| {
+                            s.session_id != session_id || s.backdrop_image_req_id != req_id
+                        }) {
+                            return;
                         }
-                        Err(err) => this.show_toast(err, true, cx),
+                        match imported {
+                            Ok(asset_rel) => {
+                                if let Some(studio) = &mut this.theme_studio {
+                                    studio.backdrop.image = Some(asset_rel.clone());
+                                }
+                                this.sync_studio_visual_to_css(window, cx);
+                                this.show_toast(format!("Added backdrop image ({asset_rel})"), false, cx);
+                            }
+                            Err(err) => this.show_toast(err, true, cx),
+                        }
                     });
                 }
             });
@@ -2507,6 +2544,7 @@ impl AppView {
                                         .label("Clear")
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             if let Some(s) = &mut this.theme_studio {
+                                                s.backdrop_image_req_id = s.backdrop_image_req_id.wrapping_add(1);
                                                 s.backdrop.image = None;
                                             }
                                             this.sync_studio_visual_to_css(window, cx);
@@ -2743,20 +2781,41 @@ impl AppView {
         let p_rad_sm = px((p_layout.radius.unwrap_or(8.0) * 0.75).min(12.0));
         let p_bw = px(p_layout.border_width);
         let p_card = Hsla { a: p_layout.card_opacity.unwrap_or(0.82), ..p_card_base };
-        let p_side_fill = Hsla { a: p_layout.sidebar_opacity.unwrap_or(0.55).max(0.25), ..p_sidebar };
+        let p_side_fill = Hsla { a: p_layout.sidebar_opacity.unwrap_or(0.55), ..p_sidebar };
         let preview_title = studio.name.read(cx).value().to_string();
 
+        let p_ui_scale = (draft
+            .as_ref()
+            .and_then(|t| t.typography.font_size)
+            .unwrap_or(14.0)
+            / 14.0)
+            .clamp(0.75, 1.5);
+        let p_title_size = px(13.0 * p_ui_scale);
+        let p_body_size = px(11.0 * p_ui_scale);
+        let p_ascii_px = (p_ascii.font_size.unwrap_or(12.0) * 0.85).clamp(7.0, 20.0);
+        let p_ascii_lh = (p_ascii_px * 1.35).max(9.0);
+
         let mini_ascii_lines = super::ascii::ascii_preview_lines(&p_ascii, 36, 13);
+        let mini_ascii_alpha = match p_ascii.opacity {
+            Some(op) if op <= 0.0 => 0.0,
+            Some(op) => (op * 2.2).clamp(0.08, 0.7),
+            None => (0.14 * 2.2_f32).clamp(0.08, 0.7),
+        };
         let mini_ascii_color = Hsla {
-            a: (p_ascii.opacity.unwrap_or(0.14) * 2.2).clamp(0.08, 0.7),
+            a: mini_ascii_alpha,
             ..p_ascii.color.unwrap_or(p_accent)
         };
         let has_preview_grad = p_backdrop.gradient_from.is_some() || p_backdrop.gradient_to.is_some();
+        let preview_image = p_backdrop
+            .image
+            .as_deref()
+            .and_then(crate::marketplace::resolve_theme_asset);
 
         let active_nav = {
             let is_solid = p_layout.nav_style == NavStyle::Solid;
             let is_outline = p_layout.nav_style == NavStyle::Outline;
             let is_pill = p_layout.nav_style == NavStyle::Pill;
+            let is_bar = p_layout.nav_style == NavStyle::Bar;
             let nav_ink = if is_solid { p_accent_fg } else { p_fg };
             h_flex()
                 .gap_1p5()
@@ -2765,10 +2824,12 @@ impl AppView {
                 .py_1()
                 .rounded(p_rad_sm)
                 .when(is_pill, |el| el.bg(Hsla { a: 0.18, ..p_accent }))
+                .when(is_bar, |el| el.bg(Hsla { a: 0.10, ..p_accent }))
                 .when(is_solid, |el| el.bg(p_accent))
                 .when(is_outline, |el| el.border_1().border_color(p_accent).bg(Hsla { a: 0.08, ..p_accent }))
+                .when(is_bar, |el| el.child(div().w(px(3.)).h(px(12.)).rounded_full().bg(p_accent)))
                 .child(div().size(px(6.)).rounded_full().bg(if is_solid { p_accent_fg } else { p_accent }))
-                .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(nav_ink).child("Overview"))
+                .child(div().text_size(p_body_size).font_weight(FontWeight::MEDIUM).text_color(nav_ink).child("Overview"))
         };
 
         let live_mockup = div()
@@ -2781,6 +2842,23 @@ impl AppView {
             .border_color(p_border)
             .bg(p_bg)
             .font_family(p_font)
+            .when_some(preview_image, |el, path| {
+                let fit = match p_backdrop.image_fit {
+                    BackdropFit::Cover => gpui::ObjectFit::Cover,
+                    BackdropFit::Contain => gpui::ObjectFit::Contain,
+                    BackdropFit::Fill => gpui::ObjectFit::Fill,
+                };
+                el.child(
+                    div()
+                        .absolute()
+                        .top(px(0.))
+                        .left(px(0.))
+                        .w_full()
+                        .h_full()
+                        .opacity(p_backdrop.image_opacity.clamp(0.0, 1.0))
+                        .child(img(path).size_full().object_fit(fit)),
+                )
+            })
             .when(has_preview_grad, |el| {
                 let alpha = p_backdrop.gradient_opacity.clamp(0.0, 1.0);
                 let from = p_backdrop
@@ -2806,7 +2884,7 @@ impl AppView {
                         )),
                 )
             })
-            .when(p_ascii.enabled && !mini_ascii_lines.is_empty(), |el| {
+            .when(p_ascii.enabled && mini_ascii_alpha > 0.0 && !mini_ascii_lines.is_empty(), |el| {
                 el.child(
                     div()
                         .absolute()
@@ -2816,13 +2894,13 @@ impl AppView {
                         .h_full()
                         .overflow_hidden()
                         .font_family(p_mono)
-                        .text_size(px(10.))
-                        .line_height(px(14.))
+                        .text_size(px(p_ascii_px))
+                        .line_height(px(p_ascii_lh))
                         .text_color(mini_ascii_color)
                         .flex()
                         .flex_col()
                         .children(mini_ascii_lines.into_iter().map(|line| {
-                            div().h(px(14.)).whitespace_nowrap().child(line)
+                            div().h(px(p_ascii_lh)).whitespace_nowrap().child(line)
                         })),
                 )
             })
@@ -2841,12 +2919,12 @@ impl AppView {
                             .flex()
                             .flex_col()
                             .gap_2()
-                            .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(p_fg).child("OpenMouse"))
+                            .child(div().text_size(p_body_size).font_weight(FontWeight::SEMIBOLD).text_color(p_fg).child("OpenMouse"))
                             .child(active_nav)
-                            .child(div().px_2().text_xs().text_color(p_muted).child("Games"))
-                            .child(div().px_2().text_xs().text_color(p_muted).child("Marketplace"))
+                            .child(div().px_2().text_size(p_body_size).text_color(p_muted).child("Games"))
+                            .child(div().px_2().text_size(p_body_size).text_color(p_muted).child("Marketplace"))
                             .child(div().flex_1())
-                            .child(div().px_2().text_xs().text_color(p_muted).child("Settings")),
+                            .child(div().px_2().text_size(p_body_size).text_color(p_muted).child("Settings")),
                     )
                     .child(
                         div()
@@ -2863,7 +2941,7 @@ impl AppView {
                                     .gap_1()
                                     .child(
                                         div()
-                                            .text_sm()
+                                            .text_size(p_title_size)
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(p_fg)
                                             .truncate()
@@ -2873,7 +2951,7 @@ impl AppView {
                                                 preview_title
                                             }),
                                     )
-                                    .child(div().text_xs().text_color(p_muted).child("Colors, font, ASCII & shape")),
+                                    .child(div().text_size(p_body_size).text_color(p_muted).child("Colors, font, ASCII & shape")),
                             )
                             .child(
                                 div()

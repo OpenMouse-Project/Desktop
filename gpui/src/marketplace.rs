@@ -689,7 +689,45 @@ pub fn resolve_theme_asset(raw: &str) -> Option<PathBuf> {
             return Some(in_fonts);
         }
     }
+    if let Some(dir) = dirs::config_dir().map(|c| c.join("openmouse")) {
+        let in_root = dir.join(trimmed);
+        if in_root.is_file() {
+            return Some(in_root);
+        }
+    }
     None
+}
+
+/// Allocates a collision-free filename in `dir` for `source`: reuses an
+/// existing file only when it refers to the same path or has identical bytes.
+fn allocate_asset_dest(
+    dir: &Path,
+    stem: &str,
+    ext: &str,
+    source: &Path,
+) -> Result<(String, PathBuf, bool), String> {
+    let source_bytes = std::fs::read(source)
+        .map_err(|e| format!("Could not read source file: {e}"))?;
+    let mut n = 1usize;
+    loop {
+        let filename = if n == 1 {
+            format!("{stem}.{ext}")
+        } else {
+            format!("{stem}-{n}.{ext}")
+        };
+        let dest = dir.join(&filename);
+        if !dest.exists() {
+            return Ok((filename, dest, false));
+        }
+        if source == dest
+            || std::fs::read(&dest)
+                .ok()
+                .is_some_and(|existing| existing == source_bytes)
+        {
+            return Ok((filename, dest, true));
+        }
+        n += 1;
+    }
 }
 
 /// Copies a user-selected `.ttf` or `.otf` font file into `<config_dir>/openmouse/fonts/`
@@ -710,9 +748,8 @@ pub fn import_font_file(source: &Path) -> Result<(String, PathBuf), String> {
         .and_then(|s| s.to_str())
         .map(sanitize_id)
         .unwrap_or_else(|| "custom-font".to_string());
-    let filename = format!("{stem}.{ext}");
-    let dest = dir.join(&filename);
-    if source != dest {
+    let (filename, dest, already_present) = allocate_asset_dest(&dir, &stem, &ext, source)?;
+    if !already_present {
         std::fs::copy(source, &dest).map_err(|e| format!("Could not copy font file: {e}"))?;
     }
     Ok((filename, dest))
@@ -738,9 +775,8 @@ pub fn import_theme_image(source: &Path) -> Result<String, String> {
         .and_then(|s| s.to_str())
         .map(sanitize_id)
         .unwrap_or_else(|| "backdrop".to_string());
-    let filename = format!("{stem}.{ext}");
-    let dest = dir.join(&filename);
-    if source != dest {
+    let (filename, dest, already_present) = allocate_asset_dest(&dir, &stem, &ext, source)?;
+    if !already_present {
         std::fs::copy(source, &dest).map_err(|e| format!("Could not copy image file: {e}"))?;
     }
     Ok(format!("assets/{filename}"))
@@ -923,9 +959,21 @@ pub fn parse_css_theme(id: &str, css: &str) -> Result<CssTheme, String> {
         None
     };
 
+    let pick_font_family = |keys: &[&str]| -> Option<String> {
+        for &k in keys {
+            if let Some(val) = vars.get(k) {
+                let name = first_font_name(val);
+                if !name.is_empty() {
+                    return Some(name);
+                }
+            }
+        }
+        None
+    };
+
     let typography = TypographyConfig {
-        font_family: pick_str(&["font-family", "font", "ui-font"]).map(|s| first_font_name(&s)),
-        mono_font_family: pick_str(&["mono-font-family", "mono-font", "font-mono"]).map(|s| first_font_name(&s)),
+        font_family: pick_font_family(&["font-family", "font", "ui-font"]),
+        mono_font_family: pick_font_family(&["mono-font-family", "mono-font", "font-mono"]),
         font_size: pick_px(&["font-size", "ui-font-size"], 11.0, 22.0),
         mono_font_size: pick_px(&["mono-font-size", "font-mono-size"], 10.0, 24.0),
         font_file: pick_str(&["font-file", "ui-font-file"]),
@@ -1058,10 +1106,34 @@ pub fn parse_css_theme(id: &str, css: &str) -> Result<CssTheme, String> {
 }
 
 fn first_font_name(raw: &str) -> String {
-    raw.split(',')
-        .next()
-        .map(unquote_css_value)
-        .unwrap_or_default()
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    let mut split_at = raw.len();
+    for (idx, c) in raw.char_indices() {
+        if let Some(q) = quote {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == q {
+                quote = None;
+            }
+            continue;
+        }
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if c == '\\' {
+            escaped = true;
+        } else if c == '"' || c == '\'' {
+            quote = Some(c);
+        } else if c == ',' {
+            split_at = idx;
+            break;
+        }
+    }
+    unquote_css_value(&raw[..split_at])
 }
 
 fn parse_css_px(raw: &str) -> Option<f32> {
@@ -1174,19 +1246,70 @@ fn title_case_id(id: &str) -> String {
         .join(" ")
 }
 
+/// Returns slices of every real `/* ... */` CSS comment block (ignoring `/*`
+/// inside quoted strings and respecting backslash escapes).
+fn iter_css_comments(css: &str) -> Vec<&str> {
+    let bytes = css.as_bytes();
+    let mut comments = Vec::new();
+    let mut i = 0;
+    let mut quote: Option<u8> = None;
+    let mut escaped = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == q {
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        if escaped {
+            escaped = false;
+            i += 1;
+            continue;
+        }
+        if b == b'\\' {
+            escaped = true;
+            i += 1;
+            continue;
+        }
+        if b == b'"' || b == b'\'' {
+            quote = Some(b);
+            i += 1;
+            continue;
+        }
+        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+            let start = i + 2;
+            let Some(rel_end) = css[start..].find("*/") else {
+                break;
+            };
+            comments.push(&css[start..start + rel_end]);
+            i = start + rel_end + 2;
+            continue;
+        }
+        i += 1;
+    }
+    comments
+}
+
+fn is_ascii_comment_marker(line: &str) -> bool {
+    let trimmed = line.trim();
+    trimmed.eq_ignore_ascii_case("@ascii")
+        || (trimmed.len() > 6
+            && trimmed[..6].eq_ignore_ascii_case("@ascii")
+            && trimmed.as_bytes()[6].is_ascii_whitespace())
+}
+
 /// Extracts `@key: value` pairs from `/* ... */` block comments (skipping `/* @ascii ... */` art blocks).
 pub(crate) fn parse_metadata_comments(css: &str) -> HashMap<String, String> {
     let mut map = HashMap::new();
-    let mut rest = css;
-    while let Some(start) = rest.find("/*") {
-        rest = &rest[start + 2..];
-        let Some(end) = rest.find("*/") else { break };
-        let comment = &rest[..end];
+    for comment in iter_css_comments(css) {
         let first_non_empty = comment.lines().map(|l| l.trim()).find(|l| !l.is_empty()).unwrap_or("");
-        if first_non_empty.eq_ignore_ascii_case("@ascii")
-            || first_non_empty.to_ascii_lowercase().starts_with("@ascii ")
-        {
-            rest = &rest[end + 2..];
+        if is_ascii_comment_marker(first_non_empty) {
             continue;
         }
         for line in comment.lines() {
@@ -1201,7 +1324,6 @@ pub(crate) fn parse_metadata_comments(css: &str) -> HashMap<String, String> {
                 }
             }
         }
-        rest = &rest[end + 2..];
     }
     map
 }
@@ -1209,26 +1331,17 @@ pub(crate) fn parse_metadata_comments(css: &str) -> HashMap<String, String> {
 /// Extracts raw multi-line custom ASCII art from a `/* @ascii ... */` comment block.
 /// Leading spaces on each art line are preserved so alignment stays intact.
 pub(crate) fn parse_ascii_comment_block(css: &str) -> Option<String> {
-    let mut rest = css;
-    while let Some(start) = rest.find("/*") {
-        rest = &rest[start + 2..];
-        let Some(end) = rest.find("*/") else { break };
-        let comment = &rest[..end];
+    for comment in iter_css_comments(css) {
         let mut lines = comment.lines();
-        let first = lines.next().unwrap_or("").trim();
-        if first.eq_ignore_ascii_case("@ascii") || first.to_ascii_lowercase().starts_with("@ascii ") {
-            let mut body: Vec<&str> = lines.collect();
-            while body.first().is_some_and(|l| l.trim().is_empty()) {
-                body.remove(0);
-            }
-            while body.last().is_some_and(|l| l.trim().is_empty()) {
-                body.pop();
-            }
-            if !body.is_empty() {
-                return Some(body.join("\n"));
+        let marker = lines.find(|l| !l.trim().is_empty())?;
+        if is_ascii_comment_marker(marker) {
+            let body: Vec<&str> = lines.collect();
+            let first_non_blank = body.iter().position(|l| !l.trim().is_empty());
+            let last_non_blank = body.iter().rposition(|l| !l.trim().is_empty());
+            if let (Some(start), Some(end)) = (first_non_blank, last_non_blank) {
+                return Some(body[start..=end].join("\n"));
             }
         }
-        rest = &rest[end + 2..];
     }
     None
 }
@@ -1255,6 +1368,12 @@ pub(crate) fn parse_css_variables(css: &str) -> HashMap<String, String> {
             i += 1;
             continue;
         }
+        if c == '\\' && i + 1 < chars.len() {
+            stripped.push(c);
+            stripped.push(chars[i + 1]);
+            i += 2;
+            continue;
+        }
         if c == '/' && i + 1 < chars.len() && chars[i + 1] == '*' {
             i += 2;
             while i + 1 < chars.len() && !(chars[i] == '*' && chars[i + 1] == '/') {
@@ -1274,7 +1393,8 @@ pub(crate) fn parse_css_variables(css: &str) -> HashMap<String, String> {
     let mut current = String::new();
     let mut quote: Option<char> = None;
     let mut escaped = false;
-    for c in stripped.chars() {
+    let mut schars = stripped.chars();
+    while let Some(c) = schars.next() {
         if let Some(q) = quote {
             current.push(c);
             if escaped {
@@ -1283,6 +1403,13 @@ pub(crate) fn parse_css_variables(css: &str) -> HashMap<String, String> {
                 escaped = true;
             } else if c == q {
                 quote = None;
+            }
+            continue;
+        }
+        if c == '\\' {
+            current.push(c);
+            if let Some(next) = schars.next() {
+                current.push(next);
             }
             continue;
         }
@@ -1331,6 +1458,20 @@ pub fn hsla_to_hex(color: Hsla) -> String {
     format!("#{r:02x}{g:02x}{b:02x}")
 }
 
+/// Converts an [`Hsla`] color to `#rrggbb` when opaque or `#rrggbbaa` when translucent.
+pub fn hsla_to_css_hex(color: Hsla) -> String {
+    let rgba: gpui_kit::Rgba = color.into();
+    let r = (rgba.r.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let g = (rgba.g.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let b = (rgba.b.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let a = (rgba.a.clamp(0.0, 1.0) * 255.0).round() as u8;
+    if a == 255 {
+        format!("#{r:02x}{g:02x}{b:02x}")
+    } else {
+        format!("#{r:02x}{g:02x}{b:02x}{a:02x}")
+    }
+}
+
 /// Builds a clean, formatted `.css` theme file from structured studio fields.
 pub fn build_theme_css(
     name: &str,
@@ -1368,14 +1509,17 @@ pub fn build_theme_css_with_ascii(
             out.push_str(&format!("  --{k}: {val};\n"));
         }
     }
+    let inline_art = ascii_art_block
+        .filter(|art| !art.trim().is_empty() && art.contains("*/"));
+    if let Some(art) = inline_art {
+        out.push_str(&format!("  --ascii-art: {};\n", quote_css_string(art)));
+    }
     out.push_str("}\n");
     if let Some(art) = ascii_art_block {
-        if !art.trim().is_empty() {
-            // Avoid accidentally closing the CSS comment block if the art contains `*/`.
-            let safe_art = art.replace("*/", "* /");
+        if !art.trim().is_empty() && inline_art.is_none() {
             out.push_str("\n/* @ascii\n");
-            out.push_str(&safe_art);
-            if !safe_art.ends_with('\n') {
+            out.push_str(art);
+            if !art.ends_with('\n') {
                 out.push('\n');
             }
             out.push_str("*/\n");

@@ -115,6 +115,11 @@ function parseCssVariables(css) {
       else if (c === quote) quote = null;
       continue;
     }
+    if (c === "\\" && i + 1 < css.length) {
+      stripped += c + css[i + 1];
+      i += 1;
+      continue;
+    }
     if (c === "/" && css[i + 1] === "*") {
       i += 2;
       while (i + 1 < css.length && !(css[i] === "*" && css[i + 1] === "/")) i++;
@@ -129,7 +134,8 @@ function parseCssVariables(css) {
   let current = "";
   quote = null;
   escaped = false;
-  for (const c of stripped) {
+  for (let i = 0; i < stripped.length; i++) {
+    const c = stripped[i];
     if (quote) {
       current += c;
       if (escaped) escaped = false;
@@ -137,7 +143,10 @@ function parseCssVariables(css) {
       else if (c === quote) quote = null;
       continue;
     }
-    if (c === '"' || c === "'") {
+    if (c === "\\" && i + 1 < stripped.length) {
+      current += c + stripped[i + 1];
+      i += 1;
+    } else if (c === '"' || c === "'") {
       quote = c;
       current += c;
     } else if (c === ";" || c === "{" || c === "}") {

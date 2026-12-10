@@ -6,11 +6,8 @@ use crate::marketplace::{AsciiAnimate, AsciiArtMode, AsciiOrigin, AsciiPattern, 
 /// Default character ramp (density 0..max).
 pub(super) const DEFAULT_ASCII_RAMP: &str = " .:-=+*x#%@";
 
-/// Cell width as a fraction of the font size. Monospace advances run from
-/// ~0.55em (Consolas) to ~0.6em (Menlo, DejaVu); deliberately under all of
-/// them, so the trailing columns overflow the window and get clipped instead
-/// of leaving a strip of bare background on the right.
-pub(super) const ASCII_CELL_RATIO: f32 = 0.5;
+/// Fallback cell width ratio when the text system cannot report a glyph advance.
+pub(super) const ASCII_CELL_RATIO: f32 = 0.6;
 
 /// Default ink opacity at the corner the field starts from.
 pub(super) const ASCII_ALPHA: f32 = 0.09;
@@ -451,8 +448,17 @@ impl AppView {
             .map(px)
             .unwrap_or(cx.theme().mono_font_size);
         let line_height = font_size.as_f32().max(8.0);
+        let font_family = cx.theme().mono_font_family.clone();
+        let font_id = window.text_system().resolve_font(&gpui::font(font_family.clone()));
+        let cell_width = window
+            .text_system()
+            .advance(font_id, font_size, 'M')
+            .map(|a| a.width.as_f32())
+            .ok()
+            .filter(|w| w.is_finite() && *w > 1.0)
+            .unwrap_or_else(|| line_height * ASCII_CELL_RATIO);
         let viewport = window.viewport_size();
-        let cols = ((viewport.width.as_f32() / (line_height * ASCII_CELL_RATIO)).ceil() as usize).max(1);
+        let cols = ((viewport.width.as_f32() / cell_width).floor() as usize).max(1);
         let grid_rows = ((viewport.height.as_f32() / line_height).ceil() as usize).max(1);
         let fingerprint = config.grid_fingerprint();
         if self.ascii_dims != (cols, grid_rows) || self.ascii_fingerprint != fingerprint {
@@ -460,7 +466,6 @@ impl AppView {
             self.ascii_dims = (cols, grid_rows);
             self.ascii_fingerprint = fingerprint;
         }
-        let font_family = cx.theme().mono_font_family.clone();
         let color = config.color.unwrap_or(cx.theme().primary);
         // Apply OLED gain only when the theme hasn't explicitly overridden opacity.
         let gain = if config.opacity.is_none() && cx.theme().background.l < 0.03 {
