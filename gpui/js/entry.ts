@@ -185,6 +185,24 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
       (device.status as any).logitechButtons = await withLogitechClient(candidate.info, "readButtons", (client: any) => client.readButtons())
         .catch(() => null);
     }
+    // Logitech Options+ mice with 0x1C00 store persistent onboard remaps separately.
+    if (!mock && device.brand === "Logitech" && (device.status as any).logitechPersistentButtonsSupported === true) {
+      (device.status as any).logitechPersistentButtons = await withLogitechClient(
+        candidate.info,
+        "readPersistentButtons",
+        (client: any) => client.readPersistentButtons(),
+      ).catch(() => null);
+    }
+    // Razer mice with a structured class 0x02 button layout (Basilisk, Naga,
+    // DeathAdder, Viper, Cobra, Orochi) read their live assignments on connect
+    // when they are not already using the legacy `razerButtonMappings` picker.
+    if (!mock && device.brand === "Razer" && (device.status as any).razerButtonLayout && !(device.status as any).razerButtonMappings) {
+      (device.status as any).razerLayoutButtons = await genericCall(
+        candidate.info,
+        "readLayoutButtonActions",
+        { profile: 1 },
+      ).catch(() => null);
+    }
     lastStatus.set(key, device.status);
     lastCaps.set(key, caps);
     return JSON.stringify({
@@ -353,7 +371,7 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
       // A few controls decide which others are shown (a Starlight X switch in
       // TMR mode gains its analog settings, a magnetic button's rapid trigger its
       // sensitivity); their write returns the new layout.
-      if (id.startsWith("slx.mode") || id === "slx.link" || id === "hits.link" || id === "perf.stageCount" || id.startsWith("logi.remap.") || id.startsWith("mag.") || id.startsWith("x.nape.") || id.startsWith("x.xm.") || id.startsWith("x.fmp.name.") || id === "x.lg.name" || id === "x.lg.restoreButtons" || id.endsWith(".curve") || id.endsWith("/mode")) return JSON.stringify({ tabs: describeControls(brand, status, lastCaps.get(key)) });
+      if (id.startsWith("slx.mode") || id === "slx.link" || id === "hits.link" || id === "perf.stageCount" || id.startsWith("logi.remap.") || id.startsWith("mag.") || id.startsWith("x.nape.") || id.startsWith("x.xm.") || id.startsWith("x.fmp.name.") || id === "x.lg.name" || id === "x.lg.restoreButtons" || id.startsWith("x.lg.persist.") || id.startsWith("x.rzbtn.") || id.endsWith(".curve") || id.endsWith("/mode")) return JSON.stringify({ tabs: describeControls(brand, status, lastCaps.get(key)) });
       return JSON.stringify(value);
     }
     if (action === "lighting") {

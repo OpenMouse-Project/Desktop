@@ -17,10 +17,10 @@ const ORDER: Group[] = ["remap", "magnetic", "click", "wheel", "keys"];
 const RULES: [RegExp, Group][] = [
   [/^(mag|hits)\./, "magnetic"],
   [/^slx\.(link|mode|rel|thr|rt|info\.msp)|^x\.fm\.msp\./, "magnetic"],
-  [/^(pulsar\.wheel|fm\.scroll|x\.hit\.scroll)/, "wheel"],
+  [/^(pulsar\.wheel|fm\.scroll|x\.hit\.scroll|x\.razer\.scroll)/, "wheel"],
   [new RegExp(`^gen\\.set/(${WHEEL_FIELDS.join("|")})/`), "wheel"],
   [/^(perf\.debounce|perf\.primaryButton|lf\.(debounce|guard|bottom|buttonRate)|egg\.(slamclick|spdt)|x\.ot\.slamClick)/, "click"],
-  [/^(nin\.(hyperclick|slamclick)|x\.hit\.(spdt|time)|atk\.antiMistouch|incott\.fire|x\.ss\.button6)/, "click"],
+  [/^(nin\.(hyperclick|slamclick)|x\.hit\.(spdt|time)|atk\.antiMistouch|incott\.fire|x\.ss\.button6|x\.lg\.force\.)/, "click"],
   [new RegExp(`^gen\\.set/(${SWITCH_FIELDS.join("|")})/`), "click"],
   [/^(keychron\.(pair|hold)|x\.nape\.(edit|orientation|key|wheel))/, "keys"],
 ];
