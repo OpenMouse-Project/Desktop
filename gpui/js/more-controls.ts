@@ -426,21 +426,30 @@ export async function writeMore(info: HidInterfaceInfo, s: any, id: string, valu
   } else if (id.startsWith("x.lg.persist.")) {
     const cid = Number(id.slice("x.lg.persist.".length));
     const encoded = String(value);
-    if (encoded.startsWith("custom:")) return;
+    if (encoded === "custom" || encoded.startsWith("custom:")) {
+      throw new Error("This custom binding cannot be re-applied from here.");
+    }
+    const nextAction = encoded === "reset" ? undefined : decodeLogiPersist(encoded);
     const entry = await withLogitechClient(info, "remap persistent button", (client: any) =>
       encoded === "reset"
         ? client.resetPersistentButtonAction(cid)
-        : client.setPersistentButtonAction(cid, decodeLogiPersist(encoded)),
+        : client.setPersistentButtonAction(cid, nextAction),
     );
-    if (entry && Array.isArray(s.logitechPersistentButtons)) {
-      s.logitechPersistentButtons = s.logitechPersistentButtons.map((b: any) => (b.controlId === cid ? entry : b));
+    if (Array.isArray(s.logitechPersistentButtons)) {
+      s.logitechPersistentButtons = s.logitechPersistentButtons.map((b: any) =>
+        b.controlId === cid
+          ? (entry ?? { ...b, remapped: encoded !== "reset", action: nextAction })
+          : b,
+      );
     }
   } else if (id.startsWith("x.rzbtn.fixed.")) {
     return;
   } else if (id.startsWith("x.rzbtn.")) {
     const buttonId = Number(id.slice("x.rzbtn.".length));
     const encoded = String(value);
-    if (encoded.startsWith("custom:")) return;
+    if (encoded === "custom" || encoded.startsWith("custom:")) {
+      throw new Error("This custom binding cannot be re-applied from here.");
+    }
     const action = decodeRazerAction(encoded);
     const updated = await callClientMethod(info, "setButtonAction", buttonId, action, { profile: 1 }) as any;
     if (Array.isArray(s.razerLayoutButtons)) {
