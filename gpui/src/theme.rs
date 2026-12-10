@@ -14,9 +14,205 @@
 //! `applyDynamicVibrancy`'s no-transition live preview).
 
 use gpui_kit::component::{ActiveTheme as _, Theme, ThemeColor, ThemeMode};
-use gpui_kit::{App, Hsla, Window};
+use gpui_kit::{px, App, Hsla, Pixels, SharedString, Window};
+use std::borrow::Cow;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
+
+/// Resolved runtime styling from the active CSS theme (typography, ASCII art,
+/// layout geometry, surfaces, and backdrop). Built-in themes use [`ThemeStyle::default`].
+#[derive(Debug, Clone, Default)]
+pub struct ThemeStyle {
+    pub card_bg: Option<Hsla>,
+    pub titlebar_bg: Option<Hsla>,
+    pub typography: crate::marketplace::TypographyConfig,
+    pub ascii: crate::marketplace::AsciiThemeConfig,
+    pub layout: crate::marketplace::LayoutThemeConfig,
+    pub backdrop: crate::marketplace::BackdropThemeConfig,
+}
+
+impl ThemeStyle {
+    pub fn card_opacity(&self) -> f32 {
+        self.layout.card_opacity.unwrap_or(0.82)
+    }
+
+    pub fn card_surface(&self, cx: &App) -> Hsla {
+        let base = self.card_bg.unwrap_or(cx.theme().sidebar);
+        Hsla { a: self.card_opacity(), ..base }
+    }
+
+    pub fn settings_card_surface(&self, cx: &App) -> Hsla {
+        let base = self.card_bg.unwrap_or(cx.theme().sidebar);
+        let alpha = self.layout.card_opacity.unwrap_or(0.45);
+        Hsla { a: alpha, ..base }
+    }
+
+    pub fn sidebar_opacity(&self) -> f32 {
+        self.layout.sidebar_opacity.unwrap_or(0.35)
+    }
+
+    pub fn sidebar_width(&self) -> f32 {
+        self.layout.sidebar_width.unwrap_or(264.0)
+    }
+
+    pub fn border_width(&self) -> f32 {
+        self.layout.border_width
+    }
+
+    pub fn border_color(&self, base: Hsla, default_alpha: f32) -> Hsla {
+        Hsla {
+            a: self.layout.border_opacity.unwrap_or(default_alpha),
+            ..base
+        }
+    }
+
+    pub fn radius_sm(&self) -> Pixels {
+        px(self.layout.radius.map(|r| (r * 0.75).max(0.0)).unwrap_or(6.0))
+    }
+
+    pub fn radius_md(&self) -> Pixels {
+        px(self.layout.radius.unwrap_or(8.0))
+    }
+
+    pub fn radius_lg(&self) -> Pixels {
+        px(self
+            .layout
+            .radius_lg
+            .unwrap_or_else(|| self.layout.radius.map(|r| (r * 1.5).clamp(0.0, 28.0)).unwrap_or(12.0)))
+    }
+
+    pub fn badge_radius(&self) -> Pixels {
+        if self.layout.radius.is_some_and(|r| r <= 0.5) {
+            px(2.)
+        } else {
+            px(999.)
+        }
+    }
+
+    pub fn card_padding(&self) -> Pixels {
+        match self.layout.density {
+            crate::marketplace::UiDensity::Compact => px(12.),
+            crate::marketplace::UiDensity::Comfortable => px(16.),
+            crate::marketplace::UiDensity::Spacious => px(20.),
+        }
+    }
+
+    pub fn card_gap(&self) -> Pixels {
+        match self.layout.density {
+            crate::marketplace::UiDensity::Compact => px(8.),
+            crate::marketplace::UiDensity::Comfortable => px(12.),
+            crate::marketplace::UiDensity::Spacious => px(16.),
+        }
+    }
+
+    pub fn nav_height(&self) -> Pixels {
+        match self.layout.density {
+            crate::marketplace::UiDensity::Compact => px(34.),
+            crate::marketplace::UiDensity::Comfortable => px(40.),
+            crate::marketplace::UiDensity::Spacious => px(44.),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct ThemeDefaults {
+    font_family: SharedString,
+    font_size: Pixels,
+    mono_font_family: SharedString,
+    mono_font_size: Pixels,
+    radius: Pixels,
+    radius_lg: Pixels,
+    shadow: bool,
+}
+
+static THEME_DEFAULTS: OnceLock<ThemeDefaults> = OnceLock::new();
+static ACTIVE_STYLE: RwLock<Option<Arc<ThemeStyle>>> = RwLock::new(None);
+static LOADED_FONTS: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+
+fn capture_defaults(cx: &App) -> &'static ThemeDefaults {
+    THEME_DEFAULTS.get_or_init(|| {
+        let t = cx.theme();
+        ThemeDefaults {
+            font_family: t.font_family.clone(),
+            font_size: t.font_size,
+            mono_font_family: t.mono_font_family.clone(),
+            mono_font_size: t.mono_font_size,
+            radius: t.radius,
+            radius_lg: t.radius_lg,
+            shadow: t.shadow,
+        }
+    })
+}
+
+fn set_active_style(style: ThemeStyle) {
+    if let Ok(mut guard) = ACTIVE_STYLE.write() {
+        *guard = Some(Arc::new(style));
+    }
+}
+
+/// Returns the active [`ThemeStyle`] snapshot (defaults when a built-in theme is active).
+pub fn active_style() -> Arc<ThemeStyle> {
+    if let Ok(guard) = ACTIVE_STYLE.read() {
+        if let Some(style) = guard.as_ref() {
+            return Arc::clone(style);
+        }
+    }
+    Arc::new(ThemeStyle::default())
+}
+
+/// Registers a single `.ttf`/`.otf` font file with GPUI's text system (no-op if already loaded).
+pub fn load_font_file(path: &Path, cx: &mut App) -> Result<(), String> {
+    let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let loaded = LOADED_FONTS.get_or_init(|| Mutex::new(HashSet::new()));
+    if loaded.lock().unwrap_or_else(|e| e.into_inner()).contains(&canonical) {
+        return Ok(());
+    }
+    let bytes = std::fs::read(&canonical).map_err(|e| format!("Could not read font {}: {e}", canonical.display()))?;
+    cx.text_system()
+        .add_fonts(vec![Cow::Owned(bytes)])
+        .map_err(|e| format!("Could not load font {}: {e}", canonical.display()))?;
+    loaded.lock().unwrap_or_else(|e| e.into_inner()).insert(canonical);
+    Ok(())
+}
+
+/// Loads all `.ttf`/`.otf` fonts dropped into `<config_dir>/openmouse/fonts/`.
+pub fn load_custom_fonts(cx: &mut App) {
+    let Some(dir) = crate::marketplace::fonts_dir() else {
+        return;
+    };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let is_font = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("ttf") || e.eq_ignore_ascii_case("otf"));
+        if is_font {
+            if let Err(err) = load_font_file(&path, cx) {
+                crate::logging::log(&format!("[theme] {err}"));
+            }
+        }
+    }
+}
+
+/// Sorted, deduplicated list of user-selectable font families installed on the system
+/// plus any custom fonts loaded from `<config_dir>/openmouse/fonts/`.
+pub fn available_font_families(cx: &App) -> Vec<String> {
+    let mut names: Vec<String> = cx
+        .text_system()
+        .all_font_names()
+        .into_iter()
+        .filter(|name| !name.starts_with('.'))
+        .collect();
+    names.sort_by_key(|n| n.to_lowercase());
+    names.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    names
+}
 
 /// The theme choices the app offers: system follow + Matt dark (default) +
 /// Matt light + wallpaper Dynamic.
@@ -516,6 +712,8 @@ pub fn apply_choice(
     window: Option<&mut Window>,
     cx: &mut App,
 ) {
+    let defaults = capture_defaults(cx).clone();
+    set_active_style(ThemeStyle::default());
     let mut window = window;
     if let Some(w) = window.as_deref_mut() {
         watch_appearance(w);
@@ -532,6 +730,7 @@ pub fn apply_choice(
         } else {
             paint_matt(true, MATT_LIGHT_ACCENT, vibrancy, picked, wallpaper_hex, cx);
         }
+        restore_theme_defaults(&defaults, cx);
         set_surface_opacity(opacity, cx);
         return;
     }
@@ -552,18 +751,54 @@ pub fn apply_choice(
         ThemeChoice::Light => paint_matt(true, MATT_LIGHT_ACCENT, vibrancy, picked, wallpaper_hex, cx),
         ThemeChoice::System => unreachable!(),
     }
+    restore_theme_defaults(&defaults, cx);
     set_surface_opacity(opacity, cx);
 }
 
+fn restore_theme_defaults(defaults: &ThemeDefaults, cx: &mut App) {
+    Theme::update(cx, |theme| {
+        theme.font_family = defaults.font_family.clone();
+        theme.font_size = defaults.font_size;
+        theme.mono_font_family = defaults.mono_font_family.clone();
+        theme.mono_font_size = defaults.mono_font_size;
+        theme.radius = defaults.radius;
+        theme.radius_lg = defaults.radius_lg;
+        theme.shadow = defaults.shadow;
+    });
+}
+
 /// Paints a user-installed or previewed CSS custom theme onto the live GPUI
-/// theme. Mirrors [`apply_choice`] so opacity and mode transitions work
-/// identically to the built-in presets.
+/// theme. Mirrors [`apply_choice`] so opacity, typography, geometry, ASCII art,
+/// and mode transitions all update live in one pass.
 pub fn apply_custom_theme(
     css: &crate::marketplace::CssTheme,
     opacity: f32,
     window: Option<&mut Window>,
     cx: &mut App,
 ) {
+    let defaults = capture_defaults(cx).clone();
+    load_custom_fonts(cx);
+    if let Some(path) = css.typography.font_file.as_deref().and_then(crate::marketplace::resolve_theme_asset) {
+        if let Err(err) = load_font_file(&path, cx) {
+            crate::logging::log(&format!("[theme] {err}"));
+        }
+    }
+    if let Some(path) = css.typography.mono_font_file.as_deref().and_then(crate::marketplace::resolve_theme_asset) {
+        if let Err(err) = load_font_file(&path, cx) {
+            crate::logging::log(&format!("[theme] {err}"));
+        }
+    }
+
+    let style = ThemeStyle {
+        card_bg: css.card,
+        titlebar_bg: css.titlebar,
+        typography: css.typography.clone(),
+        ascii: css.ascii.clone(),
+        layout: css.layout.clone(),
+        backdrop: css.backdrop.clone(),
+    };
+    set_active_style(style);
+
     let mut window = window;
     if let Some(w) = window.as_deref_mut() {
         watch_appearance(w);
@@ -582,11 +817,68 @@ pub fn apply_custom_theme(
         css.accent_fg,
         cx,
     );
-    if let Some(danger) = css.danger {
-        Theme::update(cx, |theme| {
+
+    let radius = css.layout.radius.map(px).unwrap_or(defaults.radius);
+    let radius_lg = css
+        .layout
+        .radius_lg
+        .map(px)
+        .unwrap_or_else(|| css.layout.radius.map(|r| px((r * 1.5).clamp(0.0, 28.0))).unwrap_or(defaults.radius_lg));
+
+    Theme::update(cx, |theme| {
+        if let Some(titlebar) = css.titlebar {
+            theme.colors.title_bar = titlebar;
+        }
+        if let Some(danger) = css.danger {
             theme.colors.danger = danger;
-        });
-    }
+            theme.colors.danger_foreground = best_contrast_ink(danger);
+        }
+        if let Some(success) = css.success {
+            theme.colors.success = success;
+            theme.colors.success_foreground = best_contrast_ink(success);
+        }
+        if let Some(warning) = css.warning {
+            theme.colors.warning = warning;
+            theme.colors.warning_foreground = best_contrast_ink(warning);
+        }
+        if let Some(info) = css.info {
+            theme.colors.info = info;
+            theme.colors.info_foreground = best_contrast_ink(info);
+        }
+        if let Some(selection) = css.selection {
+            theme.colors.selection = selection;
+        }
+        if let Some(input) = css.input {
+            theme.colors.input = input;
+        }
+        theme.colors.sidebar_border = css.border;
+        theme.colors.sidebar_foreground = css.fg;
+        theme.colors.ring = css.accent;
+        theme.colors.slider_bar = css.accent;
+        theme.colors.slider_thumb = css.fg;
+        theme.colors.popover = css.card.unwrap_or(css.sidebar);
+        theme.colors.popover_foreground = css.fg;
+
+        theme.font_family = css
+            .typography
+            .font_family
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(|s| SharedString::from(s.to_string()))
+            .unwrap_or_else(|| defaults.font_family.clone());
+        theme.font_size = css.typography.font_size.map(px).unwrap_or(defaults.font_size);
+        theme.mono_font_family = css
+            .typography
+            .mono_font_family
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(|s| SharedString::from(s.to_string()))
+            .unwrap_or_else(|| defaults.mono_font_family.clone());
+        theme.mono_font_size = css.typography.mono_font_size.map(px).unwrap_or(defaults.mono_font_size);
+        theme.radius = radius;
+        theme.radius_lg = radius_lg;
+        theme.shadow = css.layout.shadow;
+    });
     set_surface_opacity(opacity, cx);
 }
 

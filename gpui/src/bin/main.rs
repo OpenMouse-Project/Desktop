@@ -80,6 +80,7 @@ fn main() {
     });
     app.run(move |cx| {
         init(cx);
+        openmouse_gpui::theme::load_custom_fonts(cx);
 
         let launched_by_os = openmouse_gpui::autostart::launched_by_os();
         #[cfg(target_os = "linux")]

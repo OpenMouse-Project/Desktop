@@ -34,6 +34,7 @@ impl Render for OverlayView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let fg = cx.theme().foreground;
         let muted = cx.theme().muted_foreground;
+        let style = crate::theme::active_style();
 
         let (icon, accent, title, subtitle, badge): (IconName, Hsla, String, Option<String>, Option<String>) =
             match &self.kind {
@@ -43,7 +44,7 @@ impl Render for OverlayView {
                 }
                 OverlayKind::Battery { device, percent } => {
                     let critical = *percent <= 15;
-                    let accent: Hsla = if critical { rgb(0xef4444).into() } else { rgb(0xf59e0b).into() };
+                    let accent: Hsla = if critical { cx.theme().danger } else { cx.theme().warning };
                     let heading = if critical { "Critical battery" } else { "Low battery" };
                     let hint = if critical { "Plug in now" } else { "Plug in soon" };
                     (
@@ -66,7 +67,7 @@ impl Render for OverlayView {
         let icon_tile = div()
             .flex_none()
             .size(px(36.))
-            .rounded(px(8.))
+            .rounded(style.radius_md())
             .bg(Hsla { a: 0.16, ..accent })
             .flex()
             .items_center()
@@ -87,7 +88,7 @@ impl Render for OverlayView {
                 .flex_none()
                 .px_2p5()
                 .py_1()
-                .rounded(px(6.))
+                .rounded(style.radius_sm())
                 .bg(Hsla { a: 0.16, ..accent })
                 .text_xs()
                 .font_weight(FontWeight::SEMIBOLD)
@@ -100,9 +101,10 @@ impl Render for OverlayView {
         // right padding so the trailing badge never clips against the DWM frame.
         div()
             .size_full()
+            .font_family(cx.theme().font_family.clone())
             .rounded(px(8.))
             .overflow_hidden()
-            .bg(cx.theme().sidebar)
+            .bg(style.card_bg.unwrap_or(cx.theme().sidebar))
             .border_l(px(3.))
             .border_color(accent)
             .pl_3()

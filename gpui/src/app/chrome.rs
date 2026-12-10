@@ -43,11 +43,32 @@ pub(super) fn themed_discord(color: Hsla) -> std::sync::Arc<Image> {
 }
 
 impl AppView {
-    /// One nav row: icon and label, a tinted fill and an accent bar when active.
+    /// One nav row: icon and label, styled according to the theme's `nav_style`.
     pub(super) fn nav_row(&self, id: &'static str, icon: IconName, label: &str, active: bool, collapsed: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let fg = cx.theme().foreground;
         let muted = cx.theme().muted_foreground;
         let accent = cx.theme().primary;
+        let accent_fg = cx.theme().primary_foreground;
+        let style = crate::theme::active_style();
+        let nav_style = style.layout.nav_style;
+        let is_solid = active && nav_style == crate::marketplace::NavStyle::Solid;
+        let is_outline = active && nav_style == crate::marketplace::NavStyle::Outline;
+        let is_pill = active && nav_style == crate::marketplace::NavStyle::Pill;
+        let show_bar = active && matches!(nav_style, crate::marketplace::NavStyle::Pill | crate::marketplace::NavStyle::Bar);
+        let text_col = if is_solid {
+            accent_fg
+        } else if active {
+            fg
+        } else {
+            muted
+        };
+        let icon_col = if is_solid {
+            accent_fg
+        } else if active {
+            accent
+        } else {
+            muted
+        };
         div()
             .id(id)
             .relative()
@@ -57,15 +78,21 @@ impl AppView {
             .items_center()
             .when(collapsed, |row| row.justify_center())
             .gap_3()
-            .h(px(40.))
+            .h(style.nav_height())
             .px_3()
-            .rounded_lg()
+            .rounded(style.radius_md())
             .text_sm()
             .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
-            .text_color(if active { fg } else { muted })
-            .when(active, |row| row.bg(Hsla { a: 0.16, ..accent }))
+            .text_color(text_col)
+            .when(is_pill, |row| row.bg(Hsla { a: 0.16, ..accent }))
+            .when(is_solid, |row| row.bg(accent))
+            .when(is_outline, |row| {
+                row.border(px(style.border_width().max(1.0)))
+                    .border_color(accent)
+                    .bg(Hsla { a: 0.08, ..accent })
+            })
             .when(!active, |row| row.hover(|h| h.bg(Hsla { a: 0.07, ..fg }).text_color(fg)))
-            .when(active, |row| {
+            .when(show_bar, |row| {
                 row.child(
                     div()
                         .absolute()
@@ -77,7 +104,7 @@ impl AppView {
                         .bg(accent),
                 )
             })
-            .child(Icon::new(icon).size(px(18.)).text_color(if active { accent } else { muted }))
+            .child(Icon::new(icon).size(px(18.)).text_color(icon_col))
             .when(!collapsed, |row| row.child(label.to_string()))
     }
 
@@ -206,22 +233,23 @@ impl AppView {
         };
         let about_icon = Icon::new(Page::About.icon()).size(px(18.)).text_color(tone(on_about)).into_any_element();
         let gear = Icon::new(Page::Settings.icon()).size(px(18.)).text_color(tone(on_settings)).into_any_element();
+        let style = crate::theme::active_style();
+        let footer_radius = style.radius_lg();
         let footer = div()
             .flex()
             .flex_col()
-            .rounded_xl()
-            .border_1()
-            .border_color(Hsla { a: 0.8, ..border })
+            .rounded(footer_radius)
+            .border(px(style.border_width()))
+            .border_color(style.border_color(border, 0.8))
             .bg(Hsla { a: 0.04, ..fg })
             .overflow_hidden()
             .child(
                 self.footer_row("footer-updates", updates_icon, "Updates", Some(&updates_subtitle), on_updates, has_update, collapsed, cx)
-                    .rounded_t_xl()
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.set_page(Page::Updates, cx);
                     })),
             )
-            .child(div().h(px(1.)).w_full().bg(Hsla { a: 0.8, ..border }))
+            .child(div().h(px(1.)).w_full().bg(style.border_color(border, 0.8)))
             .child(
                 self.footer_row("footer-about", about_icon, "About", Some("Credits & sponsors"), on_about, false, collapsed, cx)
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -229,26 +257,26 @@ impl AppView {
                         this.refresh_credits_once(cx);
                     })),
             )
-            .child(div().h(px(1.)).w_full().bg(Hsla { a: 0.8, ..border }))
+            .child(div().h(px(1.)).w_full().bg(style.border_color(border, 0.8)))
             .child(
                 self.footer_row("footer-discord", discord, "Help & Feedback", Some("Join the community server"), false, false, collapsed, cx)
                     .on_click(cx.listener(|_, _, _, cx| cx.open_url(DISCORD_INVITE_URL))),
             )
-            .child(div().h(px(1.)).w_full().bg(Hsla { a: 0.8, ..border }))
+            .child(div().h(px(1.)).w_full().bg(style.border_color(border, 0.8)))
             .child(
                 self.footer_row("footer-settings", gear, Page::Settings.label(), None, self.page == Page::Settings, false, collapsed, cx)
-                    .rounded_b_xl()
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.set_page(Page::Settings, cx);
                     })),
             );
         let _ = accent;
 
+        let sidebar_w = if collapsed { SIDEBAR_COLLAPSED_W } else { style.sidebar_width() };
         div()
             .flex()
             .flex_col()
             .flex_none()
-            .w(px(if collapsed { SIDEBAR_COLLAPSED_W } else { SIDEBAR_W }))
+            .w(px(sidebar_w))
             .h_full()
             .px_3()
             .pt_3()
@@ -340,6 +368,7 @@ impl AppView {
     pub(super) fn render_toast(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let toast = self.toast.as_ref()?;
         let accent = if toast.error { cx.theme().danger } else { cx.theme().primary };
+        let style = crate::theme::active_style();
         Some(
             div()
                 .absolute()
@@ -353,11 +382,11 @@ impl AppView {
                         .max_w(px(560.))
                         .px_4()
                         .py_3()
-                        .rounded_lg()
-                        .border_1()
+                        .rounded(style.radius_md())
+                        .border(px(style.border_width().max(1.0)))
                         .border_color(accent)
-                        .bg(Hsla { a: 1.0, ..cx.theme().sidebar })
-                        .shadow_lg()
+                        .bg(Hsla { a: 1.0, ..style.card_bg.unwrap_or(cx.theme().sidebar) })
+                        .when(style.layout.shadow, |el| el.shadow_lg())
                         .text_sm()
                         .text_color(cx.theme().foreground)
                         .flex()

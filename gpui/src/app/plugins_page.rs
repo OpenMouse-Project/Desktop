@@ -81,7 +81,7 @@ fn heading(title: &'static str, description: &'static str, cx: &App) -> Div {
 
 impl AppView {
     pub(super) fn render_plugins(&self, view_width: f32, cx: &mut Context<Self>) -> AnyElement {
-        let sidebar = if self.sidebar_collapsed { SIDEBAR_COLLAPSED_W } else { SIDEBAR_W };
+        let sidebar = self.sidebar_width();
         let avail = (view_width - sidebar - 48.0).max(320.0);
         let cols = ((avail + 16.0) / 336.0).floor().max(1.0);
         let card_w = ((avail - 16.0 * (cols - 1.0)) / cols).floor() - 1.0;
@@ -521,7 +521,11 @@ impl AppView {
         let accent = cx.theme().primary;
         let border = cx.theme().border;
         let danger = cx.theme().danger;
-        let surface = Hsla { a: 0.82, ..cx.theme().sidebar };
+        let style = crate::theme::active_style();
+        let surface = style.card_surface(cx);
+        let card_radius = style.radius_lg();
+        let card_bw = px(style.border_width());
+        let card_border = style.border_color(border, 0.55);
 
         // Mini-app preview banner rendered directly from the theme's 5 swatches:
         // [bg, sidebar, muted/card, accent, fg]
@@ -837,17 +841,34 @@ impl AppView {
                 let upload_item = (*item).clone();
                 let remove_id = id.clone();
                 let remove_name = item.theme.name.clone();
+                let mut feature_tags: Vec<String> = Vec::new();
+                if let Some(font) = &item.theme.typography.font_family {
+                    feature_tags.push(font.clone());
+                }
+                if !item.theme.ascii.enabled {
+                    feature_tags.push("No ASCII".to_string());
+                } else if item.theme.ascii.pattern != crate::marketplace::AsciiPattern::Clouds {
+                    feature_tags.push(format!("ASCII: {}", item.theme.ascii.pattern.label()));
+                }
+                if item.theme.backdrop.gradient_from.is_some() || item.theme.backdrop.image.is_some() {
+                    feature_tags.push("Backdrop".to_string());
+                }
+                if let Some(r) = item.theme.layout.radius {
+                    if r <= 0.5 {
+                        feature_tags.push("Sharp".to_string());
+                    }
+                }
                 local_grid = local_grid.child(
                     div()
                         .w(px(card_w))
                         .flex()
                         .flex_col()
                         .justify_between()
-                        .gap_3()
-                        .p_4()
-                        .rounded_xl()
-                        .border_1()
-                        .border_color(if active { accent } else { Hsla { a: 0.55, ..border } })
+                        .gap(style.card_gap())
+                        .p(style.card_padding())
+                        .rounded(card_radius)
+                        .border(card_bw)
+                        .border_color(if active { accent } else { card_border })
                         .bg(surface)
                         .child(
                             div()
@@ -859,7 +880,7 @@ impl AppView {
                                     div()
                                         .flex()
                                         .flex_col()
-                                        .gap_0p5()
+                                        .gap_1()
                                         .child(
                                             h_flex()
                                                 .justify_between()
@@ -880,7 +901,12 @@ impl AppView {
                                                 .text_xs()
                                                 .text_color(muted)
                                                 .child(format!("Local CSS · by {} · v{}", item.theme.author, item.theme.version)),
-                                        ),
+                                        )
+                                        .when(!feature_tags.is_empty(), |col| {
+                                            col.child(h_flex().gap_1().flex_wrap().children(
+                                                feature_tags.into_iter().map(|tag| Tag::secondary().small().child(tag)),
+                                            ))
+                                        }),
                                 ),
                         )
                         .child(
@@ -970,11 +996,11 @@ impl AppView {
                     .flex()
                     .flex_col()
                     .justify_between()
-                    .gap_3()
-                    .p_4()
-                    .rounded_xl()
-                    .border_1()
-                    .border_color(if is_active || is_previewing { accent } else { Hsla { a: 0.55, ..border } })
+                    .gap(style.card_gap())
+                    .p(style.card_padding())
+                    .rounded(card_radius)
+                    .border(card_bw)
+                    .border_color(if is_active || is_previewing { accent } else { card_border })
                     .bg(surface)
                     .child(
                         div()

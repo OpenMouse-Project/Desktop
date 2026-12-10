@@ -683,7 +683,7 @@ impl AppView {
     }
 
     pub(super) fn render_usb_map(&self, view_width: f32, cx: &mut Context<Self>) -> AnyElement {
-        let sidebar = if self.sidebar_collapsed { SIDEBAR_COLLAPSED_W } else { SIDEBAR_W };
+        let sidebar = self.sidebar_width();
         let squeeze = 1120.0 / (view_width - sidebar - 2.0 * PAGE_PAD).max(1.0);
         let fg = cx.theme().foreground;
         let muted = cx.theme().muted_foreground;

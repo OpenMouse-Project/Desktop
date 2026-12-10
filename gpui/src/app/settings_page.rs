@@ -29,15 +29,16 @@ fn settings_icon(icon: IconName, heading: bool, cx: &App) -> Div {
 
 /// The bordered surface that holds one section's settings.
 pub(super) fn settings_card(cx: &App) -> Div {
+    let style = crate::theme::active_style();
     div()
         .flex()
         .flex_col()
-        .gap_3()
-        .p_4()
-        .rounded_lg()
-        .border_1()
-        .border_color(cx.theme().border)
-        .bg(Hsla { a: 0.45, ..cx.theme().sidebar })
+        .gap(style.card_gap())
+        .p(style.card_padding())
+        .rounded(style.radius_lg())
+        .border(px(style.border_width()))
+        .border_color(style.border_color(cx.theme().border, 1.0))
+        .bg(style.settings_card_surface(cx))
 }
 
 /// A heading above its card, so where one section ends is plain to see.

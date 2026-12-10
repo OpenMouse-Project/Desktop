@@ -260,9 +260,10 @@ pub struct AppView {
     _subscriptions: Vec<Subscription>,
     _game_watcher: Option<crate::game_watcher::GameWatcher>,
     _mouse_monitor: Option<crate::active_mouse::Monitor>,
-    /// Cached ASCII background rows, keyed by their grid dimensions.
+    /// Cached ASCII background rows, keyed by grid dimensions + config fingerprint.
     ascii_rows: std::sync::Arc<Vec<ascii::AsciiRow>>,
     ascii_dims: (usize, usize),
+    ascii_fingerprint: u64,
     /// Bumped on every theme change; the ASCII field's animation id carries
     /// it, so each switch replays the entrance.
     theme_seq: u64,
@@ -409,6 +410,7 @@ impl AppView {
             _mouse_monitor: crate::active_mouse::Monitor::start().ok(),
             ascii_rows: std::sync::Arc::new(Vec::new()),
             ascii_dims: (0, 0),
+            ascii_fingerprint: 0,
             theme_seq: 0,
         };
         // The OS entry is the truth for launch-on-startup, not the saved flag.
@@ -618,6 +620,7 @@ impl Default for AppView {
             _mouse_monitor: None,
             ascii_rows: std::sync::Arc::new(Vec::new()),
             ascii_dims: (0, 0),
+            ascii_fingerprint: 0,
             theme_seq: 0,
         }
     }
@@ -811,6 +814,16 @@ impl AppView {
         cx.notify();
     }
 
+    /// Active sidebar width in px (respects collapse state and custom `--sidebar-width`).
+    pub(super) fn sidebar_width(&self) -> f32 {
+        if self.sidebar_collapsed {
+            SIDEBAR_COLLAPSED_W
+        } else {
+            let _ = SIDEBAR_W;
+            crate::theme::active_style().sidebar_width()
+        }
+    }
+
     /// Current theme choice.
     pub fn theme(&self) -> ThemeChoice {
         self.settings.theme
@@ -941,6 +954,72 @@ impl AppView {
         )
     }
 
+    /// Optional gradient wash and/or custom background image from the active CSS theme.
+    fn render_theme_backdrop(&self, style: &crate::theme::ThemeStyle) -> Option<AnyElement> {
+        let backdrop = &style.backdrop;
+        let has_gradient = backdrop.gradient_from.is_some() || backdrop.gradient_to.is_some();
+        let image_path = backdrop
+            .image
+            .as_deref()
+            .and_then(crate::marketplace::resolve_theme_asset);
+        if !has_gradient && image_path.is_none() {
+            return None;
+        }
+        let mut layer = div()
+            .absolute()
+            .top(px(0.))
+            .left(px(0.))
+            .w_full()
+            .h_full()
+            .overflow_hidden();
+
+        if let Some(path) = image_path {
+            let fit = match backdrop.image_fit {
+                crate::marketplace::BackdropFit::Cover => ObjectFit::Cover,
+                crate::marketplace::BackdropFit::Contain => ObjectFit::Contain,
+                crate::marketplace::BackdropFit::Fill => ObjectFit::Fill,
+            };
+            layer = layer.child(
+                div()
+                    .absolute()
+                    .top(px(0.))
+                    .left(px(0.))
+                    .w_full()
+                    .h_full()
+                    .opacity(backdrop.image_opacity.clamp(0.0, 1.0))
+                    .child(img(path).size_full().object_fit(fit)),
+            );
+        }
+
+        if has_gradient {
+            let alpha = backdrop.gradient_opacity.clamp(0.0, 1.0);
+            let from = backdrop
+                .gradient_from
+                .or(backdrop.gradient_to)
+                .map(|c| Hsla { a: c.a * alpha, ..c })
+                .unwrap_or(Hsla { h: 0.0, s: 0.0, l: 0.0, a: 0.0 });
+            let to = backdrop
+                .gradient_to
+                .map(|c| Hsla { a: c.a * alpha, ..c })
+                .unwrap_or(Hsla { a: 0.0, ..from });
+            layer = layer.child(
+                div()
+                    .absolute()
+                    .top(px(0.))
+                    .left(px(0.))
+                    .w_full()
+                    .h_full()
+                    .bg(linear_gradient(
+                        backdrop.gradient_angle,
+                        linear_color_stop(from, 0.0),
+                        linear_color_stop(to, 1.0),
+                    )),
+            );
+        }
+
+        Some(layer.into_any_element())
+    }
+
     fn render_page(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         if self.page == Page::Settings {
             return self.render_settings(window, cx);
@@ -1016,11 +1095,18 @@ impl Render for AppView {
             },
             Decorations::Server => Edges::default(),
         };
+        let style = crate::theme::active_style();
+        let backdrop = self.render_theme_backdrop(&style);
         let toast = self.render_toast(cx);
         let ascii = self.render_ascii_background(window, cx);
         let crash_notice = self.render_crash_notice(cx);
         let confirm = self.render_confirm(cx);
         let app_picker = self.render_app_picker(window, cx);
+        let sidebar_w = if self.sidebar_collapsed {
+            SIDEBAR_COLLAPSED_W
+        } else {
+            style.sidebar_width()
+        };
         // The sidebar's tint and divider run the window's full height, behind
         // the title bar too; the sidebar itself is transparent over it.
         let sidebar_backdrop = div()
@@ -1028,11 +1114,22 @@ impl Render for AppView {
             .top(px(0.))
             .left(px(0.))
             .h_full()
-            .w(px(if self.sidebar_collapsed { SIDEBAR_COLLAPSED_W } else { SIDEBAR_W }))
-            .border_r_1()
-            .border_color(Hsla { a: 0.7, ..cx.theme().border })
-            .bg(Hsla { a: 0.35, ..cx.theme().sidebar });
-        div().relative().size_full().child(ascii).child(sidebar_backdrop).child(
+            .w(px(sidebar_w))
+            .border_r(px(style.border_width()))
+            .border_color(style.border_color(cx.theme().border, 0.7))
+            .bg(Hsla { a: style.sidebar_opacity(), ..cx.theme().sidebar });
+        let titlebar_bg = style
+            .titlebar_bg
+            .map(|c| Hsla { a: style.sidebar_opacity().max(0.45), ..c })
+            .unwrap_or(clear);
+        div()
+            .relative()
+            .size_full()
+            .font_family(cx.theme().font_family.clone())
+            .children(backdrop)
+            .child(ascii)
+            .child(sidebar_backdrop)
+            .child(
             div()
                 .flex()
                 .flex_col()
@@ -1043,7 +1140,7 @@ impl Render for AppView {
                         .pt(title_gap.top)
                         .pl(title_gap.left)
                         .pr(title_gap.right)
-                        .child(TitleBar::new().bg(clear).border_b_0().child(self.render_titlebar(cx))),
+                        .child(TitleBar::new().bg(titlebar_bg).border_b_0().child(self.render_titlebar(cx))),
                 )
                 .child(
                     div()

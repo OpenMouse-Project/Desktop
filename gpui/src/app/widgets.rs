@@ -7,6 +7,7 @@ use super::*;
 /// that ignores the palette and reads poorly on the Dynamic theme; coloured
 /// text on a tint of itself falls under 4.5:1 on some wallpapers.)
 pub(super) fn accent_badge(text: impl Into<SharedString>, accent: Hsla, ink: Hsla) -> Div {
+    let style = crate::theme::active_style();
     div()
         .flex()
         .flex_row()
@@ -14,7 +15,7 @@ pub(super) fn accent_badge(text: impl Into<SharedString>, accent: Hsla, ink: Hsl
         .gap_1p5()
         .px_2()
         .py_0p5()
-        .rounded_full()
+        .rounded(style.badge_radius())
         .text_xs()
         .font_weight(FontWeight::MEDIUM)
         .bg(Hsla { a: 0.20, ..accent })
@@ -25,27 +26,29 @@ pub(super) fn accent_badge(text: impl Into<SharedString>, accent: Hsla, ink: Hsl
 
 /// The track a row of chips sits in, so they read as one control.
 pub(super) fn segmented(cx: &App) -> Div {
+    let style = crate::theme::active_style();
     h_flex()
         .flex_wrap()
         .self_start()
         .gap_0p5()
         .p_0p5()
-        .rounded_lg()
+        .rounded(style.radius_md())
         .bg(Hsla { a: 0.05, ..cx.theme().foreground })
 }
 
 /// The surface a group of settings sits on: solid enough that the backdrop art
 /// does not run through the text.
 pub(super) fn panel(cx: &App) -> Div {
+    let style = crate::theme::active_style();
     div()
         .flex()
         .flex_col()
-        .gap_3()
-        .p_4()
-        .rounded_xl()
-        .border_1()
-        .border_color(Hsla { a: 0.55, ..cx.theme().border })
-        .bg(Hsla { a: 0.82, ..cx.theme().sidebar })
+        .gap(style.card_gap())
+        .p(style.card_padding())
+        .rounded(style.radius_lg())
+        .border(px(style.border_width()))
+        .border_color(style.border_color(cx.theme().border, 0.55))
+        .bg(style.card_surface(cx))
 }
 
 impl AppView {
@@ -95,12 +98,13 @@ impl AppView {
     ) -> Stateful<Div> {
         let primary = cx.theme().primary;
         let fg = cx.theme().foreground;
+        let style = crate::theme::active_style();
         div()
             .id(SharedString::from(id))
             .cursor_pointer()
             .px_3()
             .py_1()
-            .rounded_md()
+            .rounded(style.radius_sm())
             .text_sm()
             .when(selected, |chip| chip.bg(Hsla { a: 0.22, ..primary }).font_weight(FontWeight::MEDIUM).text_color(fg))
             .when(!selected, |chip| {

@@ -408,7 +408,7 @@ impl AppView {
             }
             _ => None,
         };
-        let sidebar = if self.sidebar_collapsed { SIDEBAR_COLLAPSED_W } else { SIDEBAR_W };
+        let sidebar = self.sidebar_width();
         let art_side = ((view_width - sidebar - 2.0 * PAGE_PAD) * 0.36).clamp(260.0, 520.0);
 
         let mut tab_bar = segmented(cx);
