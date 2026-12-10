@@ -206,7 +206,7 @@ export interface WritableClient {
   setCpiLevels?(levels: number): Promise<unknown>;
   setCpiStage?(level: number, x: number, y: number): Promise<unknown>;
   setMulticlickFilter?(button: number, value: number): Promise<unknown>;
-  setButtonMapping?(button: number, action: string): Promise<unknown>;
+  setButtonMapping?(button: number, action: string, layer?: number): Promise<unknown>;
   setToggleControl?(control: string, label: string): Promise<unknown>;
   setCustomPollingDivider?(divider: number): Promise<unknown>;
   setGlassMode?(enabled: boolean): Promise<unknown>;
@@ -505,10 +505,20 @@ export const setMulticlickFilter = (info: HidInterfaceInfo, button: string | num
     return client.setMulticlickFilter(button as never, value);
   });
 
-export const setButtonMapping = (info: HidInterfaceInfo, button: string | number, action: string): Promise<unknown> =>
+/**
+ * `layer` is 0 for the Standard layer and 1 for Hypershift. Only the Viper Mini
+ * accepts the argument, and its client is the only one whose `setButtonMapping`
+ * takes a third parameter; passing it to the others is a no-op.
+ */
+export const setButtonMapping = (
+  info: HidInterfaceInfo,
+  button: string | number,
+  action: string,
+  layer = 0,
+): Promise<unknown> =>
   withClient(info, "setButtonMapping", async (client) => {
     if (!client.setButtonMapping) throw new Error("setButtonMapping not supported");
-    return client.setButtonMapping(button as never, action);
+    return client.setButtonMapping(button as never, action, layer);
   });
 
 /**

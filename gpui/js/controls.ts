@@ -10,7 +10,7 @@ import { macroPanel } from "./macros";
 import { extraControls, isExtraControl, writeExtra } from "./extra-controls";
 import { keychronControls, writeKeychron } from "./keychron-controls";
 import { isStageControl, stageSections, writeStage } from "./dpi-stages";
-import { RAZER_BUTTON_CONTROLS, RAZER_BUTTON_CONTROL_LABEL, RAZER_BUTTON_MAPPINGS, RAZER_LOCKED_BUTTON_CONTROL, RAZER_TOGGLE_CONTROLS, RAZER_TOGGLE_CONTROL_INFO } from "@openmouse/protocol/razer";
+import { RAZER_BUTTON_CONTROLS, RAZER_BUTTON_CONTROL_LABEL, RAZER_BUTTON_MAPPINGS, RAZER_LOCKED_BUTTON_CONTROL, RAZER_TOGGLE_CONTROLS, RAZER_TOGGLE_CONTROL_INFO, VIPER_MINI_BUTTON_CONTROLS, VIPER_MINI_BUTTON_MAPPINGS } from "@openmouse/protocol/razer";
 import { EGG_BUTTON_NAMES, EGG_BUTTON_MAPPINGS } from "@openmouse/protocol/drivers/endgame/egg-op1-hid";
 import { TEEVOLUTION_PERFORMANCE_TIME_LABELS } from "@openmouse/protocol/teevolution";
 import * as w from "./native-hid/write";
@@ -43,17 +43,41 @@ function razerAndEgg(brand: string, s: any): Section[] {
   const isEgg = brand === "Endgame Gear" && Boolean(s.eggButtonMappings);
 
   if (isRazer) {
+    // Models whose driver advertises their own option list also carry controls
+    // the shared four do not: the Viper Mini's wheel press and bottom button.
+    const controls: readonly string[] = Array.isArray(s.razerButtonOptions)
+      ? VIPER_MINI_BUTTON_CONTROLS
+      : RAZER_BUTTON_CONTROLS;
+    const options: readonly string[] = Array.isArray(s.razerButtonOptions)
+      ? VIPER_MINI_BUTTON_MAPPINGS
+      : RAZER_BUTTON_MAPPINGS;
     out.push({
       title: "Razer - Buttons",
-      controls: RAZER_BUTTON_CONTROLS.filter((c: string) => c !== RAZER_LOCKED_BUTTON_CONTROL).map((c: string) => ({
+      controls: controls.filter((c: string) => c !== RAZER_LOCKED_BUTTON_CONTROL).map((c: string) => ({
         id: `razer.button.${c}`,
         label: (RAZER_BUTTON_CONTROL_LABEL as any)[c],
         description: "Choose what this button sends.",
         kind: "choice" as const,
-        options: opts(RAZER_BUTTON_MAPPINGS as readonly string[]),
+        options: opts(options),
         current: s.razerButtonMappings?.[c] ?? null,
       })),
     });
+    // The Hypershift layer is only editable on drivers that accept writes to it.
+    // Its values are what this session wrote, never a read: the firmware answers
+    // a class 0x02 read with whichever layer was written last.
+    if (s.razerHypershiftWritable === true) {
+      out.push({
+        title: "Razer - Hypershift buttons",
+        controls: controls.filter((c: string) => c !== RAZER_LOCKED_BUTTON_CONTROL).map((c: string) => ({
+          id: `razer.hypershift.${c}`,
+          label: (RAZER_BUTTON_CONTROL_LABEL as any)[c],
+          description: "What this button sends while the Hypershift modifier is held.",
+          kind: "choice" as const,
+          options: opts(options),
+          current: s.razerHypershiftMappings?.[c] ?? null,
+        })),
+      });
+    }
   }
   if (isEgg) {
     out.push({
@@ -1041,6 +1065,7 @@ export async function writeControl(info: HidInterfaceInfo, status: any, id: stri
   }
   if (id.startsWith("lf.debounce.")) return callClientMethod(info, "setLunaFuryButtonDebounce", id.split(".")[2], Number(value));
   if (family === "razer" && kind === "button") return w.setButtonMapping(info, rest as any, value);
+  if (family === "razer" && kind === "hypershift") return w.setButtonMapping(info, rest as any, value, 1);
   if (family === "egg" && kind === "button") return w.setButtonMapping(info, Number(rest), value);
   if (family === "egg" && kind === "debounce") return w.setMulticlickFilter(info, Number(rest), Number(value));
   throw new Error(`Unknown control ${id}`);
