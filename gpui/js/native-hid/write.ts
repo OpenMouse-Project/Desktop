@@ -25,6 +25,7 @@ import type { MouseLighting, MouseStatus } from "@openmouse/protocol/drivers/mou
 import { candidatesForDevice, createCandidateClient, dropRetainedClients, isTransportDisconnectError } from "./brands";
 import type { HidInterfaceInfo } from "./tauri-hid-device";
 import { isQueuedNotProcessedError, withHidOpenLockRetrying } from "./hid-open-lock";
+import { rememberRazerWrite } from "../razer-session";
 
 /**
  * What this device accepts for the controls whose valid values are set by the
