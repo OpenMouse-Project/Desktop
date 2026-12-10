@@ -23,6 +23,7 @@ const VISIBLE_FOR: Duration = Duration::from_secs(4);
 enum OverlayKind {
     Message { text: String, error: bool },
     Battery { device: String, percent: u8 },
+    Charged { device: String },
 }
 
 struct OverlayView {
@@ -54,6 +55,13 @@ impl Render for OverlayView {
                         Some(format!("{percent}%")),
                     )
                 }
+                OverlayKind::Charged { device } => (
+                    IconName::BatteryFull,
+                    rgb(0x22c55e).into(),
+                    "Fully charged".to_string(),
+                    Some(format!("{device} · Ready to unplug")),
+                    Some("100%".to_string()),
+                ),
             };
 
         let icon_tile = div()
@@ -134,6 +142,15 @@ pub fn show_battery(
     corner: OverlayCorner,
 ) -> Option<AnyWindowHandle> {
     show_kind(cx, previous, OverlayKind::Battery { device, percent }, corner)
+}
+
+pub fn show_charged(
+    cx: &mut App,
+    previous: Option<AnyWindowHandle>,
+    device: String,
+    corner: OverlayCorner,
+) -> Option<AnyWindowHandle> {
+    show_kind(cx, previous, OverlayKind::Charged { device }, corner)
 }
 
 fn show_kind(

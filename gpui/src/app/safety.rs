@@ -107,7 +107,8 @@ impl AppView {
         if !self.devices.queued.is_empty() {
             return;
         }
-        self.show_toast(format!("{what} saved to your mouse."), false, cx);
+        let device = if self.devices.tiles.get(self.devices.selected).is_some_and(|t| t.keyboard) { "keyboard" } else { "mouse" };
+        self.show_toast(format!("{what} saved to your {device}."), false, cx);
         if self.settings.save_sound {
             crate::audio::play(crate::audio::Chime::Success);
         }

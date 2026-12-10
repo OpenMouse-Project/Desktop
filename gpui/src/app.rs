@@ -143,6 +143,7 @@ const SIDEBAR_COLLAPSED_W: f32 = 72.0;
 /// Mirrors `FullDesktopView` (`TitleBar` + `AppSidebar` + page switch).
 pub struct AppView {
     page: Page,
+    settings_tab: usize,
     sidebar_collapsed: bool,
     settings: Settings,
     games: Vec<Game>,
@@ -316,6 +317,7 @@ impl AppView {
         let game_watcher = crate::game_watcher::GameWatcher::start(games.clone(), cx);
         let mut view = Self {
             page: Page::Overview,
+            settings_tab: 0,
             sidebar_collapsed: false,
             settings,
             games,
@@ -523,6 +525,7 @@ impl Default for AppView {
     fn default() -> Self {
         Self {
             page: Page::Overview,
+            settings_tab: 0,
             control_sliders: Default::default(),
             slider_live: Default::default(),
             stage_sliders: Default::default(),

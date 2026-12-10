@@ -35,7 +35,7 @@ ashpd = { version = "0.13", default-features = false, features = ["async-io", "g
 [target.'cfg(target_os = "macos")'.dependencies]
 cocoa = "=0.25.0"
 objc = "=0.2.7"
-tray-icon = { version = "0.24", default-features = false }
+tray-icon = { version = "0.25.1", default-features = false }
 
 [dev-dependencies]
 gpui-kit = "=0.7.3"
@@ -46,7 +46,7 @@ gpui-pre-apple = { path = "vendor/gpui-pre-apple" }
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.52"
-tray-icon = { version = "0.24", default-features = false }
+tray-icon = { version = "0.25.1", default-features = false }
 raw-window-handle = "0.6"
 # Which mouse is in use, for the OBS overlay, plus USB/PCIe topology mapping.
 windows-sys = { version = "0.61", features = [

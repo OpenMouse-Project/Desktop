@@ -68,13 +68,19 @@ pub struct BatteryStatus {
     pub charging: bool,
     pub theme: TrayBatteryTheme,
     pub alert_threshold: u8,
+    pub estimate: Option<String>,
 }
 
 pub(crate) fn format_tooltip(status: Option<&BatteryStatus>) -> String {
-    match status {
-        Some(b) if b.charging => format!("{} - {}% (Charging)", b.name, b.percent),
-        Some(b) => format!("{} - {}%", b.name, b.percent),
-        None => "OpenMouse Desktop".to_string(),
+    let Some(b) = status else { return "OpenMouse Desktop".to_string() };
+    let base = if b.charging {
+        format!("{} - {}% (Charging)", b.name, b.percent)
+    } else {
+        format!("{} - {}%", b.name, b.percent)
+    };
+    match &b.estimate {
+        Some(estimate) => format!("{base} - {estimate}"),
+        None => base,
     }
 }
 
@@ -956,13 +962,21 @@ mod tests {
             charging: false,
             theme: TrayBatteryTheme::Classic,
             alert_threshold: 15,
+            estimate: None,
         };
         assert_eq!(format_tooltip(Some(&status)), "Superlight 2 - 84%");
         assert_eq!(format_menu_status(Some(&status)), "Superlight 2 · 84%");
 
-        let charging = BatteryStatus { charging: true, ..status };
+        let charging = BatteryStatus { charging: true, ..status.clone() };
         assert_eq!(format_tooltip(Some(&charging)), "Superlight 2 - 84% (Charging)");
         assert_eq!(format_menu_status(Some(&charging)), "Superlight 2 · 84% (Charging)");
+
+        let draining = BatteryStatus { estimate: Some("about 12h 30m left".into()), ..status.clone() };
+        assert_eq!(format_tooltip(Some(&draining)), "Superlight 2 - 84% - about 12h 30m left");
+        assert_eq!(format_menu_status(Some(&draining)), "Superlight 2 · 84%");
+
+        let filling = BatteryStatus { charging: true, estimate: Some("full in 40m".into()), ..status };
+        assert_eq!(format_tooltip(Some(&filling)), "Superlight 2 - 84% (Charging) - full in 40m");
     }
 
     #[test]
