@@ -8,7 +8,17 @@ use std::path::{Component, Path, PathBuf};
 #[derive(Default)]
 struct Roots {
     steam: Vec<PathBuf>,
+    /// Official Epic Games Launcher `Data/Manifests` directories.
     epic: Vec<PathBuf>,
+    /// Heroic / Legendary / Rare `installed.json` manifest files.
+    legendary_installed: Vec<PathBuf>,
+    /// Wine prefixes whose `drive_c/ProgramData/Epic/EpicGamesLauncher/Data/Manifests`
+    /// may contain Windows Epic Games Launcher `.item` manifests.
+    wine_prefixes: Vec<PathBuf>,
+    /// True when an existing Bottles directory (or an entry inside it) failed
+    /// to read with a non-NotFound I/O error; callers should preserve prior
+    /// Epic installs rather than pruning them as uninstalled.
+    incomplete_epic_scan: bool,
     riot: Vec<PathBuf>,
     league_bundles: Vec<PathBuf>,
 }
@@ -27,6 +37,12 @@ impl Roots {
                 roots.epic.push(
                     home.join("Library/Application Support/Epic/EpicGamesLauncher/Data/Manifests"),
                 );
+                roots.legendary_installed.push(
+                    home.join("Library/Application Support/heroic/legendaryConfig/legendary/installed.json"),
+                );
+                roots
+                    .legendary_installed
+                    .push(home.join(".config/legendary/installed.json"));
                 roots
                     .league_bundles
                     .push(home.join("Applications/League of Legends.app"));
@@ -54,14 +70,31 @@ impl Roots {
             roots
                 .epic
                 .push(data.join("Epic/EpicGamesLauncher/Data/Manifests"));
+            if let Some(config) = dirs::config_dir() {
+                roots
+                    .legendary_installed
+                    .push(config.join("heroic/legendaryConfig/legendary/installed.json"));
+            }
+            if let Some(home) = dirs::home_dir() {
+                roots
+                    .legendary_installed
+                    .push(home.join(".config/legendary/installed.json"));
+            }
             roots.riot.push(data.join("Riot Games"));
             roots
         }
         #[cfg(target_os = "linux")]
         {
             let mut roots = Self::default();
+            let config = dirs::config_dir();
             if let Some(home) = dirs::home_dir() {
-                roots.steam.extend(linux_steam_roots(&home));
+                roots.steam.extend(linux_steam_roots(&home, dirs::data_dir().as_deref()));
+                roots
+                    .legendary_installed
+                    .extend(linux_legendary_files(&home, config.as_deref()));
+                let (wine_prefixes, incomplete_epic_scan) = linux_wine_prefixes(&home);
+                roots.wine_prefixes.extend(wine_prefixes);
+                roots.incomplete_epic_scan |= incomplete_epic_scan;
             }
             roots
         }
@@ -71,13 +104,73 @@ impl Roots {
 }
 
 #[cfg(target_os = "linux")]
-fn linux_steam_roots(home: &Path) -> Vec<PathBuf> {
-    [
+fn linux_steam_roots(home: &Path, data_dir: Option<&Path>) -> Vec<PathBuf> {
+    let mut roots = vec![
         home.join(".local/share/Steam"),
         home.join(".steam/steam"),
+        home.join(".steam/root"),
         home.join(".var/app/com.valvesoftware.Steam/.local/share/Steam"),
-    ]
-    .into()
+        home.join("snap/steam/common/.local/share/Steam"),
+    ];
+    if let Some(data) = data_dir {
+        roots.push(data.join("Steam"));
+    }
+    roots
+}
+
+#[cfg(target_os = "linux")]
+fn linux_legendary_files(home: &Path, config_dir: Option<&Path>) -> Vec<PathBuf> {
+    let mut files = vec![
+        home.join(".config/heroic/legendaryConfig/legendary/installed.json"),
+        home.join(".var/app/com.heroicgameslauncher.hgl/config/heroic/legendaryConfig/legendary/installed.json"),
+        home.join(".config/legendary/installed.json"),
+        home.join(".var/app/io.github.dummerle.rare/config/legendary/installed.json"),
+    ];
+    if let Some(config) = config_dir {
+        files.push(config.join("heroic/legendaryConfig/legendary/installed.json"));
+        files.push(config.join("legendary/installed.json"));
+    }
+    files
+}
+
+#[cfg(target_os = "linux")]
+fn linux_wine_prefixes(home: &Path) -> (Vec<PathBuf>, bool) {
+    let mut prefixes = vec![
+        home.join(".wine"),
+        home.join("Games/epic-games-store"),
+    ];
+    let (bottles, incomplete) = collect_bottles_prefixes(&[
+        home.join(".local/share/bottles/bottles"),
+        home.join(".var/app/com.usebottles.bottles/data/bottles/bottles"),
+    ]);
+    prefixes.extend(bottles);
+    (prefixes, incomplete)
+}
+
+#[cfg_attr(not(any(test, target_os = "linux")), allow(dead_code))]
+fn collect_bottles_prefixes(bottles_dirs: &[PathBuf]) -> (Vec<PathBuf>, bool) {
+    let mut prefixes = Vec::new();
+    let mut incomplete = false;
+    for bottles_dir in bottles_dirs {
+        match std::fs::read_dir(bottles_dir) {
+            Ok(entries) => {
+                for entry in entries {
+                    match entry {
+                        Ok(entry) => {
+                            let path = entry.path();
+                            if path.is_dir() {
+                                prefixes.push(path);
+                            }
+                        }
+                        Err(_) => incomplete = true,
+                    }
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => incomplete = true,
+        }
+    }
+    (prefixes, incomplete)
 }
 
 #[cfg(target_os = "windows")]
@@ -88,10 +181,26 @@ fn env_path(key: &str, default: &str) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(default))
 }
 
+struct SteamInstall {
+    app_id: u32,
+    name: Option<String>,
+    install_dir: PathBuf,
+}
+
+struct EpicInstall {
+    app_name: String,
+    display_name: Option<String>,
+    install_location: PathBuf,
+    executables: Vec<String>,
+    artwork: Option<String>,
+    /// True for playable games; false for Unreal Engine installs, plugins, and DLCs.
+    discoverable: bool,
+}
+
 #[derive(Default)]
 struct Installed {
-    steam: HashSet<u32>,
-    epic: HashSet<String>,
+    steam: HashMap<u32, SteamInstall>,
+    epic: HashMap<String, EpicInstall>,
     riot: HashSet<&'static str>,
     /// Catalog ids found in the OS's installed-programs list. A last resort
     /// for launchers with no manifest of their own (EA's Apex, Battle.net's
@@ -99,30 +208,243 @@ struct Installed {
     programs: HashSet<String>,
 }
 
-pub(super) fn mark_installed(games: &mut [Game]) {
-    mark_with_roots(games, &Roots::discover());
+pub(crate) struct ScanResult {
+    pub(crate) discovered: Vec<Game>,
+    /// True when an optional Epic source directory (such as Bottles) existed
+    /// but failed to read, so missing Epic entries must not be pruned as
+    /// uninstalled on this pass.
+    pub(crate) incomplete_epic_scan: bool,
 }
 
+pub(super) fn scan_and_discover(games: &mut [Game]) -> ScanResult {
+    scan_with_roots(games, &Roots::discover())
+}
+
+#[cfg(test)]
 fn mark_with_roots(games: &mut [Game], roots: &Roots) {
+    let _ = scan_with_roots(games, roots);
+}
+
+fn scan_with_roots(games: &mut [Game], roots: &Roots) -> ScanResult {
     let mut installed = Installed::default();
+    let mut incomplete_epic_scan = roots.incomplete_epic_scan;
     scan_steam(&roots.steam, &mut installed.steam);
-    scan_epic(&roots.epic, &mut installed.epic);
+    incomplete_epic_scan |= scan_epic(&roots.epic, None, &mut installed.epic);
+    for prefix in unique_existing_dirs(&roots.wine_prefixes) {
+        let manifests = prefix.join("drive_c/ProgramData/Epic/EpicGamesLauncher/Data/Manifests");
+        incomplete_epic_scan |= scan_epic(&[manifests], Some(&prefix), &mut installed.epic);
+    }
+    scan_legendary(&roots.legendary_installed, &mut installed.epic);
     scan_riot(roots, &mut installed.riot);
     scan_installed_programs(games, &mut installed.programs);
-    for game in games {
-        game.installed = game
-            .steam_app_id
-            .is_some_and(|id| installed.steam.contains(&id))
-            || game
-                .epic_id
-                .as_deref()
-                .is_some_and(|id| installed.epic.contains(id))
-            || game
-                .riot_id
-                .as_deref()
-                .is_some_and(|id| installed.riot.contains(id))
-            || installed.programs.contains(&game.id);
+
+    // Track launcher IDs already covered by static catalog entries so we never
+    // emit duplicate cards for games in `public/games.json`.
+    let mut catalog_steam: HashSet<u32> = HashSet::new();
+    let mut catalog_epic: HashSet<String> = HashSet::new();
+    for game in games.iter().filter(|g| !g.discovered && !g.custom) {
+        if let Some(id) = game.steam_app_id {
+            catalog_steam.insert(id);
+        }
+        if let Some(id) = game.epic_id.as_deref() {
+            catalog_epic.insert(id.to_ascii_lowercase());
+        }
     }
+
+    for game in games.iter_mut() {
+        let steam = game
+            .steam_app_id
+            .and_then(|id| installed.steam.get(&id));
+        let epic = game
+            .epic_id
+            .as_deref()
+            .and_then(|id| installed.epic.get(&id.to_ascii_lowercase()));
+        let riot = game
+            .riot_id
+            .as_deref()
+            .is_some_and(|id| installed.riot.contains(id));
+        game.installed = steam.is_some()
+            || epic.is_some()
+            || riot
+            || installed.programs.contains(&game.id);
+        game.install_dir = steam
+            .map(|entry| entry.install_dir.clone())
+            .or_else(|| epic.map(|entry| entry.install_location.clone()));
+    }
+
+    let mut discovered = Vec::new();
+    let mut seen_ids = HashSet::new();
+
+    for entry in installed.steam.values() {
+        if catalog_steam.contains(&entry.app_id) {
+            continue;
+        }
+        let Some(name) = entry.name.as_deref().map(str::trim).filter(|n| !n.is_empty()) else {
+            continue;
+        };
+        if is_steam_tool(entry.app_id, name) {
+            continue;
+        }
+        let id = format!("steam-{}", entry.app_id);
+        if !seen_ids.insert(id.clone()) {
+            continue;
+        }
+        discovered.push(Game {
+            id,
+            name: name.to_string(),
+            artwork: None,
+            steam_app_id: Some(entry.app_id),
+            epic_id: None,
+            riot_id: None,
+            executables: Vec::new(),
+            installed: true,
+            running: false,
+            custom: false,
+            discovered: true,
+            install_dir: Some(entry.install_dir.clone()),
+        });
+    }
+
+    for entry in installed.epic.values() {
+        if !entry.discoverable || catalog_epic.contains(&entry.app_name.to_ascii_lowercase()) {
+            continue;
+        }
+        let name = entry
+            .display_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .unwrap_or(entry.app_name.as_str());
+        let id = epic_game_id(&entry.app_name);
+        if !seen_ids.insert(id.clone()) {
+            continue;
+        }
+        discovered.push(Game {
+            id,
+            name: name.to_string(),
+            artwork: entry.artwork.clone(),
+            steam_app_id: None,
+            epic_id: Some(entry.app_name.clone()),
+            riot_id: None,
+            executables: entry.executables.clone(),
+            installed: true,
+            running: false,
+            custom: false,
+            discovered: true,
+            install_dir: Some(entry.install_location.clone()),
+        });
+    }
+
+    discovered.sort_by(|a, b| {
+        a.name
+            .to_ascii_lowercase()
+            .cmp(&b.name.to_ascii_lowercase())
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    ScanResult {
+        discovered,
+        incomplete_epic_scan,
+    }
+}
+
+/// Stable, collision-free, filesystem-safe ID for an auto-discovered Epic Games
+/// title. Pure `[a-z0-9_]` names map directly to `epic-<name>`; any other name
+/// includes a deterministic 64-bit FNV-1a hash of the full canonical app name
+/// after a `-` separator so distinct names like `Foo-Bar` and `Foo.Bar` never
+/// collide and never depend on scan order.
+fn epic_game_id(app_name: &str) -> String {
+    let canonical = app_name.trim().to_ascii_lowercase();
+    if !canonical.is_empty()
+        && canonical
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    {
+        return format!("epic-{canonical}");
+    }
+    let mut slug = String::with_capacity(canonical.len().min(40));
+    let mut prev_dash = false;
+    for ch in canonical.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '_' {
+            slug.push(ch);
+            prev_dash = false;
+        } else if !prev_dash && !slug.is_empty() {
+            slug.push('-');
+            prev_dash = true;
+        }
+        if slug.len() >= 40 {
+            break;
+        }
+    }
+    while slug.ends_with('-') {
+        slug.pop();
+    }
+    let hash = fnv1a_64(canonical.as_bytes());
+    if slug.is_empty() {
+        format!("epic--{hash:016x}")
+    } else {
+        format!("epic-{slug}-{hash:016x}")
+    }
+}
+
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for &b in bytes {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x00000100000001b3);
+    }
+    hash
+}
+
+/// Steam tools, runtimes, and redistributables that live in `steamapps/`
+/// alongside real games and should not appear as game cards.
+fn is_steam_tool(app_id: u32, name: &str) -> bool {
+    const KNOWN_TOOL_IDS: &[u32] = &[
+        228980,  // Steamworks Common Redistributables
+        250820,  // SteamVR
+        1070560, // Steam Linux Runtime 1.0 (scout)
+        1391110, // Steam Linux Runtime 2.0 (soldier)
+        1628350, // Steam Linux Runtime 3.0 (sniper)
+        1161040, // Proton BattlEye Runtime
+        1826330, // Proton EasyAntiCheat Runtime
+        858280,  // Proton 3.7
+        930400,  // Proton 3.7 Beta
+        961940,  // Proton 3.16
+        1054830, // Proton 4.2
+        1113280, // Proton 4.11
+        1245040, // Proton 5.0
+        1420170, // Proton 5.13
+        1493710, // Proton Experimental
+        1580130, // Proton 6.3
+        1887720, // Proton 7.0
+        2180100, // Proton Hotfix
+        2230260, // Proton Next
+        2348590, // Proton 8.0
+        2805730, // Proton 9.0
+        3658110, // Proton 10.0
+    ];
+    if KNOWN_TOOL_IDS.contains(&app_id) {
+        return true;
+    }
+    let lower = name.trim().to_ascii_lowercase();
+    if lower == "steamworks common redistributables"
+        || lower == "steamvr"
+        || lower.starts_with("steam linux runtime")
+        || lower.ends_with(" dedicated server")
+    {
+        return true;
+    }
+    if let Some(rest) = lower.strip_prefix("proton ") {
+        if rest.starts_with("experimental")
+            || rest.starts_with("hotfix")
+            || rest.starts_with("next")
+            || rest.starts_with("battleye")
+            || rest.starts_with("easyanticheat")
+            || rest.chars().next().is_some_and(|c| c.is_ascii_digit())
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// Non-Windows platforms have no central uninstall registry; launcher
@@ -342,7 +664,7 @@ fn library_paths(text: &str) -> Vec<PathBuf> {
         .collect()
 }
 
-fn scan_steam(roots: &[PathBuf], ids: &mut HashSet<u32>) {
+fn scan_steam(roots: &[PathBuf], found: &mut HashMap<u32, SteamInstall>) {
     for library in steam_libraries(roots) {
         let Ok(entries) = std::fs::read_dir(library.join("steamapps")) else {
             continue;
@@ -389,8 +711,18 @@ fn scan_steam(roots: &[PathBuf], ids: &mut HashSet<u32>) {
             let Some(dir) = state.text("installdir").and_then(safe_relative) else {
                 continue;
             };
-            if library.join("steamapps/common").join(dir).is_dir() {
-                ids.insert(id);
+            let install_dir = library.join("steamapps/common").join(dir);
+            if install_dir.is_dir() {
+                let title = state
+                    .text("name")
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                found.entry(id).or_insert(SteamInstall {
+                    app_id: id,
+                    name: title,
+                    install_dir,
+                });
             }
         }
     }
@@ -417,18 +749,43 @@ fn safe_relative(text: &str) -> Option<PathBuf> {
 #[serde(rename_all = "PascalCase")]
 struct EpicManifest {
     app_name: String,
-    install_location: PathBuf,
+    #[serde(default)]
+    display_name: Option<String>,
+    #[serde(default)]
+    main_game_app_name: Option<String>,
+    #[serde(default)]
+    app_categories: Vec<String>,
+    install_location: String,
     launch_executable: String,
     #[serde(default, rename = "bIsIncompleteInstall")]
     incomplete: bool,
 }
 
-fn scan_epic(roots: &[PathBuf], ids: &mut HashSet<String>) {
-    for root in unique_existing_dirs(roots) {
-        let Ok(entries) = std::fs::read_dir(root) else {
+fn scan_epic(
+    roots: &[PathBuf],
+    wine_prefix: Option<&Path>,
+    found: &mut HashMap<String, EpicInstall>,
+) -> bool {
+    let mut seen_roots = HashSet::new();
+    let mut incomplete = false;
+    for root in roots {
+        let key = std::fs::canonicalize(root).unwrap_or_else(|_| root.clone());
+        if !seen_roots.insert(key) {
             continue;
+        }
+        let entries = match std::fs::read_dir(root) {
+            Ok(entries) => entries,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => {
+                incomplete = true;
+                continue;
+            }
         };
-        for entry in entries.flatten() {
+        for entry in entries {
+            let Ok(entry) = entry else {
+                incomplete = true;
+                continue;
+            };
             let path = entry.path();
             if !path
                 .extension()
@@ -442,22 +799,229 @@ fn scan_epic(roots: &[PathBuf], ids: &mut HashSet<String>) {
             let Ok(manifest) = serde_json::from_str::<EpicManifest>(&text) else {
                 continue;
             };
-            if manifest.app_name.trim().is_empty()
-                || manifest.incomplete
-                || !manifest.install_location.is_dir()
-            {
+            let app_name = manifest.app_name.trim();
+            if app_name.is_empty() || manifest.incomplete {
                 continue;
             }
-            let Some(executable) = safe_relative(&manifest.launch_executable) else {
+            let Some(install_location) =
+                resolve_install_location(&manifest.install_location, wine_prefix)
+            else {
                 continue;
             };
-            let executable = manifest.install_location.join(executable);
-            // Native EGL may launch a .app rather than a flat executable.
-            if executable.is_file() || is_app_bundle(&executable) {
-                ids.insert(manifest.app_name);
+            if !install_location.is_dir() {
+                continue;
+            }
+            let Some(executable_rel) = safe_relative(&manifest.launch_executable) else {
+                continue;
+            };
+            let executable = install_location.join(executable_rel);
+            let Some(executables) = payload_executables(&executable) else {
+                continue;
+            };
+            let is_dlc = manifest
+                .main_game_app_name
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(|main| !main.is_empty() && !main.eq_ignore_ascii_case(app_name));
+            let is_non_game = !manifest.app_categories.is_empty()
+                && !manifest
+                    .app_categories
+                    .iter()
+                    .any(|c| c.eq_ignore_ascii_case("games"));
+            let discoverable = !is_dlc && !is_non_game;
+            found
+                .entry(app_name.to_ascii_lowercase())
+                .or_insert(EpicInstall {
+                    app_name: app_name.to_string(),
+                    display_name: manifest
+                        .display_name
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty()),
+                    install_location,
+                    executables,
+                    artwork: None,
+                    discoverable,
+                });
+        }
+    }
+    incomplete
+}
+
+/// Resolve an Epic manifest's `InstallLocation`. Inside a Wine prefix, translate
+/// Windows drive paths (`C:\...`, `Z:\...`, or `dosdevices/<drive>:`) onto the host filesystem.
+fn resolve_install_location(raw: &str, wine_prefix: Option<&Path>) -> Option<PathBuf> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let Some(prefix) = wine_prefix else {
+        return Some(PathBuf::from(trimmed));
+    };
+    let bytes = trimmed.as_bytes();
+    if bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/')
+    {
+        let drive = (bytes[0] as char).to_ascii_lowercase();
+        let root = match drive {
+            'c' => prefix.join("drive_c"),
+            'z' => PathBuf::from("/"),
+            other => prefix.join("dosdevices").join(format!("{other}:")),
+        };
+        let tail = trimmed[3..].trim_start_matches(['\\', '/']);
+        if tail.is_empty() {
+            return Some(root);
+        }
+        let rest = safe_relative(tail)?;
+        return Some(root.join(rest));
+    }
+    let direct = PathBuf::from(trimmed);
+    direct.is_absolute().then_some(direct)
+}
+
+/// Verify a launch target exists on disk (file or macOS `.app` bundle) and
+/// return the executable basename(s) it launches as.
+fn payload_executables(executable: &Path) -> Option<Vec<String>> {
+    if is_app_bundle(executable) {
+        let stem = executable.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
+        let mut inside: Vec<String> = std::fs::read_dir(executable.join("Contents/MacOS"))
+            .ok()?
+            .flatten()
+            .filter(|entry| entry.path().is_file())
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .collect();
+        inside.sort();
+        if let Some(pos) = inside.iter().position(|n| n.eq_ignore_ascii_case(stem)) {
+            let main = inside.remove(pos);
+            inside.insert(0, main);
+        }
+        return Some(inside);
+    }
+    if executable.is_file() {
+        let name = executable
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|n| !n.is_empty())
+            .map(str::to_string);
+        return Some(name.into_iter().collect());
+    }
+    None
+}
+
+#[derive(serde::Deserialize)]
+struct LegendaryEntry {
+    #[serde(default)]
+    app_name: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    install_path: String,
+    #[serde(default)]
+    executable: String,
+    #[serde(default)]
+    is_dlc: bool,
+}
+
+/// Scan Heroic Games Launcher / Legendary / Rare `installed.json` manifests
+/// (primarily how Epic Games titles are installed on Linux, and also usable on
+/// macOS and Windows).
+fn scan_legendary(files: &[PathBuf], found: &mut HashMap<String, EpicInstall>) {
+    let mut seen_files = HashSet::new();
+    for file in files {
+        let Ok(canonical) = std::fs::canonicalize(file) else {
+            continue;
+        };
+        if !canonical.is_file() || !seen_files.insert(canonical.clone()) {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&canonical) else {
+            continue;
+        };
+        let Ok(entries) = serde_json::from_str::<HashMap<String, LegendaryEntry>>(&text) else {
+            continue;
+        };
+        let meta_dir = canonical.parent().map(|dir| dir.join("metadata"));
+        for (key, entry) in entries {
+            let app_name = if entry.app_name.trim().is_empty() {
+                key.trim().to_string()
+            } else {
+                entry.app_name.trim().to_string()
+            };
+            if app_name.is_empty() || entry.install_path.trim().is_empty() {
+                continue;
+            }
+            let install_location = PathBuf::from(entry.install_path.trim());
+            if !install_location.is_dir() {
+                continue;
+            }
+            let executables = if entry.executable.trim().is_empty() {
+                Vec::new()
+            } else if let Some(rel) = safe_relative(&entry.executable) {
+                let target = install_location.join(rel);
+                match payload_executables(&target) {
+                    Some(exes) => exes,
+                    None => continue,
+                }
+            } else {
+                continue;
+            };
+            let artwork = meta_dir
+                .as_deref()
+                .and_then(|dir| legendary_artwork(dir, &app_name));
+            let display_name = {
+                let title = entry.title.trim();
+                (!title.is_empty()).then(|| title.to_string())
+            };
+            match found.entry(app_name.to_ascii_lowercase()) {
+                std::collections::hash_map::Entry::Occupied(mut existing) => {
+                    if existing.get().artwork.is_none() && artwork.is_some() {
+                        existing.get_mut().artwork = artwork;
+                    }
+                }
+                std::collections::hash_map::Entry::Vacant(slot) => {
+                    slot.insert(EpicInstall {
+                        app_name,
+                        display_name,
+                        install_location,
+                        executables,
+                        artwork,
+                        discoverable: !entry.is_dlc,
+                    });
+                }
             }
         }
     }
+}
+
+/// Read cover art URL from Legendary's local per-game metadata cache, if present.
+fn legendary_artwork(meta_dir: &Path, app_name: &str) -> Option<String> {
+    let safe_name = safe_relative(app_name)?;
+    if safe_name.components().count() != 1 {
+        return None;
+    }
+    let path = meta_dir.join(format!("{}.json", safe_name.to_string_lossy()));
+    let text = std::fs::read_to_string(path).ok()?;
+    let json: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let images = json
+        .get("metadata")
+        .and_then(|m| m.get("keyImages"))
+        .and_then(|v| v.as_array())?;
+    for preferred in [
+        "DieselGameBoxTall",
+        "OfferImageTall",
+        "DieselGameBox",
+        "Thumbnail",
+    ] {
+        for image in images {
+            let kind = image.get("type").and_then(|v| v.as_str()).unwrap_or_default();
+            let url = image.get("url").and_then(|v| v.as_str()).unwrap_or_default();
+            if kind == preferred && url.starts_with("https://") {
+                return Some(url.to_string());
+            }
+        }
+    }
+    None
 }
 
 fn is_app_bundle(path: &Path) -> bool {

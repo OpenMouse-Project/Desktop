@@ -86,11 +86,11 @@ impl AppView {
         }
     }
 
-    /// The watchers hold their own copy of the list. The new ones start from
-    /// what is known now, so nothing already running looks newly started.
-    fn restart_game_watcher(&mut self, cx: &mut Context<Self>) {
-        if self._game_watcher.is_some() {
-            self._game_watcher = Some(crate::game_watcher::GameWatcher::start(self.games.clone(), cx));
+    /// Push the updated list into the running-process watcher without
+    /// restarting the install-scan loop.
+    fn restart_game_watcher(&mut self, _cx: &mut Context<Self>) {
+        if let Some(watcher) = &self._game_watcher {
+            watcher.sync_catalog(self.games.clone());
         }
     }
 

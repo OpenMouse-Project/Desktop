@@ -35,6 +35,8 @@ impl Entry {
             installed: true,
             running: false,
             custom: true,
+            discovered: false,
+            install_dir: None,
         }
     }
 }
