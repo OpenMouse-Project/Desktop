@@ -41,15 +41,14 @@ impl AppView {
                 .await;
             let _ = view.update(cx, |this, cx| {
                 this.games_scanning = false;
-                let changed = this.apply_install_scan(scan, true, cx);
-                let message = if changed == 0 {
-                    "Games rescanned — no changes found".to_string()
-                } else {
-                    format!(
+                let message = match this.apply_install_scan(scan, true, cx) {
+                    None => "Games rescanned — already up to date".to_string(),
+                    Some(0) => "Games rescanned — no changes found".to_string(),
+                    Some(changed) => format!(
                         "Games rescanned — {} {} updated",
                         changed,
                         if changed == 1 { "game" } else { "games" }
-                    )
+                    ),
                 };
                 this.show_toast(message, false, cx);
             });

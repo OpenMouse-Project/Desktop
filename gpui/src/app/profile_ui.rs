@@ -113,6 +113,7 @@ struct ArtAttempt {
     last_attempt: std::time::Instant,
     attempts: u32,
     in_flight: bool,
+    token: u64,
 }
 
 /// Bounded retry state for discovered game artwork downloads so covers that
@@ -121,6 +122,7 @@ struct ArtAttempt {
 #[derive(Default)]
 pub(super) struct ArtRetryTracker {
     entries: std::collections::HashMap<(String, String), ArtAttempt>,
+    next_token: u64,
 }
 
 impl ArtRetryTracker {
@@ -130,7 +132,7 @@ impl ArtRetryTracker {
         manual: bool,
         now: std::time::Instant,
         is_cached: impl Fn(&Game) -> bool,
-    ) -> Vec<Game> {
+    ) -> (u64, Vec<Game>) {
         let active_keys: std::collections::HashSet<(String, String)> = games
             .iter()
             .filter(|g| g.discovered && g.installed)
@@ -138,6 +140,8 @@ impl ArtRetryTracker {
             .collect();
         self.entries.retain(|k, _| active_keys.contains(k));
 
+        self.next_token = self.next_token.wrapping_add(1);
+        let token = self.next_token;
         let mut due = Vec::new();
         for game in games.iter().filter(|g| g.discovered && g.installed) {
             let Some(url) = game.art_url() else { continue };
@@ -162,18 +166,21 @@ impl ArtRetryTracker {
                     last_attempt: now,
                     attempts: 0,
                     in_flight: false,
+                    token,
                 });
                 entry.last_attempt = now;
                 entry.attempts = entry.attempts.saturating_add(1);
                 entry.in_flight = true;
+                entry.token = token;
                 due.push(game.clone());
             }
         }
-        due
+        (token, due)
     }
 
     pub(super) fn finish_batch(
         &mut self,
+        token: u64,
         batch: &[Game],
         now: std::time::Instant,
         is_cached: impl Fn(&Game) -> bool,
@@ -184,8 +191,10 @@ impl ArtRetryTracker {
             if is_cached(game) {
                 self.entries.remove(&key);
             } else if let Some(state) = self.entries.get_mut(&key) {
-                state.in_flight = false;
-                state.last_attempt = now;
+                if state.token == token {
+                    state.in_flight = false;
+                    state.last_attempt = now;
+                }
             }
         }
     }
@@ -281,9 +290,20 @@ impl AppView {
         scan: crate::game_watcher::InstallScan,
         manual: bool,
         cx: &mut Context<Self>,
-    ) -> usize {
+    ) -> Option<usize> {
         if !crate::game_watcher::accept_install_scan(&mut self.last_install_scan_seq, scan.seq) {
-            return 0;
+            if manual {
+                let (token, to_fetch) = self.art_retries.select_due(
+                    &self.games,
+                    true,
+                    std::time::Instant::now(),
+                    |g| crate::games::card_art_path(g).is_some(),
+                );
+                if !to_fetch.is_empty() {
+                    self.prefetch_discovered_art(token, to_fetch, cx);
+                }
+            }
+            return None;
         }
         let outcome = crate::game_watcher::reconcile_install_scan(&mut self.games, scan, |id| {
             self.profiles.has_any(id) || self.profile_editor.as_deref() == Some(id)
@@ -294,22 +314,22 @@ impl AppView {
             }
         }
         let _ = (&outcome.newly_discovered, &outcome.art_updated);
-        let to_fetch = self.art_retries.select_due(
+        let (token, to_fetch) = self.art_retries.select_due(
             &self.games,
             manual,
             std::time::Instant::now(),
             |g| crate::games::card_art_path(g).is_some(),
         );
         if !to_fetch.is_empty() {
-            self.prefetch_discovered_art(to_fetch, cx);
+            self.prefetch_discovered_art(token, to_fetch, cx);
         }
         if outcome.changed {
             cx.notify();
         }
-        outcome.updated_count
+        Some(outcome.updated_count)
     }
 
-    fn prefetch_discovered_art(&self, to_fetch: Vec<Game>, cx: &mut Context<Self>) {
+    fn prefetch_discovered_art(&self, token: u64, to_fetch: Vec<Game>, cx: &mut Context<Self>) {
         if to_fetch.is_empty() {
             return;
         }
@@ -325,6 +345,7 @@ impl AppView {
                 if view
                     .update(cx, |this, cx| {
                         this.art_retries.finish_batch(
+                            token,
                             &completed,
                             std::time::Instant::now(),
                             |g| crate::games::card_art_path(g).is_some(),
@@ -912,45 +933,50 @@ mod tests {
         let mut epic_game = discovered_game("epic-foo", None, None);
 
         // Initial discovery selects Steam game (has CDN URL), skips Epic game (no art URL yet).
-        let due = tracker.select_due(&[steam_game.clone(), epic_game.clone()], false, t0, |_| false);
+        let (tok1, due) = tracker.select_due(&[steam_game.clone(), epic_game.clone()], false, t0, |_| false);
         assert_eq!(due.len(), 1);
         assert_eq!(due[0].id, "steam-100");
 
         // While in flight, it is not selected again.
-        assert!(tracker.select_due(&[steam_game.clone()], true, t0 + Duration::from_secs(30), |_| false).is_empty());
+        assert!(tracker.select_due(&[steam_game.clone()], true, t0 + Duration::from_secs(30), |_| false).1.is_empty());
 
         // Download failed offline.
-        tracker.finish_batch(&due, t0 + Duration::from_secs(1), |_| false);
+        tracker.finish_batch(tok1, &due, t0 + Duration::from_secs(1), |_| false);
 
         // Before cooldown expires, neither periodic nor manual retries it.
-        assert!(tracker.select_due(&[steam_game.clone()], false, t0 + Duration::from_secs(10), |_| false).is_empty());
-        assert!(tracker.select_due(&[steam_game.clone()], true, t0 + Duration::from_secs(10), |_| false).is_empty());
+        assert!(tracker.select_due(&[steam_game.clone()], false, t0 + Duration::from_secs(10), |_| false).1.is_empty());
+        assert!(tracker.select_due(&[steam_game.clone()], true, t0 + Duration::from_secs(10), |_| false).1.is_empty());
 
         // Manual rescan after manual cooldown retries it.
-        let retry = tracker.select_due(&[steam_game.clone()], true, t0 + Duration::from_secs(20), |_| false);
+        let (tok2, retry) = tracker.select_due(&[steam_game.clone()], true, t0 + Duration::from_secs(20), |_| false);
         assert_eq!(retry.len(), 1);
-        tracker.finish_batch(&retry, t0 + Duration::from_secs(21), |_| false);
+        tracker.finish_batch(tok2, &retry, t0 + Duration::from_secs(21), |_| false);
 
         // Auto retries stop after ART_MAX_AUTO_ATTEMPTS.
-        let retry2 = tracker.select_due(&[steam_game.clone()], false, t0 + Duration::from_secs(90), |_| false);
+        let (tok3, retry2) = tracker.select_due(&[steam_game.clone()], false, t0 + Duration::from_secs(90), |_| false);
         assert_eq!(retry2.len(), 1);
-        tracker.finish_batch(&retry2, t0 + Duration::from_secs(91), |_| false);
-        assert!(tracker.select_due(&[steam_game.clone()], false, t0 + Duration::from_secs(200), |_| false).is_empty());
+        tracker.finish_batch(tok3, &retry2, t0 + Duration::from_secs(91), |_| false);
+        assert!(tracker.select_due(&[steam_game.clone()], false, t0 + Duration::from_secs(200), |_| false).1.is_empty());
 
         // Once cached, even manual rescan skips it.
-        assert!(tracker.select_due(&[steam_game.clone()], true, t0 + Duration::from_secs(300), |_| true).is_empty());
+        assert!(tracker.select_due(&[steam_game.clone()], true, t0 + Duration::from_secs(300), |_| true).1.is_empty());
 
         // When Epic game gains an artwork URL later, it is immediately scheduled.
         epic_game.artwork = Some("https://cdn.epicgames.com/v1.jpg".into());
-        let epic_due = tracker.select_due(&[epic_game.clone()], false, t0 + Duration::from_secs(300), |_| false);
+        let (tok4, epic_due) = tracker.select_due(&[epic_game.clone()], false, t0 + Duration::from_secs(300), |_| false);
         assert_eq!(epic_due.len(), 1);
         assert_eq!(epic_due[0].id, "epic-foo");
-        tracker.finish_batch(&epic_due, t0 + Duration::from_secs(301), |_| true);
+        tracker.finish_batch(tok4, &epic_due, t0 + Duration::from_secs(301), |_| true);
 
         // When its artwork URL changes to a new cover, the new URL is immediately scheduled.
         epic_game.artwork = Some("https://cdn.epicgames.com/v2.jpg".into());
-        let epic_v2 = tracker.select_due(&[epic_game], false, t0 + Duration::from_secs(302), |_| false);
+        let (tok5, epic_v2) = tracker.select_due(&[epic_game.clone()], false, t0 + Duration::from_secs(302), |_| false);
         assert_eq!(epic_v2.len(), 1);
         assert_eq!(epic_v2[0].artwork.as_deref(), Some("https://cdn.epicgames.com/v2.jpg"));
+
+        // Stale completion token must not clear a newer in-flight attempt.
+        tracker.finish_batch(tok4, &epic_v2, t0 + Duration::from_secs(303), |_| false);
+        assert!(tracker.select_due(&[epic_game], true, t0 + Duration::from_secs(400), |_| false).1.is_empty());
+        let _ = tok5;
     }
 }

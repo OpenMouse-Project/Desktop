@@ -138,13 +138,18 @@ fn shrink_card_art(original: &std::path::Path) -> Option<std::path::PathBuf> {
     if small.is_file() {
         return Some(small);
     }
-    // Header-only first: truncated downloads fail here without a full decode.
-    let reader = image::ImageReader::open(original)
-        .ok()?
-        .with_guessed_format()
-        .ok()?;
-    let (width, height) = reader.into_dimensions().ok()?;
-    let img = image::open(original).ok()?;
+    // Decode the image first so a corrupt or non-image cached original (e.g.
+    // an HTML error page from an earlier run) is discarded and eligible for
+    // re-download, while write failures keep a valid original intact.
+    let decoded = image::ImageReader::open(original)
+        .ok()
+        .and_then(|r| r.with_guessed_format().ok())
+        .and_then(|r| r.decode().ok());
+    let Some(img) = decoded else {
+        let _ = std::fs::remove_file(original);
+        return None;
+    };
+    let (width, height) = (img.width(), img.height());
     let scale = (CARD_ART_LONGEST as f32 / width.max(height) as f32).min(1.0);
     let (w, h) = (
         ((width as f32 * scale).round() as u32).max(1),
@@ -212,8 +217,16 @@ pub fn card_art_path(game: &Game) -> Option<std::path::PathBuf> {
     resolved
 }
 
+fn is_valid_image(path: &std::path::Path) -> bool {
+    image::ImageReader::open(path)
+        .ok()
+        .and_then(|r| r.with_guessed_format().ok())
+        .and_then(|r| r.decode().ok())
+        .is_some()
+}
+
 fn finalize_download(ok: bool, tmp: &std::path::Path, target: &std::path::Path) -> bool {
-    if ok && tmp.is_file() && std::fs::rename(tmp, target).is_ok() {
+    if ok && tmp.is_file() && is_valid_image(tmp) && std::fs::rename(tmp, target).is_ok() {
         true
     } else {
         let _ = std::fs::remove_file(tmp);

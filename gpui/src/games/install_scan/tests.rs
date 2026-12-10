@@ -890,6 +890,23 @@ fn distinct_epic_app_names_produce_distinct_deterministic_ids() {
 #[test]
 fn wine_resolve_install_location_accepts_mapped_drive_root_and_rejects_traversal() {
     let f = Fixture::new();
+    let prefix = f.path("wine");
+    assert_eq!(
+        resolve_install_location(r"C:\", Some(&prefix)),
+        Some(prefix.join("drive_c"))
+    );
+    assert_eq!(
+        resolve_install_location(r"C:\Games", Some(&prefix)),
+        Some(prefix.join("drive_c").join("Games"))
+    );
+    assert_eq!(resolve_install_location(r"D:\..\Escape", Some(&prefix)), None);
+    assert_eq!(resolve_install_location(r"D:\Games\..\Escape", Some(&prefix)), None);
+}
+
+#[cfg(unix)]
+#[test]
+fn wine_scan_discovers_game_at_mapped_drive_root() {
+    let f = Fixture::new();
     f.file("wine/dosdevices/d:/Game.exe", "bin");
     f.file(
         "wine/drive_c/ProgramData/Epic/EpicGamesLauncher/Data/Manifests/rootgame.item",
@@ -911,9 +928,6 @@ fn wine_resolve_install_location_accepts_mapped_drive_root_and_rejects_traversal
         resolve_install_location(r"D:\Games", Some(&prefix)),
         Some(prefix.join("dosdevices/d:/Games"))
     );
-    assert_eq!(resolve_install_location(r"D:\..\Escape", Some(&prefix)), None);
-    assert_eq!(resolve_install_location(r"D:\Games\..\Escape", Some(&prefix)), None);
-
     let mut catalog = [];
     let discovered = scan_with_roots(
         &mut catalog,
@@ -1029,7 +1043,9 @@ fn collect_bottles_prefixes_distinguishes_absent_dir_from_read_error() {
     let (_, incomplete) = collect_bottles_prefixes(&[not_a_dir]);
     assert!(incomplete);
 
-    // Incomplete Epic scan preserves a previously installed Epic catalog game.
+    // Incomplete Epic scan reports only observed installs and signals
+    // `incomplete_epic_scan = true` so UI reconciliation preserves current
+    // cards without reviving games that a complete scan already cleared.
     let mut catalog = [game(None, Some("Fortnite"), None)];
     catalog[0].installed = true;
     catalog[0].install_dir = Some(f.path("prev/Fortnite"));
@@ -1041,6 +1057,17 @@ fn collect_bottles_prefixes_distinguishes_absent_dir_from_read_error() {
         },
     );
     assert!(result.incomplete_epic_scan);
-    assert!(catalog[0].installed);
-    assert_eq!(catalog[0].install_dir, Some(f.path("prev/Fortnite")));
+    assert!(!catalog[0].installed);
+    assert_eq!(catalog[0].install_dir, None);
+
+    // An unreadable Epic manifests root also flags an incomplete scan.
+    let bad_epic_root = f.file("epic-not-a-dir", "x");
+    let result = scan_with_roots(
+        &mut catalog,
+        &Roots {
+            epic: vec![bad_epic_root],
+            ..Roots::default()
+        },
+    );
+    assert!(result.incomplete_epic_scan);
 }

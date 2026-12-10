@@ -227,13 +227,12 @@ fn mark_with_roots(games: &mut [Game], roots: &Roots) {
 
 fn scan_with_roots(games: &mut [Game], roots: &Roots) -> ScanResult {
     let mut installed = Installed::default();
+    let mut incomplete_epic_scan = roots.incomplete_epic_scan;
     scan_steam(&roots.steam, &mut installed.steam);
-    scan_epic(&roots.epic, None, &mut installed.epic);
+    incomplete_epic_scan |= scan_epic(&roots.epic, None, &mut installed.epic);
     for prefix in unique_existing_dirs(&roots.wine_prefixes) {
         let manifests = prefix.join("drive_c/ProgramData/Epic/EpicGamesLauncher/Data/Manifests");
-        if manifests.is_dir() {
-            scan_epic(&[manifests], Some(&prefix), &mut installed.epic);
-        }
+        incomplete_epic_scan |= scan_epic(&[manifests], Some(&prefix), &mut installed.epic);
     }
     scan_legendary(&roots.legendary_installed, &mut installed.epic);
     scan_riot(roots, &mut installed.riot);
@@ -264,21 +263,13 @@ fn scan_with_roots(games: &mut [Game], roots: &Roots) -> ScanResult {
             .riot_id
             .as_deref()
             .is_some_and(|id| installed.riot.contains(id));
-        let preserve_epic =
-            roots.incomplete_epic_scan && game.installed && game.epic_id.is_some() && epic.is_none();
         game.installed = steam.is_some()
             || epic.is_some()
             || riot
-            || installed.programs.contains(&game.id)
-            || preserve_epic;
-        if let Some(dir) = steam
+            || installed.programs.contains(&game.id);
+        game.install_dir = steam
             .map(|entry| entry.install_dir.clone())
-            .or_else(|| epic.map(|entry| entry.install_location.clone()))
-        {
-            game.install_dir = Some(dir);
-        } else if !preserve_epic {
-            game.install_dir = None;
-        }
+            .or_else(|| epic.map(|entry| entry.install_location.clone()));
     }
 
     let mut discovered = Vec::new();
@@ -352,7 +343,7 @@ fn scan_with_roots(games: &mut [Game], roots: &Roots) -> ScanResult {
     });
     ScanResult {
         discovered,
-        incomplete_epic_scan: roots.incomplete_epic_scan,
+        incomplete_epic_scan,
     }
 }
 
@@ -770,12 +761,31 @@ struct EpicManifest {
     incomplete: bool,
 }
 
-fn scan_epic(roots: &[PathBuf], wine_prefix: Option<&Path>, found: &mut HashMap<String, EpicInstall>) {
-    for root in unique_existing_dirs(roots) {
-        let Ok(entries) = std::fs::read_dir(root) else {
+fn scan_epic(
+    roots: &[PathBuf],
+    wine_prefix: Option<&Path>,
+    found: &mut HashMap<String, EpicInstall>,
+) -> bool {
+    let mut seen_roots = HashSet::new();
+    let mut incomplete = false;
+    for root in roots {
+        let key = std::fs::canonicalize(root).unwrap_or_else(|_| root.clone());
+        if !seen_roots.insert(key) {
             continue;
+        }
+        let entries = match std::fs::read_dir(root) {
+            Ok(entries) => entries,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => {
+                incomplete = true;
+                continue;
+            }
         };
-        for entry in entries.flatten() {
+        for entry in entries {
+            let Ok(entry) = entry else {
+                incomplete = true;
+                continue;
+            };
             let path = entry.path();
             if !path
                 .extension()
@@ -834,6 +844,7 @@ fn scan_epic(roots: &[PathBuf], wine_prefix: Option<&Path>, found: &mut HashMap<
                 });
         }
     }
+    incomplete
 }
 
 /// Resolve an Epic manifest's `InstallLocation`. Inside a Wine prefix, translate
