@@ -11,6 +11,7 @@ import { extraControls, isExtraControl, writeExtra } from "./extra-controls";
 import { keychronControls, writeKeychron } from "./keychron-controls";
 import { isStageControl, stageSections, writeStage } from "./dpi-stages";
 import { parseShortcut } from "./keys";
+import { razerWrites } from "./razer-session";
 import { RAZER_BUTTON_CONTROLS, RAZER_BUTTON_CONTROL_LABEL, RAZER_BUTTON_MAPPINGS, RAZER_LOCKED_BUTTON_CONTROL, RAZER_TOGGLE_CONTROLS, RAZER_TOGGLE_CONTROL_INFO, VIPER_MINI_BUTTON_CONTROLS, VIPER_MINI_BUTTON_MAPPINGS } from "@openmouse/protocol/razer";
 import { EGG_BUTTON_NAMES, EGG_BUTTON_MAPPINGS } from "@openmouse/protocol/drivers/endgame/egg-op1-hid";
 import { TEEVOLUTION_PERFORMANCE_TIME_LABELS } from "@openmouse/protocol/teevolution";
@@ -39,7 +40,7 @@ export function setPrefs(prefs: { linkLeftRight?: boolean | null }) {
 
 const opts = (values: readonly (string | number)[]): Option[] => values.map((v) => ({ value: v, label: String(v) }));
 
-function razerAndEgg(brand: string, s: any): Section[] {
+function razerAndEgg(brand: string, s: any, deviceKey: string): Section[] {
   const out: Section[] = [];
   const isRazer = brand === "Razer" && Boolean(s.razerButtonMappings);
   const isEgg = brand === "Endgame Gear" && Boolean(s.eggButtonMappings);
@@ -68,13 +69,17 @@ function razerAndEgg(brand: string, s: any): Section[] {
     // (the Viper Mini today). The capture writes the same `Keyboard: Ctrl+F13`
     // form the Xiaomi and Logitech cards use, and the dispatcher turns it into
     // the mods+usage pair the mouse stores.
+    // Values written this session, since the layer cannot be read back.
+    const written = razerWrites(deviceKey);
+    const isKey = (value: string | undefined): value is string =>
+      typeof value === "string" && value.length > 0 && !options.includes(value) && !value.startsWith("DPI ");
     if (Array.isArray(s.razerButtonOptions)) {
       const keyRow = (c: string, prefix: string): Control => ({
         id: `${prefix}.${c}`,
         label: (RAZER_BUTTON_CONTROL_LABEL as any)[c],
         description: "Press this button and it sends the key you capture.",
         kind: "shortcut" as const,
-        current: s.razerButtonMappings?.[c] ?? null,
+        current: isKey(s.razerButtonMappings?.[c]) ? `Keyboard: ${s.razerButtonMappings[c]}` : null,
       });
       out.push({
         title: "Razer - Keyboard",
@@ -87,7 +92,7 @@ function razerAndEgg(brand: string, s: any): Section[] {
             .filter((c: string) => c !== RAZER_LOCKED_BUTTON_CONTROL)
             .map((c: string): Control => ({
               ...keyRow(c, "razer.hskey"),
-              current: s.razerHypershiftMappings?.[c] ?? null,
+              current: isKey(written[c]) ? `Keyboard: ${written[c]}` : null,
             })),
         });
       }
@@ -104,7 +109,7 @@ function razerAndEgg(brand: string, s: any): Section[] {
           description: "What this button sends while the Hypershift modifier is held.",
           kind: "choice" as const,
           options: opts(options),
-          current: s.razerHypershiftMappings?.[c] ?? null,
+          current: written[c] ?? s.razerHypershiftMappings?.[c] ?? null,
         })),
       });
     }
@@ -814,7 +819,7 @@ function performanceExtras(brand: string, status: any, caps: DeviceCapabilities)
   return out;
 }
 
-export function describeControls(brand: string, status: any, caps: DeviceCapabilities) {
+export function describeControls(brand: string, status: any, caps: DeviceCapabilities, deviceKey = "") {
   const more = extraControls(status);
   const keychron = keychronControls(status);
   // A remapper replaces the read-only list of the same buttons.
@@ -823,7 +828,7 @@ export function describeControls(brand: string, status: any, caps: DeviceCapabil
     .map((section) => ({ ...section, controls: section.controls.filter((c) => !remappable.has(c.id)) }))
     .filter((section) => section.controls.length > 0);
   const tabs = gatherButtons({
-    buttons: [...razerAndEgg(brand, status), ...genericButtons(status), ...logitechRemap(status), ...more.buttons],
+    buttons: [...razerAndEgg(brand, status, deviceKey), ...genericButtons(status), ...logitechRemap(status), ...more.buttons],
     advanced: [...unlisted(advanced(status, brand)), ...hits(status, brand), ...unlisted(extras(status)), ...genericFeatures(status),
       ...keychron.advanced, ...more.advanced, ...deviceInfo(status)],
     performance: [...stageSections(status), ...performanceExtras(brand, status, caps), ...keychron.performance, ...more.performance],
@@ -1098,7 +1103,7 @@ export async function writeControl(info: HidInterfaceInfo, status: any, id: stri
   if (family === "razer" && kind === "hypershift") return w.setButtonMapping(info, rest as any, value, 1);
   if (family === "razer" && (kind === "key" || kind === "hskey")) {
     const { modifiers, usage } = parseShortcut(String(value));
-    return w.setRazerKeyboardMapping(info, rest as string, modifiers, usage, kind === "hskey" ? 1 : 0);
+    return w.setRazerKeyboardMapping(info, rest as string, modifiers, usage, kind === "hskey" ? 1 : 0, String(value));
   }
   if (family === "egg" && kind === "button") return w.setButtonMapping(info, Number(rest), value);
   if (family === "egg" && kind === "debounce") return w.setMulticlickFilter(info, Number(rest), Number(value));

@@ -213,7 +213,7 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
       // what a person should be shown.
       displayBrand: device.status.brand || device.brand,
       controls: { dpi: bounds, dpiPresets: presets, surfaceModes: GAMING_SURFACE_MODES },
-      tabs: describeControls(device.brand, device.status, caps),
+      tabs: describeControls(device.brand, device.status, caps, key),
     });
   },
   /** Logitech onboard profiles, read on demand (a full pass is ~80 round trips). */
@@ -371,7 +371,7 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
       // A few controls decide which others are shown (a Starlight X switch in
       // TMR mode gains its analog settings, a magnetic button's rapid trigger its
       // sensitivity); their write returns the new layout.
-      if (id.startsWith("slx.mode") || id === "slx.link" || id === "hits.link" || id === "perf.stageCount" || id.startsWith("logi.remap.") || id.startsWith("mag.") || id.startsWith("x.nape.") || id.startsWith("x.xm.") || id.startsWith("x.fmp.name.") || id === "x.lg.name" || id === "x.lg.restoreButtons" || id.startsWith("x.lg.persist.") || id.startsWith("x.rzbtn.") || id.endsWith(".curve") || id.endsWith("/mode")) return JSON.stringify({ tabs: describeControls(brand, status, lastCaps.get(key)) });
+      if (id.startsWith("slx.mode") || id === "slx.link" || id === "hits.link" || id === "perf.stageCount" || id.startsWith("logi.remap.") || id.startsWith("mag.") || id.startsWith("x.nape.") || id.startsWith("x.xm.") || id.startsWith("x.fmp.name.") || id === "x.lg.name" || id === "x.lg.restoreButtons" || id.startsWith("x.lg.persist.") || id.startsWith("x.rzbtn.") || id.startsWith("razer.hypershift.") || id.startsWith("razer.hskey.") || id.endsWith(".curve") || id.endsWith("/mode")) return JSON.stringify({ tabs: describeControls(brand, status, lastCaps.get(key), key) });
       return JSON.stringify(value);
     }
     if (action === "lighting") {

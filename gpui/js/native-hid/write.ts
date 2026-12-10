@@ -510,16 +510,20 @@ export const setMulticlickFilter = (info: HidInterfaceInfo, button: string | num
  * accepts the argument, and its client is the only one whose `setButtonMapping`
  * takes a third parameter; passing it to the others is a no-op.
  */
-export const setButtonMapping = (
+export const setButtonMapping = async (
   info: HidInterfaceInfo,
   button: string | number,
   action: string,
   layer = 0,
-): Promise<unknown> =>
-  withClient(info, "setButtonMapping", async (client) => {
+): Promise<unknown> => {
+  const result = await withClient(info, "setButtonMapping", async (client) => {
     if (!client.setButtonMapping) throw new Error("setButtonMapping not supported");
     return client.setButtonMapping(button as never, action, layer);
   });
+  // The layer cannot be read back, so the card's memory of it is this write.
+  if (layer === 1) rememberRazerWrite(info.key, String(button), action);
+  return result;
+};
 
 /**
  * A keyboard key on a Razer button. Only the Viper Mini's client carries
@@ -531,11 +535,16 @@ export const setRazerKeyboardMapping = (
   modifiers: number,
   usage: number,
   layer = 0,
+  label = "",
 ): Promise<unknown> =>
   withClient(info, "setKeyboardMapping", async (client) => {
     const keyboard = (client as unknown as { setKeyboardMapping?: (c: string, key: { mods: number; usage: number }, layer?: number) => Promise<unknown> }).setKeyboardMapping;
     if (!keyboard) throw new Error("setKeyboardMapping not supported");
     return keyboard.call(client, control, { mods: modifiers, usage }, layer);
+  }).then((result) => {
+    // The layer cannot be read back, so the card's memory of it is this write.
+    if (layer === 1 && label) rememberRazerWrite(info.key, control, label);
+    return result;
   });
 
 /**
