@@ -110,6 +110,7 @@ impl AppView {
             )
             .when(show_bar, |this| this.child(apply_bar))
             .children(self.render_button_modal(cx))
+            .children(self.render_macro_modal(cx))
             .into_any_element()
     }
 

@@ -13,6 +13,7 @@ pub mod hid;
 pub mod hid_access;
 mod hotplug;
 pub mod logging;
+pub mod macro_runner;
 pub mod marketplace;
 pub mod native_window;
 pub mod obs;

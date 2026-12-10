@@ -5,7 +5,10 @@ use futures::StreamExt as _;
 
 impl AppView {
     pub(super) fn hid_service(&mut self) -> crate::hid::HidService {
-        self.hid.get_or_insert_with(crate::hid::HidService::start).clone()
+        let hid = self.hid.get_or_insert_with(crate::hid::HidService::start).clone();
+        crate::macro_runner::global(&hid);
+        crate::macro_runner::triggers::global();
+        hid
     }
 
     /// The rescue shortcut (`crate::rescue_hotkey`): gives the selected mouse's
@@ -627,6 +630,10 @@ impl AppView {
     /// Writes one Buttons/Advanced control (always immediate, as in the Tauri
     /// app) and shows the value that was sent once the mouse accepts it.
     pub(super) fn set_control(&mut self, id: String, value: serde_json::Value, cx: &mut Context<Self>) {
+        let button = id.strip_prefix(super::controls::BUTTON_ID).and_then(|n| n.parse::<i64>().ok());
+        if let (Some(button), Some(device), None) = (button, self.devices.open.clone(), self.editing_profile()) {
+            crate::macro_runner::triggers::toggle_off(&device, button);
+        }
         if id.starts_with("x.lg.") && self.editing_profile().is_some() {
             self.show_toast("This acts on the mouse right away, so a game profile can't keep it.", true, cx);
             return;

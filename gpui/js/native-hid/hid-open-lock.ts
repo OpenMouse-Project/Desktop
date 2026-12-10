@@ -16,6 +16,12 @@
 // walk - a ref tied to that component's instance can't see a walk started
 // by the instance hot-reloading replaced it with.
 const openKeys = new Set<string>();
+const releasedAt = new Map<string, number>();
+
+export function msSinceHidRelease(key: string): number {
+  const at = releasedAt.get(key);
+  return at === undefined ? Infinity : Date.now() - at;
+}
 
 const BUSY_MESSAGE = "This device is already busy with another request. Try again in a moment.";
 
@@ -56,6 +62,7 @@ export async function withHidOpenLock<T>(key: string, action: () => Promise<T>):
     return await action();
   } finally {
     openKeys.delete(key);
+    releasedAt.set(key, Date.now());
   }
 }
 

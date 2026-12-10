@@ -90,6 +90,7 @@ impl GameWatcher {
                 .spawn(async move { RunningTracker::new(catalog, cfg!(target_os = "macos")) })
                 .await;
             let mut polled_gens: HashMap<String, u64> = HashMap::new();
+            let mut last_focused: Option<String> = None;
             loop {
                 let started = Instant::now();
                 let next_catalog = process_sync
@@ -99,7 +100,7 @@ impl GameWatcher {
                 if let Some((_, _, ref gens)) = next_catalog {
                     polled_gens = gens.clone();
                 }
-                let (updated, mut changes) = cx
+                let (updated, (mut changes, focused)) = cx
                     .background_executor()
                     .spawn(async move {
                         if let Some((next, reset_ids, _)) = next_catalog {
@@ -113,6 +114,12 @@ impl GameWatcher {
                 if !changes.is_empty() {
                     if let Ok(slot) = process_sync.lock() {
                         slot.filter_stale(&mut changes, &polled_gens);
+                    }
+                }
+                if focused != last_focused {
+                    last_focused = focused.clone();
+                    if view.update(cx, |view, cx| view.set_focused_game(focused, cx)).is_err() {
+                        break;
                     }
                 }
                 // No transition, no reason to schedule work on the main
@@ -468,7 +475,7 @@ impl RunningTracker {
         self.matches.replace_catalog(catalog, reset_running_ids);
     }
 
-    fn poll(&mut self) -> Vec<GameUpdate> {
+    fn poll(&mut self) -> (Vec<GameUpdate>, Option<String>) {
         // Retain System and refresh executable identity, not CPU, memory or
         // Linux threads. On Linux the command line is re-read every poll: it is
         // where a Proton/Wine game's own .exe shows up (see below), and Wine
@@ -488,65 +495,76 @@ impl RunningTracker {
             refresh,
         );
         self.matches.begin_poll();
+        let front = crate::proc::foreground_pid().and_then(|pid| self.system.process(sysinfo::Pid::from_u32(pid)));
+        let focused = front.map(|process| {
+            self.matches.observe_process(process);
+            self.matches.matched_so_far()
+        });
         for process in self.system.processes().values() {
-            if matches!(
-                process.status(),
-                ProcessStatus::Zombie | ProcessStatus::Dead
-            ) {
-                continue;
-            }
-            // An executable path is authoritative when available. This also
-            // avoids macOS's truncated process names for long game executables.
-            if let Some(exe) = process.exe() {
-                let has_path = exe
-                    .to_str()
-                    .is_some_and(|p| p.contains('/') || p.contains('\\'));
-                if let Some(path) = exe.to_str() {
-                    self.matches.observe_path(path);
-                }
-                if let Some(name) = exe.file_name().and_then(|n| n.to_str()) {
-                    if has_path {
-                        self.matches.observe_static(name);
-                    } else {
-                        self.matches.observe(name);
-                    }
-                }
-            } else if let Some(name) = process.name().to_str() {
-                self.matches.observe(name);
-            }
-            // A Proton/Wine game's executable is Wine's preloader, so its own
-            // .exe is only in argv[0] (a Windows path, e.g. Z:\...\deadlock.exe)
-            // and in `comm`, which Linux cuts to 15 bytes. Steam on Linux also
-            // wraps launched apps in `reaper SteamLaunch AppId=<id>`.
-            #[cfg(target_os = "linux")]
-            {
-                let cmd = process.cmd();
-                let arg0 = cmd.first().and_then(|arg| arg.to_str());
-                let arg0_has_path = arg0.is_some_and(|a| a.contains('/') || a.contains('\\'));
-                if let Some(name) = process.name().to_str() {
-                    if arg0_has_path {
-                        self.matches.observe_static(name);
-                    } else {
-                        self.matches.observe(name);
-                    }
-                }
-                if let Some(arg0) = arg0 {
-                    if arg0_has_path {
-                        self.matches.observe_static(arg0);
-                    } else {
-                        self.matches.observe(arg0);
-                    }
-                    let wine_prefix = (self.matches.has_wine_installs()
-                        && is_non_z_windows_drive_path(arg0))
-                    .then(|| process_wine_prefix(process.pid()))
-                    .flatten();
-                    self.matches
-                        .observe_path_in_wine_prefix(arg0, wine_prefix.as_deref());
-                }
-                self.matches.observe_cmd(cmd);
-            }
+            self.matches.observe_process(process);
         }
-        self.matches.finish_poll()
+        (self.matches.finish_poll(), focused.flatten())
+    }
+}
+
+impl ProcessMatches {
+    fn observe_process(&mut self, process: &sysinfo::Process) {
+        if matches!(
+            process.status(),
+            ProcessStatus::Zombie | ProcessStatus::Dead
+        ) {
+            return;
+        }
+        // An executable path is authoritative when available. This also
+        // avoids macOS's truncated process names for long game executables.
+        if let Some(exe) = process.exe() {
+            let has_path = exe
+                .to_str()
+                .is_some_and(|p| p.contains('/') || p.contains('\\'));
+            if let Some(path) = exe.to_str() {
+                self.observe_path(path);
+            }
+            if let Some(name) = exe.file_name().and_then(|n| n.to_str()) {
+                if has_path {
+                    self.observe_static(name);
+                } else {
+                    self.observe(name);
+                }
+            }
+        } else if let Some(name) = process.name().to_str() {
+            self.observe(name);
+        }
+        // A Proton/Wine game's executable is Wine's preloader, so its own
+        // .exe is only in argv[0] (a Windows path, e.g. Z:\...\deadlock.exe)
+        // and in `comm`, which Linux cuts to 15 bytes. Steam on Linux also
+        // wraps launched apps in `reaper SteamLaunch AppId=<id>`.
+        #[cfg(target_os = "linux")]
+        {
+            let cmd = process.cmd();
+            let arg0 = cmd.first().and_then(|arg| arg.to_str());
+            let arg0_has_path = arg0.is_some_and(|a| a.contains('/') || a.contains('\\'));
+            if let Some(name) = process.name().to_str() {
+                if arg0_has_path {
+                    self.observe_static(name);
+                } else {
+                    self.observe(name);
+                }
+            }
+            if let Some(arg0) = arg0 {
+                if arg0_has_path {
+                    self.observe_static(arg0);
+                } else {
+                    self.observe(arg0);
+                }
+                let wine_prefix = (self.has_wine_installs()
+                    && is_non_z_windows_drive_path(arg0))
+                .then(|| process_wine_prefix(process.pid()))
+                .flatten();
+                self.matches
+                    .observe_path_in_wine_prefix(arg0, wine_prefix.as_deref());
+            }
+            self.observe_cmd(cmd);
+        }
     }
 }
 
@@ -697,6 +715,10 @@ impl ProcessMatches {
 
     fn begin_poll(&mut self) {
         self.next_running.fill(false);
+    }
+
+    fn matched_so_far(&self) -> Option<String> {
+        self.next_running.iter().position(|r| *r).map(|i| self.game_ids[i].clone())
     }
 
     fn observe_static(&mut self, name: &str) {
@@ -1172,6 +1194,19 @@ mod tests {
             matcher.observe(name);
         }
         matcher.finish_poll()
+    }
+
+    #[test]
+    fn the_focused_process_names_its_game() {
+        let mut matcher = ProcessMatches::new(vec![game("valorant", "VALORANT.exe"), game("cs2", "cs2.exe")], false);
+        matcher.begin_poll();
+        matcher.observe("cs2.exe");
+        assert_eq!(matcher.matched_so_far(), Some("cs2".to_string()));
+        matcher.observe("VALORANT.exe");
+        assert_eq!(matcher.finish_poll().len(), 2);
+        matcher.begin_poll();
+        matcher.observe("explorer.exe");
+        assert_eq!(matcher.matched_so_far(), None);
     }
 
     #[test]

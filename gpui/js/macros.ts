@@ -8,6 +8,7 @@ import { ATK_R1_BUTTONS, ATK_R1_MACRO_MOUSE_BUTTON, ATK_R1_MACRO_START_TYPES } f
 import { XIAOMI_BUTTON_NAMES, XIAOMI_KEY_COMBOS } from "@openmouse/protocol/xiaomi";
 import { callClientMethod } from "./generic-write";
 import { hidUsage } from "./keys";
+import { withLogitechClient } from "./native-hid/logitech-actions";
 import type { HidInterfaceInfo } from "./native-hid/tauri-hid-device";
 
 /** One press or release, and how long to wait with it. */
@@ -32,6 +33,88 @@ export interface MacroPanel {
   /** Said before saving, when saving does more than the one macro. */
   warning: string | null;
   note: string;
+  takeover?: boolean;
+  gameButtons?: Choice[];
+  inline?: boolean;
+}
+
+type Chord = { key: number; modifiers: number; delayMs: number };
+
+const MODIFIER_BITS: Record<string, number> = { Ctrl: 0x01, Shift: 0x02, Alt: 0x04, Win: 0x08 };
+const OVERLAP = "This macro holds a key across another key, which the mouse can't store.";
+
+export function stepsToChords(steps: MacroStep[]): Chord[] {
+  const chords: Chord[] = [];
+  let modifiers = 0;
+  let pressed: { key: string; delayMs: number } | null = null;
+  let elapsed = 0;
+  for (const step of steps) {
+    if (step.key.startsWith("Mouse ")) throw new Error("The mouse can't store mouse clicks in a macro.");
+    const bit = MODIFIER_BITS[step.key];
+    if (bit !== undefined) {
+      if (pressed) throw new Error(OVERLAP);
+      modifiers = step.down ? modifiers | bit : modifiers & ~bit;
+    } else if (step.down) {
+      if (pressed) throw new Error(OVERLAP);
+      pressed = { key: step.key, delayMs: chords.length ? elapsed : 0 };
+    } else {
+      if (pressed?.key !== step.key) throw new Error(OVERLAP);
+      chords.push({ key: hidUsage(step.key), modifiers, delayMs: pressed.delayMs });
+      pressed = null;
+      elapsed = 0;
+    }
+    elapsed += step.delay;
+  }
+  if (pressed) throw new Error(OVERLAP);
+  return chords;
+}
+
+const HOST_SIDE_BUTTONS: Choice[] = [{ value: 0x08, label: "Back" }, { value: 0x10, label: "Forward" }];
+
+function logitechPanel(status: any): MacroPanel {
+  const controls: any[] = Array.isArray(status.logitechButtons) ? status.logitechButtons : [];
+  const divertable = controls
+    .filter((c) => (c.flags & 0x20) !== 0 && !c.virtual)
+    .map((c): Choice => ({ value: c.controlId, label: c.name }));
+  const gameButtons = divertable.length ? divertable : status.onboardProfileFormat?.supported === true ? HOST_SIDE_BUTTONS : [];
+  const base = { slots: [], modifiers: true, mouse: false, readable: true, warning: null, gameButtons, inline: true };
+  const onboard = status.logitechMacroSupport as { sectorSize: number; buttonCount: number } | undefined;
+  if (onboard) {
+    return {
+      ...base, readable: false, takeover: false, note: "Stored on the mouse.",
+      buttons: numbered(onboard.buttonCount, "Button").slice(2),
+      maxSteps: Math.floor((onboard.sectorSize / 3 - 1) / 3) * 2,
+    };
+  }
+  const buttons = gameButtons;
+  if (!buttons.length) return { ...base, readable: false, buttons: [], maxSteps: 0, note: "This mouse can't run macros." };
+  return { ...base, buttons, maxSteps: 64, takeover: true, note: "Plays while OpenMouse is running." };
+}
+
+async function logitechMacroOp(info: HidInterfaceInfo, status: any, op: string, args: any): Promise<unknown> {
+  const panel = logitechPanel(status);
+  if (panel.takeover || !panel.buttons.length) throw new Error("OpenMouse keeps this mouse's macros itself.");
+  if (op === "read") return [];
+  if (op !== "save") throw new Error(`Unknown macro operation ${op}`);
+  const entry = onboardMacroEntry(args, panel.maxSteps);
+  if (!panel.buttons.some((b) => b.value === entry.button)) throw new Error("That button can't hold a macro.");
+  await withLogitechClient(info, "writeActiveProfile", (client: any) => client.writeActiveProfile({ buttonMacros: [entry] }));
+  return true;
+}
+
+const KINDS = ["once", "hold", "toggle", "sequence"] as const;
+
+export function onboardMacroEntry(args: any, maxSteps: number) {
+  const kind: (typeof KINDS)[number] = KINDS.includes(args.kind) ? args.kind : "once";
+  const steps = (args.steps ?? []) as MacroStep[];
+  const release = kind === "sequence" ? ((args.release ?? []) as MacroStep[]) : [];
+  if (kind === "sequence" && (args.hold ?? []).length) throw new Error("This mouse can't store a While holding part yet. Leave it empty.");
+  if (!steps.length && !release.length) throw new Error("Record at least one key first.");
+  if (steps.length + release.length > maxSteps) throw new Error(`A macro holds at most ${maxSteps} steps.`);
+  const chords = steps.length ? stepsToChords(steps) : [];
+  const after = release.length ? stepsToChords(release) : [];
+  if (!chords.length && !after.length) throw new Error("A macro stored on the mouse needs a key besides Ctrl, Shift, Alt or Win.");
+  return { layer: "primary" as const, button: Number(args.button) || 0, kind, steps: chords, release: after };
 }
 
 export const MODIFIERS: Record<string, number> = { Ctrl: 0xe0, Shift: 0xe1, Alt: 0xe2, Win: 0xe3 };
@@ -187,6 +270,7 @@ const BRANDS: Record<string, Brand> = {
 };
 
 export function macroPanel(status: any): MacroPanel | null {
+  if (status.driverName === "LogitechHidppClient") return logitechPanel(status);
   if (status.driverName === "WLMouseHidClient") {
     return status.wlmouse?.macroSlots ? BRANDS.WLMouseHidClient!.panel() : null;
   }
@@ -202,6 +286,7 @@ function brandOf(status: any): Brand {
 
 /** `read` the macro in a slot (or on a button), or `save` one. */
 export async function macroOp(info: HidInterfaceInfo, status: any, op: string, args: any): Promise<unknown> {
+  if (status.driverName === "LogitechHidppClient") return logitechMacroOp(info, status, op, args);
   const brand = brandOf(status);
   const panel = brand.panel();
   const slot = Number(args.slot) || 0;
