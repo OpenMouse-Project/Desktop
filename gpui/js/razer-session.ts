@@ -30,6 +30,14 @@ export function razerWrites(scope: string): Record<string, string> {
   return written.get(scope) ?? {};
 }
 
+export function forgetRazerWrite(scope: string, control: string): void {
+  const existing = written.get(scope);
+  if (!existing || !(control in existing)) return;
+  const { [control]: _dropped, ...rest } = existing;
+  if (Object.keys(rest).length > 0) written.set(scope, rest);
+  else written.delete(scope);
+}
+
 export function forgetRazerWrites(scope: string): void {
   written.delete(scope);
 }

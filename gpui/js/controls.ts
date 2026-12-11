@@ -161,8 +161,15 @@ function razerAndEgg(brand: string, s: any, deviceScope: string): Section[] {
     const supportsKeys = Array.isArray(s.methods) && s.methods.includes("setKeyboardMapping");
     const labels = RAZER_BUTTON_CONTROL_LABEL as Record<string, string>;
     const written = razerWrites(deviceScope);
-    const isKey = (value: string | undefined | null): value is string =>
-      typeof value === "string" && value.length > 0 && !baseOptions.includes(value) && !value.startsWith("DPI ");
+    const isKey = (value: string | undefined | null): value is string => {
+      if (typeof value !== "string" || value.length === 0 || baseOptions.includes(value) || value.startsWith("DPI ")) return false;
+      try {
+        parseShortcut(normalizeRazerKeyLabel(value));
+        return true;
+      } catch {
+        return false;
+      }
+    };
     out.push({
       title: "Razer - Buttons",
       controls: controlList.map((c: string): Control => {

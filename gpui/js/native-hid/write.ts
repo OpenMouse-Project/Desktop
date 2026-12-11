@@ -25,7 +25,7 @@ import type { MouseLighting, MouseStatus } from "@openmouse/protocol/drivers/mou
 import { candidatesForDevice, createCandidateClient, dropRetainedClients, isTransportDisconnectError } from "./brands";
 import type { HidInterfaceInfo } from "./tauri-hid-device";
 import { isQueuedNotProcessedError, withHidOpenLockRetrying } from "./hid-open-lock";
-import { razerSessionScope, rememberRazerWrite } from "../razer-session";
+import { forgetRazerWrite, razerSessionScope, rememberRazerWrite } from "../razer-session";
 
 /**
  * What this device accepts for the controls whose valid values are set by the
@@ -512,15 +512,18 @@ export const setButtonMapping = async (
   action: string,
   layer?: number,
 ): Promise<unknown> => {
+  const scope = razerSessionScope(info.key, info.connectionToken);
+  const control = String(button);
   const result = await withClient(info, "setButtonMapping", async (client) => {
     if (!client.setButtonMapping) throw new Error("setButtonMapping not supported");
+    if (layer === 1) forgetRazerWrite(scope, control);
     return layer === undefined
       ? client.setButtonMapping(button as never, action)
       : (client.setButtonMapping as any)(button, action, layer);
   });
   // The Hypershift layer cannot be read back on models like the Viper Mini, so
   // keep a session-scoped memory of confirmed writes.
-  if (layer === 1) rememberRazerWrite(razerSessionScope(info.key, info.connectionToken), String(button), action);
+  if (layer === 1) rememberRazerWrite(scope, control, action);
   return result;
 };
 
@@ -530,13 +533,15 @@ export const setKeyboardMapping = async (
   key: { mods: number; usage: number },
   layer?: number,
 ): Promise<string> => {
+  const scope = razerSessionScope(info.key, info.connectionToken);
   const label = await withClient(info, "setKeyboardMapping", async (client) => {
     if (!(client as any).setKeyboardMapping) throw new Error("setKeyboardMapping not supported");
+    if (layer === 1) forgetRazerWrite(scope, control);
     return layer === undefined
       ? (client as any).setKeyboardMapping(control, key)
       : (client as any).setKeyboardMapping(control, key, layer);
   });
-  if (layer === 1 && label) rememberRazerWrite(razerSessionScope(info.key, info.connectionToken), control, label);
+  if (layer === 1 && label) rememberRazerWrite(scope, control, label);
   return label;
 };
 
