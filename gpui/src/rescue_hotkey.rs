@@ -202,6 +202,15 @@ static STOP: Mutex<Option<futures::channel::oneshot::Sender<()>>> = Mutex::new(N
 #[cfg(target_os = "linux")]
 static LINUX_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+#[cfg(target_os = "linux")]
+fn set_bound_if_current(generation: u64, label: Option<String>) {
+    if let Ok(mut bound) = BOUND.lock() {
+        if LINUX_GENERATION.load(std::sync::atomic::Ordering::SeqCst) == generation {
+            *bound = label;
+        }
+    }
+}
+
 /// Ends the active GlobalShortcuts portal session, if any.
 #[cfg(target_os = "linux")]
 pub fn stop() {
@@ -248,7 +257,7 @@ pub fn listen(on_press: impl Fn() + Send + 'static, on_declined: impl Fn() + Sen
     stop();
     let generation = LINUX_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
     let is_current = move || LINUX_GENERATION.load(Ordering::SeqCst) == generation;
-    let (stop_tx, stop_rx) = futures::channel::oneshot::channel::<()>();
+    let (stop_tx, mut stop_rx) = futures::channel::oneshot::channel::<()>();
     if let Ok(mut guard) = STOP.lock() {
         *guard = Some(stop_tx);
     }
@@ -278,9 +287,14 @@ pub fn listen(on_press: impl Fn() + Send + 'static, on_declined: impl Fn() + Sen
             }
             // Check whether the desktop already has this shortcut saved for our
             // app before calling `bind_shortcuts`, which can open a consent dialog.
-            let existing = match portal.list_shortcuts(&session, ListShortcutsOptions::default()).await {
-                Ok(request) => request.response().ok(),
-                Err(_) => None,
+            let list_fut = std::pin::pin!(portal.list_shortcuts(&session, ListShortcutsOptions::default()));
+            let existing = match futures::future::select(list_fut, &mut stop_rx).await {
+                futures::future::Either::Left((Ok(request), _)) => request.response().ok(),
+                futures::future::Either::Left((Err(_), _)) => None,
+                futures::future::Either::Right(_) => {
+                    let _ = session.close().await;
+                    return Ok(());
+                }
             };
             if !is_current() {
                 let _ = session.close().await;
@@ -291,27 +305,36 @@ pub fn listen(on_press: impl Fn() + Send + 'static, on_declined: impl Fn() + Sen
                 .is_some_and(|list| list.shortcuts().iter().any(|s| s.id() == ID));
             if already_registered {
                 if let Some(list) = existing {
-                    set_bound(bound_label(list.shortcuts()));
+                    set_bound_if_current(generation, bound_label(list.shortcuts()));
                 }
             } else {
                 let shortcut = NewShortcut::new(ID, "Give the mouse's left button its click back")
                     .preferred_trigger("CTRL+ALT+SHIFT+l");
-                match portal
-                    .bind_shortcuts(&session, &[shortcut], None, BindShortcutsOptions::default())
-                    .await?
-                    .response()
-                {
+                let bind_fut = std::pin::pin!(portal.bind_shortcuts(
+                    &session,
+                    &[shortcut],
+                    None,
+                    BindShortcutsOptions::default(),
+                ));
+                let bind_result = match futures::future::select(bind_fut, &mut stop_rx).await {
+                    futures::future::Either::Left((res, _)) => res,
+                    futures::future::Either::Right(_) => {
+                        let _ = session.close().await;
+                        return Ok(());
+                    }
+                };
+                match bind_result?.response() {
                     Ok(bound) => {
                         if !is_current() {
                             let _ = session.close().await;
                             return Ok(());
                         }
-                        set_bound(bound_label(bound.shortcuts()));
+                        set_bound_if_current(generation, bound_label(bound.shortcuts()));
                     }
                     Err(ashpd::Error::Response(ResponseError::Cancelled)) => {
                         let _ = session.close().await;
                         if is_current() {
-                            set_bound(None);
+                            set_bound_if_current(generation, None);
                             crate::logging::log("[rescue] global shortcut was declined; disabling");
                             on_declined();
                         }
@@ -338,10 +361,10 @@ pub fn listen(on_press: impl Fn() + Send + 'static, on_declined: impl Fn() + Sen
                 }
                 match event {
                     Event::Pressed => on_press(),
-                    Event::Changed(label) => set_bound(label),
+                    Event::Changed(label) => set_bound_if_current(generation, label),
                     Event::Closed => {
                         // The portal ended the session: the keys no longer reach us.
-                        set_bound(None);
+                        set_bound_if_current(generation, None);
                         crate::logging::log("[rescue] the desktop closed the shortcut session");
                         break;
                     }
@@ -353,7 +376,7 @@ pub fn listen(on_press: impl Fn() + Send + 'static, on_declined: impl Fn() + Sen
         };
         if let Err(error) = futures::executor::block_on(run) {
             if is_current() {
-                set_bound(None);
+                set_bound_if_current(generation, None);
                 crate::logging::log(&format!("[rescue] no global shortcut on this desktop: {error}"));
             }
         }
