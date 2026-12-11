@@ -199,9 +199,13 @@ pub fn listen(on_press: impl Fn() + Send + 'static, _on_declined: impl Fn() + Se
 #[cfg(target_os = "linux")]
 static STOP: Mutex<Option<futures::channel::oneshot::Sender<()>>> = Mutex::new(None);
 
+#[cfg(target_os = "linux")]
+static LINUX_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// Ends the active GlobalShortcuts portal session, if any.
 #[cfg(target_os = "linux")]
 pub fn stop() {
+    LINUX_GENERATION.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     if let Ok(mut guard) = STOP.lock() {
         if let Some(tx) = guard.take() {
             let _ = tx.send(());
@@ -225,6 +229,7 @@ pub fn listen(on_press: impl Fn() + Send + 'static, on_declined: impl Fn() + Sen
     };
     use ashpd::desktop::{CreateSessionOptions, ResponseError};
     use futures::StreamExt as _;
+    use std::sync::atomic::Ordering;
 
     const ID: &str = "restore-left-click";
     // The binding's own description, or none when the shortcut has no keys
@@ -241,13 +246,18 @@ pub fn listen(on_press: impl Fn() + Send + 'static, on_declined: impl Fn() + Sen
     }
 
     stop();
-    let (stop_tx, mut stop_rx) = futures::channel::oneshot::channel::<()>();
+    let generation = LINUX_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
+    let is_current = move || LINUX_GENERATION.load(Ordering::SeqCst) == generation;
+    let (stop_tx, stop_rx) = futures::channel::oneshot::channel::<()>();
     if let Ok(mut guard) = STOP.lock() {
         *guard = Some(stop_tx);
     }
 
     std::thread::spawn(move || {
         let run = async {
+            if !is_current() {
+                return Ok(());
+            }
             // A host (non-Flatpak) app has to name itself before newer portals
             // grant a shortcut session; the id matches the installed launcher.
             // Older portals have no registry, and may still bind without it.
@@ -256,15 +266,26 @@ pub fn listen(on_press: impl Fn() + Send + 'static, on_declined: impl Fn() + Sen
                     crate::logging::log(&format!("[rescue] could not register the app id: {error}"));
                 }
             }
+            if !is_current() {
+                return Ok(());
+            }
             let portal = GlobalShortcuts::new().await?;
             // The session ends the binding when dropped, so it lives as long as the loop.
             let session = portal.create_session(CreateSessionOptions::default()).await?;
+            if !is_current() {
+                let _ = session.close().await;
+                return Ok(());
+            }
             // Check whether the desktop already has this shortcut saved for our
             // app before calling `bind_shortcuts`, which can open a consent dialog.
             let existing = match portal.list_shortcuts(&session, ListShortcutsOptions::default()).await {
                 Ok(request) => request.response().ok(),
                 Err(_) => None,
             };
+            if !is_current() {
+                let _ = session.close().await;
+                return Ok(());
+            }
             let already_registered = existing
                 .as_ref()
                 .is_some_and(|list| list.shortcuts().iter().any(|s| s.id() == ID));
@@ -280,18 +301,26 @@ pub fn listen(on_press: impl Fn() + Send + 'static, on_declined: impl Fn() + Sen
                     .await?
                     .response()
                 {
-                    Ok(bound) => set_bound(bound_label(bound.shortcuts())),
+                    Ok(bound) => {
+                        if !is_current() {
+                            let _ = session.close().await;
+                            return Ok(());
+                        }
+                        set_bound(bound_label(bound.shortcuts()));
+                    }
                     Err(ashpd::Error::Response(ResponseError::Cancelled)) => {
-                        set_bound(None);
-                        crate::logging::log("[rescue] global shortcut was declined; disabling");
                         let _ = session.close().await;
-                        on_declined();
+                        if is_current() {
+                            set_bound(None);
+                            crate::logging::log("[rescue] global shortcut was declined; disabling");
+                            on_declined();
+                        }
                         return Ok(());
                     }
                     Err(error) => return Err(error),
                 }
             }
-            if !matches!(stop_rx.try_recv(), Ok(None)) {
+            if !is_current() {
                 let _ = session.close().await;
                 return Ok(());
             }
@@ -304,6 +333,9 @@ pub fn listen(on_press: impl Fn() + Send + 'static, on_declined: impl Fn() + Sen
                 futures::stream::select(closed, stopped),
             );
             while let Some(event) = events.next().await {
+                if !is_current() {
+                    break;
+                }
                 match event {
                     Event::Pressed => on_press(),
                     Event::Changed(label) => set_bound(label),
@@ -320,8 +352,10 @@ pub fn listen(on_press: impl Fn() + Send + 'static, on_declined: impl Fn() + Sen
             Ok::<(), ashpd::Error>(())
         };
         if let Err(error) = futures::executor::block_on(run) {
-            set_bound(None);
-            crate::logging::log(&format!("[rescue] no global shortcut on this desktop: {error}"));
+            if is_current() {
+                set_bound(None);
+                crate::logging::log(&format!("[rescue] no global shortcut on this desktop: {error}"));
+            }
         }
     });
 }
