@@ -5,7 +5,10 @@ use futures::StreamExt as _;
 
 impl AppView {
     pub(super) fn hid_service(&mut self) -> crate::hid::HidService {
-        self.hid.get_or_insert_with(crate::hid::HidService::start).clone()
+        let hid = self.hid.get_or_insert_with(crate::hid::HidService::start).clone();
+        crate::macro_runner::global(&hid);
+        crate::macro_runner::triggers::global();
+        hid
     }
 
     /// The rescue shortcut (`crate::rescue_hotkey`): gives the selected mouse's
@@ -222,7 +225,9 @@ impl AppView {
                     cx.notify();
                 }
             });
-            return;
+            if is_keyboard {
+                return;
+            }
         }
         let Ok(Ok(mut art)) = service.device_image(key, name).await else { return };
         if is_keyboard {
@@ -238,8 +243,17 @@ impl AppView {
         };
         let key = key.to_string();
         let _ = view.update(cx, |v: &mut Self, cx| {
+            let custom = v
+                .settings
+                .device_overrides
+                .get(&key)
+                .and_then(|o| o.image_path.as_ref())
+                .is_some_and(|p| std::path::Path::new(p).is_file());
             if let Some(tile) = v.devices.tiles.iter_mut().find(|t| t.key == key) {
-                tile.art = Some(LoadedArt { path, placement });
+                tile.stock_art = Some(path.clone());
+                if !custom {
+                    tile.art = Some(LoadedArt { path, placement });
+                }
                 cx.notify();
             }
         });
@@ -508,6 +522,7 @@ impl AppView {
     /// Reads the open Logitech mouse's stored profiles. On demand: a full pass
     /// is dozens of HID++ round trips.
     pub(super) fn load_onboard_profiles(&mut self, cx: &mut Context<Self>) {
+        self.load_macro_library();
         if self.devices.onboard_loading {
             return;
         }
@@ -627,6 +642,10 @@ impl AppView {
     /// Writes one Buttons/Advanced control (always immediate, as in the Tauri
     /// app) and shows the value that was sent once the mouse accepts it.
     pub(super) fn set_control(&mut self, id: String, value: serde_json::Value, cx: &mut Context<Self>) {
+        let button = id.strip_prefix(super::controls::BUTTON_ID).and_then(|n| n.parse::<i64>().ok());
+        if let (Some(button), Some(device), None) = (button, self.devices.open.clone(), self.editing_profile()) {
+            crate::macro_runner::triggers::toggle_off(&device, button);
+        }
         if id.starts_with("x.lg.") && self.editing_profile().is_some() {
             self.show_toast("This acts on the mouse right away, so a game profile can't keep it.", true, cx);
             return;

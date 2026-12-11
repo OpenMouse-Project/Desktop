@@ -29,6 +29,10 @@ pub const RULE_TEMPLATE: &str = r#"# OpenMouse Desktop: let the signed-in user r
 # Every hidraw node of a USB device with a mouse interface (a mouse or its
 # receiver), including the vendor interface its settings go through.
 SUBSYSTEM=="hidraw", SUBSYSTEMS=="usb", PROGRAM="/bin/sh /etc/udev/openmouse-desktop-is-mouse %S%p", @ACCESS@
+# Macros: the virtual keyboard they press keys on, and the keyboard side of a
+# Logitech mouse, whose spare keys start and stop Toggle macros.
+KERNEL=="uinput", SUBSYSTEM=="misc", OPTIONS+="static_node=uinput", @ACCESS@
+SUBSYSTEM=="input", KERNEL=="event*", ATTRS{idVendor}=="046d", PROGRAM="/bin/sh /etc/udev/openmouse-desktop-is-mouse %S%p", @ACCESS@
 "#;
 
 /// Access for the user at the seat only, through an ACL logind (or elogind)
@@ -188,7 +192,7 @@ place() {
 place "$1" /etc/udev/openmouse-desktop-is-mouse
 place "$2" /etc/udev/rules.d/69-openmouse-desktop.rules
 udevadm control --reload-rules
-udevadm trigger --subsystem-match=hidraw --action=change
+udevadm trigger --subsystem-match=hidraw --subsystem-match=input --subsystem-match=misc --action=change
 udevadm settle --timeout=5 || true
 "#;
 
@@ -199,7 +203,7 @@ const RULE_FILE: &str = "69-openmouse-desktop.rules";
 /// `dir`, for when `pkexec` is missing or fails.
 pub fn manual_command(dir: &Path) -> String {
     format!(
-        "sudo install -m 0644 {helper} {HELPER_PATH} && sudo install -m 0644 {rule} {RULE_PATH} && sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=hidraw --action=change",
+        "sudo install -m 0644 {helper} {HELPER_PATH} && sudo install -m 0644 {rule} {RULE_PATH} && sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=hidraw --subsystem-match=input --subsystem-match=misc --action=change",
         helper = shell_quote(&dir.join(HELPER_FILE)),
         rule = shell_quote(&dir.join(RULE_FILE)),
     )
@@ -370,6 +374,9 @@ mod imp {
             .filter(|node| !accessible(node))
             .map(|node| node.display().to_string())
             .collect();
+        if crate::macro_runner::plays_macros() && !accessible(Path::new("/dev/uinput")) {
+            blocked.push("/dev/uinput".to_string());
+        }
         blocked.sort();
         blocked
     }

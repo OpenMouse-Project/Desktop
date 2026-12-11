@@ -609,6 +609,7 @@ mod linux_imp {
                         ACTIVITY.set_active(true);
                     }
                     Command::Quit => {
+                        crate::macro_runner::shutdown();
                         cx.update(|cx| cx.quit());
                         break;
                     }
@@ -874,6 +875,7 @@ mod imp {
                         let _ = cx.update_window(window, |_, window, _| show(window));
                     }
                     Command::Quit => {
+                        crate::macro_runner::shutdown();
                         cx.update(|cx| cx.quit());
                     }
                     Command::Battery(status) => {

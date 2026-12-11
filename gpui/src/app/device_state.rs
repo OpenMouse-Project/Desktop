@@ -128,6 +128,7 @@ pub(super) struct Tile {
     /// The brand to show (the product's own - see `ConnectedDevice::display_brand`).
     pub(super) display_brand: String,
     pub(super) art: Option<LoadedArt>,
+    pub(super) stock_art: Option<std::path::PathBuf>,
     pub(super) status: TileStatus,
 }
 

@@ -386,10 +386,9 @@ impl AppView {
             .connected_devices()
             .iter()
             .filter_map(|(key, _)| self.profile_for(id, key))
-            .find(|p| p.is_meaningful() && !p.auto_apply)
-            .map(|p| p.describe());
-        if let Some(described) = notice {
-            let text = format!("\"{}\" has a profile ({described}). Apply it from the Games page.", self.game_name(id));
+            .any(|p| p.is_meaningful() && !p.auto_apply);
+        if notice {
+            let text = format!("{} has a profile - apply it in Games", self.game_name(id));
             self.announce(text, false, true, cx);
         }
         self.sync_running_profiles(cx);
@@ -404,13 +403,33 @@ impl AppView {
         self.sync_profiles(None, cx);
     }
 
-    fn sync_profiles(&mut self, closed: Option<&str>, cx: &mut Context<Self>) {
+    fn in_force(&self, game: &str, profile: &crate::profiles::GameProfile) -> bool {
+        profile.in_force(self.games.iter().any(|g| g.id == game && g.running), self.focused_game.as_deref() == Some(game))
+    }
+
+    pub(crate) fn set_focused_game(&mut self, focused: Option<String>, cx: &mut Context<Self>) {
+        let Some(left) = std::mem::replace(&mut self.focused_game, focused) else {
+            return self.sync_profiles(None, cx);
+        };
+        let gone: Vec<String> = self
+            .profile_overrides
+            .iter()
+            .filter(|o| o.game_id == left && self.profile_for(&left, &o.device).is_some_and(|p| !self.in_force(&left, &p)))
+            .map(|o| o.device.clone())
+            .collect();
+        self.profile_overrides.retain(|o| !(o.game_id == left && gone.contains(&o.device)));
+        let name = self.game_name(&left);
+        self.sync_profiles((!gone.is_empty()).then_some((name.as_str(), "in background")), cx);
+    }
+
+    fn sync_profiles(&mut self, closed: Option<(&str, &str)>, cx: &mut Context<Self>) {
+        self.sync_game_macros();
         let running: Vec<String> = self.games.iter().filter(|g| g.running).map(|g| g.id.clone()).collect();
         let devices: Vec<String> = self.connected_devices().into_iter().map(|(k, _)| k).collect();
         for game in running {
             for device in &devices {
                 let Some(profile) = self.profile_for(&game, device) else { continue };
-                if !profile.auto_apply || !profile.is_meaningful() {
+                if !profile.auto_apply || !profile.is_meaningful() || !self.in_force(&game, &profile) {
                     continue;
                 }
                 let pair = (game.clone(), device.clone());
@@ -431,21 +450,34 @@ impl AppView {
                 crate::profiles::set_restore(&device, None);
                 continue;
             }
-            let described = restore.describe();
             let text = match closed {
-                Some(name) => format!("{name} closed - restored your default {described}."),
-                None => format!("Restored your default {described}."),
+                Some((name, why)) => format!("{name} {why} - defaults restored"),
+                None => "Defaults restored".to_string(),
             };
             self.profile_inflight.push((String::new(), device.clone()));
-            self.apply_profile_inner("", closed.unwrap_or("default"), &device, restore.clone(), None, Some(text), true, cx);
+            self.apply_profile_inner("", closed.map_or("default", |(name, _)| name), &device, restore.clone(), None, Some(text), true, cx);
         }
+    }
+
+    pub(super) fn sync_game_macros(&mut self) {
+        let mut all: std::collections::BTreeMap<String, crate::macro_runner::Macros> = Default::default();
+        let running: Vec<String> = self.games.iter().filter(|g| g.running).map(|g| g.id.clone()).collect();
+        let devices: Vec<String> = self.devices.tiles.iter().map(|t| t.key.clone()).collect();
+        for game in &running {
+            for device in &devices {
+                if let Some(profile) = self.profile_for(game, device).filter(|p| self.in_force(game, p)) {
+                    all.entry(device.clone()).or_default().extend(profile.button_macros);
+                }
+            }
+        }
+        crate::macro_runner::global(&self.hid_service()).set_all_game_macros(all);
     }
 
     /// The game closed: put back what each of its profiles replaced.
     pub(super) fn on_game_closed(&mut self, id: &str, cx: &mut Context<Self>) {
         self.profile_overrides.retain(|o| o.game_id != id);
         let name = self.game_name(id);
-        self.sync_profiles(Some(&name), cx);
+        self.sync_profiles(Some((&name, "closed")), cx);
     }
 
     /// Pushes a profile to one connected device. `auto` marks a launch-triggered
@@ -469,7 +501,7 @@ impl AppView {
             let buttons = read.await.ok().and_then(Result::ok).map(|list| onboard_buttons(&list));
             let _ = view.update(cx, |v: &mut Self, cx| {
                 v.profile_inflight.retain(|p| p != &pair);
-                if !v.games.iter().any(|g| g.id == game_id && g.running) {
+                if !v.in_force(&game_id, &profile) {
                     v.sync_running_profiles(cx);
                     return;
                 }
@@ -542,6 +574,8 @@ impl AppView {
                     surface: profile.surface.as_ref().and(r.surface.clone()),
                     controls,
                     lighting,
+                    button_macros: Default::default(),
+                    focus_only: false,
                     auto_apply: false,
                 }
             };
@@ -559,7 +593,7 @@ impl AppView {
         if auto {
             self.profile_inflight.push((game_id.to_string(), device.to_string()));
         }
-        self.apply_profile_inner(game_id, &name, device, profile, override_, Some(format!("Applied \"{name}\" profile - {described}.")), auto, cx);
+        self.apply_profile_inner(game_id, &name, device, profile, override_, Some(if auto { format!("{name} profile applied") } else { format!("Applied \"{name}\" profile - {described}.") }), auto, cx);
     }
 
     pub(super) fn apply_profile_inner(
@@ -580,7 +614,7 @@ impl AppView {
             let _ = view.update(cx, |v: &mut Self, cx| {
                 v.profile_inflight.retain(|(g, d)| !(g == &game_id && d == &key));
                 let restoring = game_id.is_empty();
-                let running = v.games.iter().any(|g| g.id == game_id && g.running);
+                let running = v.in_force(&game_id, &profile);
                 let orphaned = override_.is_some() && !running;
                 let restored = restoring && matches!(result, Ok(Ok(_)));
                 match result {
@@ -607,6 +641,10 @@ impl AppView {
                         }
                         v.refresh_presence(cx);
                         cx.notify();
+                    }
+                    Ok(Err(_)) | Err(_) if overlay => {
+                        crate::logging::log(&format!("[profiles] couldn't apply {name} on {key}: {result:?}"));
+                        v.announce(format!("Couldn't apply {name} profile"), true, true, cx);
                     }
                     Ok(Err(error)) => {
                         let problem = crate::write_safety::problem(&error);
@@ -759,6 +797,23 @@ impl AppView {
                                     })),
                             ),
                     )
+                    .when(active_profile.auto_apply && crate::proc::knows_focus(), |row| {
+                        let (gid, dev) = (game_id.to_string(), device.clone());
+                        row.child(
+                            h_flex()
+                                .gap_2()
+                                .items_center()
+                                .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(fg).child("Only while in focus"))
+                                .child(
+                                    Switch::new("profile-focus-only")
+                                        .checked(active_profile.focus_only)
+                                        .on_change(cx.listener(move |this, on: &bool, _, cx| {
+                                            let on = *on;
+                                            this.edit_profile(&gid, &dev, |p| p.focus_only = on, cx)
+                                        })),
+                                ),
+                        )
+                    })
                     .child(div().w(px(1.)).h(px(18.)).bg(border))
                     .child(
                         Button::new("profile-apply")
@@ -886,6 +941,7 @@ impl AppView {
             .child(body)
             // The device body's button rows open their picker here too.
             .children(self.render_button_modal(cx))
+            .children(self.render_macro_modal(cx))
             .into_any_element()
     }
 }

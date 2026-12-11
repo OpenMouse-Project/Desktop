@@ -1,0 +1,726 @@
+pub mod inject;
+#[cfg(target_os = "linux")]
+mod inject_linux;
+#[cfg(target_os = "macos")]
+mod inject_macos;
+pub mod keymap;
+pub mod library;
+pub mod player;
+pub mod triggers;
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::{mpsc, Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+
+use crate::hid::TakeoverEvent;
+use inject::KeyEvent;
+use player::{Mode, Player, Step};
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, Default)]
+pub struct TakeoverMacro {
+    pub steps: Vec<Step>,
+    #[serde(default)]
+    pub mode: Mode,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hold: Vec<Step>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub release: Vec<Step>,
+}
+
+pub type Macros = BTreeMap<u16, TakeoverMacro>;
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, Default)]
+pub struct Plan {
+    pub controls: Vec<u16>,
+    #[serde(rename = "hostButtons")]
+    pub host_buttons: Vec<u16>,
+}
+
+pub trait Link: Send + Sync + 'static {
+    fn sync(&self, device: &str, plan: &Plan) -> Result<(), String>;
+    fn drain(&self, device: &str) -> Result<Vec<TakeoverEvent>, String>;
+    fn stop(&self, device: &str);
+    fn send(&self, event: KeyEvent);
+}
+
+pub struct MacroStore {
+    path: Option<PathBuf>,
+    devices: BTreeMap<String, Macros>,
+}
+
+impl MacroStore {
+    pub fn load() -> Self {
+        Self::read(dirs::config_dir().map(|dir| dir.join("openmouse").join("logitech-macros.json")))
+    }
+
+    pub fn at(path: Option<PathBuf>) -> Self {
+        MacroStore { path, devices: BTreeMap::new() }
+    }
+
+    pub fn read(path: Option<PathBuf>) -> Self {
+        let devices = path.as_deref().and_then(crate::settings::read_json).unwrap_or_default();
+        MacroStore { path, devices }
+    }
+
+    pub fn get(&self, device: &str) -> Macros {
+        self.devices.get(device).cloned().unwrap_or_default()
+    }
+
+    pub fn devices(&self) -> impl Iterator<Item = &String> {
+        self.devices.keys()
+    }
+
+    pub fn set(&mut self, device: &str, control: u16, m: Option<TakeoverMacro>) {
+        let macros = self.devices.entry(device.to_string()).or_default();
+        match m {
+            Some(m) => macros.insert(control, m),
+            None => macros.remove(&control),
+        };
+        if macros.is_empty() {
+            self.devices.remove(device);
+        }
+        let Some(path) = &self.path else { return };
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Ok(text) = serde_json::to_string_pretty(&self.devices) {
+            if let Err(error) = crate::settings::write_atomic(path, &text) {
+                crate::logging::log(&format!("[macros] could not save macros: {error}"));
+            }
+        }
+    }
+}
+
+const HOST_BUTTONS: [u16; 2] = [0x08, 0x10];
+const RETRY: Duration = Duration::from_secs(1);
+const RETRY_MOST: Duration = Duration::from_secs(30);
+
+fn retry_after(failures: u32) -> Duration {
+    RETRY.saturating_mul(2u32.saturating_pow(failures)).min(RETRY_MOST)
+}
+
+#[derive(Default)]
+struct Seen(BTreeMap<String, String>);
+
+impl Seen {
+    fn fresh(&mut self, device: &str, error: &str) -> bool {
+        self.0.insert(device.to_string(), error.to_string()).as_deref() != Some(error)
+    }
+
+    fn clear(&mut self, device: &str) {
+        self.0.remove(device);
+    }
+}
+
+pub struct HostMarks {
+    path: Option<PathBuf>,
+    marks: BTreeMap<String, String>,
+}
+
+impl HostMarks {
+    pub fn load() -> Self {
+        Self::read(dirs::config_dir().map(|dir| dir.join("openmouse").join("takeover-host.json")))
+    }
+
+    pub fn read(path: Option<PathBuf>) -> Self {
+        let marks = path.as_deref().and_then(crate::settings::read_json).unwrap_or_default();
+        HostMarks { path, marks }
+    }
+
+    pub fn get(&self, device: &str) -> Option<String> {
+        self.marks.get(device).cloned()
+    }
+
+    pub fn set(&mut self, device: &str, mode: &str) {
+        self.marks.insert(device.to_string(), mode.to_string());
+        self.save();
+    }
+
+    pub fn remove(&mut self, device: &str) {
+        if self.marks.remove(device).is_some() {
+            self.save();
+        }
+    }
+
+    pub fn pending(&self, store: &MacroStore) -> Vec<(String, String)> {
+        self.marks
+            .iter()
+            .filter(|(device, _)| !store.get(device).keys().any(|c| HOST_BUTTONS.contains(c)))
+            .map(|(d, m)| (d.clone(), m.clone()))
+            .collect()
+    }
+
+    fn save(&self) {
+        let Some(path) = &self.path else { return };
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Ok(text) = serde_json::to_string_pretty(&self.marks) {
+            if let Err(error) = crate::settings::write_atomic(path, &text) {
+                crate::logging::log(&format!("[macros] could not save the take-over marks: {error}"));
+            }
+        }
+    }
+}
+const IDLE: Duration = Duration::from_millis(50);
+
+struct Shared {
+    store: MacroStore,
+    game: BTreeMap<String, Macros>,
+    active: Vec<String>,
+    quit: bool,
+}
+
+enum Msg {
+    Changed,
+    Event(String, TakeoverEvent),
+    Gone(String),
+    Quit,
+}
+
+pub struct MacroRunner {
+    shared: Arc<Mutex<Shared>>,
+    tx: Mutex<mpsc::Sender<Msg>>,
+    threads: Mutex<Vec<JoinHandle<()>>>,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn player_for(m: &TakeoverMacro) -> Player {
+    match m.mode {
+        Mode::Sequence => Player::sequence(events(&m.steps), events(&m.hold), events(&m.release)),
+        mode => Player::new(events(&m.steps), mode),
+    }
+}
+
+fn events(steps: &[Step]) -> Vec<(KeyEvent, u32)> {
+    steps
+        .iter()
+        .filter_map(|step| {
+            let usage = keymap::usage_of(&step.key);
+            if usage.is_none() {
+                crate::logging::log(&format!("[macros] skipping key {} the app cannot press", step.key));
+            }
+            Some((KeyEvent { usage: usage?, down: step.down }, step.delay))
+        })
+        .collect()
+}
+
+fn plan_for(macros: &Macros) -> Plan {
+    let (host_buttons, controls) = macros.keys().copied().partition(|c| HOST_BUTTONS.contains(c));
+    Plan { controls, host_buttons }
+}
+
+impl MacroRunner {
+    pub fn start(link: Arc<dyn Link>, store: MacroStore) -> Self {
+        let shared = Arc::new(Mutex::new(Shared { store, game: BTreeMap::new(), active: Vec::new(), quit: false }));
+        let (tx, rx) = mpsc::channel();
+        let player = {
+            let (link, shared) = (link.clone(), shared.clone());
+            std::thread::Builder::new()
+                .name("openmouse-macros".into())
+                .spawn(move || play(link, shared, rx))
+                .expect("spawn macro thread")
+        };
+        let drainer = {
+            let (shared, tx) = (shared.clone(), tx.clone());
+            std::thread::Builder::new()
+                .name("openmouse-macro-buttons".into())
+                .spawn(move || drain(link, shared, tx))
+                .expect("spawn macro button thread")
+        };
+        let _ = tx.send(Msg::Changed);
+        MacroRunner { shared, tx: Mutex::new(tx), threads: Mutex::new(vec![player, drainer]) }
+    }
+
+    pub fn set_device_macro(&self, device: &str, control: u16, m: Option<TakeoverMacro>) {
+        lock(&self.shared).store.set(device, control, m);
+        let _ = lock(&self.tx).send(Msg::Changed);
+    }
+
+    pub fn set_game_macros(&self, device: &str, macros: Option<Macros>) {
+        {
+            let mut shared = lock(&self.shared);
+            match macros {
+                Some(m) if !m.is_empty() => shared.game.insert(device.to_string(), m),
+                _ => shared.game.remove(device),
+            };
+        }
+        let _ = lock(&self.tx).send(Msg::Changed);
+    }
+
+    pub fn set_all_game_macros(&self, all: BTreeMap<String, Macros>) {
+        lock(&self.shared).game = all.into_iter().filter(|(_, m)| !m.is_empty()).collect();
+        let _ = lock(&self.tx).send(Msg::Changed);
+    }
+
+    pub fn device_macros(&self, device: &str) -> Macros {
+        lock(&self.shared).store.get(device)
+    }
+
+    pub fn shutdown(&self) {
+        lock(&self.shared).quit = true;
+        let _ = lock(&self.tx).send(Msg::Quit);
+        for thread in lock(&self.threads).drain(..) {
+            let _ = thread.join();
+        }
+    }
+}
+
+fn drain(link: Arc<dyn Link>, shared: Arc<Mutex<Shared>>, tx: mpsc::Sender<Msg>) {
+    let mut backoff: BTreeMap<String, (Instant, u32)> = BTreeMap::new();
+    let mut seen = Seen::default();
+    loop {
+        let devices = {
+            let shared = lock(&shared);
+            if shared.quit {
+                return;
+            }
+            shared.active.clone()
+        };
+        let mut drained = false;
+        for device in devices {
+            if backoff.get(&device).is_some_and(|(until, _)| Instant::now() < *until) {
+                continue;
+            }
+            drained = true;
+            match link.drain(&device) {
+                Ok(events) => {
+                    backoff.remove(&device);
+                    seen.clear(&device);
+                    for event in events {
+                        let _ = tx.send(Msg::Event(device.clone(), event));
+                    }
+                }
+                Err(error) => {
+                    if seen.fresh(&device, &error) {
+                        crate::logging::log(&format!("[macros] lost the buttons of {device}: {error}"));
+                    }
+                    let _ = tx.send(Msg::Gone(device.clone()));
+                    let failures = backoff.get(&device).map_or(0, |(_, n)| n + 1);
+                    backoff.insert(device, (Instant::now() + retry_after(failures), failures));
+                }
+            }
+        }
+        if !drained {
+            std::thread::sleep(IDLE);
+        }
+    }
+}
+
+fn play(link: Arc<dyn Link>, shared: Arc<Mutex<Shared>>, rx: mpsc::Receiver<Msg>) {
+    let mut applied: BTreeMap<String, Macros> = BTreeMap::new();
+    let mut players: BTreeMap<String, BTreeMap<u16, Player>> = BTreeMap::new();
+    let release = |players: &mut BTreeMap<u16, Player>| {
+        for player in players.values_mut() {
+            for event in player.stop() {
+                link.send(event);
+            }
+        }
+    };
+    loop {
+        let now = Instant::now();
+        let wait = players
+            .values()
+            .flat_map(|m| m.values())
+            .filter_map(Player::next_deadline)
+            .min()
+            .map_or(Duration::from_secs(1), |at| at.saturating_duration_since(now));
+        match rx.recv_timeout(wait) {
+            Ok(Msg::Changed) => {
+                let mut wanted: BTreeMap<String, Macros> = BTreeMap::new();
+                {
+                    let shared = lock(&shared);
+                    for device in shared.store.devices() {
+                        wanted.insert(device.clone(), shared.store.get(device));
+                    }
+                    for (device, macros) in &shared.game {
+                        wanted.entry(device.clone()).or_default().extend(macros.clone());
+                    }
+                }
+                for device in applied.keys().cloned().collect::<Vec<_>>() {
+                    if !wanted.contains_key(&device) {
+                        release(players.entry(device.clone()).or_default());
+                        players.remove(&device);
+                        applied.remove(&device);
+                        link.stop(&device);
+                    }
+                }
+                for (device, macros) in wanted {
+                    if applied.get(&device) == Some(&macros) {
+                        continue;
+                    }
+                    release(players.entry(device.clone()).or_default());
+                    if let Err(error) = link.sync(&device, &plan_for(&macros)) {
+                        crate::logging::log(&format!("[macros] could not take over {device}: {error}"));
+                    }
+                    players.insert(device.clone(), macros.iter().map(|(c, m)| (*c, player_for(m))).collect());
+                    applied.insert(device, macros);
+                }
+                lock(&shared).active = applied.keys().cloned().collect();
+            }
+            Ok(Msg::Event(device, event)) => {
+                if let Some(player) = players.get_mut(&device).and_then(|m| m.get_mut(&event.control)) {
+                    let at = Instant::now();
+                    if event.down {
+                        player.press(at);
+                    } else {
+                        player.release(at);
+                    }
+                }
+            }
+            Ok(Msg::Gone(device)) => {
+                if let Some(device_players) = players.get_mut(&device) {
+                    release(device_players);
+                }
+            }
+            Ok(Msg::Quit) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+                for device_players in players.values_mut() {
+                    release(device_players);
+                }
+                for device in applied.keys() {
+                    link.stop(device);
+                }
+                return;
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+        let now = Instant::now();
+        for player in players.values_mut().flat_map(|m| m.values_mut()) {
+            for event in player.due(now) {
+                link.send(event);
+            }
+        }
+    }
+}
+
+struct HidLink(crate::hid::HidService, Mutex<HostMarks>);
+
+impl HidLink {
+    fn restore(&self, device: &str, mode: &str) -> bool {
+        match futures::executor::block_on(self.0.takeover_restore(device, mode)) {
+            Ok(Ok(())) => {
+                lock(&self.1).remove(device);
+                crate::logging::log(&format!("[macros] put {device} back in {mode} mode"));
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+impl Link for HidLink {
+    fn sync(&self, device: &str, plan: &Plan) -> Result<(), String> {
+        let value = serde_json::to_value(plan).map_err(|e| e.to_string())?;
+        let synced = futures::executor::block_on(self.0.takeover_sync(device, value)).map_err(|e| e.to_string())??;
+        let from = synced.get("hostFrom").and_then(|v| v.as_str()).filter(|m| *m != "Host");
+        if let (false, Some(from)) = (plan.host_buttons.is_empty(), from) {
+            let mut marks = lock(&self.1);
+            if marks.get(device).is_none() {
+                marks.set(device, from);
+            }
+        }
+        Ok(())
+    }
+
+    fn drain(&self, device: &str) -> Result<Vec<TakeoverEvent>, String> {
+        futures::executor::block_on(self.0.takeover_drain(device)).map_err(|e| e.to_string())?
+    }
+
+    fn stop(&self, device: &str) {
+        let restore = lock(&self.1).get(device);
+        match futures::executor::block_on(self.0.takeover_stop(device, restore.as_deref())) {
+            Ok(Ok(())) => lock(&self.1).remove(device),
+            Ok(Err(error)) => crate::logging::log(&format!("[macros] could not hand {device} back: {error}")),
+            Err(_) => {}
+        }
+    }
+
+    fn send(&self, event: KeyEvent) {
+        inject::send(event);
+    }
+}
+
+static RUNNER: OnceLock<MacroRunner> = OnceLock::new();
+
+pub fn global(hid: &crate::hid::HidService) -> &'static MacroRunner {
+    RUNNER.get_or_init(|| {
+        let store = MacroStore::load();
+        let marks = HostMarks::load();
+        let pending = marks.pending(&store);
+        let link = Arc::new(HidLink(hid.clone(), Mutex::new(marks)));
+        if !pending.is_empty() {
+            let link = link.clone();
+            std::thread::spawn(move || {
+                let mut pending = pending;
+                for _ in 0..120 {
+                    pending.retain(|(device, mode)| !link.restore(device, mode));
+                    if pending.is_empty() {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_secs(5));
+                }
+            });
+        }
+        MacroRunner::start(link, store)
+    })
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn plays_macros() -> bool {
+    MacroStore::load().devices().next().is_some() || triggers::in_use()
+}
+
+pub fn running() -> Option<&'static MacroRunner> {
+    RUNNER.get()
+}
+
+pub fn shutdown() {
+    triggers::shutdown();
+    if let Some(runner) = RUNNER.get() {
+        runner.shutdown();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+
+    #[derive(Default)]
+    struct FakeLink {
+        log: Mutex<Vec<String>>,
+        pending: Mutex<Vec<(String, TakeoverEvent)>>,
+        sent: Mutex<Vec<KeyEvent>>,
+        slow: Duration,
+    }
+
+    impl FakeLink {
+        fn press(&self, device: &str, control: u16, down: bool) {
+            self.pending.lock().unwrap().push((device.into(), TakeoverEvent { control, down, age_ms: 0 }));
+        }
+        fn log(&self) -> Vec<String> {
+            self.log.lock().unwrap().clone()
+        }
+        fn sent(&self) -> Vec<KeyEvent> {
+            self.sent.lock().unwrap().clone()
+        }
+    }
+
+    impl Link for FakeLink {
+        fn sync(&self, device: &str, plan: &Plan) -> Result<(), String> {
+            std::thread::sleep(self.slow);
+            self.log.lock().unwrap().push(format!("sync {device} {:?} {:?}", plan.controls, plan.host_buttons));
+            Ok(())
+        }
+        fn drain(&self, device: &str) -> Result<Vec<TakeoverEvent>, String> {
+            std::thread::sleep(Duration::from_millis(5));
+            let mut pending = self.pending.lock().unwrap();
+            let (mine, rest): (Vec<_>, Vec<_>) = pending.drain(..).partition(|(d, _)| d == device);
+            *pending = rest;
+            Ok(mine.into_iter().map(|(_, e)| e).collect())
+        }
+        fn stop(&self, device: &str) {
+            self.log.lock().unwrap().push(format!("stop {device}"));
+        }
+        fn send(&self, event: KeyEvent) {
+            self.sent.lock().unwrap().push(event);
+        }
+    }
+
+    fn wait_for(what: impl Fn() -> bool) -> bool {
+        let until = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < until {
+            if what() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        false
+    }
+
+    fn tap(key: &str, mode: Mode) -> TakeoverMacro {
+        TakeoverMacro {
+            steps: vec![
+                Step { key: key.into(), down: true, delay: 0 },
+                Step { key: key.into(), down: false, delay: 5 },
+            ],
+            mode,
+            hold: vec![],
+            release: vec![],
+        }
+    }
+
+    const A: KeyEvent = KeyEvent { usage: 0x04, down: true };
+    const B: KeyEvent = KeyEvent { usage: 0x05, down: true };
+
+    fn runner() -> (Arc<FakeLink>, MacroRunner) {
+        let link = Arc::new(FakeLink::default());
+        let runner = MacroRunner::start(link.clone(), MacroStore::at(None));
+        (link, runner)
+    }
+
+    #[test]
+    fn a_device_macro_takes_its_button_over_and_plays() {
+        let (link, runner) = runner();
+        runner.set_device_macro("m", 0x00c3, Some(tap("A", Mode::Once)));
+        assert!(wait_for(|| link.log().iter().any(|l| l == "sync m [195] []")), "{:?}", link.log());
+        link.press("m", 0x00c3, true);
+        assert!(wait_for(|| link.sent().len() == 2), "{:?}", link.sent());
+        assert_eq!(link.sent()[0], A);
+        runner.shutdown();
+    }
+
+    #[test]
+    fn a_sequence_plays_its_release_part_when_the_button_lets_go() {
+        let (link, runner) = runner();
+        let sequence = TakeoverMacro { mode: Mode::Sequence, release: tap("B", Mode::Once).steps, ..tap("A", Mode::Once) };
+        runner.set_device_macro("m", 0x00c3, Some(sequence));
+        assert!(wait_for(|| link.log().iter().any(|l| l.starts_with("sync m"))));
+        link.press("m", 0x00c3, true);
+        assert!(wait_for(|| link.sent().len() == 2), "{:?}", link.sent());
+        assert_eq!(link.sent()[0], A);
+        link.press("m", 0x00c3, false);
+        assert!(wait_for(|| link.sent().len() == 4), "{:?}", link.sent());
+        assert_eq!(link.sent()[2], B);
+        runner.shutdown();
+    }
+
+    #[test]
+    fn host_mode_is_restored_only_where_no_saved_macro_needs_it() {
+        let path = std::env::temp_dir().join(format!("openmouse-host-marks-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let mut marks = HostMarks::read(Some(path.clone()));
+        marks.set("a", "Onboard");
+        marks.set("b", "Onboard");
+        let mut store = MacroStore::at(None);
+        store.set("b", 0x08, Some(tap("A", Mode::Once)));
+        store.set("a", 0x00c3, Some(tap("A", Mode::Once)));
+        let again = HostMarks::read(Some(path.clone()));
+        assert_eq!(again.pending(&store), vec![("a".to_string(), "Onboard".to_string())]);
+        let mut again = again;
+        again.remove("a");
+        assert_eq!(HostMarks::read(Some(path.clone())).get("a"), None);
+        assert_eq!(HostMarks::read(Some(path.clone())).get("b").as_deref(), Some("Onboard"));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn the_same_error_is_logged_once_until_it_changes() {
+        let mut seen = Seen::default();
+        assert!(seen.fresh("m", "gone"));
+        assert!(!seen.fresh("m", "gone"));
+        assert!(seen.fresh("m", "busy"));
+        assert!(seen.fresh("n", "gone"));
+        seen.clear("m");
+        assert!(seen.fresh("m", "busy"));
+    }
+
+    #[test]
+    fn retries_slow_down_while_a_mouse_stays_away() {
+        assert_eq!(retry_after(0), Duration::from_secs(1));
+        assert_eq!(retry_after(1), Duration::from_secs(2));
+        assert_eq!(retry_after(3), Duration::from_secs(8));
+        assert_eq!(retry_after(20), Duration::from_secs(30));
+    }
+
+    #[test]
+    fn side_buttons_go_through_host_mode() {
+        let (link, runner) = runner();
+        runner.set_device_macro("m", 0x08, Some(tap("A", Mode::Once)));
+        assert!(wait_for(|| link.log().iter().any(|l| l == "sync m [] [8]")), "{:?}", link.log());
+        runner.shutdown();
+    }
+
+    #[test]
+    fn game_macros_override_device_macros() {
+        let (link, runner) = runner();
+        runner.set_device_macro("m", 0x00c3, Some(tap("A", Mode::Once)));
+        runner.set_game_macros("m", Some(Macros::from([(0x00c3, tap("B", Mode::Once))])));
+        assert!(wait_for(|| link.log().iter().any(|l| l.starts_with("sync m"))));
+        link.press("m", 0x00c3, true);
+        assert!(wait_for(|| !link.sent().is_empty()));
+        assert_eq!(link.sent()[0], B);
+        runner.shutdown();
+    }
+
+    #[test]
+    fn game_exit_restores_device_macros() {
+        let (link, runner) = runner();
+        runner.set_device_macro("m", 0x00c3, Some(tap("A", Mode::Once)));
+        runner.set_all_game_macros(BTreeMap::from([("m".to_string(), Macros::from([(0x00c3, tap("B", Mode::Hold))]))]));
+        runner.set_all_game_macros(BTreeMap::new());
+        assert!(wait_for(|| link.log().iter().filter(|l| l.starts_with("sync m")).count() >= 1));
+        std::thread::sleep(Duration::from_millis(50));
+        link.press("m", 0x00c3, true);
+        assert!(wait_for(|| !link.sent().is_empty()));
+        assert_eq!(link.sent()[0], A);
+        runner.shutdown();
+    }
+
+    #[test]
+    fn a_game_macro_on_a_new_device_takes_it_over() {
+        let (link, runner) = runner();
+        runner.set_all_game_macros(BTreeMap::from([("g".to_string(), Macros::from([(0x0053, tap("B", Mode::Once))]))]));
+        assert!(wait_for(|| link.log().iter().any(|l| l == "sync g [83] []")), "{:?}", link.log());
+        runner.set_all_game_macros(BTreeMap::new());
+        assert!(wait_for(|| link.log().iter().any(|l| l == "stop g")), "{:?}", link.log());
+        runner.shutdown();
+    }
+
+    #[test]
+    fn a_slow_mouse_never_holds_up_the_window() {
+        let link = Arc::new(FakeLink { slow: Duration::from_millis(400), ..Default::default() });
+        let runner = MacroRunner::start(link.clone(), MacroStore::at(None));
+        runner.set_device_macro("m", 0x00c3, Some(tap("A", Mode::Once)));
+        std::thread::sleep(Duration::from_millis(100));
+        let asked = Instant::now();
+        runner.set_device_macro("m", 0x0053, Some(tap("B", Mode::Once)));
+        assert_eq!(runner.device_macros("m").len(), 2);
+        assert!(asked.elapsed() < Duration::from_millis(150), "waited {:?}", asked.elapsed());
+        runner.shutdown();
+    }
+
+    #[test]
+    fn removing_last_macro_stops_takeover() {
+        let (link, runner) = runner();
+        runner.set_device_macro("m", 0x00c3, Some(tap("A", Mode::Once)));
+        assert!(wait_for(|| link.log().iter().any(|l| l.starts_with("sync m"))));
+        runner.set_device_macro("m", 0x00c3, None);
+        assert!(wait_for(|| link.log().iter().any(|l| l == "stop m")), "{:?}", link.log());
+        assert!(runner.device_macros("m").is_empty());
+        runner.shutdown();
+    }
+
+    #[test]
+    fn shutdown_releases_everything() {
+        let (link, runner) = runner();
+        let hold = TakeoverMacro { steps: vec![Step { key: "A".into(), down: true, delay: 0 }, Step { key: "A".into(), down: false, delay: 1000 }], mode: Mode::Hold, hold: vec![], release: vec![] };
+        runner.set_device_macro("m", 0x00c3, Some(hold));
+        assert!(wait_for(|| link.log().iter().any(|l| l.starts_with("sync m"))));
+        link.press("m", 0x00c3, true);
+        assert!(wait_for(|| link.sent() == vec![A]));
+        runner.shutdown();
+        assert_eq!(link.sent(), vec![A, KeyEvent { usage: 0x04, down: false }]);
+        assert!(link.log().iter().any(|l| l == "stop m"));
+    }
+
+    #[test]
+    fn store_round_trips_and_ignores_corrupt_file() {
+        let dir = std::env::temp_dir().join(format!("openmouse-macros-{}", std::process::id()));
+        let path = dir.join("logitech-macros.json");
+        let mut store = MacroStore::at(Some(path.clone()));
+        store.set("m", 0x00c3, Some(tap("A", Mode::Toggle)));
+        assert_eq!(MacroStore::read(Some(path.clone())).get("m"), Macros::from([(0x00c3, tap("A", Mode::Toggle))]));
+        std::fs::write(&path, "{ not json").unwrap();
+        assert!(MacroStore::read(Some(path)).get("m").is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

@@ -110,6 +110,7 @@ impl AppView {
             )
             .when(show_bar, |this| this.child(apply_bar))
             .children(self.render_button_modal(cx))
+            .children(self.render_macro_modal(cx))
             .into_any_element()
     }
 
@@ -453,6 +454,9 @@ impl AppView {
                 cx,
                 move |this, cx| {
                     this.devices.tab = tab;
+                    if tab == DeviceTab::Buttons {
+                        this.load_macro_library();
+                    }
                     if matches!(tab, DeviceTab::Actuation | DeviceTab::Keys) && (features.actuation || features.remap) || tab == DeviceTab::Lighting && features.lighting {
                         // Selections mean different things on each of these.
                         this.keyboard.clear_selection();

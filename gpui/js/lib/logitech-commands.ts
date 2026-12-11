@@ -101,7 +101,7 @@ const NAMES = new Map<number, string>([
 /**
  * A stored assignment as a page value. `raw` is the 4-byte record: a shortcut is
  * 80 02 <modifiers> <key>, a media key 80 03 <usage hi> <usage lo>, a macro
- * 00 <button> <sector> 00. Anything else stays "Custom".
+ * 00 <sector> 00 00. Anything else stays "Custom".
  */
 export function commandFor(action: string, raw: readonly number[]): string {
   if (action !== "Custom") return action;
@@ -114,6 +114,6 @@ export function commandFor(action: string, raw: readonly number[]): string {
     return KEY + [...held, name].join("+");
   }
   if (raw[0] === 0x80 && raw[1] === 0x03) return `${MEDIA}${((raw[2] ?? 0) << 8) | (raw[3] ?? 0)}`;
-  if (raw[0] === 0x00 && (raw[2] ?? 0) > 0) return "Macro";
+  if (raw[0] === 0x00 && ((raw[1] ?? 0) > 0 || (raw[2] ?? 0) > 0)) return "Macro";
   return "Custom";
 }
