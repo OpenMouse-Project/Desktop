@@ -10,6 +10,10 @@
     "@openmouse/protocol": "0.79.0"
   },
   "devDependencies": {
-    "esbuild": "^0.25.12"
+    "esbuild": "^0.25.12",
+    "typescript": "^5.9.0"
+  },
+  "scripts": {
+    "typecheck": "tsc -p gpui/tsconfig.json"
   }
 }

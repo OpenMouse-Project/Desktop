@@ -25,6 +25,7 @@ import type { MouseLighting, MouseStatus } from "@openmouse/protocol/drivers/mou
 import { candidatesForDevice, createCandidateClient, dropRetainedClients, isTransportDisconnectError } from "./brands";
 import type { HidInterfaceInfo } from "./tauri-hid-device";
 import { isQueuedNotProcessedError, withHidOpenLockRetrying } from "./hid-open-lock";
+import { forgetRazerWrite, razerSessionScope, rememberRazerWrite } from "../razer-session";
 
 /**
  * What this device accepts for the controls whose valid values are set by the
@@ -206,7 +207,7 @@ export interface WritableClient {
   setCpiLevels?(levels: number): Promise<unknown>;
   setCpiStage?(level: number, x: number, y: number): Promise<unknown>;
   setMulticlickFilter?(button: number, value: number): Promise<unknown>;
-  setButtonMapping?(button: number, action: string): Promise<unknown>;
+  setButtonMapping?(button: number, action: string, layer?: number): Promise<unknown>;
   setToggleControl?(control: string, label: string): Promise<unknown>;
   setCustomPollingDivider?(divider: number): Promise<unknown>;
   setGlassMode?(enabled: boolean): Promise<unknown>;
@@ -505,31 +506,44 @@ export const setMulticlickFilter = (info: HidInterfaceInfo, button: string | num
     return client.setMulticlickFilter(button as never, value);
   });
 
-export const setButtonMapping = (
+export const setButtonMapping = async (
   info: HidInterfaceInfo,
   button: string | number,
   action: string,
   layer?: number,
-): Promise<unknown> =>
-  withClient(info, "setButtonMapping", async (client) => {
+): Promise<unknown> => {
+  const scope = razerSessionScope(info.key, info.connectionToken);
+  const control = String(button);
+  const result = await withClient(info, "setButtonMapping", async (client) => {
     if (!client.setButtonMapping) throw new Error("setButtonMapping not supported");
+    if (layer === 1) forgetRazerWrite(scope, control);
     return layer === undefined
       ? client.setButtonMapping(button as never, action)
       : (client.setButtonMapping as any)(button, action, layer);
   });
+  // The Hypershift layer cannot be read back on models like the Viper Mini, so
+  // keep a session-scoped memory of confirmed writes.
+  if (layer === 1) rememberRazerWrite(scope, control, action);
+  return result;
+};
 
-export const setKeyboardMapping = (
+export const setKeyboardMapping = async (
   info: HidInterfaceInfo,
   control: string,
   key: { mods: number; usage: number },
   layer?: number,
-): Promise<string> =>
-  withClient(info, "setKeyboardMapping", async (client) => {
+): Promise<string> => {
+  const scope = razerSessionScope(info.key, info.connectionToken);
+  const label = await withClient(info, "setKeyboardMapping", async (client) => {
     if (!(client as any).setKeyboardMapping) throw new Error("setKeyboardMapping not supported");
+    if (layer === 1) forgetRazerWrite(scope, control);
     return layer === undefined
       ? (client as any).setKeyboardMapping(control, key)
       : (client as any).setKeyboardMapping(control, key, layer);
   });
+  if (layer === 1 && label) rememberRazerWrite(scope, control, label);
+  return label;
+};
 
 /**
  * Scroll-up / scroll-down / sensitivity-button toggles - Razer gives them

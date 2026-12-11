@@ -1,0 +1,29 @@
+name: Typecheck (gpui/js)
+
+# Type-checks the JS layer the GPUI app embeds. It is bundled by esbuild, which
+# proves a file parses but not that its identifiers or properties resolve — a
+# missing import shipped once because of that gap.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, gpui]
+  pull_request:
+
+concurrency:
+  group: typecheck-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  typecheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: npm
+
+      - run: npm ci
+
+      - run: npm run typecheck

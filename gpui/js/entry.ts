@@ -23,6 +23,7 @@ import { LOGITECH_BUTTON_ACTIONS, factoryDirectoryForFormat } from "@openmouse/p
 import { LOGITECH_COMMANDS, commandFor } from "./lib/logitech-commands";
 import { applyGameProfile } from "./lib/game-profiles";
 import { describeControls, setPrefs, writeControl, writeLighting } from "./controls";
+import { razerSessionScope, syncRazerSessions } from "./razer-session";
 import { connectToInterface, listCandidateInterfaces, type CandidateInterface } from "./native-hid/scan";
 
 let lastList = new Map<string, CandidateInterface>();
@@ -82,6 +83,7 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
     }
     candidates.push(...(mockCandidates(mockWanted()) as any[]));
     lastList = new Map(candidates.map((candidate) => [candidate.info.key, candidate]));
+    syncRazerSessions(candidates.map((candidate) => razerSessionScope(candidate.info.key, candidate.info.connectionToken)));
     return JSON.stringify(candidates);
   },
   async setPrefs(argsJson: string): Promise<string> {
@@ -157,7 +159,7 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
     const candidate = await resolveCandidate(key);
     await quiet(key);
     if (isMockKey(key)) return JSON.stringify(action === "read" ? [] : true);
-    if (candidate.kind === "keyboard") return JSON.stringify(await keyboardMacroOp(candidate.info, action, args));
+    if ((candidate as any).kind === "keyboard") return JSON.stringify(await keyboardMacroOp(candidate.info, action, args));
     return JSON.stringify(await macroOp(candidate.info, lastStatus.get(key) ?? {}, action, args));
   },
   /** Keys, actuation and lighting of a keyboard. */
@@ -191,7 +193,7 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
     });
     if (!mock && device.brand === "Logitech") {
       const status = device.status as any;
-      const options: number[] | null = await withLogitechClient(candidate.info, "getDpiOptions", (client: any) => client.getDpiOptions()).catch(() => null);
+      const options = await withLogitechClient(candidate.info, "getDpiOptions", (client: any) => client.getDpiOptions()).catch(() => null) as number[] | null;
       if (options && options.length > 1) {
         const sorted = [...options].sort((a, b) => a - b);
         status.dpiOptions = sorted;
@@ -256,7 +258,7 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
       // what a person should be shown.
       displayBrand: device.status.brand || device.brand,
       controls: { dpi: bounds, dpiPresets: presets, surfaceModes: GAMING_SURFACE_MODES },
-      tabs: describeControls(device.brand, device.status, caps),
+      tabs: describeControls(device.brand, device.status, caps, razerSessionScope(candidate.info.key, candidate.info.connectionToken)),
     });
   },
   /** Logitech onboard profiles, read on demand (a full pass is ~80 round trips). */
@@ -414,7 +416,7 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
       // A few controls decide which others are shown (a Starlight X switch in
       // TMR mode gains its analog settings, a magnetic button's rapid trigger its
       // sensitivity); their write returns the new layout.
-      if (id.startsWith("slx.mode") || id === "slx.link" || id === "hits.link" || id === "perf.stageCount" || id.startsWith("logi.remap.") || id.startsWith("mag.") || id.startsWith("x.nape.") || id.startsWith("x.xm.") || id.startsWith("x.fmp.name.") || id === "x.lg.name" || id === "x.lg.restoreButtons" || id.startsWith("x.lg.persist.") || id.startsWith("x.rzbtn.") || id.endsWith(".curve") || id.endsWith("/mode")) return JSON.stringify({ tabs: describeControls(brand, status, lastCaps.get(key)) });
+      if (id.startsWith("slx.mode") || id === "slx.link" || id === "hits.link" || id === "perf.stageCount" || id.startsWith("logi.remap.") || id.startsWith("mag.") || id.startsWith("x.nape.") || id.startsWith("x.xm.") || id.startsWith("x.fmp.name.") || id === "x.lg.name" || id === "x.lg.restoreButtons" || id.startsWith("x.lg.persist.") || id.startsWith("x.rzbtn.") || id.startsWith("razer.hypershift.") || id.startsWith("razer.hskey.") || id.endsWith(".curve") || id.endsWith("/mode")) return JSON.stringify({ tabs: describeControls(brand, status, lastCaps.get(key), razerSessionScope(info.key, info.connectionToken)) });
       return JSON.stringify(value);
     }
     if (action === "lighting") {
