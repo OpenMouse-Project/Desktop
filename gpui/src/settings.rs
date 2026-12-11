@@ -154,6 +154,10 @@ struct StoredSettings {
     /// Check for new releases automatically at startup and every 6 hours.
     #[serde(default = "default_true")]
     auto_check_updates: bool,
+    /// Register the global Ctrl+Alt+Shift+L (Ctrl+Option+Shift+L on macOS)
+    /// shortcut that restores a remapped left mouse button.
+    #[serde(default = "default_true")]
+    rescue_hotkey: bool,
 }
 
 fn default_tray_battery_theme() -> String {
@@ -222,6 +226,7 @@ impl Default for StoredSettings {
             full_charge_alert: true,
             low_battery_threshold: default_low_battery_threshold(),
             auto_check_updates: true,
+            rescue_hotkey: true,
         }
     }
 }
@@ -275,6 +280,7 @@ pub struct Settings {
     pub full_charge_alert: bool,
     pub low_battery_threshold: u8,
     pub auto_check_updates: bool,
+    pub rescue_hotkey: bool,
 }
 
 impl Default for Settings {
@@ -369,6 +375,7 @@ impl Settings {
             full_charge_alert: stored.full_charge_alert,
             low_battery_threshold: stored.low_battery_threshold.clamp(5, 50),
             auto_check_updates: stored.auto_check_updates,
+            rescue_hotkey: stored.rescue_hotkey,
         }
     }
 
@@ -418,6 +425,7 @@ impl Settings {
             full_charge_alert: self.full_charge_alert,
             low_battery_threshold: self.low_battery_threshold,
             auto_check_updates: self.auto_check_updates,
+            rescue_hotkey: self.rescue_hotkey,
         };
         if let Ok(text) = serde_json::to_string_pretty(&stored) {
             let _ = write_atomic(&path, &text);
@@ -450,5 +458,16 @@ mod device_override_tests {
             override_.name.as_deref().unwrap_or("Wireless Mouse"),
             "Wireless Mouse"
         );
+    }
+
+    #[test]
+    fn rescue_hotkey_defaults_on_and_round_trips_off() {
+        let old: StoredSettings = serde_json::from_str("{}").expect("old settings load");
+        assert!(old.rescue_hotkey);
+        let mut settings = old;
+        settings.rescue_hotkey = false;
+        let encoded = serde_json::to_string(&settings).expect("serialize settings");
+        let decoded: StoredSettings = serde_json::from_str(&encoded).expect("deserialize settings");
+        assert!(!decoded.rescue_hotkey);
     }
 }

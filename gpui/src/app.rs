@@ -756,6 +756,56 @@ impl AppView {
         self.settings.launch_on_startup = crate::autostart::is_enabled();
     }
 
+    /// Starts the global left-click rescue shortcut if it is enabled in Settings.
+    pub fn start_rescue_hotkey_if_enabled(&mut self, cx: &mut Context<Self>) {
+        if self.settings.rescue_hotkey {
+            self.set_rescue_hotkey(true, cx);
+        }
+    }
+
+    /// Starts or stops the global left-click rescue shortcut listener.
+    /// If the user cancels the desktop portal prompt on Linux, this flips the
+    /// setting off and saves it so the prompt does not come back on next launch.
+    pub fn set_rescue_hotkey(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if !enabled {
+            crate::rescue_hotkey::stop();
+            return;
+        }
+        enum RescueEvent {
+            Pressed,
+            Declined,
+        }
+        let (tx, mut rx) = futures::channel::mpsc::unbounded::<RescueEvent>();
+        let tx_press = tx.clone();
+        let tx_decline = tx;
+        crate::rescue_hotkey::listen(
+            move || {
+                let _ = tx_press.unbounded_send(RescueEvent::Pressed);
+            },
+            move || {
+                let _ = tx_decline.unbounded_send(RescueEvent::Declined);
+            },
+        );
+        cx.spawn(async move |view, cx| {
+            use futures::StreamExt as _;
+            while let Some(event) = rx.next().await {
+                match event {
+                    RescueEvent::Pressed => {
+                        let _ = view.update(cx, |v, cx| v.restore_left_click(cx));
+                    }
+                    RescueEvent::Declined => {
+                        let _ = view.update(cx, |v, cx| {
+                            v.settings.rescue_hotkey = false;
+                            v.settings.save();
+                            cx.notify();
+                        });
+                    }
+                }
+            }
+        })
+        .detach();
+    }
+
     fn show_toast(&mut self, text: impl Into<String>, error: bool, cx: &mut Context<Self>) {
         self.toast_seq += 1;
         let id = self.toast_seq;

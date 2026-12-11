@@ -308,20 +308,9 @@ fn reopen_main_window(cx: &mut App, view: &Entity<AppView>, activation_token: Op
 }
 
 /// The rescue shortcut (Ctrl+Alt+Shift+L) gives the selected mouse's
-/// remapped left button its click back.
+/// remapped left button its click back, when enabled in Settings.
 fn listen_for_rescue(view: &Entity<AppView>, cx: &mut App) {
-    let (press, mut presses) = futures::channel::mpsc::unbounded::<()>();
-    openmouse_gpui::rescue_hotkey::listen(move || {
-        let _ = press.unbounded_send(());
-    });
-    let view = view.clone();
-    cx.spawn(async move |cx| {
-        use futures::StreamExt as _;
-        while presses.next().await.is_some() {
-            let _ = view.update(cx, |v, cx| v.restore_left_click(cx));
-        }
-    })
-    .detach();
+    view.update(cx, |v, cx| v.start_rescue_hotkey_if_enabled(cx));
 }
 
 fn set_start_page(view: &Entity<AppView>, cx: &mut App) {

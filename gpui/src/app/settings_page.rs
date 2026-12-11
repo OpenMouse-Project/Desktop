@@ -188,6 +188,9 @@ impl AppView {
                     if *enabled {
                         this.apply_staged(cx);
                     }
+                } else if switch_id == "rescue-hotkey-switch" {
+                    this.settings.rescue_hotkey = *enabled;
+                    this.set_rescue_hotkey(*enabled, cx);
                 } else {
                     this.settings.discord_presence = *enabled;
                     this.set_discord(*enabled, cx);
@@ -397,6 +400,21 @@ impl AppView {
             self.settings.save_sound,
             cx,
         );
+        let rescue_description = if cfg!(target_os = "macos") {
+            "Global shortcut (Ctrl+Option+Shift+L) to give a remapped left button its click back."
+        } else if cfg!(target_os = "linux") {
+            "Global shortcut (Ctrl+Alt+Shift+L) to give a remapped left button its click back. Uses your desktop's global shortcuts portal."
+        } else {
+            "Global shortcut (Ctrl+Alt+Shift+L) to give a remapped left button its click back."
+        };
+        let rescue = self.render_switch_row(
+            "rescue-hotkey-switch",
+            IconName::RotateCcw,
+            "Left-click rescue shortcut",
+            rescue_description,
+            self.settings.rescue_hotkey,
+            cx,
+        );
         settings_card(cx).child(self.render_switch_row(
             "instant-apply-switch",
             IconName::Zap,
@@ -407,6 +425,8 @@ impl AppView {
         ))
         .child(settings_divider(cx))
         .child(sound)
+        .child(settings_divider(cx))
+        .child(rescue)
     }
 
     fn render_notifications_card(&self, cx: &mut Context<Self>) -> Div {
