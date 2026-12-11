@@ -43,7 +43,7 @@ type Chord = { key: number; modifiers: number; delayMs: number };
 const MODIFIER_BITS: Record<string, number> = { Ctrl: 0x01, Shift: 0x02, Alt: 0x04, Win: 0x08 };
 const OVERLAP = "This macro holds a key across another key, which the mouse can't store.";
 
-export function stepsToChords(steps: MacroStep[]): Chord[] {
+export function stepsToChords(steps: MacroStep[], leadingDelay = false): Chord[] {
   const chords: Chord[] = [];
   let modifiers = 0;
   let pressed: { key: string; delayMs: number } | null = null;
@@ -57,7 +57,7 @@ export function stepsToChords(steps: MacroStep[]): Chord[] {
       modifiers = step.down ? modifiers | bit : modifiers & ~bit;
     } else if (step.down) {
       if (pressed) throw new Error(OVERLAP);
-      pressed = { key: step.key, delayMs: chords.length ? elapsed : 0 };
+      pressed = { key: step.key, delayMs: chords.length || leadingDelay ? elapsed : 0 };
     } else {
       if (pressed?.key !== step.key) throw new Error(OVERLAP);
       chords.push({ key: hidUsage(step.key), modifiers, delayMs: pressed.delayMs });
@@ -112,7 +112,7 @@ export function onboardMacroEntry(args: any, maxSteps: number) {
   if (!steps.length && !release.length) throw new Error("Record at least one key first.");
   if (steps.length + release.length > maxSteps) throw new Error(`A macro holds at most ${maxSteps} steps.`);
   const chords = steps.length ? stepsToChords(steps) : [];
-  const after = release.length ? stepsToChords(release) : [];
+  const after = release.length ? stepsToChords(release, true) : [];
   if (!chords.length && !after.length) throw new Error("A macro stored on the mouse needs a key besides Ctrl, Shift, Alt or Win.");
   return { layer: "primary" as const, button: Number(args.button) || 0, kind, steps: chords, release: after };
 }

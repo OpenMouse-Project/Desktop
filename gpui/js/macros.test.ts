@@ -79,6 +79,8 @@ test("a stored Logitech macro carries its type and the sequence's release part",
   });
   const sequence = onboardMacroEntry({ button: 3, steps: [], kind: "sequence", release: tap("B") }, 10);
   assert.deepEqual(sequence.release, [{ key: 0x05, modifiers: 0, delayMs: 0 }]);
+  const late = onboardMacroEntry({ button: 3, steps: [], kind: "sequence", release: [s("B", true, 250), s("B", false)] }, 10);
+  assert.deepEqual(late.release, [{ key: 0x05, modifiers: 0, delayMs: 250 }]);
   assert.equal(onboardMacroEntry({ button: 3, steps: tap("A") }, 10).kind, "once");
   assert.throws(() => onboardMacroEntry({ button: 3, steps: tap("A"), kind: "sequence", hold: tap("B") }, 10), /While holding/);
   assert.throws(() => onboardMacroEntry({ button: 3, steps: [], kind: "sequence" }, 10), /Record at least one key/);
