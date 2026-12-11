@@ -282,7 +282,7 @@ mod tests {
         assert_eq!(keys.give_back("a", 3), Some(a3));
         assert_eq!(keys.give_back("a", 3), None);
         assert_eq!(keys.take("c", 5), Some(a3));
-        for n in 0..10 {
+        for n in 0..(KEYS - 2).into() {
             assert!(keys.take("d", n).is_some());
         }
         assert_eq!(keys.take("d", 99), None);
@@ -290,9 +290,10 @@ mod tests {
     }
 
     #[test]
-    fn only_f13_to_f24_are_triggers() {
+    fn only_f13_and_up_are_triggers() {
         assert_eq!(usage_of_vk(0x7c), Some(0x68));
-        assert_eq!(usage_of_vk(0x87), Some(0x73));
+        assert_eq!(usage_of_vk(0x7b + u32::from(KEYS)), Some(F13 + KEYS - 1));
+        assert_eq!(usage_of_vk(0x7c + u32::from(KEYS)), None);
         assert_eq!(usage_of_vk(0x7b), None);
         assert_eq!(usage_of_vk(0x41), None);
     }
