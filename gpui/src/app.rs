@@ -195,6 +195,10 @@ pub struct AppView {
     plugin_open: Option<plugins_page::Plugin>,
     /// Active tab on the Marketplace page (Plugins / Themes).
     marketplace_tab: plugins_page::MarketplaceTab,
+    /// Active filter pill on the Marketplace Themes tab.
+    marketplace_theme_filter: plugins_page::ThemeFilter,
+    /// Search box on the Marketplace Themes tab.
+    marketplace_search: Option<(Entity<InputState>, Subscription)>,
     /// Installed `.css` themes from `<config_dir>/openmouse/themes/`.
     installed_themes: Vec<crate::marketplace::InstalledTheme>,
     /// Marketplace catalog (bundled starter themes merged with remote index).
@@ -362,6 +366,8 @@ impl AppView {
             conflict_alert_dismissed: false,
             plugin_open: None,
             marketplace_tab: plugins_page::MarketplaceTab::Plugins,
+            marketplace_theme_filter: plugins_page::ThemeFilter::All,
+            marketplace_search: None,
             installed_themes: crate::marketplace::list_installed_themes(),
             marketplace_catalog: crate::marketplace::bundled_catalog(),
             marketplace_loading: false,
@@ -472,6 +478,7 @@ impl AppView {
         self.rebind_name_editor(window, cx);
         self.rebind_device_name_editor(window, cx);
         self.rebind_supported_search(window, cx);
+        self.rebind_marketplace_search(window, cx);
         self.rebind_curve_editor(window, cx);
 
         let opacity_slider = self.opacity_slider.as_ref().expect("opacity slider is built").clone();
@@ -583,6 +590,8 @@ impl Default for AppView {
             conflict_alert_dismissed: false,
             plugin_open: None,
             marketplace_tab: plugins_page::MarketplaceTab::Plugins,
+            marketplace_theme_filter: plugins_page::ThemeFilter::All,
+            marketplace_search: None,
             installed_themes: crate::marketplace::list_installed_themes(),
             marketplace_catalog: crate::marketplace::bundled_catalog(),
             marketplace_loading: false,
@@ -1131,6 +1140,7 @@ impl Render for AppView {
         self.ensure_text_controls(window, cx);
         self.ensure_macro_recorder(cx);
         self.prepare_supported_page(window, cx);
+        self.prepare_marketplace_page(window, cx);
         self.ensure_name_editor(window, cx);
         self.ensure_device_name_editor(window, cx);
         self.ensure_curve_editor(window, cx);
