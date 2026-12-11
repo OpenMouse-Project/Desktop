@@ -340,6 +340,127 @@ const SPECS: Spec[] = [
     write: (info) => callClientMethod(info, method),
   })),
 
+  // ── VAXEE ───────────────────────────────────────────────────────────────
+  {
+    id: "perf.x.vaxee.trajectory", method: "setTrackingTrajectory", tab: "performance", section: "VAXEE sensor",
+    control: (s) => (typeof s.trackingTrajectory === "string"
+      ? { label: "Tracking trajectory", description: "Smooth for fluid movement, Stable for steadier lines.", kind: "choice", options: choices(["Smooth", "Stable"]), current: s.trackingTrajectory } as any
+      : null),
+    write: async (info, s, value) => {
+      const next = String(value);
+      await callClientMethod(info, "setTrackingTrajectory", next);
+      s.trackingTrajectory = next;
+    },
+  },
+
+  // ── Pulsar eS ───────────────────────────────────────────────────────────
+  {
+    id: "perf.x.pulsarEs.angleTune", method: "setAngleTune", tab: "performance", section: "Pulsar eS",
+    control: (s) => (typeof s.angleTuning === "number"
+      ? { label: "Angle tune", description: "Rotates the sensor to match your grip angle. 0 is off.", kind: "number", min: -30, max: 30, step: 1, unit: "°", current: s.angleTuning } as any
+      : null),
+    write: async (info, s, value) => {
+      const deg = Math.round(Number(value));
+      await callClientMethod(info, "setAngleTune", deg);
+      s.angleTuning = deg;
+    },
+  },
+  {
+    id: "x.pulsarEs.mouseLed", method: "setMouseLed", tab: "advanced", section: "Pulsar eS",
+    control: (_s, written) => ({ label: "Mouse LED", description: "Enables or disables the indicator LED on the mouse.", kind: "toggle", current: Boolean(written["x.pulsarEs.mouseLed"] ?? true) } as any),
+    write: async (info, _s, value) => { await callClientMethod(info, "setMouseLed", Boolean(value), 10); },
+  },
+  {
+    id: "x.pulsarEs.donglePair", method: "triggerDonglePairing", tab: "advanced", section: "Dongle",
+    control: () => ({ label: "Pair dongle", description: "Starts wireless receiver pairing mode.", kind: "choice", options: [{ value: "pair", label: "Start pairing" }], current: null } as any),
+    write: async (info) => { await callClientMethod(info, "triggerDonglePairing"); },
+  },
+  {
+    id: "x.pulsarEs.factoryReset", method: "resetFactoryDefault", tab: "advanced", section: "Reset",
+    control: () => ({ label: "Factory reset", description: "Restores the mouse to factory defaults.", kind: "choice", options: [{ value: "reset", label: "Reset mouse" }], current: null } as any),
+    write: async (info) => { await callClientMethod(info, "resetFactoryDefault"); },
+  },
+
+  // ── Pulsar Pro remote LEDs ──────────────────────────────────────────────
+  ...([0, 1] as const).map((ch): Spec => ({
+    id: `x.pulsarPro.remoteLed${ch + 1}`, method: "setRemoteLedMode", tab: "advanced", section: "Pulsar Pro",
+    control: (s) => {
+      const field = ch === 0 ? "remoteLedMode1" : "remoteLedMode2";
+      return typeof s[field] === "number"
+        ? {
+          label: `Remote LED ${ch + 1}`,
+          kind: "choice",
+          options: [0, 1, 2, 3, 4].map((v) => ({ value: v, label: v === 0 ? "Off" : `Mode ${v}` })),
+          current: s[field],
+        } as any
+        : null;
+    },
+    write: async (info, s, value) => {
+      const mode = Number(value);
+      await callClientMethod(info, "setRemoteLedMode", ch, mode);
+      s[ch === 0 ? "remoteLedMode1" : "remoteLedMode2"] = mode;
+    },
+  })),
+
+  // ── Bloody ──────────────────────────────────────────────────────────────
+  {
+    id: "x.bloody.backlight", method: "setBacklight", tab: "advanced", section: "Bloody",
+    control: (_s, written) => ({
+      label: "Backlight brightness",
+      description: "Write-only backlight level on Bloody mice.",
+      kind: "choice",
+      options: [{ value: 0, label: "Off" }, { value: 1, label: "Low" }, { value: 2, label: "Medium" }, { value: 3, label: "High" }],
+      current: written["x.bloody.backlight"] ?? null,
+    } as any),
+    write: async (info, _s, value) => { await callClientMethod(info, "setBacklight", Number(value)); },
+  },
+
+  // ── ASUS ROG ────────────────────────────────────────────────────────────
+  {
+    id: "x.asus.calibrateSurface", method: "calibrateSurface", tab: "performance", section: "ASUS ROG sensor",
+    control: (s) => (s.brand === "ASUS"
+      ? { label: "Surface calibration", description: "Calibrates the sensor to your mousepad.", kind: "choice", options: [{ value: "run", label: "Calibrate" }], current: null } as any
+      : null),
+    write: async (info) => { await callClientMethod(info, "calibrateSurface"); },
+  },
+  {
+    id: "x.asus.lightingSync", method: "setLightingSync", tab: "advanced", section: "ASUS ROG",
+    control: (s, written) => (s.brand === "ASUS"
+      ? { label: "Lighting sync", description: "Synchronizes lighting zones across the mouse.", kind: "toggle", current: Boolean(written["x.asus.lightingSync"] ?? false) } as any
+      : null),
+    write: async (info, _s, value) => { await callClientMethod(info, "setLightingSync", Boolean(value)); },
+  },
+
+  // ── WLmouse extras ──────────────────────────────────────────────────────
+  {
+    id: "x.wl.dynamicDpiPreview", method: "setDynamicDpiPreview", tab: "performance", section: "WLmouse",
+    control: (s, written) => (s.wlmouse
+      ? { label: "Dynamic DPI preview", description: "Live preview while testing dynamic DPI.", kind: "toggle", current: Boolean(written["x.wl.dynamicDpiPreview"] ?? false) } as any
+      : null),
+    write: async (info, _s, value) => { await callClientMethod(info, "setDynamicDpiPreview", Boolean(value)); },
+  },
+  {
+    id: "x.wl.resetProfile", method: "resetProfile", tab: "advanced", section: "Reset",
+    control: (s) => (s.wlmouse
+      ? { label: "Reset current profile", description: "Restores the active onboard profile to factory defaults.", kind: "choice", options: [{ value: "reset", label: "Reset profile" }], current: null } as any
+      : null),
+    write: async (info) => { await callClientMethod(info, "resetProfile"); },
+  },
+
+  // ── Wallhack ────────────────────────────────────────────────────────────
+  {
+    id: "x.wall.clearPairing", method: "clearPairing", tab: "advanced", section: "Dongle",
+    control: () => ({ label: "Clear receiver pairing", description: "Removes the stored wireless pairing.", kind: "choice", options: [{ value: "clear", label: "Clear pairing" }], current: null } as any),
+    write: async (info) => { await callClientMethod(info, "clearPairing"); },
+  },
+
+  // ── Magnetic switch calibration (G-Wolves / Lamzu) ──────────────────────
+  {
+    id: "x.mag.calibrate", method: "calibrateMagneticButtons", tab: "buttons", section: "Magnetic switches",
+    control: () => ({ label: "Calibrate magnetic switches", description: "Runs the hardware travel calibration routine.", kind: "choice", options: [{ value: "run", label: "Calibrate" }], current: null } as any),
+    write: async (info) => { await callClientMethod(info, "calibrateMagneticButtons", () => {}); },
+  },
+
   // ── Glorious (classic) ──────────────────────────────────────────────────
   ...(["effect", "colour"] as const).map((part): Spec => ({
     id: `x.glorious.${part}`, method: "setRgb", tab: "advanced", section: "Lighting",
@@ -372,6 +493,72 @@ function razerToggles(s: any, has: (m: string) => boolean): Section[] {
   return controls.length ? [{ title: "Razer - Scroll & toggles", controls }] : [];
 }
 
+/** ASUS ROG button remapping (write-only Gear Link 51 21). */
+function asusButtonSections(s: any, has: (m: string) => boolean, written: Record<string, unknown>): Section[] {
+  if (!has("setButtonBinding") || !s.asusButtons || !Array.isArray(s.asusButtons.buttons)) return [];
+  const fixed = new Set<string>(s.asusButtons.fixedButtons ?? []);
+  const options = [
+    ...(s.asusButtons.mouseActions ?? []).map((a: string) => ({ value: `mouse:${a}`, label: a })),
+    ...(s.asusButtons.multimediaActions ?? []).map((a: string) => ({ value: `multimedia:${a}`, label: `Media: ${a}` })),
+    { value: "disabled", label: "Disabled" },
+  ];
+  const controls: Control[] = s.asusButtons.buttons.map((btn: string): Control =>
+    fixed.has(btn)
+      ? { id: `x.asusBtn.fixed.${btn}`, label: btn, description: "Primary click stays locked.", kind: "info", current: "Left click" }
+      : { id: `x.asusBtn.${btn}`, label: btn, description: "Write-only: shows the last binding set from OpenMouse.", kind: "choice", options, current: (written[`x.asusBtn.${btn}`] as any) ?? null },
+  );
+  if (has("resetButtonBindings")) {
+    controls.push({ id: "x.asusBtn.reset", label: "Reset button bindings", kind: "choice", options: [{ value: "reset", label: "Reset all" }], current: null });
+  }
+  return controls.length ? [{ title: "ASUS ROG - Buttons", controls }] : [];
+}
+
+/** SteelSeries Rival 650 verified button remapping. */
+const RIVAL650_BUTTON_OPTIONS = [
+  { value: "mouse:1", label: "Left Click" },
+  { value: "mouse:2", label: "Right Click" },
+  { value: "mouse:3", label: "Middle Click" },
+  { value: "mouse:4", label: "Back (Button 4)" },
+  { value: "mouse:5", label: "Forward (Button 5)" },
+  { value: "dpiSwitch", label: "DPI Switch" },
+  { value: "multimedia:233", label: "Volume Up" },
+  { value: "multimedia:234", label: "Volume Down" },
+  { value: "multimedia:226", label: "Mute" },
+  { value: "multimedia:205", label: "Play / Pause" },
+  { value: "multimedia:181", label: "Next Track" },
+  { value: "multimedia:182", label: "Previous Track" },
+  { value: "disabled", label: "Disabled" },
+];
+
+function encodeRival650Binding(b: any): string {
+  if (!b || typeof b !== "object") return "disabled";
+  if (b.type === "disabled" || b.type === "dpiSwitch") return b.type;
+  if (b.type === "mouse") return `mouse:${b.button}`;
+  if (b.type === "multimedia") return `multimedia:${b.code}`;
+  return "custom";
+}
+
+function decodeRival650Binding(val: string): any {
+  if (val === "disabled") return { type: "disabled" };
+  if (val === "dpiSwitch") return { type: "dpiSwitch" };
+  const [kind, n] = val.split(":");
+  if (kind === "mouse") return { type: "mouse", button: Number(n) };
+  if (kind === "multimedia") return { type: "multimedia", code: Number(n) };
+  throw new Error(`Unsupported Rival 650 binding ${val}`);
+}
+
+function rival650Buttons(s: any, has: (m: string) => boolean): Section[] {
+  if (!has("setVerifiedButtonsMapping") || !s.rival650ButtonMappings || typeof s.rival650ButtonMappings !== "object") return [];
+  const controls: Control[] = Object.entries(s.rival650ButtonMappings).map(([key, binding]): Control => {
+    const current = encodeRival650Binding(binding);
+    const options = RIVAL650_BUTTON_OPTIONS.some((o) => o.value === current)
+      ? RIVAL650_BUTTON_OPTIONS
+      : [{ value: current, label: "Custom" }, ...RIVAL650_BUTTON_OPTIONS];
+    return { id: `x.r650Btn.${key}`, label: key, kind: "choice", options, current };
+  });
+  return controls.length ? [{ title: "SteelSeries Rival 650 - Buttons", controls }] : [];
+}
+
 /** ATK R1 button remapping. */
 function atkButtons(s: any, has: (m: string) => boolean): Section[] {
   if (!has("setR1ButtonAssignment") || !Array.isArray(s.atkButtonMappings)) return [];
@@ -399,7 +586,7 @@ export function extraControls(s: any): Extras {
     const control = spec.control(s, written);
     if (control) add(spec.tab, spec.section, { ...control, id: spec.id } as Control);
   }
-  out.buttons.push(...razerToggles(s, has), ...atkButtons(s, has));
+  out.buttons.push(...razerToggles(s, has), ...atkButtons(s, has), ...asusButtonSections(s, has, written), ...rival650Buttons(s, has));
   out.advanced.push(...steelseriesControls(s, written));
   const more = moreControls(s, written);
   out.performance.push(...more.performance);
@@ -423,6 +610,26 @@ export async function writeExtra(info: HidInterfaceInfo, s: any, id: string, val
     const control = id.slice("x.razerToggle.".length);
     await callClientMethod(info, "setToggleControl", control, String(value));
     s.razerButtonMappings[control] = String(value);
+  } else if (id.startsWith("x.asusBtn.fixed.")) {
+    return;
+  } else if (id === "x.asusBtn.reset") {
+    await callClientMethod(info, "resetButtonBindings");
+  } else if (id.startsWith("x.asusBtn.")) {
+    const button = id.slice("x.asusBtn.".length);
+    const raw = String(value);
+    const action = raw === "disabled"
+      ? { kind: "disabled" }
+      : raw.startsWith("mouse:")
+        ? { kind: "mouse", action: raw.slice("mouse:".length) }
+        : { kind: "multimedia", action: raw.slice("multimedia:".length) };
+    await callClientMethod(info, "setButtonBinding", button, action);
+  } else if (id.startsWith("x.r650Btn.")) {
+    const button = id.slice("x.r650Btn.".length);
+    const raw = String(value);
+    if (raw === "custom") return;
+    const next = { ...(s.rival650ButtonMappings ?? {}), [button]: decodeRival650Binding(raw) };
+    await callClientMethod(info, "setVerifiedButtonsMapping", next);
+    s.rival650ButtonMappings = next;
   } else if (id.startsWith("x.atkButton.")) {
     const button = id.slice("x.atkButton.".length);
     const index = (ATK_R1_BUTTONS as readonly { id: string }[]).findIndex((b) => b.id === button);
