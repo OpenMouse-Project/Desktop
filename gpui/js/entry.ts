@@ -271,7 +271,7 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
     // key reads as one, not as "Custom").
     const asCommands = (list: any[] = []) => list.map((a) => ({ ...a, action: commandFor(a.action, a.raw ?? []) }));
     return JSON.stringify({
-      profiles: profiles.map(({ raw, ...rest }) => ({ ...rest, buttonAssignments: asCommands(rest.buttonAssignments) })),
+      profiles: profiles.map(({ raw, ...rest }) => ({ ...rest, buttonAssignments: asCommands(rest.buttonAssignments), gShiftAssignments: asCommands(rest.gShiftAssignments) })),
       actions: LOGITECH_BUTTON_ACTIONS,
       commands: LOGITECH_COMMANDS,
     });
