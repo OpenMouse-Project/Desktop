@@ -200,3 +200,17 @@ fn onboard_profile_reads_gshift_layer() {
     assert_eq!(read.profiles[0].g_shift_assignments[0]["action"], "Keyboard: Alt+Tab");
     assert!(read.profiles[1].g_shift_assignments.is_empty());
 }
+
+/// A mouse with several lighting zones (a G502's primary and logo) reports
+/// each by name next to `lighting`; a single-zone device still parses.
+#[test]
+fn lighting_zones_deserialize() {
+    let zone = |name: &str| format!(r#"{{"zone":"{name}","modes":["Off","Static"],"colorModes":["Static"]}}"#);
+    let text = format!(r#"{{"lighting":{},"lightingZones":[{},{}]}}"#, zone("Primary"), zone("Primary"), zone("Logo"));
+    let tabs: Tabs = serde_json::from_str(&text).expect("two zones parse");
+    let names: Vec<_> = tabs.lighting_zones.iter().map(|l| l.zone.as_deref()).collect();
+    assert_eq!(names, [Some("Primary"), Some("Logo")]);
+    assert_eq!(tabs.lighting.and_then(|l| l.zone).as_deref(), Some("Primary"));
+    let single: Tabs = serde_json::from_str(&format!(r#"{{"lighting":{}}}"#, zone("RGB"))).expect("one zone parses");
+    assert!(single.lighting_zones.is_empty());
+}

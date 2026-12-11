@@ -40,11 +40,12 @@ impl Queued {
         matches!(self, Queued::Control { rescue: true, .. })
     }
 
-    fn target(&self) -> (&str, &str) {
+    /// What the edit changes: device, setting, and the lighting zone if any.
+    fn target(&self) -> (&str, &str, &str) {
         match self {
-            Queued::Setting { key, action, .. } => (key, action),
-            Queued::Control { key, id, .. } => (key, id),
-            Queued::Apply { key } => (key, ""),
+            Queued::Setting { key, action, value } => (key, action, value.get("zone").and_then(|z| z.as_str()).unwrap_or("")),
+            Queued::Control { key, id, .. } => (key, id, ""),
+            Queued::Apply { key } => (key, "", ""),
         }
     }
 
@@ -275,6 +276,11 @@ impl AppView {
         // Write-only lighting cannot be read; what was sent is all that is known.
         if old.tabs.lighting.as_ref().is_some_and(|l| l.write_only) {
             new.tabs.lighting = old.tabs.lighting.clone();
+        }
+        for l in new.tabs.lighting_zones.iter_mut().filter(|l| l.write_only) {
+            if let Some(o) = old.tabs.lighting_zones.iter().find(|o| o.zone == l.zone) {
+                *l = o.clone();
+            }
         }
         // Write-only drivers (e.g. SteelSeries Prime Mini Wireless, issue #77)
         // return hard-coded fallback defaults on a fresh status read; preserve
