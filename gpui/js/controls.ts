@@ -163,7 +163,10 @@ function advanced(s: any, brand: string): Section[] {
   }
 
   if (s.finalmouseDongleLedMode != null) {
-    const ledOptions = s.finalmouseIsSlx
+    // Only expose TMR-DS (mode 4) when the protocol reports the newer SLX LED
+    // fields, avoiding an unsupported-mode error on older @openmouse/protocol.
+    const hasSlxLedModes = s.finalmouseIsSlx && (typeof s.finalmouseLedBrightness === "number" || s.finalmouseDongleLedMode === 4);
+    const ledOptions = hasSlxLedModes
       ? [{ value: 0, label: "Off" }, { value: 1, label: "Battery indicator" }, { value: 2, label: "Custom color" }, { value: 4, label: "TMR-DS" }]
       : [{ value: 0, label: "Off" }, { value: 1, label: "Battery indicator" }, { value: 2, label: "Solid white" }];
     const fmControls: Control[] = [
