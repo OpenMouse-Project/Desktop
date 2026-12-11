@@ -163,14 +163,18 @@ function advanced(s: any, brand: string): Section[] {
   }
 
   if (s.finalmouseDongleLedMode != null) {
-    out.push({
-      title: "Finalmouse",
-      controls: [
-        { id: "fm.dongleLed", label: "Dongle LED", kind: "choice", options: [{ value: 0, label: "Off" }, { value: 1, label: "Battery indicator" }, { value: 2, label: "Solid white" }], current: s.finalmouseDongleLedMode ?? 0 },
-        { id: "fm.scrollMode", label: "Tournament scroll", kind: "choice", options: [{ value: 0, label: "Off" }, { value: 1, label: "Scroll up" }, { value: 2, label: "Scroll down" }, { value: 3, label: "Both directions" }], current: s.finalmouseTournamentScrollMode ?? 0 },
-        { id: "fm.scrollTimeout", label: "Passthrough window", kind: "choice", options: [{ value: 100, label: "100 ms" }, { value: 500, label: "500 ms" }, { value: 1000, label: "1 second" }, { value: 1500, label: "1.5 seconds" }], current: s.finalmouseTournamentScrollTimeoutMs ?? 100 },
-      ],
-    });
+    const ledOptions = s.finalmouseIsSlx
+      ? [{ value: 0, label: "Off" }, { value: 1, label: "Battery indicator" }, { value: 2, label: "Custom color" }, { value: 4, label: "TMR-DS" }]
+      : [{ value: 0, label: "Off" }, { value: 1, label: "Battery indicator" }, { value: 2, label: "Solid white" }];
+    const fmControls: Control[] = [
+      { id: "fm.dongleLed", label: "Dongle LED", kind: "choice", options: ledOptions, current: s.finalmouseDongleLedMode ?? 0 },
+      { id: "fm.scrollMode", label: "Tournament scroll", kind: "choice", options: [{ value: 0, label: "Off" }, { value: 1, label: "Scroll up" }, { value: 2, label: "Scroll down" }, { value: 3, label: "Both directions" }], current: s.finalmouseTournamentScrollMode ?? 0 },
+      { id: "fm.scrollTimeout", label: "Passthrough window", kind: "choice", options: [{ value: 100, label: "100 ms" }, { value: 500, label: "500 ms" }, { value: 1000, label: "1 second" }, { value: 1500, label: "1.5 seconds" }], current: s.finalmouseTournamentScrollTimeoutMs ?? 100 },
+    ];
+    if (typeof s.finalmouseLedBrightness === "number") {
+      fmControls.push({ id: "slx.ledBrightness", label: "LED brightness", kind: "number", min: 0, max: 255, step: 5, current: s.finalmouseLedBrightness });
+    }
+    out.push({ title: "Finalmouse", controls: fmControls });
   }
 
   if (s.sensorMode != null || s.performanceDuration != null || s.dpiLedMode != null) {
@@ -399,7 +403,7 @@ export function extras(s: any): Section[] {
     const mode = [{ value: 0, label: "Mechanical" }, { value: 1, label: "TMR analog" }];
     const rel = [{ value: 0, label: "Normal" }, { value: 1, label: "Early" }, { value: 2, label: "Late" }];
     // Edit both switches as one, or each on its own. Starts linked when they already match.
-    const keys = ["ClickMode", "ClickRelease", "TmrThr", "TmrHyst"];
+    const keys = ["ClickMode", "ClickRelease", "ClickIntent", "TmrThr", "TmrHyst"];
     if (s.slxLinked === undefined) s.slxLinked = linkLeftRight !== false && keys.every((k) => s[`finalmouse${k}L`] === s[`finalmouse${k}R`]);
     const linked: boolean = s.slxLinked;
     out.push({ title: "Starlight X", controls: [{ id: "slx.link", label: "Link left & right", description: "Change both buttons together.", kind: "toggle", current: linked }] });
@@ -412,6 +416,8 @@ export function extras(s: any): Section[] {
       if (r != null) c.push({ id: `slx.rel${side}`, label: "Release point", kind: "choice", options: rel, current: r });
       // Analog tuning only means something while the switch is in TMR mode.
       if (m === 1) {
+        const intent = s[`finalmouseClickIntent${side}`];
+        if (intent != null) c.push({ id: `slx.intent${side}`, label: "Intent Trigger", description: "Distinguishes a deliberate press from a resting finger.", kind: "toggle", current: intent === 0 });
         const thr = s[`finalmouseTmrThr${side}`];
         if (thr != null) c.push({ id: `slx.thr${side}`, label: "Actuation point", kind: "number", min: 0.01, max: 0.4, step: 0.01, decimals: 2, unit: "mm", current: thr / 100 });
         const rt = s[`finalmouseTmrHyst${side}`];
@@ -870,22 +876,36 @@ export async function writeControl(info: HidInterfaceInfo, status: any, id: stri
       if (status.slxLinked) {
         // Linking makes the right button match the left one.
         const l = (k: string) => status[`finalmouse${k}L`];
-        await callClientMethod(info, "setClickMode", l("ClickMode"), l("ClickMode"), l("ClickRelease"), l("ClickRelease"));
+        const intent = l("ClickIntent");
+        await callClientMethod(
+          info,
+          "setClickMode",
+          l("ClickMode"),
+          l("ClickMode"),
+          l("ClickRelease"),
+          l("ClickRelease"),
+          ...(intent != null ? [intent, intent] : []),
+        );
         if (l("TmrThr") != null) await callClientMethod(info, "setTmrActuation", l("TmrThr") / 100, l("TmrThr") / 100, l("TmrHyst"), l("TmrHyst"));
-        for (const k of ["ClickMode", "ClickRelease", "TmrThr", "TmrHyst"]) status[`finalmouse${k}R`] = status[`finalmouse${k}L`];
+        for (const k of ["ClickMode", "ClickRelease", "ClickIntent", "TmrThr", "TmrHyst"]) status[`finalmouse${k}R`] = status[`finalmouse${k}L`];
       }
       return;
     }
-    case "slx.modeL": case "slx.modeR": case "slx.relL": case "slx.relR": {
+    case "slx.modeL": case "slx.modeR": case "slx.relL": case "slx.relR": case "slx.intentL": case "slx.intentR": {
       const m = { L: status.finalmouseClickModeL ?? 0, R: status.finalmouseClickModeR ?? 0 };
       const r = { L: status.finalmouseClickReleaseL ?? 0, R: status.finalmouseClickReleaseR ?? 0 };
+      const hasIntent = status.finalmouseClickIntentL != null && status.finalmouseClickIntentR != null;
+      const i = { L: status.finalmouseClickIntentL ?? 0, R: status.finalmouseClickIntentR ?? 0 };
       const side = id.endsWith("L") ? "L" : "R";
-      const target = id.startsWith("slx.mode") ? m : r;
-      target[side] = Number(value);
-      if (status.slxLinked) target.L = target.R = Number(value);
-      await callClientMethod(info, "setClickMode", m.L, m.R, r.L, r.R);
+      const isIntent = id.startsWith("slx.intent");
+      const nextVal = isIntent ? (value ? 0 : 1) : Number(value);
+      const target = id.startsWith("slx.mode") ? m : isIntent ? i : r;
+      target[side] = nextVal;
+      if (status.slxLinked) target.L = target.R = nextVal;
+      await callClientMethod(info, "setClickMode", m.L, m.R, r.L, r.R, ...(isIntent || hasIntent ? [i.L, i.R] : []));
       status.finalmouseClickModeL = m.L; status.finalmouseClickModeR = m.R;
       status.finalmouseClickReleaseL = r.L; status.finalmouseClickReleaseR = r.R;
+      if (isIntent || hasIntent) { status.finalmouseClickIntentL = i.L; status.finalmouseClickIntentR = i.R; }
       return;
     }
     case "slx.thrL": case "slx.thrR": case "slx.rtL": case "slx.rtR": {
@@ -902,6 +922,7 @@ export async function writeControl(info: HidInterfaceInfo, status: any, id: stri
     }
     case "slx.lod": await callClientMethod(info, "setPawLodMm", Math.round(Number(value) * 10) / 10); status.finalmousePawLodMm = Number(value); return;
     case "slx.profile": await callClientMethod(info, "setActiveProfile", Number(value)); status.finalmouseProfileActive = Number(value); return;
+    case "slx.ledBrightness": await callClientMethod(info, "setLedBrightness", Number(value)); status.finalmouseLedBrightness = Number(value); return;
     case "atk.sensorMode": await callClientMethod(info, "setAtkSensorMode", Number(value)); status.atkSensorMode = Number(value); return;
     case "atk.antiMistouch": await callClientMethod(info, "setAntiMistouchMs", Number(value)); status.atkAntiMistouchMs = Number(value); return;
     case "atk.profile": await callClientMethod(info, "setR1ActiveProfile", Number(value)); status.activeProfile = Number(value); return;
