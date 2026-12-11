@@ -85,7 +85,13 @@ const SPECS: Spec[] = [
   {
     id: "perf.x.sensorMode", method: "setSensorMode", tab: "performance", section: "Sensor mode",
     control: (s) => (s.sensorMode != null && s.sensorModeEditable !== false
-      ? { label: "Sensor mode", description: "Trades battery life against tracking performance.", kind: "choice", options: choices(["Eco", "High", "Ultra"]), current: s.sensorMode } as any
+      ? {
+        label: "Sensor mode",
+        description: "Trades battery life against tracking performance.",
+        kind: "choice",
+        options: choices(s.atkCatalogFeatures?.noAthleticsMax ? ["Eco", "High"] : ["Eco", "High", "Ultra"]),
+        current: s.sensorMode,
+      } as any
       : null),
     write: async (info, s, value) => { await callClientMethod(info, "setSensorMode", value); s.sensorMode = value; },
   },
