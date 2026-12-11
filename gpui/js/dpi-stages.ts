@@ -48,7 +48,7 @@ export function driverSetters(info: HidInterfaceInfo, driver: string): string[] 
   const names = new Set<string>();
   for (let o = clientOf(info, driver); o && o !== Object.prototype; o = Object.getPrototypeOf(o)) {
     for (const name of Object.getOwnPropertyNames(o)) {
-      if (/^(set|reset|factoryReset|readLayer)/.test(name)) names.add(name);
+      if (/^(set|reset|factoryReset|readLayer)/.test(name) || name === "saveOnboardSettings") names.add(name);
     }
   }
   return [...names];
