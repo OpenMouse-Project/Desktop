@@ -431,15 +431,23 @@ export function extras(s: any): Section[] {
   }
 
   const atk: Control[] = [];
-  if (s.atkSensorMode != null) atk.push({ id: "atk.sensorMode", label: "Sensor mode", kind: "choice", options: [{ value: 0, label: "Basic" }, { value: 1, label: "Shard" }, { value: 2, label: "Shard MAX" }], current: s.atkSensorMode });
+  if (s.atkSensorMode != null) {
+    const modeOptions = s.atkCatalogFeatures?.noAthleticsMax
+      ? [{ value: 0, label: "Basic" }, { value: 1, label: "Shard" }]
+      : [{ value: 0, label: "Basic" }, { value: 1, label: "Shard" }, { value: 2, label: "Shard MAX" }];
+    atk.push({ id: "atk.sensorMode", label: "Sensor mode", kind: "choice", options: modeOptions, current: s.atkSensorMode });
+  }
   if (s.atkAntiMistouchMs != null) atk.push({ id: "atk.antiMistouch", label: "Anti-mistouch", description: "Ignored-click window in ms; 0 is off.", kind: "number", min: 0, max: 2550, step: 10, current: s.atkAntiMistouchMs });
   if (typeof s.atkProfileCount === "number" && s.atkProfileCount > 1 && typeof s.activeProfile === "number") {
     atk.push({ id: "atk.profile", label: "Active profile", kind: "choice", options: Array.from({ length: s.atkProfileCount }, (_, i) => ({ value: i + 1, label: `Profile ${i + 1}` })), current: s.activeProfile });
   }
   if (Array.isArray(s.atkButtonMappings)) {
-    for (const b of s.atkButtonMappings) atk.push({ id: `atk.info.${b.id}`, label: `${b.name} button`, kind: "info", current: String(b.action) });
+    const buttons = s.atkCatalogFeatures?.noBottomButton
+      ? s.atkButtonMappings.filter((b: any) => b.id !== "bottom")
+      : s.atkButtonMappings;
+    for (const b of buttons) atk.push({ id: `atk.info.${b.id}`, label: `${b.name} button`, kind: "info", current: String(b.action) });
   }
-  if (atk.length) out.push({ title: "ATTACK SHARK", controls: atk });
+  if (atk.length) out.push({ title: "ATK", controls: atk });
 
   if (s.incottFireKeyTimes != null) {
     out.push({
@@ -685,12 +693,15 @@ function performanceExtras(brand: string, status: any, caps: DeviceCapabilities)
   }
 
   if (typeof status.debounceMs === "number") {
-    const values = caps.debounceOptions ?? (caps.debounceMaxMs !== null ? Array.from({ length: caps.debounceMaxMs + 1 }, (_, ms) => ms) : null);
+    const rawValues = caps.debounceOptions ?? (caps.debounceMaxMs !== null ? Array.from({ length: caps.debounceMaxMs + 1 }, (_, ms) => ms) : null);
+    const values = rawValues && status.atkCatalogFeatures?.noZeroKeyDebounce
+      ? rawValues.filter((ms) => ms !== 0)
+      : rawValues;
     if (values && values.length) {
       c.push({
         id: "perf.debounce",
         label: "Debounce",
-        description: `Filters out physical switch bounce (0-${values[values.length - 1]} ms). Higher is steadier, slightly more click lag.`,
+        description: `Filters out physical switch bounce (${values[0]}-${values[values.length - 1]} ms). Higher is steadier, slightly more click lag.`,
         kind: "stepped",
         options: values.map((ms) => ({ value: ms, label: `${ms} ms` })),
         current: status.debounceMs,
