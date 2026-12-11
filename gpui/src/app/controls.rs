@@ -14,6 +14,8 @@ const BUTTON_NAMES: [&str; 5] = ["Left button", "Right button", "Middle button",
 /// What each onboard-profile button does out of the box.
 const BUTTON_DEFAULTS: [&str; 5] = ["Left click", "Right click", "Middle click", "Back", "Forward"];
 pub(super) const BUTTON_ID: &str = "logi.button.primary.";
+/// `Devices::light_zone` value that writes every lighting zone at once.
+pub(super) const ALL_ZONES: &str = "*";
 
 fn name_of(n: usize) -> String {
     BUTTON_NAMES.get(n).map(|s| s.to_string()).unwrap_or_else(|| format!("Button {}", n + 1))
@@ -1125,7 +1127,7 @@ impl AppView {
             if let Some(macros) = macros {
                 col = col.child(self.render_macros(macros, cx));
             }
-        } else if let Some(spec) = r.tabs.lighting.clone() {
+        } else if let Some(spec) = self.light_spec(r) {
             let e = &self.devices.staged.light;
             let mode = e.mode.clone().or_else(|| spec.mode.clone());
             let in_mode = |list: &[String]| mode.as_ref().is_some_and(|m| list.contains(m));
@@ -1141,6 +1143,24 @@ impl AppView {
                     .bg(surface)
                     .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(title.to_string()))
             };
+            // Several zones: pick one, or "All zones" to give them the same effect.
+            // Game profiles store one lighting, so they keep to the first zone.
+            if r.tabs.lighting_zones.len() > 1 && self.editing_profile().is_none() {
+                let current = self.devices.light_zone.clone();
+                let mut zones = segmented(cx);
+                let names = r.tabs.lighting_zones.iter().filter_map(|l| l.zone.clone());
+                for (i, name) in names.map(|n| (n.clone(), n)).chain([(ALL_ZONES.to_string(), "All zones".to_string())]).enumerate() {
+                    let (value, label) = name;
+                    let selected = current.as_deref() == Some(value.as_str()) || (current.is_none() && i == 0);
+                    zones = zones.child(self.chip(format!("light-zone-{value}"), label, selected, cx, move |this, cx| {
+                        this.devices.light_zone = Some(value.clone());
+                        // A staged edit belongs to the zone it was made on.
+                        this.devices.staged.light = LightEdit::default();
+                        cx.notify();
+                    }));
+                }
+                col = col.child(card("Zone").child(zones));
+            }
             if spec.write_only {
                 col = col.child(div().text_xs().text_color(muted).child(
                     "Lighting is write-only on this device. The current effect is cached from the last change and may not reflect the hardware state.",

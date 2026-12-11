@@ -184,3 +184,17 @@ fn js_brand_extras_descriptors_deserialize() {
     assert_eq!((rt.min, rt.zero_label.as_deref(), rt.current.as_f64()), (Some(0.0), Some("Off"), Some(0.0)));
     assert_eq!(find("x3", "hits.rt.1").unwrap().current.as_f64(), Some(2.0));
 }
+
+/// A mouse with several lighting zones (a G502's primary and logo) reports
+/// each by name next to `lighting`; a single-zone device still parses.
+#[test]
+fn lighting_zones_deserialize() {
+    let zone = |name: &str| format!(r#"{{"zone":"{name}","modes":["Off","Static"],"colorModes":["Static"]}}"#);
+    let text = format!(r#"{{"lighting":{},"lightingZones":[{},{}]}}"#, zone("Primary"), zone("Primary"), zone("Logo"));
+    let tabs: Tabs = serde_json::from_str(&text).expect("two zones parse");
+    let names: Vec<_> = tabs.lighting_zones.iter().map(|l| l.zone.as_deref()).collect();
+    assert_eq!(names, [Some("Primary"), Some("Logo")]);
+    assert_eq!(tabs.lighting.and_then(|l| l.zone).as_deref(), Some("Primary"));
+    let single: Tabs = serde_json::from_str(&format!(r#"{{"lighting":{}}}"#, zone("RGB"))).expect("one zone parses");
+    assert!(single.lighting_zones.is_empty());
+}

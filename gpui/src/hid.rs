@@ -416,6 +416,9 @@ pub struct Section {
 /// The device's lighting, in the protocol library's `MouseLighting` shape.
 #[derive(Debug, Clone, Deserialize)]
 pub struct LightingSpec {
+    /// The zone's name, on devices that report several (`Tabs::lighting_zones`).
+    #[serde(default)]
+    pub zone: Option<String>,
     pub modes: Vec<String>,
     #[serde(default)]
     pub mode: Option<String>,
@@ -449,6 +452,9 @@ pub struct Tabs {
     pub advanced: Vec<Section>,
     #[serde(default)]
     pub lighting: Option<LightingSpec>,
+    /// Every lighting zone, `lighting` being the first; empty when the device reports one.
+    #[serde(rename = "lightingZones", default)]
+    pub lighting_zones: Vec<LightingSpec>,
     /// A configurable receiver's own settings.
     #[serde(default)]
     pub receiver: Vec<Section>,
