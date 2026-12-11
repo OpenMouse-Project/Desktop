@@ -353,34 +353,6 @@ const SPECS: Spec[] = [
     },
   },
 
-  // ── Pulsar eS ───────────────────────────────────────────────────────────
-  {
-    id: "perf.x.pulsarEs.angleTune", method: "setAngleTune", tab: "performance", section: "Pulsar eS",
-    control: (s) => (typeof s.angleTuning === "number"
-      ? { label: "Angle tune", description: "Rotates the sensor to match your grip angle. 0 is off.", kind: "number", min: -30, max: 30, step: 1, unit: "°", current: s.angleTuning } as any
-      : null),
-    write: async (info, s, value) => {
-      const deg = Math.round(Number(value));
-      await callClientMethod(info, "setAngleTune", deg);
-      s.angleTuning = deg;
-    },
-  },
-  {
-    id: "x.pulsarEs.mouseLed", method: "setMouseLed", tab: "advanced", section: "Pulsar eS",
-    control: (_s, written) => ({ label: "Mouse LED", description: "Enables or disables the indicator LED on the mouse.", kind: "toggle", current: Boolean(written["x.pulsarEs.mouseLed"] ?? true) } as any),
-    write: async (info, _s, value) => { await callClientMethod(info, "setMouseLed", Boolean(value), 10); },
-  },
-  {
-    id: "x.pulsarEs.donglePair", method: "triggerDonglePairing", tab: "advanced", section: "Dongle",
-    control: () => ({ label: "Pair dongle", description: "Starts wireless receiver pairing mode.", kind: "choice", options: [{ value: "pair", label: "Start pairing" }], current: null } as any),
-    write: async (info) => { await callClientMethod(info, "triggerDonglePairing"); },
-  },
-  {
-    id: "x.pulsarEs.factoryReset", method: "resetFactoryDefault", tab: "advanced", section: "Reset",
-    control: () => ({ label: "Factory reset", description: "Restores the mouse to factory defaults.", kind: "choice", options: [{ value: "reset", label: "Reset mouse" }], current: null } as any),
-    write: async (info) => { await callClientMethod(info, "resetFactoryDefault"); },
-  },
-
   // ── Pulsar Pro remote LEDs ──────────────────────────────────────────────
   ...([0, 1] as const).map((ch): Spec => ({
     id: `x.pulsarPro.remoteLed${ch + 1}`, method: "setRemoteLedMode", tab: "advanced", section: "Pulsar Pro",
@@ -533,7 +505,10 @@ const RIVAL650_BUTTON_OPTIONS = [
 function encodeRival650Binding(b: any): string {
   if (!b || typeof b !== "object") return "disabled";
   if (b.type === "disabled" || b.type === "dpiSwitch") return b.type;
-  if (b.type === "mouse") return `mouse:${b.button}`;
+  if (b.type === "button" && typeof b.target === "string") {
+    const match = /^button(\d+)$/.exec(b.target);
+    if (match) return `mouse:${match[1]}`;
+  }
   if (b.type === "multimedia") return `multimedia:${b.code}`;
   return "custom";
 }
@@ -542,7 +517,7 @@ function decodeRival650Binding(val: string): any {
   if (val === "disabled") return { type: "disabled" };
   if (val === "dpiSwitch") return { type: "dpiSwitch" };
   const [kind, n] = val.split(":");
-  if (kind === "mouse") return { type: "mouse", button: Number(n) };
+  if (kind === "mouse") return { type: "button", target: `button${Number(n)}` };
   if (kind === "multimedia") return { type: "multimedia", code: Number(n) };
   throw new Error(`Unsupported Rival 650 binding ${val}`);
 }
@@ -614,14 +589,19 @@ export async function writeExtra(info: HidInterfaceInfo, s: any, id: string, val
     return;
   } else if (id === "x.asusBtn.reset") {
     await callClientMethod(info, "resetButtonBindings");
+    if (s.written && typeof s.written === "object") {
+      for (const key of Object.keys(s.written)) {
+        if (key.startsWith("x.asusBtn.")) delete s.written[key];
+      }
+    }
   } else if (id.startsWith("x.asusBtn.")) {
     const button = id.slice("x.asusBtn.".length);
     const raw = String(value);
     const action = raw === "disabled"
-      ? { kind: "disabled" }
+      ? { type: "disabled" }
       : raw.startsWith("mouse:")
-        ? { kind: "mouse", action: raw.slice("mouse:".length) }
-        : { kind: "multimedia", action: raw.slice("multimedia:".length) };
+        ? { type: "mouse", action: raw.slice("mouse:".length) }
+        : { type: "multimedia", action: raw.slice("multimedia:".length) };
     await callClientMethod(info, "setButtonBinding", button, action);
   } else if (id.startsWith("x.r650Btn.")) {
     const button = id.slice("x.r650Btn.".length);

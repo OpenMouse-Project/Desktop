@@ -44,13 +44,13 @@ const RAZER_KEY_OPTIONS: ReadonlyArray<{ value: string; label: string; keyLabel:
   ...["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"].map((ch, i) => ({
     value: `key:0:${0x1e + i}`, label: `Key ${ch}`, keyLabel: ch,
   })),
-  { value: "key:0:45", label: "Key -", keyLabel: "-" },
-  { value: "key:0:46", label: "Key =", keyLabel: "=" },
+  { value: "key:0:45", label: "Key -", keyLabel: "Minus" },
+  { value: "key:0:46", label: "Key =", keyLabel: "Equals" },
   ...Array.from({ length: 12 }, (_, i) => ({
     value: `key:0:${0x68 + i}`, label: `Key F${13 + i}`, keyLabel: `F${13 + i}`,
   })),
   { value: "key:0:40", label: "Key Enter", keyLabel: "Enter" },
-  { value: "key:0:41", label: "Key Escape", keyLabel: "Escape" },
+  { value: "key:0:41", label: "Key Escape", keyLabel: "Esc" },
   { value: "key:0:44", label: "Key Space", keyLabel: "Space" },
   { value: "key:0:43", label: "Key Tab", keyLabel: "Tab" },
   { value: "key:1:6", label: "Copy (Ctrl+C)", keyLabel: "Ctrl+C" },
