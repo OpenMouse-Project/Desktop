@@ -10,6 +10,7 @@
 
 use discord_rich_presence::{activity, DiscordIpc, DiscordIpcClient};
 use parking_lot::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The registered Discord application. It owns the `logo` art asset below.
 const CLIENT_ID: &str = "1555824483389149245";
@@ -106,7 +107,8 @@ struct Connection {
 #[derive(Default)]
 pub struct Presence {
     connection: Mutex<Option<Connection>>,
-    wanted: std::sync::atomic::AtomicBool,
+    wanted: AtomicBool,
+    connected: AtomicBool,
 }
 
 fn connect(guard: &mut Option<Connection>) -> Result<(), String> {
@@ -132,59 +134,91 @@ fn connect(guard: &mut Option<Connection>) -> Result<(), String> {
 }
 
 impl Presence {
+    fn with_connection<T>(&self, f: impl FnOnce(&mut Option<Connection>) -> T) -> T {
+        let mut guard = self.connection.lock();
+        let result = f(&mut guard);
+        self.connected.store(guard.is_some(), Ordering::Relaxed);
+        result
+    }
+
     /// Connects to the running Discord client and shows the initial activity.
     /// Blocking; fails if Discord is not running. If a client already exists its
     /// socket may be dead (Discord was quit), so it is reconnected rather than
     /// trusted - otherwise the switch would look on while nothing is connected.
     pub fn enable(&self) -> Result<(), String> {
         applog!("[discord] enable requested");
-        let mut guard = self.connection.lock();
-        self.wanted.store(true, std::sync::atomic::Ordering::Relaxed);
-        connect(&mut guard)?;
-        let connection = guard.as_mut().expect("connection just established");
-        let started = connection.started;
-        set_activity_and_confirm(&mut connection.client, initial_activity(started))
+        self.wanted.store(true, Ordering::Relaxed);
+        self.with_connection(|guard| {
+            connect(guard)?;
+            let connection = guard.as_mut().expect("connection just established");
+            let started = connection.started;
+            set_activity_and_confirm(&mut connection.client, initial_activity(started))
+        })
     }
 
     pub fn update_activity(&self, details: String, state_text: String) -> Result<(), String> {
         applog!("[discord] activity update requested: details={details:?}, state={state_text:?}");
-        let mut guard = self.connection.lock();
-        if guard.is_none() {
-            if !self.wanted.load(std::sync::atomic::Ordering::Relaxed) {
-                applog!("[discord] activity update skipped: RPC is not enabled");
-                return Err("Discord RPC is not enabled".to_string());
+        self.with_connection(|guard| {
+            if guard.is_none() {
+                if !self.wanted.load(Ordering::Relaxed) {
+                    applog!("[discord] activity update skipped: RPC is not enabled");
+                    return Err("Discord RPC is not enabled".to_string());
+                }
+                connect(guard)?;
             }
-            connect(&mut guard)?;
-        }
-        let connection = guard.as_mut().expect("connection present");
-        let started = connection.started;
-        if set_activity_and_confirm(&mut connection.client, build_activity(details.clone(), state_text.clone(), started)).is_ok() {
-            return Ok(());
-        }
-        connect(&mut guard)?;
-        let connection = guard.as_mut().expect("connection present");
-        let started = connection.started;
-        set_activity_and_confirm(&mut connection.client, build_activity(details, state_text, started))
+            let connection = guard.as_mut().expect("connection present");
+            let started = connection.started;
+            if set_activity_and_confirm(&mut connection.client, build_activity(details.clone(), state_text.clone(), started)).is_ok() {
+                return Ok(());
+            }
+            connect(guard)?;
+            let connection = guard.as_mut().expect("connection present");
+            let started = connection.started;
+            set_activity_and_confirm(&mut connection.client, build_activity(details, state_text, started))
+        })
     }
 
     /// Whether a client is held (not whether its socket is still alive).
     pub fn is_connected(&self) -> bool {
-        self.connection.lock().is_some()
+        self.connected.load(Ordering::Relaxed)
     }
 
     pub fn disable(&self) -> Result<(), String> {
         applog!("[discord] disable requested");
-        let mut guard = self.connection.lock();
-        self.wanted.store(false, std::sync::atomic::Ordering::Relaxed);
-        if let Some(mut connection) = guard.take() {
-            if let Err(error) = connection.client.close() {
-                applog!("[discord] disconnect failed: {error}");
-                return Err(error.to_string());
+        self.wanted.store(false, Ordering::Relaxed);
+        self.with_connection(|guard| {
+            if let Some(mut connection) = guard.take() {
+                if let Err(error) = connection.client.close() {
+                    applog!("[discord] disconnect failed: {error}");
+                    return Err(error.to_string());
+                }
+                applog!("[discord] disconnected");
+            } else {
+                applog!("[discord] already disconnected");
             }
-            applog!("[discord] disconnected");
-        } else {
-            applog!("[discord] already disconnected");
-        }
-        Ok(())
+            Ok(())
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn is_connected_answers_while_a_send_holds_the_connection() {
+        let presence = std::sync::Arc::new(Presence::default());
+        let (held, wait) = std::sync::mpsc::channel();
+        let holder = presence.clone();
+        let blocked = std::thread::spawn(move || {
+            let _guard = holder.connection.lock();
+            held.send(()).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        });
+        wait.recv().unwrap();
+        let asked = std::time::Instant::now();
+        assert!(!presence.is_connected());
+        assert!(asked.elapsed() < std::time::Duration::from_millis(100));
+        blocked.join().unwrap();
     }
 }
