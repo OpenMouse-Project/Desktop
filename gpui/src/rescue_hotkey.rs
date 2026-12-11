@@ -310,9 +310,10 @@ pub fn listen(on_press: impl Fn() + Send + 'static, on_declined: impl Fn() + Sen
             } else {
                 let shortcut = NewShortcut::new(ID, "Give the mouse's left button its click back")
                     .preferred_trigger("CTRL+ALT+SHIFT+l");
+                let shortcuts = [shortcut];
                 let bind_fut = std::pin::pin!(portal.bind_shortcuts(
                     &session,
-                    &[shortcut],
+                    &shortcuts,
                     None,
                     BindShortcutsOptions::default(),
                 ));
