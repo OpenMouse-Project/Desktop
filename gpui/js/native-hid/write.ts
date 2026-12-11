@@ -505,10 +505,30 @@ export const setMulticlickFilter = (info: HidInterfaceInfo, button: string | num
     return client.setMulticlickFilter(button as never, value);
   });
 
-export const setButtonMapping = (info: HidInterfaceInfo, button: string | number, action: string): Promise<unknown> =>
+export const setButtonMapping = (
+  info: HidInterfaceInfo,
+  button: string | number,
+  action: string,
+  layer?: number,
+): Promise<unknown> =>
   withClient(info, "setButtonMapping", async (client) => {
     if (!client.setButtonMapping) throw new Error("setButtonMapping not supported");
-    return client.setButtonMapping(button as never, action);
+    return layer === undefined
+      ? client.setButtonMapping(button as never, action)
+      : (client.setButtonMapping as any)(button, action, layer);
+  });
+
+export const setKeyboardMapping = (
+  info: HidInterfaceInfo,
+  control: string,
+  key: { mods: number; usage: number },
+  layer?: number,
+): Promise<string> =>
+  withClient(info, "setKeyboardMapping", async (client) => {
+    if (!(client as any).setKeyboardMapping) throw new Error("setKeyboardMapping not supported");
+    return layer === undefined
+      ? (client as any).setKeyboardMapping(control, key)
+      : (client as any).setKeyboardMapping(control, key, layer);
   });
 
 /**

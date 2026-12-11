@@ -10,7 +10,7 @@ import { macroPanel } from "./macros";
 import { extraControls, isExtraControl, writeExtra } from "./extra-controls";
 import { keychronControls, writeKeychron } from "./keychron-controls";
 import { isStageControl, stageSections, writeStage } from "./dpi-stages";
-import { RAZER_BUTTON_CONTROLS, RAZER_BUTTON_CONTROL_LABEL, RAZER_BUTTON_MAPPINGS, RAZER_LOCKED_BUTTON_CONTROL, RAZER_TOGGLE_CONTROLS, RAZER_TOGGLE_CONTROL_INFO } from "@openmouse/protocol/razer";
+import { RAZER_BUTTON_CONTROLS, RAZER_BUTTON_CONTROL_LABEL, RAZER_BUTTON_MAPPINGS, RAZER_HYPERSHIFT_LAYER, RAZER_LOCKED_BUTTON_CONTROL, RAZER_TOGGLE_CONTROLS, RAZER_TOGGLE_CONTROL_INFO } from "@openmouse/protocol/razer";
 import { EGG_BUTTON_NAMES, EGG_BUTTON_MAPPINGS } from "@openmouse/protocol/drivers/endgame/egg-op1-hid";
 import { TEEVOLUTION_PERFORMANCE_TIME_LABELS } from "@openmouse/protocol/teevolution";
 import * as w from "./native-hid/write";
@@ -37,23 +37,115 @@ export function setPrefs(prefs: { linkLeftRight?: boolean | null }) {
 
 const opts = (values: readonly (string | number)[]): Option[] => values.map((v) => ({ value: v, label: String(v) }));
 
+const RAZER_TOGGLE_SET = new Set<string>(RAZER_TOGGLE_CONTROLS as readonly string[]);
+
+/** Common HID keyboard actions for Razer models with `setKeyboardMapping` (Naga V2 HyperSpeed, Viper Mini). */
+const RAZER_KEY_OPTIONS: ReadonlyArray<{ value: string; label: string; keyLabel: string }> = [
+  ...["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"].map((ch, i) => ({
+    value: `key:0:${0x1e + i}`, label: `Key ${ch}`, keyLabel: ch,
+  })),
+  { value: "key:0:45", label: "Key -", keyLabel: "Minus" },
+  { value: "key:0:46", label: "Key =", keyLabel: "Equals" },
+  ...Array.from({ length: 12 }, (_, i) => ({
+    value: `key:0:${0x68 + i}`, label: `Key F${13 + i}`, keyLabel: `F${13 + i}`,
+  })),
+  { value: "key:0:40", label: "Key Enter", keyLabel: "Enter" },
+  { value: "key:0:41", label: "Key Escape", keyLabel: "Esc" },
+  { value: "key:0:44", label: "Key Space", keyLabel: "Space" },
+  { value: "key:0:43", label: "Key Tab", keyLabel: "Tab" },
+  { value: "key:1:6", label: "Copy (Ctrl+C)", keyLabel: "Ctrl+C" },
+  { value: "key:1:25", label: "Paste (Ctrl+V)", keyLabel: "Ctrl+V" },
+  { value: "key:1:27", label: "Cut (Ctrl+X)", keyLabel: "Ctrl+X" },
+  { value: "key:1:29", label: "Undo (Ctrl+Z)", keyLabel: "Ctrl+Z" },
+];
+
+function razerControlsList(s: any): string[] {
+  if (Array.isArray(s.razerButtonControls) && s.razerButtonControls.length > 0) {
+    return s.razerButtonControls;
+  }
+  const mappings = s.razerButtonMappings && typeof s.razerButtonMappings === "object" ? s.razerButtonMappings : {};
+  const extra = Object.keys(mappings).filter(
+    (k) => !RAZER_TOGGLE_SET.has(k) && !(RAZER_BUTTON_CONTROLS as readonly string[]).includes(k),
+  );
+  return [...(RAZER_BUTTON_CONTROLS as readonly string[]), ...extra];
+}
+
+function razerOptionsList(s: any): string[] {
+  return Array.isArray(s.razerButtonOptions) && s.razerButtonOptions.length > 0
+    ? s.razerButtonOptions
+    : [...(RAZER_BUTTON_MAPPINGS as readonly string[])];
+}
+
+function razerChoiceFor(base: readonly string[], current: string | null, supportsKeys: boolean): { options: Option[]; current: string | null } {
+  const list: Option[] = opts(base);
+  if (supportsKeys) {
+    for (const k of RAZER_KEY_OPTIONS) list.push({ value: k.value, label: k.label });
+  }
+  if (!current) return { options: list, current: null };
+  if (base.includes(current)) return { options: list, current };
+  if (supportsKeys) {
+    const matched = RAZER_KEY_OPTIONS.find((k) => k.keyLabel === current);
+    if (matched) return { options: list, current: matched.value };
+  }
+  return { options: [{ value: current, label: current }, ...list], current };
+}
+
 function razerAndEgg(brand: string, s: any): Section[] {
   const out: Section[] = [];
   const isRazer = brand === "Razer" && Boolean(s.razerButtonMappings);
   const isEgg = brand === "Endgame Gear" && Boolean(s.eggButtonMappings);
 
   if (isRazer) {
+    const controlList = razerControlsList(s);
+    const baseOptions = razerOptionsList(s);
+    const supportsKeys = Array.isArray(s.methods) && s.methods.includes("setKeyboardMapping");
+    const labels = RAZER_BUTTON_CONTROL_LABEL as Record<string, string>;
     out.push({
       title: "Razer - Buttons",
-      controls: RAZER_BUTTON_CONTROLS.filter((c: string) => c !== RAZER_LOCKED_BUTTON_CONTROL).map((c: string) => ({
-        id: `razer.button.${c}`,
-        label: (RAZER_BUTTON_CONTROL_LABEL as any)[c],
-        description: "Choose what this button sends.",
-        kind: "choice" as const,
-        options: opts(RAZER_BUTTON_MAPPINGS as readonly string[]),
-        current: s.razerButtonMappings?.[c] ?? null,
-      })),
+      controls: controlList.map((c: string): Control => {
+        const label = labels[c] ?? c;
+        const rawCurrent: string | null = s.razerButtonMappings?.[c] ?? null;
+        if (c === RAZER_LOCKED_BUTTON_CONTROL) {
+          return {
+            id: `razer.fixed.${c}`,
+            label,
+            description: "Primary click stays locked on the Standard layer.",
+            kind: "info" as const,
+            current: rawCurrent ?? label,
+          };
+        }
+        const choice = razerChoiceFor(baseOptions, rawCurrent, supportsKeys);
+        return {
+          id: `razer.button.${c}`,
+          label,
+          description: "Choose what this button sends.",
+          kind: "choice" as const,
+          options: choice.options,
+          current: choice.current,
+        };
+      }),
     });
+    if (s.razerHypershiftWritable || (s.razerHypershiftMappings && Object.keys(s.razerHypershiftMappings).length > 0)) {
+      const hsControls = controlList.filter((c: string) => c !== RAZER_LOCKED_BUTTON_CONTROL);
+      if (hsControls.length > 0) {
+        out.push({
+          title: "Razer - Hypershift",
+          controls: hsControls.map((c: string): Control => {
+            const label = labels[c] ?? c;
+            const rawCurrent: string | null = s.razerHypershiftMappings?.[c] ?? null;
+            const choice = razerChoiceFor(baseOptions, rawCurrent, supportsKeys);
+            return {
+              id: `razer.hypershift.${c}`,
+              label,
+              description: "Choose what this button sends while Hypershift is held.",
+              kind: "choice" as const,
+              options: choice.options,
+              current: choice.current,
+            };
+          }),
+        });
+      }
+    }
   }
   if (isEgg) {
     out.push({
@@ -499,6 +591,14 @@ export function extras(s: any): Section[] {
     if (lf.separateDpiAxes != null) c.push({ id: "lf.separateAxes", label: "Separate DPI axes", kind: "toggle", current: Boolean(lf.separateDpiAxes) });
     if (c.length) out.push({ title: "LunaFury", controls: c });
   }
+  const deviceInfo: Control[] = [];
+  if (typeof s.spareBattery === "number") deviceInfo.push({ id: "info.spareBattery", label: "Spare battery", kind: "info", current: `${s.spareBattery}%` });
+  if (typeof s.deepSleepMinutes === "number") deviceInfo.push({ id: "info.deepSleep", label: "Deep sleep", kind: "info", current: s.deepSleepMinutes === 0 ? "Off" : `${s.deepSleepMinutes} min` });
+  if (typeof s.pollingRateWirelessHz === "number") deviceInfo.push({ id: "info.pollWireless", label: "Wireless polling rate", kind: "info", current: `${s.pollingRateWirelessHz} Hz` });
+  if (typeof s.pollingRateWiredHz === "number") deviceInfo.push({ id: "info.pollWired", label: "Wired polling rate", kind: "info", current: `${s.pollingRateWiredHz} Hz` });
+  if (typeof s.wheelRatchetEngaged === "boolean") deviceInfo.push({ id: "info.wheelRatchet", label: "Wheel mode", kind: "info", current: s.wheelRatchetEngaged ? "Ratchet" : "Free-spin" });
+  if (s.fullChargeEffect != null) deviceInfo.push({ id: "info.fullCharge", label: "Full charge LED effect", kind: "info", current: String(s.fullChargeEffect) });
+  if (deviceInfo.length) out.push({ title: "Device info", controls: deviceInfo });
   return out;
 }
 
@@ -1075,7 +1175,35 @@ export async function writeControl(info: HidInterfaceInfo, status: any, id: stri
     case "pulsar.profile": return w.setProfile(info, Number(value));
   }
   if (id.startsWith("lf.debounce.")) return callClientMethod(info, "setLunaFuryButtonDebounce", id.split(".")[2], Number(value));
-  if (family === "razer" && kind === "button") return w.setButtonMapping(info, rest as any, value);
+  if (family === "razer" && kind === "fixed") return;
+  if (family === "razer" && (kind === "button" || kind === "hypershift")) {
+    const next = String(value);
+    const isHypershift = kind === "hypershift";
+    const layer = isHypershift ? RAZER_HYPERSHIFT_LAYER : undefined;
+    if (next.startsWith("key:")) {
+      const [, modsStr, usageStr] = next.split(":");
+      const label = await w.setKeyboardMapping(info, rest, { mods: Number(modsStr), usage: Number(usageStr) }, layer);
+      if (isHypershift) {
+        status.razerHypershiftMappings = { ...(status.razerHypershiftMappings ?? {}), [rest]: label };
+      } else if (status.razerButtonMappings) {
+        status.razerButtonMappings[rest] = label;
+      }
+      return label;
+    }
+    const allowed = razerOptionsList(status);
+    if (!allowed.includes(next)) {
+      const current = isHypershift ? status.razerHypershiftMappings?.[rest] : status.razerButtonMappings?.[rest];
+      if (current === next) return;
+      throw new Error(`"${next}" cannot be re-applied from this list.`);
+    }
+    const res = await w.setButtonMapping(info, rest as any, next, layer);
+    if (isHypershift) {
+      status.razerHypershiftMappings = { ...(status.razerHypershiftMappings ?? {}), [rest]: next };
+    } else if (status.razerButtonMappings) {
+      status.razerButtonMappings[rest] = next;
+    }
+    return res;
+  }
   if (family === "egg" && kind === "button") return w.setButtonMapping(info, Number(rest), value);
   if (family === "egg" && kind === "debounce") return w.setMulticlickFilter(info, Number(rest), Number(value));
   throw new Error(`Unknown control ${id}`);
