@@ -560,7 +560,7 @@ impl ProcessMatches {
                     && is_non_z_windows_drive_path(arg0))
                 .then(|| process_wine_prefix(process.pid()))
                 .flatten();
-                self.matches
+                self
                     .observe_path_in_wine_prefix(arg0, wine_prefix.as_deref());
             }
             self.observe_cmd(cmd);
