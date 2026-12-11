@@ -75,6 +75,10 @@ impl Library {
         self.contents.used.get(place).copied()
     }
 
+    pub fn name_on(&self, place: &str) -> Option<String> {
+        self.get(self.used_on(place)?).map(|m| m.name.clone())
+    }
+
     pub fn set_used(&mut self, place: &str, id: Option<u64>) {
         match id {
             Some(id) => self.contents.used.insert(place.to_string(), id),
@@ -109,6 +113,17 @@ mod tests {
         let path = std::env::temp_dir().join(format!("openmouse-library-{name}-{}.json", std::process::id()));
         let _ = std::fs::remove_file(&path);
         path
+    }
+
+    #[test]
+    fn a_button_names_the_macro_on_it_until_the_macro_is_deleted() {
+        let mut lib = Library::read(Some(temp("name-on")));
+        let id = lib.put(None, "Reload", steps("R"));
+        lib.set_used("mouse/3", Some(id));
+        assert_eq!(lib.name_on("mouse/3").as_deref(), Some("Reload"));
+        assert_eq!(lib.name_on("mouse/4"), None);
+        lib.remove(id);
+        assert_eq!(lib.name_on("mouse/3"), None);
     }
 
     #[test]

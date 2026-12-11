@@ -353,7 +353,10 @@ impl AppView {
                     .find(|o| o.value == c.current)
                     .map(|o| o.label.clone())
                     .unwrap_or_else(|| if c.current.is_null() { "Choose" } else { "Custom" }.to_string());
-                let shown = if has_macro { "Macro".to_string() } else { shown };
+                let shown = match offer.as_ref().filter(|_| has_macro) {
+                    Some((_, target, _)) => self.macro_label(*target),
+                    None => shown,
+                };
                 if open {
                     let mut grid = segmented(cx).justify_end().self_end();
                     for option in &c.options {
@@ -470,6 +473,9 @@ impl AppView {
                     .child(format!("Profile {} - buttons", running.sector)),
             );
         let button_macros = self.button_macro_spec(r);
+        let map = self.open_button_map().filter(|_| r.onboard_profiles_writable);
+        let mut marked: Vec<super::button_map::MapButton> = Vec::new();
+        let mut rows: Vec<AnyElement> = Vec::new();
         for (n, current) in currents.iter().enumerate() {
             let label = name_of(n);
             let offer = button_macros.as_ref().and_then(|spec| super::macro_panel::row_target(spec, n).map(|t| (spec.clone(), t, label.clone())));
@@ -478,11 +484,17 @@ impl AppView {
                 |target| self.has_takeover_macro(target),
                 label_of(current),
             );
-            if r.onboard_profiles_writable {
+            let shown = match offer.as_ref().filter(|_| shown == "Macro") {
+                Some((_, target, _)) => self.macro_label(*target),
+                None => shown,
+            };
+            if map.as_ref().is_some_and(|(_, map)| map.marks(n)) {
+                marked.push(super::button_map::MapButton { n, label, shown, offer });
+            } else if r.onboard_profiles_writable {
                 // The whole row opens the button's picker (render_button_modal).
                 let id = format!("{BUTTON_ID}{n}");
                 let hover = Hsla { a: 0.06, ..fg };
-                card = card.child(
+                rows.push(
                     h_flex()
                         .id(SharedString::from(format!("choose-{id}")))
                         .justify_between()
@@ -495,29 +507,26 @@ impl AppView {
                         .hover(move |style| style.bg(hover))
                         .child(div().text_sm().text_color(fg).child(label))
                         .child(div().text_sm().text_color(muted).child(format!("{shown}  ›")))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.macros.offer = offer.clone();
-                            this.macros.tab = false;
-                            this.devices.expanded = Some(id.clone());
-                            this.devices.button_heard = None;
-                            if this.devices.button_listen.is_none() {
-                                this.devices.button_listen = Some(cx.focus_handle());
-                            }
-                            cx.notify();
-                        })),
+                        .on_click(cx.listener(move |this, _, _, cx| this.pick_button(n, offer.clone(), cx)))
+                        .into_any_element(),
                 );
             } else {
                 let binding = shown;
-                card = card.child(
+                rows.push(
                     h_flex()
                         .justify_between()
                         .items_center()
                         .gap_4()
                         .child(div().text_sm().text_color(fg).child(label))
-                        .child(div().text_sm().text_color(muted).child(binding)),
+                        .child(div().text_sm().text_color(muted).child(binding))
+                        .into_any_element(),
                 );
             }
         }
+        if let Some((path, map)) = map.filter(|_| !marked.is_empty()) {
+            card = card.child(self.render_button_map(path, &map, marked, cx));
+        }
+        card = card.children(rows);
         if r.onboard_profiles_writable {
             // The rescue shortcut fixes the mouse itself, not a saved game profile.
             let live_left = button_commands(running).into_iter().next().filter(|_| self.editing_profile().is_none());
@@ -595,6 +604,10 @@ impl AppView {
         let n: usize = id.strip_prefix(BUTTON_ID)?.parse().ok()?;
         let read = self.onboard()?;
         let current = self.shown_button_commands(read.profiles.iter().find(|p| p.is_current)?).get(n)?.clone();
+        let now = match &self.macros.offer {
+            Some((spec, target, _)) if current == "Macro" || spec.takeover && self.has_takeover_macro(*target) => self.macro_label(*target),
+            _ => command_label(read, &current),
+        };
         let (fg, muted, border) = (cx.theme().foreground, cx.theme().muted_foreground, cx.theme().border);
         let close = |this: &mut Self, cx: &mut Context<Self>| {
             this.devices.expanded = None;
@@ -641,7 +654,7 @@ impl AppView {
                             .flex_col()
                             .gap_0p5()
                             .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(name_of(n)))
-                            .child(div().text_xs().text_color(muted).child(format!("Now: {}", command_label(read, &current)))),
+                            .child(div().text_xs().text_color(muted).child(format!("Now: {now}"))),
                     )
                     .child(Button::new("button-modal-close").compact().label("Close").on_click(cx.listener(move |this, _, _, cx| close(this, cx)))),
             )

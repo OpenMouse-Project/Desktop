@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { macroPanel, onboardMacroEntry, stepsToChords, type MacroStep } from "./macros";
+import { commandFor } from "./lib/logitech-commands";
 
 const s = (key: string, down: boolean, delay = 0): MacroStep => ({ key, down, delay });
 const logitech = (extra: Record<string, unknown>) => ({ driverName: "LogitechHidppClient", methods: [], ...extra });
@@ -11,7 +12,7 @@ test("stepsToChords turns Ctrl+C into one chord with modifier 0x01", () => {
 });
 
 test("stepsToChords keeps the delay before each chord", () => {
-  assert.deepEqual(stepsToChords([s("A", true, 10), s("A", false, 50), s("B", true, 10), s("B", false, 10)]), [
+  assert.deepEqual(stepsToChords([s("A", true, 10), s("A", false, 20), s("B", true, 50), s("B", false, 10)]), [
     { key: 0x04, modifiers: 0, delayMs: 0 },
     { key: 0x05, modifiers: 0, delayMs: 50 },
   ]);
@@ -88,4 +89,10 @@ test("a macro of only Ctrl, Shift, Alt or Win is refused instead of saving empty
   const ctrl: MacroStep[] = [{ key: "Ctrl", down: true, delay: 0 }, { key: "Ctrl", down: false, delay: 20 }];
   assert.throws(() => onboardMacroEntry({ button: 3, steps: ctrl }, 10), /besides Ctrl/);
   assert.throws(() => onboardMacroEntry({ button: 3, steps: [], kind: "sequence", release: ctrl }, 10), /besides Ctrl/);
+});
+
+test("a macro stored on the mouse reads as Macro, an empty record does not", () => {
+  assert.equal(commandFor("Custom", [0, 7, 0, 0]), "Macro");
+  assert.equal(commandFor("Custom", [0, 3, 7, 0]), "Macro");
+  assert.equal(commandFor("Custom", [0, 0, 0, 0]), "Custom");
 });

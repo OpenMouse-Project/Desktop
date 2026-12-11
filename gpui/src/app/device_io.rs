@@ -225,7 +225,9 @@ impl AppView {
                     cx.notify();
                 }
             });
-            return;
+            if is_keyboard {
+                return;
+            }
         }
         let Ok(Ok(mut art)) = service.device_image(key, name).await else { return };
         if is_keyboard {
@@ -241,8 +243,17 @@ impl AppView {
         };
         let key = key.to_string();
         let _ = view.update(cx, |v: &mut Self, cx| {
+            let custom = v
+                .settings
+                .device_overrides
+                .get(&key)
+                .and_then(|o| o.image_path.as_ref())
+                .is_some_and(|p| std::path::Path::new(p).is_file());
             if let Some(tile) = v.devices.tiles.iter_mut().find(|t| t.key == key) {
-                tile.art = Some(LoadedArt { path, placement });
+                tile.stock_art = Some(path.clone());
+                if !custom {
+                    tile.art = Some(LoadedArt { path, placement });
+                }
                 cx.notify();
             }
         });
@@ -511,6 +522,7 @@ impl AppView {
     /// Reads the open Logitech mouse's stored profiles. On demand: a full pass
     /// is dozens of HID++ round trips.
     pub(super) fn load_onboard_profiles(&mut self, cx: &mut Context<Self>) {
+        self.load_macro_library();
         if self.devices.onboard_loading {
             return;
         }

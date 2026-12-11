@@ -11,13 +11,14 @@ const DELAYS: [u32; 5] = [10, 20, 50, 100, 250];
 use crate::macro_runner::library::Library;
 use crate::macro_runner::player::{Mode, Step};
 use crate::macro_runner::TakeoverMacro;
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 
 #[derive(Default)]
 pub(super) struct MacroEditor {
     slot: i64,
     button: Option<i64>,
     steps: Vec<Step>,
+    step_edit: Option<(usize, Entity<InputState>, Subscription)>,
     /// The delay given to steps as they are recorded; the second of `DELAYS`
     /// until chosen.
     delay: Option<u32>,
@@ -89,6 +90,20 @@ impl AppView {
         let spec = r.tabs.macros.as_ref().filter(|m| m.inline)?;
         let spec = if self.editing_profile().is_some() { for_game_profile(spec)? } else { spec.clone() };
         (usable(&spec) && !spec.buttons.is_empty()).then_some(spec)
+    }
+
+    pub(super) fn load_macro_library(&mut self) {
+        self.library();
+    }
+
+    pub(super) fn macro_label(&self, target: i64) -> String {
+        self.place(target)
+            .and_then(|place| {
+                let lib = self.macros.lib.as_ref()?;
+                lib.name_on(&place)
+            })
+            .map(|name| format!("Macro: {name}"))
+            .unwrap_or_else(|| "Macro".to_string())
     }
 
     pub(super) fn has_takeover_macro(&self, target: i64) -> bool {
@@ -170,6 +185,7 @@ impl AppView {
             let Some(key) = self.devices.open.clone() else { return };
             crate::macro_runner::global(&self.hid_service()).device_macros(&key).remove(&control)
         };
+        self.macros.step_edit = None;
         self.macros.mode = saved.as_ref().map(|m| m.mode);
         self.macros.steps = saved.map(|m| m.steps).unwrap_or_default();
         self.macros.error = None;
@@ -254,6 +270,7 @@ impl AppView {
             .and_then(|id| lib.get(id))
             .map(|m| (m.name.clone(), m.body.clone()))
             .unwrap_or_else(|| (format!("Macro {}", lib.macros().len() + 1), TakeoverMacro::default()));
+        self.macros.step_edit = None;
         self.macros.steps = body.steps;
         self.macros.mode = Some(body.mode);
         self.macros.part = 0;
@@ -264,7 +281,31 @@ impl AppView {
         cx.notify();
     }
 
+    fn edit_step(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(step) = self.macros.steps.get(index) else { return };
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(step.delay.to_string()));
+        input.update(cx, |state, cx| state.focus(window, cx));
+        let events = cx.subscribe(&input, move |this: &mut Self, state, event: &InputEvent, cx| match event {
+            InputEvent::Change => {
+                let typed = typed_delay(state.read(cx).value().as_ref());
+                if let (Some(delay), Some(step)) = (typed, this.macros.steps.get_mut(index)) {
+                    step.delay = delay;
+                    this.macros.confirming = false;
+                    cx.notify();
+                }
+            }
+            InputEvent::PressEnter { .. } => {
+                this.macros.step_edit = None;
+                cx.notify();
+            }
+            _ => {}
+        });
+        self.macros.step_edit = Some((index, input, events));
+        cx.notify();
+    }
+
     fn switch_part(&mut self, part: usize) {
+        self.macros.step_edit = None;
         let current = self.macros.part;
         self.macros.parts[current] = std::mem::take(&mut self.macros.steps);
         self.macros.steps = std::mem::take(&mut self.macros.parts[part]);
@@ -454,7 +495,10 @@ impl AppView {
                 v.macros.busy = false;
                 match answer {
                     Ok(Ok(value)) if op == "read" => match serde_json::from_value(value) {
-                        Ok(steps) => v.macros.steps = steps,
+                        Ok(steps) => {
+                            v.macros.step_edit = None;
+                            v.macros.steps = steps;
+                        }
                         Err(error) => v.macros.error = Some(error.to_string()),
                     },
                     Ok(Ok(_)) => {
@@ -510,6 +554,7 @@ impl AppView {
                 let text = if spec.slots.len() > 6 { (value + 1).to_string() } else { choice.label.clone() };
                 slots = slots.child(self.chip(format!("macro-slot-{value}"), text, slot == value, cx, move |this, cx| {
                     this.macros.slot = value;
+                    this.macros.step_edit = None;
                     this.macros.steps.clear();
                     this.macros.confirming = false;
                     this.macros.error = None;
@@ -606,10 +651,18 @@ impl AppView {
         }
 
         let mut steps = h_flex().gap_1().flex_wrap();
-        for step in &self.macros.steps {
+        let editing_step = self.macros.step_edit.as_ref().map(|(index, _, _)| *index);
+        for (index, step) in self.macros.steps.iter().enumerate() {
             let arrow = if step.down { "↓" } else { "↑" };
+            let picked = editing_step == Some(index);
             steps = steps.child(
                 div()
+                    .id(SharedString::from(format!("macro-step-{index}")))
+                    .cursor_pointer()
+                    .border_1()
+                    .border_color(if picked { accent } else { Hsla { a: 0.0, ..accent } })
+                    .hover(move |style| style.border_color(Hsla { a: 0.6, ..accent }))
+                    .on_click(cx.listener(move |this, _, window, cx| this.edit_step(index, window, cx)))
                     .px_2()
                     .py_0p5()
                     .rounded_md()
@@ -619,6 +672,35 @@ impl AppView {
             );
         }
         card = card.child(note(format!("{} of {most} steps", self.macros.steps.len()))).child(steps);
+        if let Some((index, input, _)) = &self.macros.step_edit {
+            if let Some(step) = self.macros.steps.get(*index) {
+                let index = *index;
+                card = card.child(
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .flex_wrap()
+                        .child(note(format!("Wait before {} {}", if step.down { "↓" } else { "↑" }, step.key)))
+                        .child(div().w(px(90.)).child(Input::new(input)))
+                        .child(note("ms".to_string()))
+                        .child(Button::new("macro-step-all").compact().ghost().label("Use for all steps").on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(delay) = this.macros.steps.get(index).map(|s| s.delay) {
+                                this.macros.steps.iter_mut().for_each(|s| s.delay = delay);
+                            }
+                            cx.notify();
+                        })))
+                        .child(Button::new("macro-step-done").compact().ghost().label("Done").on_click(cx.listener(|this, _, _, cx| {
+                            this.macros.step_edit = None;
+                            cx.notify();
+                        }))),
+                );
+            }
+        } else if !self.macros.steps.is_empty() {
+            card = card.child(note("Click a step to change its time.".to_string()));
+        }
+        if in_library && !takeover && self.macros.mode() != Mode::Toggle && !self.macros.steps.is_empty() {
+            card = card.child(note("Stored on the mouse, only the time before a key press (↓) counts.".to_string()));
+        }
 
         let empty = self.macros.steps.is_empty();
         let busy = self.macros.busy;
@@ -629,10 +711,12 @@ impl AppView {
             .gap_2()
             .justify_end()
             .child(small("macro-undo", "Remove last", !empty).on_click(cx.listener(|this, _, _, cx| {
+                this.macros.step_edit = None;
                 this.macros.steps.pop();
                 cx.notify();
             })))
             .child(small("macro-clear", "Clear", !empty).on_click(cx.listener(|this, _, _, cx| {
+                this.macros.step_edit = None;
                 this.macros.steps.clear();
                 cx.notify();
             })));
@@ -684,6 +768,10 @@ impl AppView {
         }
         card.children(self.macros.error.clone().map(|e| div().text_sm().text_color(cx.theme().danger).child(e)))
     }
+}
+
+fn typed_delay(text: &str) -> Option<u32> {
+    text.trim().parse::<u32>().ok().map(|ms| ms.min(60_000))
 }
 
 const KINDS: [(Mode, &str); 4] =
@@ -771,7 +859,7 @@ pub(super) fn for_game_profile(spec: &MacroPanel) -> Option<MacroPanel> {
 
 #[cfg(test)]
 mod tests {
-    use super::{control_target, for_game_profile, modes, row_label, row_target, MacroEditor, MacroPanel, Mode};
+    use super::{control_target, for_game_profile, modes, row_label, row_target, typed_delay, MacroEditor, MacroPanel, Mode};
     use crate::hid::MacroChoice;
 
     fn spec(takeover: bool) -> MacroPanel {
@@ -788,6 +876,15 @@ mod tests {
             game_buttons: vec![],
             inline: false,
         }
+    }
+
+    #[test]
+    fn a_typed_delay_is_whole_milliseconds_up_to_a_minute() {
+        assert_eq!(typed_delay(" 125 "), Some(125));
+        assert_eq!(typed_delay("0"), Some(0));
+        assert_eq!(typed_delay("99999"), Some(60_000));
+        assert_eq!(typed_delay(""), None);
+        assert_eq!(typed_delay("-5"), None);
     }
 
     #[test]

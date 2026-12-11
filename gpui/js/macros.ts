@@ -49,6 +49,7 @@ export function stepsToChords(steps: MacroStep[]): Chord[] {
   let pressed: { key: string; delayMs: number } | null = null;
   let elapsed = 0;
   for (const step of steps) {
+    elapsed += step.delay;
     if (step.key.startsWith("Mouse ")) throw new Error("The mouse can't store mouse clicks in a macro.");
     const bit = MODIFIER_BITS[step.key];
     if (bit !== undefined) {
@@ -63,7 +64,6 @@ export function stepsToChords(steps: MacroStep[]): Chord[] {
       pressed = null;
       elapsed = 0;
     }
-    elapsed += step.delay;
   }
   if (pressed) throw new Error(OVERLAP);
   return chords;

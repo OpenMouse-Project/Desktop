@@ -21,6 +21,7 @@ mod app_picker;
 mod appearance;
 mod ascii;
 mod battery;
+mod button_map;
 mod chrome;
 mod controls;
 mod crash;

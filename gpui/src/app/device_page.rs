@@ -454,6 +454,9 @@ impl AppView {
                 cx,
                 move |this, cx| {
                     this.devices.tab = tab;
+                    if tab == DeviceTab::Buttons {
+                        this.load_macro_library();
+                    }
                     if matches!(tab, DeviceTab::Actuation | DeviceTab::Keys) && (features.actuation || features.remap) || tab == DeviceTab::Lighting && features.lighting {
                         // Selections mean different things on each of these.
                         this.keyboard.clear_selection();
