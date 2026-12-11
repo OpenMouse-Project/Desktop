@@ -104,16 +104,25 @@ async function withClient<T>(
  */
 export const withLogitechClient = withClient;
 
+export async function openLogitechClient(info: HidInterfaceInfo): Promise<WritableLogitechClient> {
+  const client = new Client(new TauriHidDevice(info));
+  try {
+    await withTimeout(client.open(), OPEN_TIMEOUT_MS, "LogitechHidppClient.open()");
+    await withTimeout(client.resolveDeviceIndex(), RESOLVE_INDEX_TIMEOUT_MS, "LogitechHidppClient.resolveDeviceIndex()");
+    return client;
+  } catch (error) {
+    await client.close().catch(() => undefined);
+    throw error;
+  }
+}
+
 async function withClientLocked<T>(
   info: HidInterfaceInfo,
   label: string,
   action: (client: WritableLogitechClient) => Promise<T>,
 ): Promise<T> {
-  const device = new TauriHidDevice(info);
-  const client = new Client(device);
+  const client = await openLogitechClient(info);
   try {
-    await withTimeout(client.open(), OPEN_TIMEOUT_MS, "LogitechHidppClient.open()");
-    await withTimeout(client.resolveDeviceIndex(), RESOLVE_INDEX_TIMEOUT_MS, "LogitechHidppClient.resolveDeviceIndex()");
     return await action(client);
   } finally {
     await client.close().catch(() => undefined);

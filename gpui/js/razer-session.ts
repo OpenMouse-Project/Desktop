@@ -13,14 +13,31 @@
  */
 const written = new Map<string, Record<string, string>>();
 
-export function rememberRazerWrite(deviceKey: string, control: string, value: string): void {
-  written.set(deviceKey, { ...(written.get(deviceKey) ?? {}), [control]: value });
+/**
+ * Scope key for a physical mouse connection: pairs `deviceKey` (VID/PID) with
+ * `connectionToken` (OS paths + serials) so swapping in a different mouse of
+ * the same model does not inherit the previous mouse's session writes.
+ */
+export function razerSessionScope(deviceKey: string, connectionToken?: string): string {
+  return connectionToken ? `${deviceKey}\0${connectionToken}` : deviceKey;
 }
 
-export function razerWrites(deviceKey: string): Record<string, string> {
-  return written.get(deviceKey) ?? {};
+export function rememberRazerWrite(scope: string, control: string, value: string): void {
+  written.set(scope, { ...(written.get(scope) ?? {}), [control]: value });
 }
 
-export function forgetRazerWrites(deviceKey: string): void {
-  written.delete(deviceKey);
+export function razerWrites(scope: string): Record<string, string> {
+  return written.get(scope) ?? {};
+}
+
+export function forgetRazerWrites(scope: string): void {
+  written.delete(scope);
+}
+
+/** Drop session entries for mice that are no longer connected (or whose connection token changed). */
+export function syncRazerSessions(activeScopes: Iterable<string>): void {
+  const active = new Set(activeScopes);
+  for (const scope of written.keys()) {
+    if (!active.has(scope)) written.delete(scope);
+  }
 }

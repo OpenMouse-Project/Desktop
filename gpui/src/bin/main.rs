@@ -179,6 +179,7 @@ fn main() {
             }
         }
     });
+    openmouse_gpui::macro_runner::shutdown();
 }
 
 #[cfg(target_os = "linux")]

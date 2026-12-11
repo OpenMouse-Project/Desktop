@@ -383,6 +383,10 @@ write_udev_rule() {
 # Every hidraw node of a USB device with a mouse interface (a mouse or its
 # receiver), including the vendor interface its settings go through.
 SUBSYSTEM=="hidraw", SUBSYSTEMS=="usb", PROGRAM="/bin/sh /etc/udev/openmouse-desktop-is-mouse %S%p", @ACCESS@
+# Macros: the virtual keyboard they press keys on, and the keyboard side of a
+# Logitech mouse, whose spare keys start and stop Toggle macros.
+KERNEL=="uinput", SUBSYSTEM=="misc", OPTIONS+="static_node=uinput", @ACCESS@
+SUBSYSTEM=="input", KERNEL=="event*", ATTRS{idVendor}=="046d", PROGRAM="/bin/sh /etc/udev/openmouse-desktop-is-mouse %S%p", @ACCESS@
 OPENMOUSE_UDEV_RULE
 }
 
@@ -757,7 +761,7 @@ main() {
             install_root_file "$tmp/openmouse-desktop-is-mouse" "$UDEV_HELPER" "$sudo" || die "could not install $UDEV_HELPER"
             install_root_file "$tmp/69-openmouse-desktop.rules" "$UDEV_RULE" "$sudo" || die "could not install $UDEV_RULE"
             $sudo udevadm control --reload-rules 2>/dev/null || true
-            $sudo udevadm trigger --subsystem-match=hidraw --action=change 2>/dev/null || true
+            $sudo udevadm trigger --subsystem-match=hidraw --subsystem-match=input --subsystem-match=misc --action=change 2>/dev/null || true
             $sudo udevadm settle --timeout=5 2>/dev/null || true
             udev_status="udev rule active (no root required)"
             ok "Installed $UDEV_RULE"

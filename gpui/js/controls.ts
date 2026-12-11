@@ -12,7 +12,7 @@ import { keychronControls, writeKeychron } from "./keychron-controls";
 import { isStageControl, stageSections, writeStage } from "./dpi-stages";
 import { parseShortcut } from "./keys";
 import { razerWrites } from "./razer-session";
-import { RAZER_BUTTON_CONTROLS, RAZER_BUTTON_CONTROL_LABEL, RAZER_BUTTON_MAPPINGS, RAZER_LOCKED_BUTTON_CONTROL, RAZER_TOGGLE_CONTROLS, RAZER_TOGGLE_CONTROL_INFO, VIPER_MINI_BUTTON_CONTROLS, VIPER_MINI_BUTTON_MAPPINGS } from "@openmouse/protocol/razer";
+import { RAZER_BUTTON_CONTROLS, RAZER_BUTTON_CONTROL_LABEL, RAZER_BUTTON_MAPPINGS, RAZER_HYPERSHIFT_LAYER, RAZER_LOCKED_BUTTON_CONTROL, RAZER_TOGGLE_CONTROLS, RAZER_TOGGLE_CONTROL_INFO } from "@openmouse/protocol/razer";
 import { EGG_BUTTON_NAMES, EGG_BUTTON_MAPPINGS } from "@openmouse/protocol/drivers/endgame/egg-op1-hid";
 import { TEEVOLUTION_PERFORMANCE_TIME_LABELS } from "@openmouse/protocol/teevolution";
 import * as w from "./native-hid/write";
@@ -61,78 +61,186 @@ export function setPrefs(prefs: { linkLeftRight?: boolean | null }) {
 
 const opts = (values: readonly (string | number)[]): Option[] => values.map((v) => ({ value: v, label: String(v) }));
 
-function razerAndEgg(brand: string, s: any, deviceKey: string): Section[] {
+const RAZER_TOGGLE_SET = new Set<string>(RAZER_TOGGLE_CONTROLS as readonly string[]);
+
+/** Maps driver-reported Razer key names (`razerKeyLabel`) to the capture names in `keys.ts`. */
+const RAZER_TO_CAPTURE_KEY: Record<string, string> = {
+  Esc: "Escape",
+  Equals: "Equal",
+  "[": "BracketLeft",
+  "]": "BracketRight",
+  "\\": "Backslash",
+  ";": "Semicolon",
+  "'": "Quote",
+  "`": "Backquote",
+  ",": "Comma",
+  ".": "Period",
+  "/": "Slash",
+  "Caps Lock": "CapsLock",
+  "Print Screen": "PrintScreen",
+  "Scroll Lock": "ScrollLock",
+  "Page Up": "PageUp",
+  "Page Down": "PageDown",
+  Right: "ArrowRight",
+  Left: "ArrowLeft",
+  Down: "ArrowDown",
+  Up: "ArrowUp",
+  "Num Lock": "NumLock",
+};
+
+function normalizeRazerKeyLabel(raw: string): string {
+  const stripped = raw.replace(/^Keyboard: /, "");
+  const endsWithNumpadPlus = stripped.endsWith("Numpad +");
+  const body = endsWithNumpadPlus ? stripped.slice(0, -"Numpad +".length).replace(/\+$/, "") : stripped;
+  const parts = body ? body.split("+") : [];
+  const key = endsWithNumpadPlus ? "Numpad +" : (parts.pop() ?? "");
+  const mods = parts.map((m) => (m === "Meta" ? "Win" : m));
+  const normKey = RAZER_TO_CAPTURE_KEY[key] ?? key;
+  return `Keyboard: ${[...mods, normKey].filter(Boolean).join("+")}`;
+}
+
+/** Common HID keyboard actions for Razer models with `setKeyboardMapping` (Naga V2 HyperSpeed, Viper Mini). */
+const RAZER_KEY_OPTIONS: ReadonlyArray<{ value: string; label: string; keyLabel: string }> = [
+  ...["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"].map((ch, i) => ({
+    value: `key:0:${0x1e + i}`, label: `Key ${ch}`, keyLabel: ch,
+  })),
+  { value: "key:0:45", label: "Key -", keyLabel: "Minus" },
+  { value: "key:0:46", label: "Key =", keyLabel: "Equals" },
+  ...Array.from({ length: 12 }, (_, i) => ({
+    value: `key:0:${0x68 + i}`, label: `Key F${13 + i}`, keyLabel: `F${13 + i}`,
+  })),
+  { value: "key:0:40", label: "Key Enter", keyLabel: "Enter" },
+  { value: "key:0:41", label: "Key Escape", keyLabel: "Esc" },
+  { value: "key:0:44", label: "Key Space", keyLabel: "Space" },
+  { value: "key:0:43", label: "Key Tab", keyLabel: "Tab" },
+  { value: "key:1:6", label: "Copy (Ctrl+C)", keyLabel: "Ctrl+C" },
+  { value: "key:1:25", label: "Paste (Ctrl+V)", keyLabel: "Ctrl+V" },
+  { value: "key:1:27", label: "Cut (Ctrl+X)", keyLabel: "Ctrl+X" },
+  { value: "key:1:29", label: "Undo (Ctrl+Z)", keyLabel: "Ctrl+Z" },
+];
+
+function razerControlsList(s: any): string[] {
+  if (Array.isArray(s.razerButtonControls) && s.razerButtonControls.length > 0) {
+    return s.razerButtonControls;
+  }
+  const mappings = s.razerButtonMappings && typeof s.razerButtonMappings === "object" ? s.razerButtonMappings : {};
+  const extra = Object.keys(mappings).filter(
+    (k) => !RAZER_TOGGLE_SET.has(k) && !(RAZER_BUTTON_CONTROLS as readonly string[]).includes(k),
+  );
+  return [...(RAZER_BUTTON_CONTROLS as readonly string[]), ...extra];
+}
+
+function razerOptionsList(s: any): string[] {
+  return Array.isArray(s.razerButtonOptions) && s.razerButtonOptions.length > 0
+    ? s.razerButtonOptions
+    : [...(RAZER_BUTTON_MAPPINGS as readonly string[])];
+}
+
+function razerChoiceFor(base: readonly string[], current: string | null, supportsKeys: boolean): { options: Option[]; current: string | null } {
+  const list: Option[] = opts(base);
+  if (supportsKeys) {
+    for (const k of RAZER_KEY_OPTIONS) list.push({ value: k.value, label: k.label });
+  }
+  if (!current) return { options: list, current: null };
+  if (base.includes(current)) return { options: list, current };
+  if (supportsKeys) {
+    const matched = RAZER_KEY_OPTIONS.find((k) => k.keyLabel === current);
+    if (matched) return { options: list, current: matched.value };
+  }
+  return { options: [{ value: current, label: current }, ...list], current };
+}
+
+function razerAndEgg(brand: string, s: any, deviceScope: string): Section[] {
   const out: Section[] = [];
   const isRazer = brand === "Razer" && Boolean(s.razerButtonMappings);
   const isEgg = brand === "Endgame Gear" && Boolean(s.eggButtonMappings);
 
   if (isRazer) {
-    // Models whose driver advertises their own option list also carry controls
-    // the shared four do not: the Viper Mini's wheel press and bottom button.
-    const controls: readonly string[] = Array.isArray(s.razerButtonOptions)
-      ? VIPER_MINI_BUTTON_CONTROLS
-      : RAZER_BUTTON_CONTROLS;
-    const options: readonly string[] = Array.isArray(s.razerButtonOptions)
-      ? VIPER_MINI_BUTTON_MAPPINGS
-      : RAZER_BUTTON_MAPPINGS;
+    const controlList = razerControlsList(s);
+    const baseOptions = razerOptionsList(s);
+    const supportsKeys = Array.isArray(s.methods) && s.methods.includes("setKeyboardMapping");
+    const labels = RAZER_BUTTON_CONTROL_LABEL as Record<string, string>;
+    const written = razerWrites(deviceScope);
+    const isKey = (value: string | undefined | null): value is string =>
+      typeof value === "string" && value.length > 0 && !baseOptions.includes(value) && !value.startsWith("DPI ");
     out.push({
       title: "Razer - Buttons",
-      controls: controls.filter((c: string) => c !== RAZER_LOCKED_BUTTON_CONTROL).map((c: string) => ({
-        id: `razer.button.${c}`,
-        label: (RAZER_BUTTON_CONTROL_LABEL as any)[c],
-        description: "Choose what this button sends.",
-        kind: "choice" as const,
-        options: opts(options),
-        current: s.razerButtonMappings?.[c] ?? null,
-      })),
+      controls: controlList.map((c: string): Control => {
+        const label = labels[c] ?? c;
+        const rawCurrent: string | null = s.razerButtonMappings?.[c] ?? null;
+        if (c === RAZER_LOCKED_BUTTON_CONTROL) {
+          return {
+            id: `razer.fixed.${c}`,
+            label,
+            description: "Primary click stays locked on the Standard layer.",
+            kind: "info" as const,
+            current: rawCurrent ?? label,
+          };
+        }
+        const choice = razerChoiceFor(baseOptions, rawCurrent, supportsKeys);
+        return {
+          id: `razer.button.${c}`,
+          label,
+          description: "Choose what this button sends.",
+          kind: "choice" as const,
+          options: choice.options,
+          current: choice.current,
+        };
+      }),
     });
-    // Keyboard keys, for the models whose client implements `setKeyboardMapping`
-    // (the Viper Mini today). The capture writes the same `Keyboard: Ctrl+F13`
-    // form the Xiaomi and Logitech cards use, and the dispatcher turns it into
-    // the mods+usage pair the mouse stores.
-    // Values written this session, since the layer cannot be read back.
-    const written = razerWrites(deviceKey);
-    const isKey = (value: string | undefined): value is string =>
-      typeof value === "string" && value.length > 0 && !options.includes(value) && !value.startsWith("DPI ");
-    if (Array.isArray(s.razerButtonOptions)) {
-      const keyRow = (c: string, prefix: string): Control => ({
-        id: `${prefix}.${c}`,
-        label: (RAZER_BUTTON_CONTROL_LABEL as any)[c],
-        description: "Press this button and it sends the key you capture.",
-        kind: "shortcut" as const,
-        current: isKey(s.razerButtonMappings?.[c]) ? `Keyboard: ${s.razerButtonMappings[c]}` : null,
-      });
+    const editableControls = controlList.filter((c: string) => c !== RAZER_LOCKED_BUTTON_CONTROL);
+    if (supportsKeys && editableControls.length > 0) {
       out.push({
         title: "Razer - Keyboard",
-        controls: controls.filter((c: string) => c !== RAZER_LOCKED_BUTTON_CONTROL).map((c: string) => keyRow(c, "razer.key")),
+        controls: editableControls.map((c: string): Control => {
+          const raw: string | null = s.razerButtonMappings?.[c] ?? null;
+          return {
+            id: `razer.key.${c}`,
+            label: labels[c] ?? c,
+            description: "Press this button and it sends the key you capture.",
+            kind: "shortcut" as const,
+            current: isKey(raw) ? normalizeRazerKeyLabel(raw) : null,
+          };
+        }),
       });
-      if (s.razerHypershiftWritable === true) {
+    }
+    const hasHypershift = Boolean(
+      s.razerHypershiftWritable
+      || Object.keys(written).length > 0
+      || (s.razerHypershiftMappings && Object.keys(s.razerHypershiftMappings).length > 0),
+    );
+    if (hasHypershift && editableControls.length > 0) {
+      out.push({
+        title: "Razer - Hypershift",
+        controls: editableControls.map((c: string): Control => {
+          const label = labels[c] ?? c;
+          const rawCurrent: string | null = written[c] ?? s.razerHypershiftMappings?.[c] ?? null;
+          const choice = razerChoiceFor(baseOptions, rawCurrent, supportsKeys);
+          return {
+            id: `razer.hypershift.${c}`,
+            label,
+            description: "Choose what this button sends while Hypershift is held.",
+            kind: "choice" as const,
+            options: choice.options,
+            current: choice.current,
+          };
+        }),
+      });
+      if (supportsKeys && s.razerHypershiftWritable === true) {
         out.push({
           title: "Razer - Hypershift keyboard",
-          controls: controls
-            .filter((c: string) => c !== RAZER_LOCKED_BUTTON_CONTROL)
-            .map((c: string): Control => ({
-              ...keyRow(c, "razer.hskey"),
-              current: isKey(written[c]) ? `Keyboard: ${written[c]}` : null,
-            })),
+          controls: editableControls.map((c: string): Control => {
+            const raw: string | null = written[c] ?? s.razerHypershiftMappings?.[c] ?? null;
+            return {
+              id: `razer.hskey.${c}`,
+              label: labels[c] ?? c,
+              description: "Press this button while Hypershift is held to send the key you capture.",
+              kind: "shortcut" as const,
+              current: isKey(raw) ? normalizeRazerKeyLabel(raw) : null,
+            };
+          }),
         });
       }
-    }
-    // The Hypershift layer is only editable on drivers that accept writes to it.
-    // Its values are what this session wrote, never a read: the firmware answers
-    // a class 0x02 read with whichever layer was written last.
-    if (s.razerHypershiftWritable === true) {
-      out.push({
-        title: "Razer - Hypershift buttons",
-        controls: controls.filter((c: string) => c !== RAZER_LOCKED_BUTTON_CONTROL).map((c: string) => ({
-          id: `razer.hypershift.${c}`,
-          label: (RAZER_BUTTON_CONTROL_LABEL as any)[c],
-          description: "What this button sends while the Hypershift modifier is held.",
-          kind: "choice" as const,
-          options: opts(options),
-          current: written[c] ?? s.razerHypershiftMappings?.[c] ?? null,
-        })),
-      });
     }
   }
   if (isEgg) {
@@ -243,14 +351,21 @@ function advanced(s: any, brand: string): Section[] {
   }
 
   if (s.finalmouseDongleLedMode != null) {
-    out.push({
-      title: "Finalmouse",
-      controls: [
-        { id: "fm.dongleLed", label: "Dongle LED", kind: "choice", options: [{ value: 0, label: "Off" }, { value: 1, label: "Battery indicator" }, { value: 2, label: "Solid white" }], current: s.finalmouseDongleLedMode ?? 0 },
-        { id: "fm.scrollMode", label: "Tournament scroll", kind: "choice", options: [{ value: 0, label: "Off" }, { value: 1, label: "Scroll up" }, { value: 2, label: "Scroll down" }, { value: 3, label: "Both directions" }], current: s.finalmouseTournamentScrollMode ?? 0 },
-        { id: "fm.scrollTimeout", label: "Passthrough window", kind: "choice", options: [{ value: 100, label: "100 ms" }, { value: 500, label: "500 ms" }, { value: 1000, label: "1 second" }, { value: 1500, label: "1.5 seconds" }], current: s.finalmouseTournamentScrollTimeoutMs ?? 100 },
-      ],
-    });
+    // Only expose TMR-DS (mode 4) when the protocol reports the newer SLX LED
+    // fields, avoiding an unsupported-mode error on older @openmouse/protocol.
+    const hasSlxLedModes = s.finalmouseIsSlx && (typeof s.finalmouseLedBrightness === "number" || s.finalmouseDongleLedMode === 4);
+    const ledOptions = hasSlxLedModes
+      ? [{ value: 0, label: "Off" }, { value: 1, label: "Battery indicator" }, { value: 2, label: "Custom color" }, { value: 4, label: "TMR-DS" }]
+      : [{ value: 0, label: "Off" }, { value: 1, label: "Battery indicator" }, { value: 2, label: "Solid white" }];
+    const fmControls: Control[] = [
+      { id: "fm.dongleLed", label: "Dongle LED", kind: "choice", options: ledOptions, current: s.finalmouseDongleLedMode ?? 0 },
+      { id: "fm.scrollMode", label: "Tournament scroll", kind: "choice", options: [{ value: 0, label: "Off" }, { value: 1, label: "Scroll up" }, { value: 2, label: "Scroll down" }, { value: 3, label: "Both directions" }], current: s.finalmouseTournamentScrollMode ?? 0 },
+      { id: "fm.scrollTimeout", label: "Passthrough window", kind: "choice", options: [{ value: 100, label: "100 ms" }, { value: 500, label: "500 ms" }, { value: 1000, label: "1 second" }, { value: 1500, label: "1.5 seconds" }], current: s.finalmouseTournamentScrollTimeoutMs ?? 100 },
+    ];
+    if (typeof s.finalmouseLedBrightness === "number") {
+      fmControls.push({ id: "slx.ledBrightness", label: "LED brightness", kind: "number", min: 0, max: 255, step: 5, current: s.finalmouseLedBrightness });
+    }
+    out.push({ title: "Finalmouse", controls: fmControls });
   }
 
   if (s.sensorMode != null || s.performanceDuration != null || s.dpiLedMode != null) {
@@ -479,7 +594,7 @@ export function extras(s: any): Section[] {
     const mode = [{ value: 0, label: "Mechanical" }, { value: 1, label: "TMR analog" }];
     const rel = [{ value: 0, label: "Normal" }, { value: 1, label: "Early" }, { value: 2, label: "Late" }];
     // Edit both switches as one, or each on its own. Starts linked when they already match.
-    const keys = ["ClickMode", "ClickRelease", "TmrThr", "TmrHyst"];
+    const keys = ["ClickMode", "ClickRelease", "ClickIntent", "TmrThr", "TmrHyst"];
     if (s.slxLinked === undefined) s.slxLinked = linkLeftRight !== false && keys.every((k) => s[`finalmouse${k}L`] === s[`finalmouse${k}R`]);
     const linked: boolean = s.slxLinked;
     out.push({ title: "Starlight X", controls: [{ id: "slx.link", label: "Link left & right", description: "Change both buttons together.", kind: "toggle", current: linked }] });
@@ -492,6 +607,8 @@ export function extras(s: any): Section[] {
       if (r != null) c.push({ id: `slx.rel${side}`, label: "Release point", kind: "choice", options: rel, current: r });
       // Analog tuning only means something while the switch is in TMR mode.
       if (m === 1) {
+        const intent = s[`finalmouseClickIntent${side}`];
+        if (intent != null) c.push({ id: `slx.intent${side}`, label: "Intent Trigger", description: "Distinguishes a deliberate press from a resting finger.", kind: "toggle", current: intent === 0 });
         const thr = s[`finalmouseTmrThr${side}`];
         if (thr != null) c.push({ id: `slx.thr${side}`, label: "Actuation point", kind: "number", min: 0.01, max: 0.4, step: 0.01, decimals: 2, unit: "mm", current: thr / 100 });
         const rt = s[`finalmouseTmrHyst${side}`];
@@ -511,15 +628,23 @@ export function extras(s: any): Section[] {
   }
 
   const atk: Control[] = [];
-  if (s.atkSensorMode != null) atk.push({ id: "atk.sensorMode", label: "Sensor mode", kind: "choice", options: [{ value: 0, label: "Basic" }, { value: 1, label: "Shard" }, { value: 2, label: "Shard MAX" }], current: s.atkSensorMode });
+  if (s.atkSensorMode != null) {
+    const modeOptions = s.atkCatalogFeatures?.noAthleticsMax
+      ? [{ value: 0, label: "Basic" }, { value: 1, label: "Shard" }]
+      : [{ value: 0, label: "Basic" }, { value: 1, label: "Shard" }, { value: 2, label: "Shard MAX" }];
+    atk.push({ id: "atk.sensorMode", label: "Sensor mode", kind: "choice", options: modeOptions, current: s.atkSensorMode });
+  }
   if (s.atkAntiMistouchMs != null) atk.push({ id: "atk.antiMistouch", label: "Anti-mistouch", description: "Ignored-click window in ms; 0 is off.", kind: "number", min: 0, max: 2550, step: 10, current: s.atkAntiMistouchMs });
   if (typeof s.atkProfileCount === "number" && s.atkProfileCount > 1 && typeof s.activeProfile === "number") {
     atk.push({ id: "atk.profile", label: "Active profile", kind: "choice", options: Array.from({ length: s.atkProfileCount }, (_, i) => ({ value: i + 1, label: `Profile ${i + 1}` })), current: s.activeProfile });
   }
   if (Array.isArray(s.atkButtonMappings)) {
-    for (const b of s.atkButtonMappings) atk.push({ id: `atk.info.${b.id}`, label: `${b.name} button`, kind: "info", current: String(b.action) });
+    const buttons = s.atkCatalogFeatures?.noBottomButton
+      ? s.atkButtonMappings.filter((b: any) => b.id !== "bottom")
+      : s.atkButtonMappings;
+    for (const b of buttons) atk.push({ id: `atk.info.${b.id}`, label: `${b.name} button`, kind: "info", current: String(b.action) });
   }
-  if (atk.length) out.push({ title: "ATTACK SHARK", controls: atk });
+  if (atk.length) out.push({ title: "ATK", controls: atk });
 
   if (s.incottFireKeyTimes != null) {
     out.push({
@@ -562,6 +687,14 @@ export function extras(s: any): Section[] {
     if (lf.separateDpiAxes != null) c.push({ id: "lf.separateAxes", label: "Separate DPI axes", kind: "toggle", current: Boolean(lf.separateDpiAxes) });
     if (c.length) out.push({ title: "LunaFury", controls: c });
   }
+  const deviceInfo: Control[] = [];
+  if (typeof s.spareBattery === "number") deviceInfo.push({ id: "info.spareBattery", label: "Spare battery", kind: "info", current: `${s.spareBattery}%` });
+  if (typeof s.deepSleepMinutes === "number") deviceInfo.push({ id: "info.deepSleep", label: "Deep sleep", kind: "info", current: s.deepSleepMinutes === 0 ? "Off" : `${s.deepSleepMinutes} min` });
+  if (typeof s.pollingRateWirelessHz === "number") deviceInfo.push({ id: "info.pollWireless", label: "Wireless polling rate", kind: "info", current: `${s.pollingRateWirelessHz} Hz` });
+  if (typeof s.pollingRateWiredHz === "number") deviceInfo.push({ id: "info.pollWired", label: "Wired polling rate", kind: "info", current: `${s.pollingRateWiredHz} Hz` });
+  if (typeof s.wheelRatchetEngaged === "boolean") deviceInfo.push({ id: "info.wheelRatchet", label: "Wheel mode", kind: "info", current: s.wheelRatchetEngaged ? "Ratchet" : "Free-spin" });
+  if (s.fullChargeEffect != null) deviceInfo.push({ id: "info.fullCharge", label: "Full charge LED effect", kind: "info", current: String(s.fullChargeEffect) });
+  if (deviceInfo.length) out.push({ title: "Device info", controls: deviceInfo });
   return out;
 }
 
@@ -765,12 +898,15 @@ function performanceExtras(brand: string, status: any, caps: DeviceCapabilities)
   }
 
   if (typeof status.debounceMs === "number") {
-    const values = caps.debounceOptions ?? (caps.debounceMaxMs !== null ? Array.from({ length: caps.debounceMaxMs + 1 }, (_, ms) => ms) : null);
+    const rawValues = caps.debounceOptions ?? (caps.debounceMaxMs !== null ? Array.from({ length: caps.debounceMaxMs + 1 }, (_, ms) => ms) : null);
+    const values = rawValues && status.atkCatalogFeatures?.noZeroKeyDebounce
+      ? rawValues.filter((ms) => ms !== 0)
+      : rawValues;
     if (values && values.length) {
       c.push({
         id: "perf.debounce",
         label: "Debounce",
-        description: `Filters out physical switch bounce (0-${values[values.length - 1]} ms). Higher is steadier, slightly more click lag.`,
+        description: `Filters out physical switch bounce (${values[0]}-${values[values.length - 1]} ms). Higher is steadier, slightly more click lag.`,
         kind: "stepped",
         options: values.map((ms) => ({ value: ms, label: `${ms} ms` })),
         current: status.debounceMs,
@@ -858,7 +994,7 @@ export function describeControls(brand: string, status: any, caps: DeviceCapabil
   const hitsTravel = brand === "Logitech" && t?.buttons?.length && t.maxActuation > 0
     ? { triggers: [0, 1].map((i) => (t.buttons[i] ? (t.buttons[i].actuation / t.maxActuation) * 100 : null)) }
     : null;
-  return { ...tabs, lighting: status.lighting ?? null, receiver: keychron.receiver, magnetic: magneticPanel(status), macros: macroPanel(status), hitsTravel };
+  return { ...tabs, lighting: status.lighting ?? null, lightingZones: status.lightingZones ?? [], receiver: keychron.receiver, magnetic: magneticPanel(status), macros: macroPanel(status), hitsTravel };
 }
 
 /** Writes HITS tuning live for the affected buttons, then saves both into the running profile. */
@@ -950,22 +1086,36 @@ export async function writeControl(info: HidInterfaceInfo, status: any, id: stri
       if (status.slxLinked) {
         // Linking makes the right button match the left one.
         const l = (k: string) => status[`finalmouse${k}L`];
-        await callClientMethod(info, "setClickMode", l("ClickMode"), l("ClickMode"), l("ClickRelease"), l("ClickRelease"));
+        const intent = l("ClickIntent");
+        await callClientMethod(
+          info,
+          "setClickMode",
+          l("ClickMode"),
+          l("ClickMode"),
+          l("ClickRelease"),
+          l("ClickRelease"),
+          ...(intent != null ? [intent, intent] : []),
+        );
         if (l("TmrThr") != null) await callClientMethod(info, "setTmrActuation", l("TmrThr") / 100, l("TmrThr") / 100, l("TmrHyst"), l("TmrHyst"));
-        for (const k of ["ClickMode", "ClickRelease", "TmrThr", "TmrHyst"]) status[`finalmouse${k}R`] = status[`finalmouse${k}L`];
+        for (const k of ["ClickMode", "ClickRelease", "ClickIntent", "TmrThr", "TmrHyst"]) status[`finalmouse${k}R`] = status[`finalmouse${k}L`];
       }
       return;
     }
-    case "slx.modeL": case "slx.modeR": case "slx.relL": case "slx.relR": {
+    case "slx.modeL": case "slx.modeR": case "slx.relL": case "slx.relR": case "slx.intentL": case "slx.intentR": {
       const m = { L: status.finalmouseClickModeL ?? 0, R: status.finalmouseClickModeR ?? 0 };
       const r = { L: status.finalmouseClickReleaseL ?? 0, R: status.finalmouseClickReleaseR ?? 0 };
+      const hasIntent = status.finalmouseClickIntentL != null && status.finalmouseClickIntentR != null;
+      const i = { L: status.finalmouseClickIntentL ?? 0, R: status.finalmouseClickIntentR ?? 0 };
       const side = id.endsWith("L") ? "L" : "R";
-      const target = id.startsWith("slx.mode") ? m : r;
-      target[side] = Number(value);
-      if (status.slxLinked) target.L = target.R = Number(value);
-      await callClientMethod(info, "setClickMode", m.L, m.R, r.L, r.R);
+      const isIntent = id.startsWith("slx.intent");
+      const nextVal = isIntent ? (value ? 0 : 1) : Number(value);
+      const target = id.startsWith("slx.mode") ? m : isIntent ? i : r;
+      target[side] = nextVal;
+      if (status.slxLinked) target.L = target.R = nextVal;
+      await callClientMethod(info, "setClickMode", m.L, m.R, r.L, r.R, ...(isIntent || hasIntent ? [i.L, i.R] : []));
       status.finalmouseClickModeL = m.L; status.finalmouseClickModeR = m.R;
       status.finalmouseClickReleaseL = r.L; status.finalmouseClickReleaseR = r.R;
+      if (isIntent || hasIntent) { status.finalmouseClickIntentL = i.L; status.finalmouseClickIntentR = i.R; }
       return;
     }
     case "slx.thrL": case "slx.thrR": case "slx.rtL": case "slx.rtR": {
@@ -982,6 +1132,7 @@ export async function writeControl(info: HidInterfaceInfo, status: any, id: stri
     }
     case "slx.lod": await callClientMethod(info, "setPawLodMm", Math.round(Number(value) * 10) / 10); status.finalmousePawLodMm = Number(value); return;
     case "slx.profile": await callClientMethod(info, "setActiveProfile", Number(value)); status.finalmouseProfileActive = Number(value); return;
+    case "slx.ledBrightness": await callClientMethod(info, "setLedBrightness", Number(value)); status.finalmouseLedBrightness = Number(value); return;
     case "atk.sensorMode": await callClientMethod(info, "setAtkSensorMode", Number(value)); status.atkSensorMode = Number(value); return;
     case "atk.antiMistouch": await callClientMethod(info, "setAntiMistouchMs", Number(value)); status.atkAntiMistouchMs = Number(value); return;
     case "atk.profile": await callClientMethod(info, "setR1ActiveProfile", Number(value)); status.activeProfile = Number(value); return;
@@ -1120,11 +1271,46 @@ export async function writeControl(info: HidInterfaceInfo, status: any, id: stri
     case "pulsar.profile": return w.setProfile(info, Number(value));
   }
   if (id.startsWith("lf.debounce.")) return callClientMethod(info, "setLunaFuryButtonDebounce", id.split(".")[2], Number(value));
-  if (family === "razer" && kind === "button") return w.setButtonMapping(info, rest as any, value);
-  if (family === "razer" && kind === "hypershift") return w.setButtonMapping(info, rest as any, value, 1);
+  if (family === "razer" && kind === "fixed") return;
   if (family === "razer" && (kind === "key" || kind === "hskey")) {
+    const isHypershift = kind === "hskey";
+    const layer = isHypershift ? RAZER_HYPERSHIFT_LAYER : undefined;
     const { modifiers, usage } = parseShortcut(String(value));
-    return w.setRazerKeyboardMapping(info, rest as string, modifiers, usage, kind === "hskey" ? 1 : 0, String(value));
+    const label = await w.setKeyboardMapping(info, rest, { mods: modifiers, usage }, layer);
+    if (isHypershift) {
+      status.razerHypershiftMappings = { ...(status.razerHypershiftMappings ?? {}), [rest]: label };
+    } else if (status.razerButtonMappings) {
+      status.razerButtonMappings[rest] = label;
+    }
+    return label;
+  }
+  if (family === "razer" && (kind === "button" || kind === "hypershift")) {
+    const next = String(value);
+    const isHypershift = kind === "hypershift";
+    const layer = isHypershift ? RAZER_HYPERSHIFT_LAYER : undefined;
+    if (next.startsWith("key:")) {
+      const [, modsStr, usageStr] = next.split(":");
+      const label = await w.setKeyboardMapping(info, rest, { mods: Number(modsStr), usage: Number(usageStr) }, layer);
+      if (isHypershift) {
+        status.razerHypershiftMappings = { ...(status.razerHypershiftMappings ?? {}), [rest]: label };
+      } else if (status.razerButtonMappings) {
+        status.razerButtonMappings[rest] = label;
+      }
+      return label;
+    }
+    const allowed = razerOptionsList(status);
+    if (!allowed.includes(next)) {
+      const current = isHypershift ? status.razerHypershiftMappings?.[rest] : status.razerButtonMappings?.[rest];
+      if (current === next) return;
+      throw new Error(`"${next}" cannot be re-applied from this list.`);
+    }
+    const res = await w.setButtonMapping(info, rest as any, next, layer);
+    if (isHypershift) {
+      status.razerHypershiftMappings = { ...(status.razerHypershiftMappings ?? {}), [rest]: next };
+    } else if (status.razerButtonMappings) {
+      status.razerButtonMappings[rest] = next;
+    }
+    return res;
   }
   if (family === "egg" && kind === "button") return w.setButtonMapping(info, Number(rest), value);
   if (family === "egg" && kind === "debounce") return w.setMulticlickFilter(info, Number(rest), Number(value));
@@ -1132,9 +1318,20 @@ export async function writeControl(info: HidInterfaceInfo, status: any, id: stri
 }
 
 /** The lighting write DeviceLightingTab.applyAll does, from the edited fields. */
-export async function writeLighting(info: HidInterfaceInfo, status: any, edit: { mode: string; color?: string | null; color2?: string | null; speed?: number | null }) {
-  const l = status.lighting;
-  if (!l) throw new Error("This device has no lighting controls.");
+/** `zone` names one of `status.lightingZones`, or "*" for every zone that has the effect. */
+export async function writeLighting(info: HidInterfaceInfo, status: any, edit: { zone?: string | null; mode: string; color?: string | null; color2?: string | null; speed?: number | null }) {
+  const zones: any[] = status.lightingZones?.length ? status.lightingZones : status.lighting ? [status.lighting] : [];
+  if (!zones.length) throw new Error("This device has no lighting controls.");
+  if (edit.zone === "*") {
+    let last: any = null;
+    for (const zone of zones.filter((z) => z.modes.includes(edit.mode))) last = await writeZoneLighting(info, zone, edit);
+    if (!last) throw new Error(`No lighting zone offers ${edit.mode}.`);
+    return { ...last, zone: "*" };
+  }
+  return writeZoneLighting(info, zones.find((z) => z.zone === edit.zone) ?? status.lighting ?? zones[0], edit);
+}
+
+function writeZoneLighting(info: HidInterfaceInfo, l: any, edit: { mode: string; color?: string | null; color2?: string | null; speed?: number | null }) {
   const showColor = l.colorModes.includes(edit.mode);
   const showDual = l.dualColorModes.includes(edit.mode);
   const showSpeed = l.reactiveModes.includes(edit.mode);

@@ -25,7 +25,7 @@ import type { MouseLighting, MouseStatus } from "@openmouse/protocol/drivers/mou
 import { candidatesForDevice, createCandidateClient, dropRetainedClients, isTransportDisconnectError } from "./brands";
 import type { HidInterfaceInfo } from "./tauri-hid-device";
 import { isQueuedNotProcessedError, withHidOpenLockRetrying } from "./hid-open-lock";
-import { rememberRazerWrite } from "../razer-session";
+import { razerSessionScope, rememberRazerWrite } from "../razer-session";
 
 /**
  * What this device accepts for the controls whose valid values are set by the
@@ -506,47 +506,39 @@ export const setMulticlickFilter = (info: HidInterfaceInfo, button: string | num
     return client.setMulticlickFilter(button as never, value);
   });
 
-/**
- * `layer` is 0 for the Standard layer and 1 for Hypershift. Only the Viper Mini
- * accepts the argument, and its client is the only one whose `setButtonMapping`
- * takes a third parameter; passing it to the others is a no-op.
- */
 export const setButtonMapping = async (
   info: HidInterfaceInfo,
   button: string | number,
   action: string,
-  layer = 0,
+  layer?: number,
 ): Promise<unknown> => {
   const result = await withClient(info, "setButtonMapping", async (client) => {
     if (!client.setButtonMapping) throw new Error("setButtonMapping not supported");
-    return client.setButtonMapping(button as never, action, layer);
+    return layer === undefined
+      ? client.setButtonMapping(button as never, action)
+      : (client.setButtonMapping as any)(button, action, layer);
   });
-  // The layer cannot be read back, so the card's memory of it is this write.
-  if (layer === 1) rememberRazerWrite(info.key, String(button), action);
+  // The Hypershift layer cannot be read back on models like the Viper Mini, so
+  // keep a session-scoped memory of confirmed writes.
+  if (layer === 1) rememberRazerWrite(razerSessionScope(info.key, info.connectionToken), String(button), action);
   return result;
 };
 
-/**
- * A keyboard key on a Razer button. Only the Viper Mini's client carries
- * `setKeyboardMapping`, and `layer` selects Standard (0) or Hypershift (1).
- */
-export const setRazerKeyboardMapping = (
+export const setKeyboardMapping = async (
   info: HidInterfaceInfo,
   control: string,
-  modifiers: number,
-  usage: number,
-  layer = 0,
-  label = "",
-): Promise<unknown> =>
-  withClient(info, "setKeyboardMapping", async (client) => {
-    const keyboard = (client as unknown as { setKeyboardMapping?: (c: string, key: { mods: number; usage: number }, layer?: number) => Promise<unknown> }).setKeyboardMapping;
-    if (!keyboard) throw new Error("setKeyboardMapping not supported");
-    return keyboard.call(client, control, { mods: modifiers, usage }, layer);
-  }).then((result) => {
-    // The layer cannot be read back, so the card's memory of it is this write.
-    if (layer === 1 && label) rememberRazerWrite(info.key, control, label);
-    return result;
+  key: { mods: number; usage: number },
+  layer?: number,
+): Promise<string> => {
+  const label = await withClient(info, "setKeyboardMapping", async (client) => {
+    if (!(client as any).setKeyboardMapping) throw new Error("setKeyboardMapping not supported");
+    return layer === undefined
+      ? (client as any).setKeyboardMapping(control, key)
+      : (client as any).setKeyboardMapping(control, key, layer);
   });
+  if (layer === 1 && label) rememberRazerWrite(razerSessionScope(info.key, info.connectionToken), control, label);
+  return label;
+};
 
 /**
  * Scroll-up / scroll-down / sensitivity-button toggles - Razer gives them

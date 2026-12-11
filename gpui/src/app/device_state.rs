@@ -37,6 +37,10 @@ pub(super) struct Devices {
     /// The Logitech button page's record box, and the press it heard (by button id).
     pub(super) button_listen: Option<gpui_kit::FocusHandle>,
     pub(super) button_heard: Option<(String, String)>,
+    /// The Logitech button page shows the G-Shift layer instead of the standard one.
+    pub(super) button_gshift: bool,
+    /// The lighting zone being edited: a zone's name, `ALL_ZONES`, or none for the first zone.
+    pub(super) light_zone: Option<String>,
     /// The DPI stage being edited; the active one until another is picked.
     pub(super) stage_picked: Option<usize>,
     /// A Logitech profile's DPI stages as edited, until saved.
@@ -128,6 +132,7 @@ pub(super) struct Tile {
     /// The brand to show (the product's own - see `ConnectedDevice::display_brand`).
     pub(super) display_brand: String,
     pub(super) art: Option<LoadedArt>,
+    pub(super) stock_art: Option<std::path::PathBuf>,
     pub(super) status: TileStatus,
 }
 

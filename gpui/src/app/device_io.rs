@@ -5,7 +5,10 @@ use futures::StreamExt as _;
 
 impl AppView {
     pub(super) fn hid_service(&mut self) -> crate::hid::HidService {
-        self.hid.get_or_insert_with(crate::hid::HidService::start).clone()
+        let hid = self.hid.get_or_insert_with(crate::hid::HidService::start).clone();
+        crate::macro_runner::global(&hid);
+        crate::macro_runner::triggers::global();
+        hid
     }
 
     /// The rescue shortcut (`crate::rescue_hotkey`): gives the selected mouse's
@@ -222,7 +225,9 @@ impl AppView {
                     cx.notify();
                 }
             });
-            return;
+            if is_keyboard {
+                return;
+            }
         }
         let Ok(Ok(mut art)) = service.device_image(key, name).await else { return };
         if is_keyboard {
@@ -238,8 +243,17 @@ impl AppView {
         };
         let key = key.to_string();
         let _ = view.update(cx, |v: &mut Self, cx| {
+            let custom = v
+                .settings
+                .device_overrides
+                .get(&key)
+                .and_then(|o| o.image_path.as_ref())
+                .is_some_and(|p| std::path::Path::new(p).is_file());
             if let Some(tile) = v.devices.tiles.iter_mut().find(|t| t.key == key) {
-                tile.art = Some(LoadedArt { path, placement });
+                tile.stock_art = Some(path.clone());
+                if !custom {
+                    tile.art = Some(LoadedArt { path, placement });
+                }
                 cx.notify();
             }
         });
@@ -464,8 +478,17 @@ impl AppView {
             "liftOff" => r.lod = applied.as_str().map(str::to_string).or_else(|| r.lod.take()),
             "surface" => r.surface = applied.as_str().map(str::to_string).or_else(|| r.surface.take()),
             "lighting" => {
-                if let Some(l) = &mut r.tabs.lighting {
-                    if let Some(mode) = applied.get("mode").and_then(|v| v.as_str()) {
+                // The written zone, every zone for ALL_ZONES, or the only one.
+                // ALL_ZONES skips zones without the effect, so they keep their values.
+                let zone = applied.get("zone").and_then(|v| v.as_str()).map(str::to_string);
+                let mode = applied.get("mode").and_then(|v| v.as_str());
+                let hit = |l: &crate::hid::LightingSpec| {
+                    (zone.is_none() || zone.as_deref() == Some(super::controls::ALL_ZONES) || l.zone == zone)
+                        && mode.is_none_or(|m| l.modes.iter().any(|x| x == m))
+                };
+                let first_hit = r.tabs.lighting.as_ref().is_some_and(|l| hit(l));
+                for l in r.tabs.lighting_zones.iter_mut().filter(|l| hit(l)).chain(r.tabs.lighting.as_mut().filter(|_| first_hit)) {
+                    if let Some(mode) = mode {
                         l.mode = Some(mode.to_string());
                     }
                     l.color = applied.get("color").and_then(|v| v.as_str()).map(str::to_string).or_else(|| l.color.take());
@@ -508,6 +531,7 @@ impl AppView {
     /// Reads the open Logitech mouse's stored profiles. On demand: a full pass
     /// is dozens of HID++ round trips.
     pub(super) fn load_onboard_profiles(&mut self, cx: &mut Context<Self>) {
+        self.load_macro_library();
         if self.devices.onboard_loading {
             return;
         }
@@ -627,6 +651,10 @@ impl AppView {
     /// Writes one Buttons/Advanced control (always immediate, as in the Tauri
     /// app) and shows the value that was sent once the mouse accepts it.
     pub(super) fn set_control(&mut self, id: String, value: serde_json::Value, cx: &mut Context<Self>) {
+        let button = id.strip_prefix(super::controls::BUTTON_ID).and_then(|n| n.parse::<i64>().ok());
+        if let (Some(button), Some(device), None) = (button, self.devices.open.clone(), self.editing_profile()) {
+            crate::macro_runner::triggers::toggle_off(&device, button);
+        }
         if id.starts_with("x.lg.") && self.editing_profile().is_some() {
             self.show_toast("This acts on the mouse right away, so a game profile can't keep it.", true, cx);
             return;
@@ -735,14 +763,17 @@ impl AppView {
                         }
                         // A Logitech button: reflect it in the stored profile we hold.
                         let ours = v.devices.onboard_key.as_deref() == Some(key.as_str());
-                        if let Some(n) = id.strip_prefix("logi.button.primary.").and_then(|n| n.parse::<usize>().ok()).filter(|_| ours) {
+                        let layer = id.strip_prefix("logi.button.primary.").map(|n| (false, n))
+                            .or_else(|| id.strip_prefix("logi.button.g-shift.").map(|n| (true, n)));
+                        if let Some((gshift, n)) = layer.and_then(|(g, n)| Some((g, n.parse::<usize>().ok()?))).filter(|_| ours) {
                             if let Some(running) = v
                                 .devices
                                 .onboard
                                 .as_mut()
                                 .and_then(|o| o.profiles.iter_mut().find(|p| p.is_current))
                             {
-                                if let Some(slot) = running.button_assignments.get_mut(n) {
+                                let list = if gshift { &mut running.g_shift_assignments } else { &mut running.button_assignments };
+                                if let Some(slot) = list.get_mut(n) {
                                     slot["action"] = value.clone();
                                 }
                             }
@@ -825,10 +856,24 @@ impl AppView {
         .detach();
     }
 
+    /// The zone being edited. Game profiles save the first zone only, so the
+    /// Games editor ignores a zone picked on the device page.
+    fn light_zone(&self) -> Option<String> {
+        self.devices.light_zone.clone().filter(|_| self.editing_profile().is_none())
+    }
+
+    /// The lighting spec the Lighting tab edits: the picked zone's, else the first.
+    pub(super) fn light_spec(&self, r: &DeviceReadout) -> Option<crate::hid::LightingSpec> {
+        let first = r.tabs.lighting.clone()?;
+        let picked = self.light_zone().filter(|z| z != super::controls::ALL_ZONES);
+        Some(picked.and_then(|z| r.tabs.lighting_zones.iter().find(|l| l.zone.as_ref() == Some(&z)).cloned()).unwrap_or(first))
+    }
+
     /// The lighting as it would be written now: staged fields over the device's.
     pub(super) fn effective_lighting(&self, spec: &crate::hid::LightingSpec) -> serde_json::Value {
         let e = &self.devices.staged.light;
         serde_json::json!({
+            "zone": self.light_zone(),
             "mode": e.mode.clone().or_else(|| spec.mode.clone()),
             "color": e.color.clone().or_else(|| spec.color.clone()),
             "color2": e.color2.clone().or_else(|| spec.color2.clone()),
@@ -963,10 +1008,11 @@ impl AppView {
             None
         } else {
             match &self.devices.tiles.get(self.devices.selected).map(|t| &t.status) {
-                Some(TileStatus::Connected(r)) => r.tabs.lighting.as_ref().map(|spec| self.effective_lighting(spec)),
+                Some(TileStatus::Connected(r)) => self.light_spec(r).map(|spec| self.effective_lighting(&spec)),
                 _ => None,
             }
         };
+        let light_zone = self.light_zone();
         if let Some(value) = light_job {
             jobs.push(("lighting", value));
         }
@@ -1012,7 +1058,10 @@ impl AppView {
                     if done.polling.is_some() && s.polling == done.polling { s.polling = None; }
                     if done.lod.is_some() && s.lod == done.lod { s.lod = None; }
                     if done.surface.is_some() && s.surface == done.surface { s.surface = None; }
-                    if done.light != LightEdit::default() && s.light == done.light { s.light = LightEdit::default(); }
+                    // A zone switched mid-write may hold an equal edit that was never sent.
+                    if done.light != LightEdit::default() && s.light == done.light && v.light_zone() == light_zone {
+                        v.devices.staged.light = LightEdit::default();
+                    }
                 }
                 match &failure {
                     Some(error) => v.write_failed(&key, error, cx),

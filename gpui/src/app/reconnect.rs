@@ -75,6 +75,7 @@ impl AppView {
             display_brand: known.map_or_else(|| brand.clone(), |k| k.brand.clone()),
             brand,
             art: None,
+            stock_art: None,
             status: TileStatus::Idle,
         }
     }

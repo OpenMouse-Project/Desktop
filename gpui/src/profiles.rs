@@ -31,13 +31,21 @@ pub struct GameProfile {
     /// Optional lighting override (same shape `writeLighting` takes).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lighting: Option<Value>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub button_macros: crate::macro_runner::Macros,
     /// Push this profile the moment the game is detected running.
     #[serde(default)]
     pub auto_apply: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub focus_only: bool,
 }
 
 impl GameProfile {
     /// True if the profile overrides at least one setting.
+    pub fn in_force(&self, running: bool, focused: bool) -> bool {
+        running && (!self.focus_only || focused || !crate::proc::knows_focus())
+    }
+
     pub fn is_meaningful(&self) -> bool {
         self.dpi.is_some()
             || self.dpi_y.is_some()
@@ -46,6 +54,7 @@ impl GameProfile {
             || self.surface.is_some()
             || !self.controls.is_empty()
             || self.lighting.is_some()
+            || !self.button_macros.is_empty()
     }
 
     /// Short summary of what the profile changes, for notifications.
@@ -77,6 +86,9 @@ impl GameProfile {
             } else {
                 parts.push(format!("+{extra} more"));
             }
+        }
+        if !self.button_macros.is_empty() {
+            parts.push("button macros".to_string());
         }
         parts.join(", ")
     }
@@ -264,10 +276,38 @@ impl Profiles {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_focus_only_profile_holds_only_while_its_game_is_in_front() {
+        let plain = GameProfile::default();
+        let focus = GameProfile { focus_only: true, ..Default::default() };
+        assert!(plain.in_force(true, false));
+        assert!(!plain.in_force(false, true));
+        assert!(focus.in_force(true, true));
+        assert_eq!(focus.in_force(true, false), !crate::proc::knows_focus());
+        assert!(!serde_json::to_string(&plain).unwrap().contains("focus_only"));
+    }
     use super::*;
 
     fn dpi(v: f64) -> GameProfile {
         GameProfile { dpi: Some(v), ..Default::default() }
+    }
+
+    #[test]
+    fn old_profiles_without_button_macros_still_load() {
+        let p: GameProfile = serde_json::from_str(r#"{"dpi": 800, "auto_apply": true}"#).unwrap();
+        assert!(p.button_macros.is_empty());
+        assert_eq!(p.dpi, Some(800.0));
+    }
+
+    #[test]
+    fn a_profile_with_only_macros_is_kept() {
+        let m = crate::macro_runner::TakeoverMacro { steps: vec![], mode: crate::macro_runner::player::Mode::Once, hold: vec![], release: vec![] };
+        let p = GameProfile { button_macros: [(0x00c3, m)].into(), ..Default::default() };
+        assert!(p.is_meaningful());
+        assert_eq!(p.describe(), "button macros");
+        let back: GameProfile = serde_json::from_value(serde_json::to_value(&p).unwrap()).unwrap();
+        assert_eq!(back.button_macros.len(), 1);
     }
 
     #[test]

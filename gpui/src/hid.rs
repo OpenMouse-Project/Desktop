@@ -329,6 +329,14 @@ pub struct DepthSample {
     pub depths: [f32; 2],
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub struct TakeoverEvent {
+    pub control: u16,
+    pub down: bool,
+    #[serde(rename = "ageMs")]
+    pub age_ms: u64,
+}
+
 /// A Logitech onboard profile, as decoded by the shared protocol library.
 #[derive(Debug, Clone, Deserialize)]
 pub struct OnboardProfile {
@@ -349,6 +357,9 @@ pub struct OnboardProfile {
     pub report_rate_wired: Option<u32>,
     #[serde(rename = "buttonAssignments", default)]
     pub button_assignments: Vec<Value>,
+    /// The layer used while the G-Shift button is held, same shape as above.
+    #[serde(rename = "gShiftAssignments", default)]
+    pub g_shift_assignments: Vec<Value>,
     #[serde(rename = "crcValid", default = "yes")]
     pub crc_valid: bool,
 }
@@ -408,6 +419,9 @@ pub struct Section {
 /// The device's lighting, in the protocol library's `MouseLighting` shape.
 #[derive(Debug, Clone, Deserialize)]
 pub struct LightingSpec {
+    /// The zone's name, on devices that report several (`Tabs::lighting_zones`).
+    #[serde(default)]
+    pub zone: Option<String>,
     pub modes: Vec<String>,
     #[serde(default)]
     pub mode: Option<String>,
@@ -441,6 +455,9 @@ pub struct Tabs {
     pub advanced: Vec<Section>,
     #[serde(default)]
     pub lighting: Option<LightingSpec>,
+    /// Every lighting zone, `lighting` being the first; empty when the device reports one.
+    #[serde(rename = "lightingZones", default)]
+    pub lighting_zones: Vec<LightingSpec>,
     /// A configurable receiver's own settings.
     #[serde(default)]
     pub receiver: Vec<Section>,
@@ -480,6 +497,12 @@ pub struct MacroPanel {
     pub readable: bool,
     pub warning: Option<String>,
     pub note: String,
+    #[serde(default)]
+    pub takeover: bool,
+    #[serde(default)]
+    pub game_buttons: Vec<MacroChoice>,
+    #[serde(default)]
+    pub inline: bool,
 }
 
 /// An inclusive range of a magnetic setting's levels.
@@ -621,6 +644,25 @@ impl HidService {
         self.call("buttonDepth", Some(key.to_string()), |json| {
             serde_json::from_str(&json).map_err(|e| e.to_string())
         })
+    }
+
+    pub fn takeover_sync(&self, key: &str, plan: Value) -> oneshot::Receiver<Result<Value, String>> {
+        let args = serde_json::json!({ "key": key, "plan": plan });
+        self.call("takeoverSync", Some(args.to_string()), |json| serde_json::from_str(&json).map_err(|e| e.to_string()))
+    }
+
+    pub fn takeover_drain(&self, key: &str) -> oneshot::Receiver<Result<Vec<TakeoverEvent>, String>> {
+        self.call("takeoverDrain", Some(key.to_string()), |json| serde_json::from_str(&json).map_err(|e| e.to_string()))
+    }
+
+    pub fn takeover_stop(&self, key: &str, restore: Option<&str>) -> oneshot::Receiver<Result<(), String>> {
+        let args = serde_json::json!({ "key": key, "restore": restore });
+        self.call("takeoverStop", Some(args.to_string()), |_| Ok(()))
+    }
+
+    pub fn takeover_restore(&self, key: &str, mode: &str) -> oneshot::Receiver<Result<(), String>> {
+        let args = serde_json::json!({ "key": key, "mode": mode });
+        self.call("takeoverRestore", Some(args.to_string()), |_| Ok(()))
     }
 
     pub fn stop_button_depth(&self) {

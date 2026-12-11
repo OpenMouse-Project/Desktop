@@ -21,6 +21,7 @@ mod app_picker;
 mod appearance;
 mod ascii;
 mod battery;
+mod button_map;
 mod chrome;
 mod controls;
 mod crash;
@@ -164,6 +165,7 @@ pub struct AppView {
     profile_editor: Option<String>,
     /// One per (game, device) whose profile is currently in control.
     profile_overrides: Vec<ProfileOverride>,
+    focused_game: Option<String>,
     /// (game, device) pairs with a write in flight, so none is applied twice.
     profile_inflight: Vec<(String, String)>,
     /// The device being edited on the profile screen (None: the first connected).
@@ -336,6 +338,7 @@ impl AppView {
             profiles: Default::default(),
             profile_editor: None,
             profile_overrides: Vec::new(),
+            focused_game: None,
             profile_inflight: Vec::new(),
             profile_device: None,
             toast: None,
@@ -555,6 +558,7 @@ impl Default for AppView {
             profiles: Default::default(),
             profile_editor: None,
             profile_overrides: Vec::new(),
+            focused_game: None,
             profile_inflight: Vec::new(),
             profile_device: None,
             toast: None,

@@ -17,11 +17,13 @@ import * as logitechWrite from "./native-hid/logitech-actions";
 import * as genericWrite from "./native-hid/write";
 import { deviceCapabilities, dpiBounds } from "./native-hid/write";
 import { DPI_MAX, DPI_MIN, DPI_PRESETS, DPI_STEP, GAMING_SURFACE_MODES } from "./lib/logitech-controls";
-import { withLogitechClient } from "./native-hid/logitech-actions";
+import { openLogitechClient, withLogitechClient } from "./native-hid/logitech-actions";
+import { Takeover, type TakeoverClient } from "./logitech-takeover";
 import { LOGITECH_BUTTON_ACTIONS, factoryDirectoryForFormat } from "@openmouse/protocol/drivers/logitech/onboard-profiles";
 import { LOGITECH_COMMANDS, commandFor } from "./lib/logitech-commands";
 import { applyGameProfile } from "./lib/game-profiles";
 import { describeControls, setPrefs, writeControl, writeLighting } from "./controls";
+import { razerSessionScope, syncRazerSessions } from "./razer-session";
 import { connectToInterface, listCandidateInterfaces, type CandidateInterface } from "./native-hid/scan";
 
 let lastList = new Map<string, CandidateInterface>();
@@ -35,6 +37,21 @@ const travel = new DepthStream(async (key, sample) => {
   if (!info) throw new Error("The mouse isn't connected.");
   return openTravel(info)(sample);
 });
+const takeover = new Takeover(async (key) => {
+  const info = lastList.get(key)?.info;
+  if (!info) throw new Error("The mouse isn't connected.");
+  return (await openLogitechClient(info)) as unknown as TakeoverClient;
+}, {
+  connected: (key) => lastList.has(key),
+  modeChanged: (key, mode) => {
+    const status = lastStatus.get(key);
+    if (status) status.deviceMode = mode;
+  },
+});
+async function quiet(key: string): Promise<void> {
+  await travel.stop(key);
+  await takeover.pause(key);
+}
 const mockWanted = (): string => String((globalThis as any).__mock ?? "");
 
 /**
@@ -66,6 +83,7 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
     }
     candidates.push(...(mockCandidates(mockWanted()) as any[]));
     lastList = new Map(candidates.map((candidate) => [candidate.info.key, candidate]));
+    syncRazerSessions(candidates.map((candidate) => razerSessionScope(candidate.info.key, candidate.info.connectionToken)));
     return JSON.stringify(candidates);
   },
   async setPrefs(argsJson: string): Promise<string> {
@@ -111,6 +129,26 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
     if (!s?.magneticButtons?.liveDepth && !s?.analogButtonTuning?.buttons?.length) return "[]";
     return JSON.stringify(await travel.drain(key));
   },
+  async takeoverSync(argsJson: string): Promise<string> {
+    const { key, plan } = JSON.parse(argsJson) as { key: string; plan: { controls: number[]; hostButtons: number[] } };
+    if (isMockKey(key)) return JSON.stringify(plan);
+    const mode = lastStatus.get(key)?.deviceMode === "Host" ? "Host" : "Onboard";
+    return JSON.stringify(await takeover.sync(key, plan, mode));
+  },
+  async takeoverDrain(key: string): Promise<string> {
+    if (isMockKey(key)) return "[]";
+    return JSON.stringify(await takeover.drain(key));
+  },
+  async takeoverRestore(argsJson: string): Promise<string> {
+    const { key, mode } = JSON.parse(argsJson) as { key: string; mode: "Onboard" | "Host" };
+    if (!isMockKey(key)) await takeover.restore(key, mode);
+    return "{}";
+  },
+  async takeoverStop(argsJson: string): Promise<string> {
+    const { key, restore } = JSON.parse(argsJson) as { key: string; restore?: "Onboard" | "Host" };
+    if (!isMockKey(key)) await takeover.stop(key, restore);
+    return "{}";
+  },
   async stopButtonDepth(): Promise<string> {
     await travel.stop();
     return "{}";
@@ -119,7 +157,7 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
   async macros(argsJson: string): Promise<string> {
     const { key, action, args } = JSON.parse(argsJson) as { key: string; action: string; args: any };
     const candidate = await resolveCandidate(key);
-    await travel.stop(key);
+    await quiet(key);
     if (isMockKey(key)) return JSON.stringify(action === "read" ? [] : true);
     if ((candidate as any).kind === "keyboard") return JSON.stringify(await keyboardMacroOp(candidate.info, action, args));
     return JSON.stringify(await macroOp(candidate.info, lastStatus.get(key) ?? {}, action, args));
@@ -132,7 +170,7 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
     return JSON.stringify(await keyboardOp(candidate.info, action, args));
   },
   async connect(key: string): Promise<string> {
-    await travel.stop(key);
+    await quiet(key);
     const candidate = await resolveCandidate(key);
     const mock = isMockKey(key);
     if ((candidate as any).kind === "keyboard") {
@@ -185,6 +223,13 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
       (device.status as any).logitechButtons = await withLogitechClient(candidate.info, "readButtons", (client: any) => client.readButtons())
         .catch(() => null);
     }
+    if (!mock && device.brand === "Logitech" && (device.status as any).onboardProfileFormat?.supported === true) {
+      (device.status as any).logitechMacroSupport = await withLogitechClient(
+        candidate.info,
+        "readOnboardMacroSupport",
+        (client: any) => client.readOnboardMacroSupport(),
+      ).catch(() => null);
+    }
     // Logitech Options+ mice with 0x1C00 store persistent onboard remaps separately.
     if (!mock && device.brand === "Logitech" && (device.status as any).logitechPersistentButtonsSupported === true) {
       (device.status as any).logitechPersistentButtons = await withLogitechClient(
@@ -213,13 +258,13 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
       // what a person should be shown.
       displayBrand: device.status.brand || device.brand,
       controls: { dpi: bounds, dpiPresets: presets, surfaceModes: GAMING_SURFACE_MODES },
-      tabs: describeControls(device.brand, device.status, caps, key),
+      tabs: describeControls(device.brand, device.status, caps, razerSessionScope(candidate.info.key, candidate.info.connectionToken)),
     });
   },
   /** Logitech onboard profiles, read on demand (a full pass is ~80 round trips). */
   async onboardProfiles(argsJson: string): Promise<string> {
     const { key } = JSON.parse(argsJson) as { key: string };
-    await travel.stop(key);
+    await quiet(key);
     if (isMockKey(key)) return JSON.stringify({ ...mockOnboard(LOGITECH_BUTTON_ACTIONS as string[]), commands: LOGITECH_COMMANDS });
     const candidate = await resolveCandidate(key);
     const profiles: any[] = await withLogitechClient(candidate.info, "readOnboardProfiles", (client: any) => client.readOnboardProfiles());
@@ -228,7 +273,7 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
     // key reads as one, not as "Custom").
     const asCommands = (list: any[] = []) => list.map((a) => ({ ...a, action: commandFor(a.action, a.raw ?? []) }));
     return JSON.stringify({
-      profiles: profiles.map(({ raw, ...rest }) => ({ ...rest, buttonAssignments: asCommands(rest.buttonAssignments) })),
+      profiles: profiles.map(({ raw, ...rest }) => ({ ...rest, buttonAssignments: asCommands(rest.buttonAssignments), gShiftAssignments: asCommands(rest.gShiftAssignments) })),
       actions: LOGITECH_BUTTON_ACTIONS,
       commands: LOGITECH_COMMANDS,
     });
@@ -236,7 +281,7 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
   /** Switch the running onboard profile (volatile, no flash write) or Onboard/Host mode. */
   async onboardAction(argsJson: string): Promise<string> {
     const { key, action, value } = JSON.parse(argsJson) as { key: string; action: "useProfile" | "mode" | "stages" | "rename" | "factory" | "enable"; value: any };
-    await travel.stop(key);
+    await quiet(key);
     if (isMockKey(key)) return JSON.stringify(mockOnboardAction(action, value));
     const candidate = await resolveCandidate(key);
     return JSON.stringify(
@@ -301,7 +346,7 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
   /** A game profile, applied in one device session (the Tauri app's own applyGameProfile), plus any extra control and lighting overrides. Resolves to the values that were applied. */
   async applyProfile(argsJson: string): Promise<string> {
     const { key, profile } = JSON.parse(argsJson) as { key: string; profile: any };
-    await travel.stop(key);
+    await quiet(key);
     const candidate = await resolveCandidate(key);
     if (isMockKey(key)) return "{}";
     const applied: Record<string, unknown> = {};
@@ -355,7 +400,7 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
       value: any;
     };
     const candidate = await resolveCandidate(key);
-    await travel.stop(key);
+    await quiet(key);
     if ((candidate as any).kind === "keyboard") {
       if (key === "mock:mchose") return JSON.stringify(mockMchoseWrite(action, value));
       return JSON.stringify(isMockKey(key) ? value : await writeKeyboard(candidate.info, action, value));
@@ -371,7 +416,7 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
       // A few controls decide which others are shown (a Starlight X switch in
       // TMR mode gains its analog settings, a magnetic button's rapid trigger its
       // sensitivity); their write returns the new layout.
-      if (id.startsWith("slx.mode") || id === "slx.link" || id === "hits.link" || id === "perf.stageCount" || id.startsWith("logi.remap.") || id.startsWith("mag.") || id.startsWith("x.nape.") || id.startsWith("x.xm.") || id.startsWith("x.fmp.name.") || id === "x.lg.name" || id === "x.lg.restoreButtons" || id.startsWith("x.lg.persist.") || id.startsWith("x.rzbtn.") || id.startsWith("razer.hypershift.") || id.startsWith("razer.hskey.") || id.endsWith(".curve") || id.endsWith("/mode")) return JSON.stringify({ tabs: describeControls(brand, status, lastCaps.get(key), key) });
+      if (id.startsWith("slx.mode") || id === "slx.link" || id === "hits.link" || id === "perf.stageCount" || id.startsWith("logi.remap.") || id.startsWith("mag.") || id.startsWith("x.nape.") || id.startsWith("x.xm.") || id.startsWith("x.fmp.name.") || id === "x.lg.name" || id === "x.lg.restoreButtons" || id.startsWith("x.lg.persist.") || id.startsWith("x.rzbtn.") || id.startsWith("razer.hypershift.") || id.startsWith("razer.hskey.") || id.endsWith(".curve") || id.endsWith("/mode")) return JSON.stringify({ tabs: describeControls(brand, status, lastCaps.get(key), razerSessionScope(info.key, info.connectionToken)) });
       return JSON.stringify(value);
     }
     if (action === "lighting") {
