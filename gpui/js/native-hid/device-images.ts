@@ -28,6 +28,10 @@ const DEVICE_IMAGES: ReadonlyMap<string, string> = new Map([
   ["046d:c099", "logitech-g502-x.png"],
   ["046d:c0a8", "logitech-pro-x2-superstrike.png"],
   ["046d:c0a9", "logitech-pro-x3-superstrike.png"],
+  // G305 X SUPERLIGHT (USB, Lightspeed Wireless, Bluetooth LE).
+  ["046d:c0a4", "logitech-g305-x-superlight.png"],
+  ["046d:40bb", "logitech-g305-x-superlight.png"],
+  ["046d:b046", "logitech-g305-x-superlight.png"],
   // Original G703 (0xc087) and G703 HERO wired (0xc090) share the same shell.
   ["046d:c087", "logitech-g703.png"],
   ["046d:c090", "logitech-g703.png"],
@@ -231,6 +235,7 @@ const ART_BOUNDS: Readonly<Record<string, ArtBounds>> = {
   "logitech-g-pro.png": { x: 0.2712, y: 0.0339, w: 0.4585, h: 0.9322, aspect: 1 },
   "logitech-g203.png": { x: 0.2754, y: 0.0339, w: 0.4492, h: 0.9321, aspect: 1.0008 },
   "logitech-g303.png": { x: 0.2659, y: 0.0488, w: 0.4683, h: 0.9024, aspect: 1 },
+  "logitech-g305-x-superlight.png": { x: 0.3835, y: 0.129, w: 0.229, h: 0.7411, aspect: 1.7794 },
   "logitech-g305.png": { x: 0.2407, y: 0.0339, w: 0.5186, h: 0.9322, aspect: 1 },
   "logitech-g309.png": { x: 0.2588, y: 0.0442, w: 0.4823, h: 0.9115, aspect: 1 },
   "logitech-g402.png": { x: 0.2697, y: 0.0366, w: 0.4616, h: 0.9269, aspect: 1 },
@@ -362,6 +367,7 @@ function resolveDeviceImageFilename(key: string | null | undefined, displayName:
   if (/mx\s*master\s*4/i.test(displayName)) return "logitech-mx-master-4.png";
   if (/\b(?:x\s*3|pro\s*x\s*3)\b.*superstrike/i.test(displayName)) return "logitech-pro-x3-superstrike.png";
   if (/superstrike/i.test(displayName)) return "logitech-pro-x2-superstrike.png";
+  if (/\bg305\s*x\b/i.test(displayName)) return "logitech-g305-x-superlight.png";
   if (/superlight/i.test(displayName)) return "logitech-pro-x-superlight-2c.png";
   if (/op1we/i.test(displayName)) return "endgame-gear-op1we.png";
   if (/\bop1\b/i.test(displayName)) return "endgame-gear-op1-8k.png";
