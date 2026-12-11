@@ -478,9 +478,17 @@ impl AppView {
             "liftOff" => r.lod = applied.as_str().map(str::to_string).or_else(|| r.lod.take()),
             "surface" => r.surface = applied.as_str().map(str::to_string).or_else(|| r.surface.take()),
             "lighting" => {
-                if let Some(l) = &mut r.tabs.lighting {
+                // The written zone, every zone for ALL_ZONES, or the only one.
+                let zone = applied.get("zone").and_then(|v| v.as_str()).map(str::to_string);
+                let hit = |l: &crate::hid::LightingSpec| {
+                    zone.is_none() || zone.as_deref() == Some(super::controls::ALL_ZONES) || l.zone == zone
+                };
+                let first_hit = r.tabs.lighting.as_ref().is_some_and(|l| hit(l));
+                for l in r.tabs.lighting_zones.iter_mut().filter(|l| hit(l)).chain(r.tabs.lighting.as_mut().filter(|_| first_hit)) {
                     if let Some(mode) = applied.get("mode").and_then(|v| v.as_str()) {
-                        l.mode = Some(mode.to_string());
+                        if l.modes.iter().any(|m| m == mode) {
+                            l.mode = Some(mode.to_string());
+                        }
                     }
                     l.color = applied.get("color").and_then(|v| v.as_str()).map(str::to_string).or_else(|| l.color.take());
                     l.color2 = applied.get("color2").and_then(|v| v.as_str()).map(str::to_string).or_else(|| l.color2.take());
@@ -844,10 +852,18 @@ impl AppView {
         .detach();
     }
 
+    /// The lighting spec the Lighting tab edits: the picked zone's, else the first.
+    pub(super) fn light_spec(&self, r: &DeviceReadout) -> Option<crate::hid::LightingSpec> {
+        let first = r.tabs.lighting.clone()?;
+        let picked = self.devices.light_zone.as_deref().filter(|z| *z != super::controls::ALL_ZONES);
+        Some(picked.and_then(|z| r.tabs.lighting_zones.iter().find(|l| l.zone.as_deref() == Some(z)).cloned()).unwrap_or(first))
+    }
+
     /// The lighting as it would be written now: staged fields over the device's.
     pub(super) fn effective_lighting(&self, spec: &crate::hid::LightingSpec) -> serde_json::Value {
         let e = &self.devices.staged.light;
         serde_json::json!({
+            "zone": self.devices.light_zone.clone(),
             "mode": e.mode.clone().or_else(|| spec.mode.clone()),
             "color": e.color.clone().or_else(|| spec.color.clone()),
             "color2": e.color2.clone().or_else(|| spec.color2.clone()),
@@ -982,7 +998,7 @@ impl AppView {
             None
         } else {
             match &self.devices.tiles.get(self.devices.selected).map(|t| &t.status) {
-                Some(TileStatus::Connected(r)) => r.tabs.lighting.as_ref().map(|spec| self.effective_lighting(spec)),
+                Some(TileStatus::Connected(r)) => self.light_spec(r).map(|spec| self.effective_lighting(&spec)),
                 _ => None,
             }
         };
