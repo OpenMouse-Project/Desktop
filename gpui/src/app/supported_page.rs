@@ -25,7 +25,7 @@ fn matches(brand: &str, model: &str, words: &[&str]) -> bool {
 
 /// A filter button: a real `Button` so it takes keyboard focus, styled like the
 /// model chips (round, small medium-weight text, accent tint when picked).
-fn filter_button(id: String, label: String, selected: bool, cx: &App) -> Button {
+pub(super) fn filter_button(id: String, label: String, selected: bool, cx: &App) -> Button {
     let fg = cx.theme().foreground;
     let accent = cx.theme().primary;
     let (text, fill, hover, edge) = if selected {
