@@ -324,6 +324,7 @@ export const mockOnboard = (allActions: string[]) => ({
     reportRateWireless: [4000, 8000, 1000][sector - 1],
     reportRateWired: 8000,
     buttonAssignments: actions.map((action) => ({ layer: "primary", button: 0, action })),
+    gShiftAssignments: actions.map((_, button) => ({ layer: "g-shift", button, action: button === 3 ? "Keyboard: Alt+Tab" : "Disabled" })),
   })),
   actions: allActions,
 });

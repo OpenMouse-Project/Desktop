@@ -763,14 +763,17 @@ impl AppView {
                         }
                         // A Logitech button: reflect it in the stored profile we hold.
                         let ours = v.devices.onboard_key.as_deref() == Some(key.as_str());
-                        if let Some(n) = id.strip_prefix("logi.button.primary.").and_then(|n| n.parse::<usize>().ok()).filter(|_| ours) {
+                        let layer = id.strip_prefix("logi.button.primary.").map(|n| (false, n))
+                            .or_else(|| id.strip_prefix("logi.button.g-shift.").map(|n| (true, n)));
+                        if let Some((gshift, n)) = layer.and_then(|(g, n)| Some((g, n.parse::<usize>().ok()?))).filter(|_| ours) {
                             if let Some(running) = v
                                 .devices
                                 .onboard
                                 .as_mut()
                                 .and_then(|o| o.profiles.iter_mut().find(|p| p.is_current))
                             {
-                                if let Some(slot) = running.button_assignments.get_mut(n) {
+                                let list = if gshift { &mut running.g_shift_assignments } else { &mut running.button_assignments };
+                                if let Some(slot) = list.get_mut(n) {
                                     slot["action"] = value.clone();
                                 }
                             }

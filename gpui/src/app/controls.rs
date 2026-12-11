@@ -14,6 +14,8 @@ const BUTTON_NAMES: [&str; 5] = ["Left button", "Right button", "Middle button",
 /// What each onboard-profile button does out of the box.
 const BUTTON_DEFAULTS: [&str; 5] = ["Left click", "Right click", "Middle click", "Back", "Forward"];
 pub(super) const BUTTON_ID: &str = "logi.button.primary.";
+/// The same buttons on the layer used while the G-Shift button is held.
+pub(super) const GSHIFT_ID: &str = "logi.button.g-shift.";
 /// `Devices::light_zone` value that writes every lighting zone at once.
 pub(super) const ALL_ZONES: &str = "*";
 
@@ -51,9 +53,11 @@ fn recorded(keystroke: &gpui_kit::Keystroke) -> Option<String> {
 
 /// What each button of a stored profile is set to, as command values.
 fn button_commands(profile: &crate::hid::OnboardProfile) -> Vec<String> {
-    profile
-        .button_assignments
-        .iter()
+    layer_commands(&profile.button_assignments)
+}
+
+fn layer_commands(list: &[serde_json::Value]) -> Vec<String> {
+    list.iter()
         .map(|a| a.get("action").and_then(|v| v.as_str()).unwrap_or("Custom").to_string())
         .collect()
 }
@@ -457,7 +461,28 @@ impl AppView {
         };
 
         let label_of = |value: &str| command_label(read, value);
-        let currents = self.shown_button_commands(running);
+        // G-Shift is the mouse's own layer, so game profiles (which save the
+        // standard layer only) don't offer it.
+        let has_gshift = !running.g_shift_assignments.is_empty() && self.editing_profile().is_none();
+        let gshift = has_gshift && self.devices.button_gshift;
+        let prefix = if gshift { GSHIFT_ID } else { BUTTON_ID };
+        let currents =
+            if gshift { layer_commands(&running.g_shift_assignments) } else { self.shown_button_commands(running) };
+        if has_gshift {
+            let layers = segmented(cx)
+                .child(self.chip("buttons-layer-standard".into(), "Standard".into(), !gshift, cx, |this, cx| {
+                    this.devices.button_gshift = false;
+                    cx.notify();
+                }))
+                .child(self.chip("buttons-layer-gshift".into(), "G-Shift".into(), gshift, cx, |this, cx| {
+                    this.devices.button_gshift = true;
+                    cx.notify();
+                }));
+            col = col.child(layers);
+            if gshift {
+                col = col.child(note("What each button does while the button set to G-Shift is held."));
+            }
+        }
         let mut card = div()
             .flex()
             .flex_col()
@@ -472,10 +497,11 @@ impl AppView {
                     .text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(fg)
-                    .child(format!("Profile {} - buttons", running.sector)),
+                    .child(format!("Profile {} - {}buttons", running.sector, if gshift { "G-Shift " } else { "" })),
             );
-        let button_macros = self.button_macro_spec(r);
-        let map = self.open_button_map().filter(|_| r.onboard_profiles_writable);
+        // Macros and the button picture work on the standard layer only.
+        let button_macros = self.button_macro_spec(r).filter(|_| !gshift);
+        let map = self.open_button_map().filter(|_| r.onboard_profiles_writable && !gshift);
         let mut marked: Vec<super::button_map::MapButton> = Vec::new();
         let mut rows: Vec<AnyElement> = Vec::new();
         for (n, current) in currents.iter().enumerate() {
@@ -494,7 +520,7 @@ impl AppView {
                 marked.push(super::button_map::MapButton { n, label, shown, offer });
             } else if r.onboard_profiles_writable {
                 // The whole row opens the button's picker (render_button_modal).
-                let id = format!("{BUTTON_ID}{n}");
+                let id = format!("{prefix}{n}");
                 let hover = Hsla { a: 0.06, ..fg };
                 rows.push(
                     h_flex()
@@ -509,7 +535,7 @@ impl AppView {
                         .hover(move |style| style.bg(hover))
                         .child(div().text_sm().text_color(fg).child(label))
                         .child(div().text_sm().text_color(muted).child(format!("{shown}  ›")))
-                        .on_click(cx.listener(move |this, _, _, cx| this.pick_button(n, offer.clone(), cx)))
+                        .on_click(cx.listener(move |this, _, _, cx| this.pick_button(n, gshift, offer.clone(), cx)))
                         .into_any_element(),
                 );
             } else {
@@ -529,7 +555,7 @@ impl AppView {
             card = card.child(self.render_button_map(path, &map, marked, cx));
         }
         card = card.children(rows);
-        if r.onboard_profiles_writable {
+        if r.onboard_profiles_writable && !gshift {
             // The rescue shortcut fixes the mouse itself, not a saved game profile.
             let live_left = button_commands(running).into_iter().next().filter(|_| self.editing_profile().is_none());
             if let Some(note) = live_left.and_then(|c| left_click_note(c != "Left click")) {
@@ -603,9 +629,18 @@ impl AppView {
     /// device page; none while no button is picked. Choosing closes it.
     pub(super) fn render_button_modal(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let id = self.devices.expanded.clone()?;
-        let n: usize = id.strip_prefix(BUTTON_ID)?.parse().ok()?;
+        let (gshift, n) = match id.strip_prefix(GSHIFT_ID) {
+            // Game profiles save the standard layer only, so a G-Shift picker
+            // left open from the device page must not edit one.
+            Some(_) if self.editing_profile().is_some() => return None,
+            Some(n) => (true, n.parse::<usize>().ok()?),
+            None => (false, id.strip_prefix(BUTTON_ID)?.parse::<usize>().ok()?),
+        };
         let read = self.onboard()?;
-        let current = self.shown_button_commands(read.profiles.iter().find(|p| p.is_current)?).get(n)?.clone();
+        let running = read.profiles.iter().find(|p| p.is_current)?;
+        let current = if gshift { layer_commands(&running.g_shift_assignments) } else { self.shown_button_commands(running) }
+            .get(n)?
+            .clone();
         let now = match &self.macros.offer {
             Some((spec, target, _)) if current == "Macro" || spec.takeover && self.has_takeover_macro(*target) => self.macro_label(*target),
             _ => command_label(read, &current),
@@ -655,7 +690,7 @@ impl AppView {
                             .flex()
                             .flex_col()
                             .gap_0p5()
-                            .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(name_of(n)))
+                            .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(if gshift { format!("{} (G-Shift)", name_of(n)) } else { name_of(n) }))
                             .child(div().text_xs().text_color(muted).child(format!("Now: {now}"))),
                     )
                     .child(Button::new("button-modal-close").compact().label("Close").on_click(cx.listener(move |this, _, _, cx| close(this, cx)))),
@@ -670,7 +705,7 @@ impl AppView {
                     .overflow_y_scroll()
                     .child(match self.macros.offer.clone().filter(|_| self.macros.tab) {
                         Some((spec, target, _)) => div().pl_2().pb_2().child(self.render_macro_tab(&spec, target, current == "Macro", cx)).into_any_element(),
-                        None => self.render_button_commands(&id, &current, BUTTON_DEFAULTS.get(n).copied(), read, cx),
+                        None => self.render_button_commands(&id, &current, if gshift { Some("Disabled") } else { BUTTON_DEFAULTS.get(n).copied() }, read, cx),
                     }),
             );
         Some(

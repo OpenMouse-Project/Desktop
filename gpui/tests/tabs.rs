@@ -185,6 +185,22 @@ fn js_brand_extras_descriptors_deserialize() {
     assert_eq!(find("x3", "hits.rt.1").unwrap().current.as_f64(), Some(2.0));
 }
 
+/// A Logitech profile's G-Shift layer reaches the Buttons tab next to the
+/// standard one; older readouts without it still parse.
+#[test]
+fn onboard_profile_reads_gshift_layer() {
+    use openmouse_gpui::hid::OnboardProfiles;
+    let read: OnboardProfiles = serde_json::from_str(
+        r#"{"profiles":[{"sector":1,"enabled":true,"isCurrent":true,
+            "buttonAssignments":[{"layer":"primary","button":0,"action":"Left click"}],
+            "gShiftAssignments":[{"layer":"g-shift","button":0,"action":"Keyboard: Alt+Tab"}]},
+           {"sector":2,"enabled":true,"isCurrent":false,"buttonAssignments":[]}]}"#,
+    )
+    .expect("readout parses");
+    assert_eq!(read.profiles[0].g_shift_assignments[0]["action"], "Keyboard: Alt+Tab");
+    assert!(read.profiles[1].g_shift_assignments.is_empty());
+}
+
 /// A mouse with several lighting zones (a G502's primary and logo) reports
 /// each by name next to `lighting`; a single-zone device still parses.
 #[test]

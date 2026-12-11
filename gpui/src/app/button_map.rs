@@ -84,10 +84,10 @@ impl AppView {
         Some((path, map))
     }
 
-    pub(super) fn pick_button(&mut self, n: usize, offer: MacroOffer, cx: &mut Context<Self>) {
+    pub(super) fn pick_button(&mut self, n: usize, gshift: bool, offer: MacroOffer, cx: &mut Context<Self>) {
         self.macros.offer = offer;
         self.macros.tab = false;
-        self.devices.expanded = Some(format!("{}{n}", super::controls::BUTTON_ID));
+        self.devices.expanded = Some(format!("{}{n}", if gshift { super::controls::GSHIFT_ID } else { super::controls::BUTTON_ID }));
         self.devices.button_heard = None;
         if self.devices.button_listen.is_none() {
             self.devices.button_listen = Some(cx.focus_handle());
@@ -134,7 +134,7 @@ impl AppView {
                 .hover(move |style| style.bg(hover))
                 .child(div().max_w_full().truncate().text_sm().text_color(fg).child(button.label))
                 .child(div().max_w_full().truncate().text_xs().text_color(muted).child(button.shown))
-                .on_click(cx.listener(move |this, _, _, cx| this.pick_button(n, label_offer.clone(), cx)));
+                .on_click(cx.listener(move |this, _, _, cx| this.pick_button(n, false, label_offer.clone(), cx)));
             canvas = canvas.child(match side {
                 Side::Left => label.left_0().top(px(y - 22.0)).items_end(),
                 Side::Right => label.right_0().top(px(y - 22.0)).items_start(),
@@ -162,7 +162,7 @@ impl AppView {
                     .cursor_pointer()
                     .hover(|style| style.opacity(0.8))
                     .child(format!("{}", n + 1))
-                    .on_click(cx.listener(move |this, _, _, cx| this.pick_button(n, offer.clone(), cx))),
+                    .on_click(cx.listener(move |this, _, _, cx| this.pick_button(n, false, offer.clone(), cx))),
             );
         }
         canvas.into_any_element()

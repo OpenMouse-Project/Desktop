@@ -357,6 +357,9 @@ pub struct OnboardProfile {
     pub report_rate_wired: Option<u32>,
     #[serde(rename = "buttonAssignments", default)]
     pub button_assignments: Vec<Value>,
+    /// The layer used while the G-Shift button is held, same shape as above.
+    #[serde(rename = "gShiftAssignments", default)]
+    pub g_shift_assignments: Vec<Value>,
     #[serde(rename = "crcValid", default = "yes")]
     pub crc_valid: bool,
 }
