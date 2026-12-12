@@ -243,6 +243,8 @@ export type SensorMode = NonNullable<MouseStatus["sensorMode"]>;
 export type UsbSpeed = NonNullable<MouseStatus["usbSpeed"]>;
 export type PrimaryButton = NonNullable<MouseStatus["primaryButton"]>;
 
+type WriteAction<T> = (client: WritableClient, markWriteCompleted: () => void) => Promise<T>;
+
 /**
  * Opens each candidate driver for `info` in turn and runs `action` against
  * the first whose `open()` and the action both succeed within their own
@@ -257,7 +259,7 @@ export type PrimaryButton = NonNullable<MouseStatus["primaryButton"]>;
 async function withClient<T>(
   info: HidInterfaceInfo,
   label: string,
-  action: (client: WritableClient) => Promise<T>,
+  action: WriteAction<T>,
 ): Promise<T> {
   // `Retrying`, not plain `withHidOpenLock`: this is the click-path writer for
   // every brand the Logitech-specific path doesn't cover (it is where the
@@ -270,12 +272,16 @@ async function withClient<T>(
 }
 
 // A setter completed, so a failed confirmation must not trigger another write.
-class LightingConfirmationError extends Error {}
+class LightingConfirmationError extends Error {
+  constructor() {
+    super("The command completed, but the saved lighting could not be confirmed. Reconnect and check the displayed mode before retrying.");
+  }
+}
 
 async function withClientLocked<T>(
   info: HidInterfaceInfo,
   label: string,
-  action: (client: WritableClient) => Promise<T>,
+  action: WriteAction<T>,
 ): Promise<T> {
   const attempts: string[] = [];
   const candidates = candidatesForDevice(info);
@@ -292,6 +298,7 @@ async function withClientLocked<T>(
     // that says "queued, not processed" can arrive while the status walk's
     // last request is still being processed on the mouse.
     for (let attempt = 0; attempt < DEVICE_BUSY_RETRIES; attempt += 1) {
+      let writeCompleted = false;
       try {
         await withTimeout(client.open(), OPEN_TIMEOUT_MS, `${name}.open()`);
         if (typeof (client as { resolveDeviceIndex?: () => Promise<void> }).resolveDeviceIndex === "function") {
@@ -301,7 +308,11 @@ async function withClientLocked<T>(
             `${name}.resolveDeviceIndex()`,
           );
         }
-        const result = await withTimeout(action(client), ACTION_TIMEOUT_MS, `${name}.${label}`);
+        const result = await withTimeout(
+          action(client, () => { writeCompleted = true; }),
+          ACTION_TIMEOUT_MS,
+          `${name}.${label}`,
+        );
         await client.close().catch(() => undefined);
         if (attempt > 0) {
           void invoke("log_line", {
@@ -311,7 +322,10 @@ async function withClientLocked<T>(
         return result;
       } catch (error) {
         await client.close().catch(() => undefined);
+        // The shared action timer covers read-back as well as the setter.
+        // Once the setter completed, even a generic timeout cannot fall back.
         if (error instanceof LightingConfirmationError) throw error;
+        if (writeCompleted) throw new LightingConfirmationError();
         message = error instanceof Error ? error.message : String(error);
         if (!isQueuedNotProcessedError(message)) {
           if (isTransportDisconnectError(message)) dropRetainedClients(info.key);
@@ -396,17 +410,18 @@ export const setPerformanceMode = (info: HidInterfaceInfo, enabled: boolean): Pr
   });
 
 export const setLighting = (info: HidInterfaceInfo, lighting: MouseLighting): Promise<MouseLighting> =>
-  withClient(info, "setLighting", async (client) => {
+  withClient(info, "setLighting", async (client, markWriteCompleted) => {
     if (!client.setLighting) throw new Error("setLighting not supported");
     const result = await client.setLighting(lighting);
     if (result !== undefined || info.vendorId !== 0x258a || info.productId !== 0x0036)
       return result as MouseLighting;
     // The SinoWealth setter verifies the stored profile block and resolves void.
     // The desktop bridge requires a JSON value, not JSON.stringify(undefined).
-    const status = await client.readStatus?.().catch(() => undefined);
+    markWriteCompleted();
+    const status = await client.readStatus?.();
     const confirmed = status?.lighting;
     if (!status?.ui?.settingsReady || !status.ui.valuesVerified || !confirmed || confirmed.mode !== lighting.mode)
-      throw new LightingConfirmationError("The command completed, but the saved lighting could not be confirmed. Reconnect and check the displayed mode before retrying.");
+      throw new LightingConfirmationError();
     return confirmed;
   });
 
