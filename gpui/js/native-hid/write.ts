@@ -199,6 +199,7 @@ export interface WritableClient {
   setWheelAcceleration?(enabled: boolean): Promise<unknown>;
   setAngleTuning?(value: number): Promise<unknown>;
   setLighting?(lighting: MouseLighting): Promise<unknown>;
+  readStatus?(): Promise<MouseStatus>;
   // ── brand-specific setters (each only exists on that brand's driver) ──
   // Endgame Gear (egg-op1)
   setSlamclickFilter?(enabled: boolean): Promise<unknown>;
@@ -268,6 +269,9 @@ async function withClient<T>(
   return withHidOpenLockRetrying(info.key, () => withClientLocked(info, label, action));
 }
 
+// A setter completed, so a failed confirmation must not trigger another write.
+class LightingConfirmationError extends Error {}
+
 async function withClientLocked<T>(
   info: HidInterfaceInfo,
   label: string,
@@ -307,6 +311,7 @@ async function withClientLocked<T>(
         return result;
       } catch (error) {
         await client.close().catch(() => undefined);
+        if (error instanceof LightingConfirmationError) throw error;
         message = error instanceof Error ? error.message : String(error);
         if (!isQueuedNotProcessedError(message)) {
           if (isTransportDisconnectError(message)) dropRetainedClients(info.key);
@@ -393,7 +398,16 @@ export const setPerformanceMode = (info: HidInterfaceInfo, enabled: boolean): Pr
 export const setLighting = (info: HidInterfaceInfo, lighting: MouseLighting): Promise<MouseLighting> =>
   withClient(info, "setLighting", async (client) => {
     if (!client.setLighting) throw new Error("setLighting not supported");
-    return (await client.setLighting(lighting)) as MouseLighting;
+    const result = await client.setLighting(lighting);
+    if (result !== undefined || info.vendorId !== 0x258a || info.productId !== 0x0036)
+      return result as MouseLighting;
+    // The SinoWealth setter verifies the stored profile block and resolves void.
+    // The desktop bridge requires a JSON value, not JSON.stringify(undefined).
+    const status = await client.readStatus?.().catch(() => undefined);
+    const confirmed = status?.lighting;
+    if (!status?.ui?.settingsReady || !status.ui.valuesVerified || !confirmed || confirmed.mode !== lighting.mode)
+      throw new LightingConfirmationError("The command completed, but the saved lighting could not be confirmed. Reconnect and check the displayed mode before retrying.");
+    return confirmed;
   });
 
 export const setHyperMode = (info: HidInterfaceInfo, enabled: boolean): Promise<boolean> =>
