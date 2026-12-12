@@ -243,7 +243,7 @@ export type SensorMode = NonNullable<MouseStatus["sensorMode"]>;
 export type UsbSpeed = NonNullable<MouseStatus["usbSpeed"]>;
 export type PrimaryButton = NonNullable<MouseStatus["primaryButton"]>;
 
-type WriteAction<T> = (client: WritableClient, markWriteCompleted: () => void) => Promise<T>;
+type WriteAction<T> = (client: WritableClient, beginConfirmation: () => void) => Promise<T>;
 
 /**
  * Opens each candidate driver for `info` in turn and runs `action` against
@@ -298,7 +298,9 @@ async function withClientLocked<T>(
     // that says "queued, not processed" can arrive while the status walk's
     // last request is still being processed on the mouse.
     for (let attempt = 0; attempt < DEVICE_BUSY_RETRIES; attempt += 1) {
-      let writeCompleted = false;
+      let confirming = false;
+      let expired = false;
+      let pendingAction: Promise<T> | undefined;
       try {
         await withTimeout(client.open(), OPEN_TIMEOUT_MS, `${name}.open()`);
         if (typeof (client as { resolveDeviceIndex?: () => Promise<void> }).resolveDeviceIndex === "function") {
@@ -308,11 +310,12 @@ async function withClientLocked<T>(
             `${name}.resolveDeviceIndex()`,
           );
         }
-        const result = await withTimeout(
-          action(client, () => { writeCompleted = true; }),
-          ACTION_TIMEOUT_MS,
-          `${name}.${label}`,
-        );
+        pendingAction = action(client, () => {
+          // An expired setter must not start a new read after losing its lock.
+          if (expired) throw new LightingConfirmationError();
+          confirming = true;
+        });
+        const result = await withTimeout(pendingAction, ACTION_TIMEOUT_MS, `${name}.${label}`);
         await client.close().catch(() => undefined);
         if (attempt > 0) {
           void invoke("log_line", {
@@ -321,11 +324,13 @@ async function withClientLocked<T>(
         }
         return result;
       } catch (error) {
+        expired = true;
+        // Racing the deadline does not cancel the protocol's readStatus walk.
+        // Drain it under the same lock before closing or allowing another walk.
+        if (confirming) await pendingAction?.catch(() => undefined);
         await client.close().catch(() => undefined);
-        // The shared action timer covers read-back as well as the setter.
-        // Once the setter completed, even a generic timeout cannot fall back.
         if (error instanceof LightingConfirmationError) throw error;
-        if (writeCompleted) throw new LightingConfirmationError();
+        if (confirming) throw new LightingConfirmationError();
         message = error instanceof Error ? error.message : String(error);
         if (!isQueuedNotProcessedError(message)) {
           if (isTransportDisconnectError(message)) dropRetainedClients(info.key);
@@ -410,14 +415,14 @@ export const setPerformanceMode = (info: HidInterfaceInfo, enabled: boolean): Pr
   });
 
 export const setLighting = (info: HidInterfaceInfo, lighting: MouseLighting): Promise<MouseLighting> =>
-  withClient(info, "setLighting", async (client, markWriteCompleted) => {
+  withClient(info, "setLighting", async (client, beginConfirmation) => {
     if (!client.setLighting) throw new Error("setLighting not supported");
     const result = await client.setLighting(lighting);
     if (result !== undefined || info.vendorId !== 0x258a || info.productId !== 0x0036)
       return result as MouseLighting;
     // The SinoWealth setter verifies the stored profile block and resolves void.
     // The desktop bridge requires a JSON value, not JSON.stringify(undefined).
-    markWriteCompleted();
+    beginConfirmation();
     const status = await client.readStatus?.();
     const confirmed = status?.lighting;
     if (!status?.ui?.settingsReady || !status.ui.valuesVerified || !confirmed || confirmed.mode !== lighting.mode)
