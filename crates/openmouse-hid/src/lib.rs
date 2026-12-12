@@ -290,8 +290,10 @@ const RAZER_VENDOR_ID: u16 = 0x1532;
 ///
 /// Routing directly from the parsed descriptors covers every current and future
 /// Razer PID without a hardcoded allowlist.
-fn feature_reports_declaring_only(vendor_id: u16) -> bool {
-    vendor_id == RAZER_VENDOR_ID
+// On the wired Model O/O-, only the vendor interface advertises reports 4/5.
+// An optional profile read can stall; the mouse input interface cannot answer it.
+fn feature_reports_declaring_only(vendor_id: u16, product_id: u16) -> bool {
+    vendor_id == RAZER_VENDOR_ID || (vendor_id, product_id) == (0x258a, 0x0036)
 }
 
 /// The split indices a declaring-only request may use: those that declare the
@@ -1579,7 +1581,7 @@ pub fn hid_send_feature_report(
         // For Razer, restrict to declaring interfaces when descriptors are
         // readable, fanning out only across those declaring splits (and falling
         // back to all splits only when no descriptor declares the report).
-        let declaring_only = feature_reports_declaring_only(vendor_id);
+        let declaring_only = feature_reports_declaring_only(vendor_id, product_id);
         send_each(
             &group.splits,
             &frame,
@@ -1649,7 +1651,7 @@ pub fn hid_get_feature_report(
             &group.silent,
             report_id,
             true,
-            feature_reports_declaring_only(vendor_id),
+            feature_reports_declaring_only(vendor_id, product_id),
             expected_len,
             |device, layout| {
             // `length` is the caller's idea of how much to ask for and is often
@@ -2248,10 +2250,25 @@ mod tests {
         assert_eq!(declares, vec![false, true, false], "only interface 0 declares feature report 0");
         assert_eq!(splits_in_app_order[1].feature_buffer_len(0), Some(91), "90 bytes plus the report id");
 
-        assert!(feature_reports_declaring_only(RAZER_VENDOR_ID));
+        assert!(feature_reports_declaring_only(RAZER_VENDOR_ID, 0x0091));
         assert_eq!(declaring_only_splits(&declares), vec![1], "interface 0's split, and nothing else");
         // Unknown descriptors (another platform): nothing to go on, nothing excluded.
         assert_eq!(declaring_only_splits(&[false, false, false]), vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn glorious_wired_profiles_use_only_the_declared_feature_interface() {
+        let pointer = [0x05,0x01,0x09,0x02,0xa1,0x01,0x75,0x08,0x95,0x01,0x81,0x02,0xc0];
+        let vendor = [0x06,0x00,0xff,0x09,0x01,0xa1,0x01,0x85,0x04,0x75,0x08,0x96,0x07,0x02,0xb1,0x02,
+                      0x85,0x05,0x95,0x05,0xb1,0x02,0xc0];
+        let layouts = [parse_report_descriptor(&pointer).unwrap().1, parse_report_descriptor(&vendor).unwrap().1];
+        for (report, length) in [(4,520),(5,6)] {
+            let declares: Vec<bool> = layouts.iter().map(|layout| layout.declares(report,true)).collect();
+            assert_eq!(declaring_only_splits(&declares), vec![1]);
+            assert_eq!(feature_read_len(&layouts[1],report,90),length);
+        }
+        assert!(feature_reports_declaring_only(0x258a,0x0036));
+        assert!(!feature_reports_declaring_only(0x258a,0x0033));
     }
 
     /// Descriptor-based declaring-only routing applies to every Razer device
@@ -2259,8 +2276,8 @@ mod tests {
     /// allowlist), while other vendors keep their existing routing.
     #[test]
     fn declaring_only_routing_applies_to_all_razer_devices() {
-        assert!(feature_reports_declaring_only(RAZER_VENDOR_ID));
-        assert!(!feature_reports_declaring_only(0x046d), "Logitech");
+        assert!(feature_reports_declaring_only(RAZER_VENDOR_ID, 0x0091));
+        assert!(!feature_reports_declaring_only(0x046d, 0), "Logitech");
         // Razer Naga V2 HyperSpeed (0x00b4) on Windows: 10 collections, only 1 declares report 0.
         let mut naga_declares = [false; 10];
         naga_declares[4] = true;
