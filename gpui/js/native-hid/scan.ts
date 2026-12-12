@@ -62,13 +62,46 @@ const ATTACK_SHARK_VENDOR_ID = 0x1d57;
 const X11_DPI_PRODUCT_IDS = new Set([0xfa55, 0xfa60]);
 
 /** The receiver pid is shared with GearHub and R1 units, so the driver's own family decides. */
-function readsX11Configuration(info: HidInterfaceInfo, client: SupportedClient): boolean {
+export function readsX11Configuration(info: HidInterfaceInfo, client: SupportedClient): boolean {
   if (info.vendorId !== ATTACK_SHARK_VENDOR_ID || !X11_DPI_PRODUCT_IDS.has(info.productId)) {
     return false;
   }
   const family = (client as unknown as { family?: unknown }).family;
   if (typeof family === "string") return family === "1d57-x11";
   return client.constructor.name === "AttackSharkHidClient";
+}
+
+/**
+ * Motion sync rides in bit 0x10 of DPI-report byte 4 on the X11 family,
+ * next to ripple control, but the protocol driver neither reports nor
+ * writes it for these models yet. Verified on hardware: with angle
+ * snapping on, leaving that bit clear locks slow diagonal movement to the
+ * axes at low DPI (800/1600) while higher DPI feels fine; setting it
+ * restores normal diagonals with snapping still on. The snapshot the
+ * driver exposes after a full configuration read carries the verbatim DPI
+ * report, so the bit can be surfaced without another receiver round trip;
+ * when the snapshot is unavailable (partial read) the toggle stays hidden.
+ */
+function withX11MotionSync(
+  info: HidInterfaceInfo,
+  client: SupportedClient,
+  status: MouseStatus,
+): MouseStatus {
+  if (!readsX11Configuration(info, client) || typeof status.angleSnapping !== "boolean") {
+    return status;
+  }
+  const serialize = (client as unknown as { serializeX11Settings?: () => string | null })
+    .serializeX11Settings;
+  if (typeof serialize !== "function") return status;
+  try {
+    const raw = serialize.call(client);
+    if (!raw) return status;
+    const dpi = (JSON.parse(raw) as { dpi?: unknown }).dpi;
+    if (!Array.isArray(dpi) || typeof dpi[4] !== "number") return status;
+    return { ...status, motionSync: (dpi[4] & 0x10) !== 0 };
+  } catch {
+    return status;
+  }
 }
 
 export interface CandidateInterface {
@@ -170,11 +203,12 @@ async function readInitialStatus(
     return withTimeout(client.readStatus(), READ_STATUS_TIMEOUT_MS, `${name}.readStatus()`);
   }
   try {
-    return await withTimeout(
+    const status = await withTimeout(
       client.readStatus(true),
       READ_STATUS_TIMEOUT_MS,
       `${name}.readStatus(true)`,
     );
+    return withX11MotionSync(info, client, status);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     console.warn(
@@ -200,7 +234,7 @@ async function readInitialStatus(
           "DPI editing stays unavailable until they are read back.";
     const existing = status.ui?.statusNote;
     status.ui = { ...status.ui, statusNote: existing ? `${existing} ${note}` : note };
-    return status;
+    return withX11MotionSync(info, client, status);
   }
 }
 

@@ -22,7 +22,8 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import type { MouseLighting, MouseStatus } from "@openmouse/protocol/drivers/mouse-types";
-import { candidatesForDevice, createCandidateClient, dropRetainedClients, isTransportDisconnectError } from "./brands";
+import { candidatesForDevice, createCandidateClient, dropRetainedClients, isTransportDisconnectError, type SupportedClient } from "./brands";
+import { readsX11Configuration } from "./scan";
 import type { HidInterfaceInfo } from "./tauri-hid-device";
 import { isQueuedNotProcessedError, withHidOpenLockRetrying } from "./hid-open-lock";
 import { forgetRazerWrite, razerSessionScope, rememberRazerWrite } from "../razer-session";
@@ -355,6 +356,37 @@ export const setGamingSurfaceMode = (info: HidInterfaceInfo, mode: GamingSurface
 
 export const setMotionSync = (info: HidInterfaceInfo, enabled: boolean): Promise<boolean> =>
   withClient(info, "setMotionSync", async (client) => {
+    // The X11 family's driver writes motion sync only for its other models
+    // (its setMotionSync rejects the X11), but the bit lives in the same DPI
+    // report as angle snap/ripple (byte 4, 0x10) and the report builder
+    // preserves that high nibble from the read-back base. Flip it on a copy
+    // of the base inside the driver's own exclusive edit, so the write keeps
+    // the live read, receiver spacing and ACK confirmation every other X11
+    // edit gets; copy-on-write keeps the driver's rollback snapshot intact
+    // if the write fails. With angle snapping on, this bit is what keeps
+    // slow diagonals usable at low DPI (see scan.ts).
+    if (readsX11Configuration(info, client as unknown as SupportedClient)) {
+      const x11 = client as unknown as {
+        editX11?: (
+          apply: (state: { base?: Uint8Array }) => Promise<void>,
+        ) => Promise<void>;
+        writeX11Dpi?: () => Promise<void>;
+        lastStatus?: Record<string, unknown> | null;
+      };
+      if (typeof x11.editX11 === "function" && typeof x11.writeX11Dpi === "function") {
+        const writeX11Dpi = x11.writeX11Dpi;
+        await x11.editX11(async (state) => {
+          if (!state.base) throw new Error("The mouse did not return its DPI table.");
+          const base = Uint8Array.from(state.base);
+          if (enabled) base[4] |= 0x10;
+          else base[4] &= ~0x10;
+          state.base = base;
+          await writeX11Dpi.call(client);
+          if (x11.lastStatus) x11.lastStatus = { ...x11.lastStatus, motionSync: enabled };
+        });
+        return enabled;
+      }
+    }
     if (!client.setMotionSync) throw new Error("setMotionSync not supported");
     return (await client.setMotionSync(enabled)) as boolean;
   });
