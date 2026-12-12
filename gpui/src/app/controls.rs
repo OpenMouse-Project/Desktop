@@ -744,7 +744,7 @@ impl AppView {
                 .as_deref()
                 .map(|h| h.trim_start_matches("Keyboard: ").to_string())
                 .unwrap_or_else(|| "Record a key or shortcut: click, then press it".to_string());
-            let (focus, at) = (handle.clone(), id.to_string());
+            let (focus, at, alone_at) = (handle.clone(), id.to_string(), id.to_string());
             let boxed = div()
                 .id(SharedString::from(format!("listen-{id}")))
                 .track_focus(&handle)
@@ -765,6 +765,13 @@ impl AppView {
                     cx.stop_propagation();
                     if let Some(text) = recorded(&event.keystroke) {
                         this.devices.button_heard = Some((at.clone(), text));
+                        cx.notify();
+                    }
+                }))
+                .on_modifiers_changed(cx.listener(move |this, event: &gpui_kit::ModifiersChangedEvent, _, cx| {
+                    let before = std::mem::replace(&mut this.devices.button_mods, event.modifiers);
+                    if let Some(text) = super::receiver_panel::modifiers_alone(event.modifiers, before) {
+                        this.devices.button_heard = Some((alone_at.clone(), text));
                         cx.notify();
                     }
                 }));

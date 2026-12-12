@@ -37,6 +37,7 @@ pub(super) struct Devices {
     /// The Logitech button page's record box, and the press it heard (by button id).
     pub(super) button_listen: Option<gpui_kit::FocusHandle>,
     pub(super) button_heard: Option<(String, String)>,
+    pub(super) button_mods: gpui_kit::Modifiers,
     /// The Logitech button page shows the G-Shift layer instead of the standard one.
     pub(super) button_gshift: bool,
     /// The lighting zone being edited: a zone's name, `ALL_ZONES`, or none for the first zone.

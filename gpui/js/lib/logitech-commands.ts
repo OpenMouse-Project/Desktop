@@ -75,6 +75,10 @@ export const LOGITECH_COMMANDS: readonly CommandSection[] = [
 /** The command string for a page value, as the driver's binding. */
 export function bindingFor(value: string): LogitechButtonBinding {
   if (value.startsWith(KEY)) {
+    const keys = value.slice(KEY.length).split("+");
+    if (keys.every((k) => k in MODIFIER_BITS)) {
+      return { kind: "keyboard", key: 0, modifiers: keys.reduce((bits, k) => bits | MODIFIER_BITS[k], 0) };
+    }
     const { modifiers, usage } = parseShortcut(value);
     return { kind: "keyboard", key: usage, modifiers };
   }
@@ -106,12 +110,13 @@ const NAMES = new Map<number, string>([
 export function commandFor(action: string, raw: readonly number[]): string {
   if (action !== "Custom") return action;
   if (raw[0] === 0x80 && raw[1] === 0x02) {
-    const name = NAMES.get(raw[3] ?? 0);
+    const alone = (raw[3] ?? 0) === 0 && ((raw[2] ?? 0) & 0x0f) !== 0;
+    const name = alone ? "" : NAMES.get(raw[3] ?? 0);
     // Right-hand modifiers (0x10-0x80) have no name here; showing the key
     // without them would be wrong, and saving it back would drop them.
-    if (!name || ((raw[2] ?? 0) & 0xf0) !== 0) return "Custom";
+    if ((!name && !alone) || ((raw[2] ?? 0) & 0xf0) !== 0) return "Custom";
     const held = Object.entries(MODIFIER_BITS).filter(([, bit]) => ((raw[2] ?? 0) & bit) !== 0).map(([mod]) => mod);
-    return KEY + [...held, name].join("+");
+    return KEY + (alone ? held : [...held, name]).join("+");
   }
   if (raw[0] === 0x80 && raw[1] === 0x03) return `${MEDIA}${((raw[2] ?? 0) << 8) | (raw[3] ?? 0)}`;
   if (raw[0] === 0x00 && ((raw[1] ?? 0) > 0 || (raw[2] ?? 0) > 0)) return "Macro";
