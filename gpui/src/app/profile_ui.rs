@@ -406,17 +406,26 @@ impl AppView {
     }
 
     /// True when the foreground window's process is one of this game's
-    /// executables (basename match, the same rule the watcher uses).
+    /// executables (basename match, the same rule the watcher uses), or -
+    /// for discovered games - a process executable inside the game's
+    /// install directory (the watcher's path-scoped rule, including its
+    /// drive-root requirement to match a catalogued executable).
     fn foreground_names_game(&self, game_id: &str) -> bool {
         let Some(pid) = crate::proc::foreground_pid() else { return false };
         let mut system = sysinfo::System::new();
+        // Request the executable path, as the watcher does
+        // (`with_exe(OnlyIfNotSet)`); `nothing()` leaves `exe()` empty and
+        // this check would silently never match.
         system.refresh_processes_specifics(
             sysinfo::ProcessesToUpdate::Some(&[sysinfo::Pid::from_u32(pid)]),
             true,
-            sysinfo::ProcessRefreshKind::nothing(),
+            sysinfo::ProcessRefreshKind::nothing()
+                .without_tasks()
+                .with_exe(sysinfo::UpdateKind::OnlyIfNotSet),
         );
         let Some(process) = system.process(sysinfo::Pid::from_u32(pid)) else { return false };
         let Some(exe) = process.exe() else { return false };
+        let Some(raw_path) = exe.to_str() else { return false };
         let name = exe
             .file_name()
             .and_then(|n| n.to_str())
@@ -425,13 +434,72 @@ impl AppView {
         if name.is_empty() {
             return false;
         }
-        self.games
-            .iter()
-            .find(|g| g.id == game_id)
-            .is_some_and(|g| g.executables.iter().any(|e| {
-                let base = e.rsplit(['/', '\\']).next().unwrap_or(e).to_ascii_lowercase();
-                !base.is_empty() && base == name
-            }))
+        let Some(game) = self.games.iter().find(|g| g.id == game_id) else { return false };
+        if game.executables.iter().any(|e| {
+            let base = e.rsplit(['/', '\\']).next().unwrap_or(e).to_ascii_lowercase();
+            !base.is_empty() && base == name
+        }) {
+            return true;
+        }
+        // Discovered games also match by install directory (watcher's
+        // observe_path): a process whose exe lives under install_dir.
+        // A drive-root install would match everything on the drive, so
+        // there the watcher requires the exe to be a catalogued one -
+        // already handled by the basename check above.
+        let Some(dir) = &game.install_dir else { return false };
+        let Some(dir_raw) = dir.to_str() else { return false };
+        if dir_raw.is_empty() {
+            return false;
+        }
+        let in_dir = |candidate: &str| -> bool {
+            let norm = |s: &str| -> String {
+                let s = s
+                    .strip_prefix(r"\\?\")
+                    .or_else(|| s.strip_prefix("//?/"))
+                    .unwrap_or(s);
+                s.replace('\\', "/").to_ascii_lowercase()
+            };
+            let prefix = {
+                let mut p = norm(dir_raw);
+                while p.ends_with('/') {
+                    p.pop();
+                }
+                if !p.is_empty() {
+                    p.push('/');
+                }
+                p
+            };
+            !prefix.is_empty() && norm(candidate).starts_with(&prefix)
+        };
+        if in_dir(raw_path) {
+            return true;
+        }
+        // Canonicalized variant, mirroring the watcher's second prefix.
+        if let Ok(canon) = std::fs::canonicalize(dir) {
+            if let Some(canon_raw) = canon.to_str() {
+                let norm = |s: &str| -> String {
+                    let s = s
+                        .strip_prefix(r"\\?\")
+                        .or_else(|| s.strip_prefix("//?/"))
+                        .unwrap_or(s);
+                    s.replace('\\', "/").to_ascii_lowercase()
+                };
+                let prefix = {
+                    let mut p = norm(canon_raw);
+                    while p.ends_with('/') {
+                        p.pop();
+                    }
+                    if !p.is_empty() {
+                        p.push('/');
+                    }
+                    p
+                };
+                if !prefix.is_empty() && norm(raw_path).starts_with(&prefix) {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     /// Applies every auto-apply profile that should be in force: for each game

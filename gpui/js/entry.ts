@@ -379,11 +379,22 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
     if (isMockKey(key)) return "{}";
     const applied: Record<string, unknown> = {};
     const errors: string[] = [];
-    const status = lastStatus.get(key) ?? {};
+    // Confirmations must land in the cache entry that is current when each
+    // value is confirmed, not the object captured here: a reconnect during
+    // the (multi-second) apply replaces lastStatus, and writes to the old
+    // object would leave the live cache stale for the next apply.
+    const liveStatus = () => lastStatus.get(key) ?? (lastStatus.get(key) as any);
+    let status = liveStatus() ?? {};
+    if (!lastStatus.has(key)) lastStatus.set(key, status);
+    const confirmInto = (target: Record<string, unknown>, patch: Record<string, unknown>) => {
+      const live = liveStatus();
+      Object.assign(live && live !== target ? live : target, patch);
+      if (live !== target) Object.assign(target, patch);
+    };
     try {
       await applyGameProfile(candidate.info, profile, (patch) => {
         Object.assign(applied, patch);
-        Object.assign(status, patch);
+        confirmInto(status, patch as Record<string, unknown>);
       }, status);
     } catch (error) {
       errors.push(error instanceof Error ? error.message : String(error));
@@ -447,13 +458,21 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
         try {
           const done = await applyX11DpiEdits(candidate.info, edits);
           if (done) {
-            if (done.stageValues && Array.isArray(status.dpiStages)) {
-              for (const [index, dpi] of Object.entries(done.stageValues)) status.dpiStages[Number(index)] = dpi;
+            const live = liveStatus() ?? status;
+            if (done.stageValues && Array.isArray(live.dpiStages)) {
+              for (const [index, dpi] of Object.entries(done.stageValues)) live.dpiStages[Number(index)] = dpi;
             }
-            if (done.activeStage !== undefined) status.activeDpiStage = done.activeStage;
-            if (done.angleSnap !== undefined) status.angleSnapping = done.angleSnap;
-            if (done.rippleControl !== undefined) status.rippleControl = done.rippleControl;
-            if (done.motionSync !== undefined) status.motionSync = done.motionSync;
+            if (done.activeStage !== undefined) live.activeDpiStage = done.activeStage;
+            if (done.angleSnap !== undefined) live.angleSnapping = done.angleSnap;
+            if (done.rippleControl !== undefined) live.rippleControl = done.rippleControl;
+            if (done.motionSync !== undefined) live.motionSync = done.motionSync;
+            // Keep the working copy in step for the writes below.
+            if (live !== status) {
+              if (Array.isArray(live.dpiStages)) status.dpiStages = live.dpiStages;
+              for (const f of ["activeDpiStage", "angleSnapping", "rippleControl", "motionSync"] as const) {
+                if (live[f] !== undefined) status[f] = live[f];
+              }
+            }
           } else {
             // Not a confirmed X11: replay the batchable controls one by one.
             for (const [id, value] of pending) {
@@ -476,7 +495,7 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
     }
     if (profile.lighting && typeof profile.lighting === "object") {
       try {
-        await writeLighting(candidate.info, status, profile.lighting);
+        await writeLighting(candidate.info, liveStatus() ?? status, profile.lighting);
       } catch (error) {
         errors.push(`Lighting: ${error instanceof Error ? error.message : String(error)}`);
       }
@@ -558,8 +577,20 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
       const s = lastStatus.get(key);
       if (!s) return;
       if (action === "dpi") {
-        s.dpi = typeof applied === "number" ? applied : Number((applied as any)?.x ?? applied);
-        s.dpiY = undefined;
+        const x = typeof applied === "number" ? applied : Number((applied as any)?.x ?? applied);
+        s.dpi = x;
+        // setDpi updates the ACTIVE stage (protocol 0.83 behavior), so keep
+        // the stage cache in step or a later perf.stage.x.N apply could be
+        // filtered out as unchanged.
+        const active = typeof s.activeDpiStage === "number" ? s.activeDpiStage : 0;
+        if (Array.isArray(s.dpiStages) && active >= 0 && active < s.dpiStages.length) {
+          s.dpiStages[active] = x;
+        }
+        // The Logitech-onboard path confirms {x, y}; retain its Y (it is the
+        // snap hint for the next Y adjustment). The generic path confirms
+        // only X, so clear there.
+        const y = applied != null && typeof applied === "object" ? Number((applied as any).y) : NaN;
+        s.dpiY = Number.isFinite(y) ? y : undefined;
       } else if (action === "pollingRate") {
         s.pollingRateHz = Number(applied);
       } else if (action === "liftOff") {
