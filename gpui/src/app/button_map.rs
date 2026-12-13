@@ -78,8 +78,11 @@ impl ButtonMap {
 
 impl AppView {
     pub(super) fn open_button_map(&self) -> Option<(std::path::PathBuf, ButtonMap)> {
-        let key = self.devices.open.as_ref()?;
-        let path = self.devices.tiles.iter().find(|t| t.key == *key)?.stock_art.clone()?;
+        let key = match self.editing_profile() {
+            Some((_, device)) => device,
+            None => self.devices.open.clone()?,
+        };
+        let path = self.devices.tiles.iter().find(|t| t.key == key)?.stock_art.clone()?;
         let map = map_for(&path)?;
         Some((path, map))
     }
