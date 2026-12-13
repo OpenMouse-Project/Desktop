@@ -383,13 +383,32 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
     // value is confirmed, not the object captured here: a reconnect during
     // the (multi-second) apply replaces lastStatus, and writes to the old
     // object would leave the live cache stale for the next apply.
-    const liveStatus = () => lastStatus.get(key) ?? (lastStatus.get(key) as any);
-    let status = liveStatus() ?? {};
-    if (!lastStatus.has(key)) lastStatus.set(key, status);
+    const liveStatus = () => {
+      let s = lastStatus.get(key) as Record<string, unknown> | undefined;
+      if (!s) {
+        s = {};
+        lastStatus.set(key, s);
+      }
+      return s;
+    };
+    let status = liveStatus();
     const confirmInto = (target: Record<string, unknown>, patch: Record<string, unknown>) => {
       const live = liveStatus();
-      Object.assign(live && live !== target ? live : target, patch);
+      Object.assign(live, patch);
       if (live !== target) Object.assign(target, patch);
+      // A DPI write (setDpi) updates the ACTIVE stage, so sync both stage
+      // caches before descriptors are collected below - otherwise the
+      // unchanged filter reads a stale stage value and can drop a required
+      // perf.stage.x.N override.
+      if (patch.dpi !== undefined) {
+        for (const s of [live, target]) {
+          const stages = (s as any).dpiStages;
+          const active = typeof (s as any).activeDpiStage === "number" ? (s as any).activeDpiStage : 0;
+          if (Array.isArray(stages) && active >= 0 && active < stages.length) {
+            stages[active] = patch.dpi;
+          }
+        }
+      }
     };
     try {
       await applyGameProfile(candidate.info, profile, (patch) => {
@@ -477,7 +496,19 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
             // Not a confirmed X11: replay the batchable controls one by one.
             for (const [id, value] of pending) {
               if (rest.some(([restId]) => restId === id)) continue;
-              try { await writeControl(candidate.info, status, id, value); }
+              try {
+                await writeControl(candidate.info, status, id, value);
+                // writeControl does not maintain these status fields (the
+                // generic setters patch the driver's own lastStatus, not
+                // this object), so patch the confirmed value here -
+                // otherwise the descriptor cache keeps the stale one and a
+                // later profile can skip a needed restore on it.
+                const live = liveStatus();
+                if (id === "perf.motionSync") { live.motionSync = Boolean(value); status.motionSync = Boolean(value); }
+                else if (id === "perf.angleSnapping") { live.angleSnapping = Boolean(value); status.angleSnapping = Boolean(value); }
+                else if (id === "perf.rippleControl") { live.rippleControl = Boolean(value); status.rippleControl = Boolean(value); }
+                else if (id === "perf.dpiStage") { live.activeDpiStage = Number(value); status.activeDpiStage = Number(value); }
+              }
               catch (error) { errors.push(`${id}: ${error instanceof Error ? error.message : String(error)}`); }
             }
           }

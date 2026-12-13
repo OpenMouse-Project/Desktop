@@ -525,6 +525,12 @@ impl RunningTracker {
     /// of waiting for the next 2 s poll. Read-only: it does not touch the
     /// running baseline `poll` maintains.
     pub(crate) fn foreground_matches(&mut self, game_id: &str) -> bool {
+        // Refresh only the foreground process: the poll loop refreshes
+        // everything because it tracks running state, but this one-shot
+        // check only needs the front window's identity.
+        let Some(pid) = crate::proc::foreground_pid() else {
+            return false;
+        };
         #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
         let mut refresh = ProcessRefreshKind::nothing()
             .without_tasks()
@@ -534,13 +540,10 @@ impl RunningTracker {
             refresh = refresh.with_cmd(UpdateKind::Always);
         }
         self.system.refresh_processes_specifics(
-            ProcessesToUpdate::All,
+            ProcessesToUpdate::Some(&[sysinfo::Pid::from_u32(pid)]),
             true,
             refresh,
         );
-        let Some(pid) = crate::proc::foreground_pid() else {
-            return false;
-        };
         let Some(process) = self.system.process(sysinfo::Pid::from_u32(pid)) else {
             return false;
         };

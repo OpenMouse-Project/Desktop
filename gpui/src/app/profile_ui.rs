@@ -399,7 +399,15 @@ impl AppView {
         // so a launch that wins the race against the 2 s focus poll is not
         // left waiting for the next poll.
         if self.focused_game.as_deref() != Some(id) && self.foreground_names_game(id) {
-            self.focused_game = Some(id.to_string());
+            // Replacing an already-focused game: run its departure cleanup
+            // first (restore its focus-only override now, via
+            // apply_focus_settle, which also commits the new focus), then
+            // invalidate any pending settle timer for the old focus.
+            if self.focused_game.is_some() {
+                self.apply_focus_settle(Some(id.to_string()), cx);
+            } else {
+                self.focused_game = Some(id.to_string());
+            }
             self.focus_gen += 1;
         }
         self.sync_running_profiles(cx);
@@ -456,8 +464,13 @@ impl AppView {
                 // timer but before the next poll would still look
                 // committed. At settle time, ask the OS which process is
                 // in front now:
-                // - back on the game being left: suppress the restore (the
-                //   flick never really left, for profile purposes);
+                // - back on the game being left: suppress for now, but do
+                //   not drop the transition - if focus later leaves again
+                //   and stays away, the watcher reports it and a fresh
+                //   settle is scheduled then. A suppressed departure whose
+                //   target is never re-reported (the game was already the
+                //   committed focus) needs no retry: there is nothing to
+                //   restore while it remains focused.
                 // - still away (or on another game): process the sustained
                 //   departure through apply_focus_settle, which restores
                 //   the left game's settings and applies the newly focused
@@ -467,6 +480,16 @@ impl AppView {
                 let left = v.focused_game.clone();
                 if let Some(game) = &left {
                     if v.foreground_names_game(game) {
+                        // Focus is back on the game being left. If the
+                        // scheduled target is a different game (or none),
+                        // the departure may still become sustained:
+                        // reschedule a fresh settle (new generation) so it
+                        // is applied once focus has *stayed* away, rather
+                        // than being lost until the next poll. If the
+                        // target is the same game, nothing changed - drop.
+                        if focused.as_deref() != Some(game.as_str()) {
+                            v.set_focused_game(focused, cx);
+                        }
                         return;
                     }
                 }
