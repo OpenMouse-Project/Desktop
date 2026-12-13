@@ -78,8 +78,11 @@ impl ButtonMap {
 
 impl AppView {
     pub(super) fn open_button_map(&self) -> Option<(std::path::PathBuf, ButtonMap)> {
-        let key = self.devices.open.as_ref()?;
-        let path = self.devices.tiles.iter().find(|t| t.key == *key)?.stock_art.clone()?;
+        let key = match self.editing_profile() {
+            Some((_, device)) => device,
+            None => self.devices.open.clone()?,
+        };
+        let path = self.devices.tiles.iter().find(|t| t.key == key)?.stock_art.clone()?;
         let map = map_for(&path)?;
         Some((path, map))
     }
@@ -89,6 +92,7 @@ impl AppView {
         self.macros.tab = false;
         self.devices.expanded = Some(format!("{}{n}", if gshift { super::controls::GSHIFT_ID } else { super::controls::BUTTON_ID }));
         self.devices.button_heard = None;
+        self.devices.button_mods = Default::default();
         if self.devices.button_listen.is_none() {
             self.devices.button_listen = Some(cx.focus_handle());
         }

@@ -42,6 +42,10 @@ fn left_click_note(changed: bool) -> Option<String> {
 
 /// A pressed key or combination as a command value. Logitech buttons also
 /// take F20-F24, which the shared recorder (made for receivers) leaves out.
+fn is_modifier_key(key: &str) -> bool {
+    matches!(key, "shift" | "control" | "alt" | "platform" | "function")
+}
+
 fn recorded(keystroke: &gpui_kit::Keystroke) -> Option<String> {
     let combination = super::receiver_panel::combination;
     combination(keystroke).or_else(|| {
@@ -744,7 +748,7 @@ impl AppView {
                 .as_deref()
                 .map(|h| h.trim_start_matches("Keyboard: ").to_string())
                 .unwrap_or_else(|| "Record a key or shortcut: click, then press it".to_string());
-            let (focus, at) = (handle.clone(), id.to_string());
+            let (focus, at, alone_at) = (handle.clone(), id.to_string(), id.to_string());
             let boxed = div()
                 .id(SharedString::from(format!("listen-{id}")))
                 .track_focus(&handle)
@@ -765,6 +769,16 @@ impl AppView {
                     cx.stop_propagation();
                     if let Some(text) = recorded(&event.keystroke) {
                         this.devices.button_heard = Some((at.clone(), text));
+                        cx.notify();
+                    } else if !is_modifier_key(&event.keystroke.key) {
+                        this.devices.button_heard = None;
+                        cx.notify();
+                    }
+                }))
+                .on_modifiers_changed(cx.listener(move |this, event: &gpui_kit::ModifiersChangedEvent, _, cx| {
+                    let before = std::mem::replace(&mut this.devices.button_mods, event.modifiers);
+                    if let Some(text) = super::receiver_panel::modifiers_alone(event.modifiers, before) {
+                        this.devices.button_heard = Some((alone_at.clone(), text));
                         cx.notify();
                     }
                 }));
@@ -1290,5 +1304,15 @@ mod tests {
         assert_eq!(heard("f20").as_deref(), Some("Keyboard: F20"));
         assert_eq!(heard("f12").as_deref(), Some("Keyboard: F12"));
         assert_eq!(heard("f25"), None);
+    }
+
+    #[test]
+    fn a_key_that_cannot_be_stored_clears_the_box_but_a_modifier_does_not() {
+        let heard = |text: &str| super::recorded(&Keystroke::parse(text).unwrap());
+        assert_eq!(heard("ctrl-f25"), None);
+        assert!(!super::is_modifier_key("f25"));
+        for key in ["shift", "control", "alt", "platform", "function"] {
+            assert!(super::is_modifier_key(key));
+        }
     }
 }

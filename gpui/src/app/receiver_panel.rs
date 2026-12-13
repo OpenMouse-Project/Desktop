@@ -357,15 +357,26 @@ fn key_name(key: &str) -> Option<String> {
 
 /// `Keyboard: Ctrl+Shift+A`, with modifiers in the receiver's order.
 pub(super) fn combination(keystroke: &Keystroke) -> Option<String> {
-    let held = keystroke.modifiers;
-    let mut parts: Vec<String> = [held.control, held.shift, held.alt, held.platform]
+    let mut parts = held(keystroke.modifiers);
+    parts.push(key_name(&keystroke.key)?);
+    Some(format!("{KEY_PREFIX}{}", parts.join("+")))
+}
+
+fn held(m: gpui_kit::Modifiers) -> Vec<String> {
+    [m.control, m.shift, m.alt, m.platform]
         .into_iter()
         .zip(MODIFIERS)
         .filter(|(down, _)| *down)
         .map(|(_, name)| name.to_string())
-        .collect();
-    parts.push(key_name(&keystroke.key)?);
-    Some(format!("{KEY_PREFIX}{}", parts.join("+")))
+        .collect()
+}
+
+pub(super) fn modifiers_alone(now: gpui_kit::Modifiers, before: gpui_kit::Modifiers) -> Option<String> {
+    let pressed = (now.control && !before.control)
+        || (now.shift && !before.shift)
+        || (now.alt && !before.alt)
+        || (now.platform && !before.platform);
+    pressed.then(|| format!("{KEY_PREFIX}{}", held(now).join("+")))
 }
 
 impl AppView {
@@ -427,6 +438,20 @@ mod tests {
         assert_eq!(action("left").as_deref(), Some("Keyboard: ArrowLeft"));
         assert_eq!(action("cmd-7").as_deref(), Some("Keyboard: Win+7"));
         assert_eq!(action("menu"), None);
+    }
+
+    #[test]
+    fn a_modifier_alone_is_heard_on_press_not_release() {
+        use super::modifiers_alone;
+        use gpui_kit::Modifiers;
+        let none = Modifiers::default();
+        let ctrl = Modifiers { control: true, ..none };
+        let ctrl_shift = Modifiers { shift: true, ..ctrl };
+        assert_eq!(modifiers_alone(ctrl, none).as_deref(), Some("Keyboard: Ctrl"));
+        assert_eq!(modifiers_alone(ctrl_shift, ctrl).as_deref(), Some("Keyboard: Ctrl+Shift"));
+        assert_eq!(modifiers_alone(Modifiers { platform: true, ..none }, none).as_deref(), Some("Keyboard: Win"));
+        assert_eq!(modifiers_alone(ctrl, ctrl_shift), None);
+        assert_eq!(modifiers_alone(none, ctrl), None);
     }
 
     #[test]
