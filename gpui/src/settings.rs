@@ -159,7 +159,7 @@ struct StoredSettings {
     /// shortcut that restores a remapped left mouse button.
     #[serde(default = "default_true")]
     rescue_hotkey: bool,
-    /// Interface language id (`en`, `zh-CN`); see `crate::i18n`.
+    /// Interface language id (`system`, `en`, `zh-CN`); see `crate::i18n`.
     #[serde(default = "default_language")]
     language: String,
 }

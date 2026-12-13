@@ -8,14 +8,18 @@
 //!
 //! The active language is a process-global set from `Settings` at startup
 //! and whenever the user switches it in Settings (the whole UI re-renders
-//! on `cx.notify()`, so no restart is needed).
+//! on `cx.notify()`, so no restart is needed). The default preference,
+//! [`Language::System`], follows the operating system's locale and is
+//! resolved to a concrete language when applied.
 
 use std::sync::atomic::{AtomicU8, Ordering};
 
-/// Interface languages the desktop app ships.
+/// Interface language preference: follow the system locale (the default),
+/// or one of the languages the desktop app ships.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Language {
     #[default]
+    System,
     English,
     SimplifiedChinese,
 }
@@ -24,6 +28,7 @@ impl Language {
     /// Stable id persisted in `settings.json` (BCP 47 where one exists).
     pub fn as_str(self) -> &'static str {
         match self {
+            Language::System => "system",
             Language::English => "en",
             Language::SimplifiedChinese => "zh-CN",
         }
@@ -31,28 +36,108 @@ impl Language {
 
     pub fn parse(s: &str) -> Language {
         match s {
+            "en" => Language::English,
             "zh-CN" | "zh" => Language::SimplifiedChinese,
-            _ => Language::English,
+            // "system", a missing value, or anything unknown: follow the OS.
+            _ => Language::System,
         }
     }
 
-    /// The language's own name, shown in the language picker.
+    /// The language's own name, shown in the language picker. The system
+    /// option is labelled in the active language.
     pub fn native_name(self) -> &'static str {
         match self {
+            Language::System => t("Follow system"),
             Language::English => "English",
             Language::SimplifiedChinese => "简体中文",
         }
     }
 
-    pub const ALL: [Language; 2] = [Language::English, Language::SimplifiedChinese];
+    /// The concrete language this preference resolves to right now.
+    fn resolved(self) -> Language {
+        match self {
+            Language::System => system_language(),
+            concrete => concrete,
+        }
+    }
+
+    pub const ALL: [Language; 3] = [
+        Language::System,
+        Language::English,
+        Language::SimplifiedChinese,
+    ];
+}
+
+/// Map a locale identifier (`zh_CN.UTF-8`, `zh-Hans-CN`, `en-US`, …) to a
+/// shipped language. Any Chinese locale uses Simplified Chinese, the only
+/// Chinese variant shipped; everything else falls back to English.
+fn language_for_locale(locale: &str) -> Language {
+    let locale = locale.trim().to_ascii_lowercase();
+    if locale == "zh" || locale.starts_with("zh_") || locale.starts_with("zh-") {
+        Language::SimplifiedChinese
+    } else {
+        Language::English
+    }
+}
+
+/// The operating system's preferred language, without new dependencies:
+/// the locale environment variables on Unix, `GetUserDefaultLocaleName`
+/// on Windows, and `AppleLocale` on macOS (GUI apps there often have no
+/// locale variables set).
+fn system_language() -> Language {
+    for var in ["LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE"] {
+        if let Ok(value) = std::env::var(var) {
+            // LANGUAGE is a colon-separated preference list; take the first.
+            let first = value.split(':').next().unwrap_or_default();
+            if !first.is_empty() && first != "C" && first != "POSIX" {
+                return language_for_locale(first);
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        // SAFETY: fixed-size buffer, the API writes at most `len` UTF-16
+        // code units including the null terminator and returns the count.
+        unsafe {
+            extern "system" {
+                fn GetUserDefaultLocaleName(
+                    locale_name: *mut u16,
+                    locale_name_len: i32,
+                ) -> i32;
+            }
+            let mut buffer = [0u16; 85]; // LOCALE_NAME_MAX_LENGTH
+            let written = GetUserDefaultLocaleName(buffer.as_mut_ptr(), buffer.len() as i32);
+            if written > 1 {
+                let name = String::from_utf16_lossy(&buffer[..(written - 1) as usize]);
+                return language_for_locale(&name);
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(output) = std::process::Command::new("defaults")
+            .args(["read", "-g", "AppleLocale"])
+            .output()
+        {
+            if output.status.success() {
+                return language_for_locale(&String::from_utf8_lossy(&output.stdout));
+            }
+        }
+    }
+    Language::English
 }
 
 static CURRENT: AtomicU8 = AtomicU8::new(0);
 
 pub fn set_language(language: Language) {
-    CURRENT.store(language as u8, Ordering::Relaxed);
+    let code = match language.resolved() {
+        Language::SimplifiedChinese => 1,
+        _ => 0,
+    };
+    CURRENT.store(code, Ordering::Relaxed);
 }
 
+/// The concrete language currently in effect (never [`Language::System`]).
 pub fn language() -> Language {
     match CURRENT.load(Ordering::Relaxed) {
         1 => Language::SimplifiedChinese,
@@ -70,8 +155,9 @@ pub fn t(english: &'static str) -> &'static str {
 /// description): returns the translation when one exists.
 pub fn lookup(english: &str) -> Option<&'static str> {
     let table = match language() {
-        Language::English => return None,
         Language::SimplifiedChinese => ZH_CN,
+        // English is the source language; `language()` never returns System.
+        _ => return None,
     };
     table
         .binary_search_by(|(key, _)| key.cmp(&english))
@@ -218,6 +304,7 @@ static ZH_CN: &[(&str, &str)] = &[
     ("Filter installed fonts…", "筛选已安装字体…"),
     ("Fix permissions", "修复权限"),
     ("Follow accent", "跟随主题色"),
+    ("Follow system", "跟随系统"),
     ("Follows actuation", "跟随触发"),
     ("Forward", "前进"),
     ("Full list & progress", "完整列表与进度"),
@@ -486,6 +573,22 @@ mod tests {
         for language in Language::ALL {
             assert_eq!(Language::parse(language.as_str()), language);
         }
-        assert_eq!(Language::parse("fr"), Language::English);
+        assert_eq!(Language::default(), Language::System);
+        assert_eq!(Language::parse(""), Language::System);
+        assert_eq!(Language::parse("fr"), Language::System);
+    }
+
+    #[test]
+    fn locales_map_to_shipped_languages() {
+        for locale in ["zh", "zh_CN.UTF-8", "zh-Hans-CN", "zh-TW", "ZH_cn"] {
+            assert_eq!(
+                language_for_locale(locale),
+                Language::SimplifiedChinese,
+                "{locale}"
+            );
+        }
+        for locale in ["en", "en_US.UTF-8", "en-GB", "fr_FR", "C", ""] {
+            assert_eq!(language_for_locale(locale), Language::English, "{locale}");
+        }
     }
 }
