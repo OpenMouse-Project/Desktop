@@ -231,12 +231,12 @@ impl AppView {
                 }
                 let is_connected = matches!(t.status, TileStatus::Connected(_));
                 let is_connecting = matches!(t.status, TileStatus::Connecting);
-                let action_label = match &t.status {
+                let action_label = crate::i18n::t(match &t.status {
                     TileStatus::Connected(_) => "Configure",
                     TileStatus::Connecting => "Connecting…",
                     TileStatus::Failed(_) => "Retry",
                     TileStatus::Idle => "Connect",
-                };
+                });
                 let status_pill = is_connected.then(|| {
                     let accent = cx.theme().primary;
                     h_flex()
@@ -397,15 +397,15 @@ impl AppView {
                         Button::new("fix-hid-permissions")
                             .primary()
                             .small()
-                            .label(if running { "Waiting…" } else { "Fix permissions" })
+                            .label(crate::i18n::t(if running { "Waiting…" } else { "Fix permissions" }))
                             .disabled(running)
                             .on_click(cx.listener(|this, _, _, cx| this.fix_hid_permissions(cx))),
                     ),
             )
             .child(
-                div().text_xs().text_color(muted).child(
+                div().text_xs().text_color(muted).child(crate::i18n::t(
                     "Linux needs a udev rule to let OpenMouse Desktop open supported mice. Fixing it asks for your password once.",
-                ),
+                )),
             );
         if let UdevFix::Failed { error, command } = &self.udev_fix {
             card = card.child(div().text_xs().text_color(cx.theme().danger).child(error.clone()));
