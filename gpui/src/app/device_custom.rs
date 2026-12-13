@@ -205,7 +205,7 @@ impl AppView {
                         placement: None,
                     });
                 }
-                this.refresh_obs();
+                this.notify_plugins();
                 cx.notify();
             });
         })

@@ -64,7 +64,8 @@ fn settings_section(icon: IconName, title: &'static str, description: &'static s
 }
 
 /// Icon, title and description, with the control (if any) on the right.
-fn settings_row(icon: IconName, title: &'static str, description: impl Into<SharedString>, cx: &App) -> Div {
+pub(super) fn settings_row(icon: IconName, title: impl Into<SharedString>, description: impl Into<SharedString>, cx: &App) -> Div {
+    let title: SharedString = title.into();
     let description: SharedString = description.into();
     h_flex()
         .items_center()
@@ -107,8 +108,6 @@ impl AppView {
     ) -> AnyElement {
         let error = match switch_id {
             "startup-switch" => self.startup_error.clone(),
-            "discord-switch" => self.discord_error.clone(),
-            "obs-switch" => self.obs_error.clone(),
             _ => None,
         };
         let switch = Switch::new(switch_id)
@@ -130,30 +129,6 @@ impl AppView {
                 } else if switch_id == "dock-switch" {
                     this.settings.show_in_dock = *enabled;
                     crate::tray::set_show_in_dock(*enabled);
-                } else if switch_id == "discord-device" {
-                    this.settings.discord_show_device = *enabled;
-                    this.refresh_presence(cx);
-                } else if switch_id == "discord-game" {
-                    this.settings.discord_show_game = *enabled;
-                    this.refresh_presence(cx);
-                } else if switch_id == "discord-stats" {
-                    this.settings.discord_show_stats = *enabled;
-                    this.refresh_presence(cx);
-                } else if switch_id.starts_with("obs-") {
-                    let s = &mut this.settings;
-                    match switch_id {
-                        "obs-switch" => s.obs_overlay = *enabled,
-                        "obs-dpi" => s.obs_show_dpi = *enabled,
-                        "obs-polling" => s.obs_show_polling = *enabled,
-                        "obs-battery" => s.obs_show_battery = *enabled,
-                        "obs-art" => s.obs_show_art = *enabled,
-                        _ => s.obs_show_brand = *enabled,
-                    }
-                    if switch_id == "obs-switch" {
-                        this.set_obs(*enabled);
-                    } else {
-                        this.refresh_obs();
-                    }
                 } else if switch_id == "save-sound" {
                     this.settings.save_sound = *enabled;
                     if *enabled {
@@ -191,9 +166,6 @@ impl AppView {
                 } else if switch_id == "rescue-hotkey-switch" {
                     this.settings.rescue_hotkey = *enabled;
                     this.set_rescue_hotkey(*enabled, cx);
-                } else {
-                    this.settings.discord_presence = *enabled;
-                    this.set_discord(*enabled, cx);
                 }
                 this.settings.save();
                 cx.notify();

@@ -315,7 +315,7 @@ fn listen_for_rescue(view: &Entity<AppView>, cx: &mut App) {
 }
 
 fn set_start_page(view: &Entity<AppView>, cx: &mut App) {
-    // Development aid: `OPENMOUSE_START_PAGE=updates|games|settings|supported`
+    // Development aid: `OPENMOUSE_START_PAGE=updates|games|settings|supported|marketplace`
     // opens straight on that page (handy for profiling and screenshots).
     if let Some(page) = std::env::var("OPENMOUSE_START_PAGE").ok().and_then(|name| match name.as_str() {
         "updates" | "whatsnew" => Some(openmouse_gpui::app::Page::Updates),
@@ -323,9 +323,15 @@ fn set_start_page(view: &Entity<AppView>, cx: &mut App) {
         "games" => Some(openmouse_gpui::app::Page::Games),
         "settings" => Some(openmouse_gpui::app::Page::Settings),
         "supported" => Some(openmouse_gpui::app::Page::Supported),
+        "plugins" | "marketplace" => Some(openmouse_gpui::app::Page::Plugins),
         _ => None,
     }) {
         view.update(cx, |view, cx| view.set_page(page, cx));
+    }
+    if let Ok(plugin_id) = std::env::var("OPENMOUSE_START_PLUGIN") {
+        if !plugin_id.trim().is_empty() {
+            view.update(cx, |view, cx| view.open_plugin(plugin_id.trim(), cx));
+        }
     }
 }
 

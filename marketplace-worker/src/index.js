@@ -2,22 +2,36 @@
  * OpenMouse Marketplace Worker (Cloudflare Workers + R2)
  *
  * Public endpoints:
- *   GET  /index.json                       - Published Marketplace catalog (themes + future plugins)
+ *   GET  /index.json                       - Published Marketplace catalog (themes + plugins)
  *   GET  /themes/<id>.css                  - Published CSS theme file
+ *   GET  /plugins/<id>/bundle.json         - Published community plugin bundle (manifest + script)
  *   GET  /auth/discord/start               - Starts Desktop Discord OAuth2 login
  *   GET  /auth/discord/callback            - Completes Discord OAuth2 and redirects to localhost
  *
  * Authenticated (Discord session token) endpoints:
  *   POST /api/themes/submit                - Direct in-app theme submission
+ *   POST /api/plugins/submit               - Direct in-app community plugin submission
  *
  * Admin endpoints (Authorization: Bearer <ADMIN_TOKEN>):
  *   POST   /api/admin/themes/<id>/verify   - Toggle "Verified by OpenMouse"
- *   POST   /api/admin/themes/<id>/approve  - Publish a pending submission
+ *   POST   /api/admin/themes/<id>/approve  - Publish a pending theme submission
  *   DELETE /api/admin/themes/<id>          - Remove a theme from the catalog
+ *   POST   /api/admin/plugins/<id>/verify  - Toggle "Verified by OpenMouse" on a plugin
+ *   POST   /api/admin/plugins/<id>/approve - Publish a pending plugin submission
+ *   DELETE /api/admin/plugins/<id>         - Remove a plugin from the catalog
  *   POST   /api/admin/users/<id>/ban       - Ban a Discord user id from submitting
  */
 
 const MAX_CSS_BYTES = 64 * 1024;
+const MAX_PLUGIN_SCRIPT_BYTES = 256 * 1024;
+const RESERVED_PLUGIN_IDS = new Set(["obs-overlay", "discord-rpc"]);
+const ALLOWED_PERMISSIONS = new Set([
+  "device-read",
+  "game-read",
+  "local-http",
+  "discord-ipc",
+  "notifications",
+]);
 const INDEX_KEY = "index.json";
 const BANNED_KEY = "banned.json";
 const TOKEN_TTL_SEC = 60 * 60 * 24 * 30; // 30 days
@@ -307,6 +321,21 @@ export default {
       });
     }
 
+    // 2b. Published community plugin bundle
+    const pluginMatch = request.method === "GET" && path.match(/^\/plugins\/([a-z0-9_-]+)\/bundle\.json$/);
+    if (pluginMatch) {
+      const obj = await env.MARKETPLACE_BUCKET.get(`plugins/${pluginMatch[1]}/bundle.json`);
+      if (!obj) return json({ error: "Plugin not found." }, 404);
+      return new Response(obj.body, {
+        status: 200,
+        headers: {
+          "Content-Type": "application/json; charset=utf-8",
+          "Cache-Control": "public, max-age=300",
+          ...CORS,
+        },
+      });
+    }
+
     // 3. Discord OAuth2 start (called from Desktop browser launch)
     if (request.method === "GET" && path === "/auth/discord/start") {
       if (!env.DISCORD_CLIENT_ID || !env.DISCORD_CLIENT_SECRET || !signingSecret) {
@@ -498,6 +527,132 @@ export default {
       return json({ status: "pending", theme: entry }, 202);
     }
 
+    // 5b. Direct in-app community plugin submission (requires verified Discord session)
+    if (request.method === "POST" && path === "/api/plugins/submit") {
+      if (!signingSecret) {
+        return json({ error: "Server authentication is not configured." }, 503);
+      }
+      const auth = request.headers.get("Authorization") || "";
+      const bearer = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
+      const session = await verifyToken(bearer, signingSecret);
+      if (!session || !session.sub || !session.username) {
+        return json({ error: "Sign in with Discord first to publish plugins." }, 401);
+      }
+
+      const banned = await readBanned(env.MARKETPLACE_BUCKET);
+      if (banned.includes(session.sub)) {
+        return json({ error: "Your account is not permitted to publish plugins." }, 403);
+      }
+
+      const allowed = await checkAndBumpRateLimit(env.MARKETPLACE_BUCKET, session.sub);
+      if (!allowed) {
+        return json({ error: `Rate limit reached (max ${MAX_UPLOADS_PER_HOUR} uploads per hour).` }, 429);
+      }
+
+      let body;
+      try {
+        body = await request.json();
+      } catch {
+        return json({ error: "Invalid JSON body." }, 400);
+      }
+
+      const manifest = body.manifest && typeof body.manifest === "object" ? body.manifest : null;
+      const script = typeof body.script === "string" ? body.script : "";
+      if (!manifest) return json({ error: "Missing plugin manifest." }, 400);
+      if (!script.trim()) return json({ error: "Missing plugin script." }, 400);
+      if (new TextEncoder().encode(script).length > MAX_PLUGIN_SCRIPT_BYTES) {
+        return json({ error: "Plugin script exceeds the 256 KB limit." }, 413);
+      }
+
+      const name = String(manifest.name || "").trim().slice(0, 48);
+      if (!name) return json({ error: "Plugin name is required." }, 400);
+      const id = sanitizeId(manifest.id || name);
+      if (!id) return json({ error: "Invalid plugin id." }, 400);
+      if (RESERVED_PLUGIN_IDS.has(id)) {
+        return json({ error: `Plugin id "${id}" is reserved for an official built-in plugin.` }, 409);
+      }
+      const author = String(session.username).trim().slice(0, 32);
+      const version = String(manifest.version || "1.0.0").trim().slice(0, 16) || "1.0.0";
+      const description = String(manifest.description || "").trim().slice(0, 160);
+      if (!description) return json({ error: "Plugin description is required." }, 400);
+      const icon = sanitizeId(manifest.icon || "plug") || "plug";
+      const permissions = Array.isArray(manifest.permissions)
+        ? manifest.permissions.filter((p) => typeof p === "string" && ALLOWED_PERMISSIONS.has(p))
+        : [];
+      const settings = Array.isArray(manifest.settings) ? manifest.settings.slice(0, 24) : [];
+      const homepage = typeof manifest.homepage === "string" && /^https?:\/\//i.test(manifest.homepage.trim())
+        ? manifest.homepage.trim().slice(0, 200)
+        : null;
+
+      const index = await readIndex(env.MARKETPLACE_BUCKET);
+      const existing = index.plugins.find((p) => p.id === id);
+      if (existing && (existing.verified || (existing.author_id && existing.author_id !== session.sub))) {
+        return json({ error: `A plugin with id "${id}" is already owned by another author.` }, 409);
+      }
+
+      const cleanManifest = {
+        id,
+        name,
+        author,
+        version,
+        description,
+        verified: false,
+        builtin: false,
+        icon,
+        permissions,
+        settings,
+        entry: "main.js",
+        ...(homepage ? { homepage } : {}),
+      };
+
+      const entry = {
+        id,
+        name,
+        author,
+        author_id: session.sub,
+        version,
+        description,
+        verified: false,
+        builtin: false,
+        icon,
+        permissions,
+        ...(homepage ? { homepage } : {}),
+        bundle_url: `${baseUrl}/plugins/${id}/bundle.json`,
+      };
+
+      const bundle = { manifest: cleanManifest, script };
+      const autoPublishPlugins = String(env.AUTO_PUBLISH_PLUGINS || "false").toLowerCase() === "true";
+
+      if (autoPublishPlugins) {
+        await env.MARKETPLACE_BUCKET.put(`plugins/${id}/bundle.json`, JSON.stringify(bundle, null, 2), {
+          httpMetadata: { contentType: "application/json; charset=utf-8" },
+        });
+        const idx = index.plugins.findIndex((p) => p.id === id);
+        if (idx >= 0) index.plugins[idx] = entry;
+        else index.plugins.push(entry);
+        await writeIndex(env.MARKETPLACE_BUCKET, index);
+
+        await notifyDiscord(env, `New Marketplace Plugin Published: ${name}`, [
+          { name: "ID", value: `\`${id}\``, inline: true },
+          { name: "Author", value: `${author} (\`${session.sub}\`)`, inline: true },
+          { name: "Permissions", value: permissions.length ? permissions.join(", ") : "none", inline: true },
+          { name: "Description", value: description },
+        ]);
+        return json({ status: "published", plugin: entry }, 201);
+      }
+
+      await env.MARKETPLACE_BUCKET.put(`pending-plugins/${id}.json`, JSON.stringify({ entry, bundle }), {
+        httpMetadata: { contentType: "application/json; charset=utf-8" },
+      });
+      await notifyDiscord(env, `New Plugin Pending Review: ${name}`, [
+        { name: "ID", value: `\`${id}\``, inline: true },
+        { name: "Author", value: `${author} (\`${session.sub}\`)`, inline: true },
+        { name: "Permissions", value: permissions.length ? permissions.join(", ") : "none", inline: true },
+        { name: "Approve", value: `\`POST /api/admin/plugins/${id}/approve\`` },
+      ]);
+      return json({ status: "pending", plugin: entry }, 202);
+    }
+
     // 6. Admin moderation endpoints
     const banMatch = request.method === "POST" && path.match(/^\/api\/admin\/users\/([0-9]+)\/ban$/);
     if (banMatch) {
@@ -547,6 +702,44 @@ export default {
         await writeIndex(env.MARKETPLACE_BUCKET, index);
         await env.MARKETPLACE_BUCKET.delete(`themes/${id}.css`);
         await env.MARKETPLACE_BUCKET.delete(`pending/${id}.json`);
+        return json({ status: "deleted", id });
+      }
+    }
+
+    const adminPluginMatch = path.match(/^\/api\/admin\/plugins\/([a-z0-9_-]+)(?:\/(approve|verify))?$/);
+    if (adminPluginMatch) {
+      if (!isAdmin(request, env)) return json({ error: "Unauthorized." }, 401);
+      const [, id, action] = adminPluginMatch;
+      const index = await readIndex(env.MARKETPLACE_BUCKET);
+
+      if (request.method === "POST" && action === "approve") {
+        const pending = await env.MARKETPLACE_BUCKET.get(`pending-plugins/${id}.json`);
+        if (!pending) return json({ error: "No pending plugin submission for that id." }, 404);
+        const { entry, bundle } = await pending.json();
+        await env.MARKETPLACE_BUCKET.put(`plugins/${id}/bundle.json`, JSON.stringify(bundle, null, 2), {
+          httpMetadata: { contentType: "application/json; charset=utf-8" },
+        });
+        const idx = index.plugins.findIndex((p) => p.id === id);
+        if (idx >= 0) index.plugins[idx] = entry;
+        else index.plugins.push(entry);
+        await writeIndex(env.MARKETPLACE_BUCKET, index);
+        await env.MARKETPLACE_BUCKET.delete(`pending-plugins/${id}.json`);
+        return json({ status: "published", plugin: entry });
+      }
+
+      if (request.method === "POST" && action === "verify") {
+        const plugin = index.plugins.find((p) => p.id === id);
+        if (!plugin) return json({ error: "Plugin not found." }, 404);
+        plugin.verified = !plugin.verified;
+        await writeIndex(env.MARKETPLACE_BUCKET, index);
+        return json({ status: "updated", plugin });
+      }
+
+      if (request.method === "DELETE" && !action) {
+        index.plugins = index.plugins.filter((p) => p.id !== id);
+        await writeIndex(env.MARKETPLACE_BUCKET, index);
+        await env.MARKETPLACE_BUCKET.delete(`plugins/${id}/bundle.json`);
+        await env.MARKETPLACE_BUCKET.delete(`pending-plugins/${id}.json`);
         return json({ status: "deleted", id });
       }
     }
