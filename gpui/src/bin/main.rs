@@ -140,7 +140,7 @@ fn main() {
             cx.spawn(async move |cx| {
                 use futures::StreamExt as _;
                 while wakes.next().await.is_some() {
-                    let _ = cx.update_window(handle, |_, window, _| openmouse_gpui::tray::show(window));
+                    openmouse_gpui::tray::show(cx, handle);
                 }
             })
             .detach();

@@ -691,7 +691,7 @@ mod imp {
 
     use futures::channel::mpsc;
     use futures::StreamExt as _;
-    use gpui_kit::{AnyWindowHandle, App, AppContext as _, Window};
+    use gpui_kit::{AnyWindowHandle, App, AppContext as _, AsyncApp, Window};
     use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
     use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 
@@ -708,14 +708,14 @@ mod imp {
 
     #[cfg(windows)]
     mod platform {
-        use gpui_kit::Window;
+        use gpui_kit::{AnyWindowHandle, AppContext as _, AsyncApp, Window};
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};
         use tray_icon::Icon;
 
         #[link(name = "user32")]
         extern "system" {
+            fn IsWindow(hwnd: isize) -> i32;
             fn ShowWindow(hwnd: isize, cmd: i32) -> i32;
-            fn ShowWindowAsync(hwnd: isize, cmd: i32) -> i32;
             fn IsIconic(hwnd: isize) -> i32;
         }
 
@@ -754,14 +754,21 @@ mod imp {
             }
         }
 
-        pub fn show_window(window: &mut Window) {
-            if let Some(hwnd) = hwnd_of(window) {
-                // Callers hold the App RefCell borrow, and ShowWindow re-enters GPUI's WndProc
-                // synchronously ("RefCell already borrowed"), so only post the request. The
-                // `activate_window` that follows takes the foreground from its own task.
-                unsafe {
-                    ShowWindowAsync(hwnd, if IsIconic(hwnd) != 0 { SW_RESTORE } else { SW_SHOW });
+        pub fn show_window(cx: &mut AsyncApp, window: AnyWindowHandle) {
+            let Some(hwnd) = cx.update_window(window, |_, window, _| hwnd_of(window)).ok().flatten() else {
+                return;
+            };
+            // Run outside GPUI's App RefCell borrow: ShowWindow re-enters GPUI's
+            // WndProc synchronously (WM_SHOWWINDOW / WM_ACTIVATE / WM_SIZE),
+            // which panics with "RefCell already borrowed" inside `update_window`.
+            // Keeping it synchronous here (rather than ShowWindowAsync) ensures
+            // the window is visible and un-minimized before `activate_window()`
+            // runs its foreground task.
+            unsafe {
+                if IsWindow(hwnd) == 0 {
+                    return;
                 }
+                ShowWindow(hwnd, if IsIconic(hwnd) != 0 { SW_RESTORE } else { SW_SHOW });
             }
         }
     }
@@ -769,7 +776,7 @@ mod imp {
     #[cfg(target_os = "macos")]
     pub(super) mod platform {
         use cocoa::base::{id, nil};
-        use gpui_kit::Window;
+        use gpui_kit::{AnyWindowHandle, AsyncApp, Window};
         use objc::{class, msg_send, sel, sel_impl};
         use tray_icon::Icon;
 
@@ -787,7 +794,7 @@ mod imp {
             }
         }
 
-        pub fn show_window(_window: &mut Window) {
+        pub fn show_window(_cx: &mut AsyncApp, _window: AnyWindowHandle) {
             unsafe {
                 let app: id = msg_send![class!(NSApplication), sharedApplication];
                 let _: () = msg_send![app, unhide: nil];
@@ -820,9 +827,9 @@ mod imp {
 
     /// Brings `window` back from the tray or from minimized, focuses it and
     /// tells the background loops someone is looking again.
-    pub fn show(window: &mut Window) {
-        platform::show_window(window);
-        window.activate_window();
+    pub fn show(cx: &mut AsyncApp, window: AnyWindowHandle) {
+        platform::show_window(cx, window);
+        let _ = cx.update_window(window, |_, window, _| window.activate_window());
         ACTIVITY.set_active(true);
     }
 
@@ -901,9 +908,7 @@ mod imp {
             let mut last_battery: Option<BatteryStatus> = None;
             while let Some(command) = queue.next().await {
                 match command {
-                    Command::Show => {
-                        let _ = cx.update_window(window, |_, window, _| show(window));
-                    }
+                    Command::Show => show(cx, window),
                     Command::Quit => {
                         crate::macro_runner::shutdown();
                         cx.update(|cx| cx.quit());
@@ -972,8 +977,9 @@ pub fn hide(_window: &gpui_kit::Window) {}
 /// Without a tray the window is never hidden, only possibly minimized or
 /// behind others: ask the window manager to bring it forward.
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
-pub fn show(window: &mut gpui_kit::Window) {
-    window.activate_window();
+pub fn show(cx: &mut gpui_kit::AsyncApp, window: gpui_kit::AnyWindowHandle) {
+    use gpui_kit::AppContext as _;
+    let _ = cx.update_window(window, |_, window, _| window.activate_window());
 }
 
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
