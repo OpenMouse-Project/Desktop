@@ -514,6 +514,7 @@ impl AppView {
         self._subscriptions.push(cx.observe_window_activation(window, |this: &mut Self, window, cx| {
             let active = window.is_window_active();
             crate::activity::ACTIVITY.set_active(active);
+            this.devices.button_mods = Default::default();
             if active {
                 this.scan_devices(cx);
             }
