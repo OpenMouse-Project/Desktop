@@ -149,6 +149,7 @@ export async function applyGameProfile(
   info: HidInterfaceInfo,
   profile: GameProfile,
   onApplied: (patch: Partial<MouseStatus>) => void,
+  status?: Partial<MouseStatus>,
 ): Promise<void> {
   const errors: string[] = [];
   const isLogitech = info.vendorId === 0x046d;
@@ -189,29 +190,53 @@ export async function applyGameProfile(
       }
     });
   } else {
+    // A profile apply replays every field it sets, but on devices where each
+    // write is a full config round trip (the X11 receiver above all) that
+    // stalls input when the value already matches. When the caller knows
+    // the current status, skip fields that already hold the target value and
+    // just align the reported status. Without a status (the WebHID path)
+    // everything writes, as before.
+    const sameDpi = profile.dpi !== undefined && status?.dpi === profile.dpi
+      && (profile.dpiY === undefined || status?.dpiY === profile.dpiY || status?.dpiY == null);
     if (profile.dpi !== undefined) {
-      await run("DPI", async () => {
-        const applied = await setDpi(info, profile.dpi!, profile.dpiY);
-        onApplied({ dpi: applied });
-      });
+      if (sameDpi) {
+        onApplied({ dpi: profile.dpi, ...(profile.dpiY !== undefined ? { dpiY: profile.dpiY } : {}) });
+      } else {
+        await run("DPI", async () => {
+          const applied = await setDpi(info, profile.dpi!, profile.dpiY);
+          onApplied({ dpi: applied });
+        });
+      }
     }
     if (profile.pollingRateHz !== undefined) {
-      await run("Polling rate", async () => {
-        const applied = await setPollingRate(info, profile.pollingRateHz!);
-        onApplied({ pollingRateHz: applied });
-      });
+      if (status?.pollingRateHz === profile.pollingRateHz) {
+        onApplied({ pollingRateHz: profile.pollingRateHz });
+      } else {
+        await run("Polling rate", async () => {
+          const applied = await setPollingRate(info, profile.pollingRateHz!);
+          onApplied({ pollingRateHz: applied });
+        });
+      }
     }
     if (profile.liftOffDistance !== undefined) {
-      await run("Lift-off distance", async () => {
-        const applied = await setLiftOffDistance(info, profile.liftOffDistance!);
-        onApplied({ liftOffDistance: applied });
-      });
+      if (status?.liftOffDistance != null && status.liftOffDistance === profile.liftOffDistance) {
+        onApplied({ liftOffDistance: profile.liftOffDistance });
+      } else {
+        await run("Lift-off distance", async () => {
+          const applied = await setLiftOffDistance(info, profile.liftOffDistance!);
+          onApplied({ liftOffDistance: applied });
+        });
+      }
     }
     if (profile.gamingSurfaceMode !== undefined) {
-      await run("Gaming surface", async () => {
-        const applied = await setGamingSurfaceMode(info, profile.gamingSurfaceMode!);
-        onApplied({ gamingSurfaceMode: applied });
-      });
+      if (status?.gamingSurfaceMode != null && status.gamingSurfaceMode === profile.gamingSurfaceMode) {
+        onApplied({ gamingSurfaceMode: profile.gamingSurfaceMode });
+      } else {
+        await run("Gaming surface", async () => {
+          const applied = await setGamingSurfaceMode(info, profile.gamingSurfaceMode!);
+          onApplied({ gamingSurfaceMode: applied });
+        });
+      }
     }
   }
 

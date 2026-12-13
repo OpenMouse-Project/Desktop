@@ -408,6 +408,32 @@ impl AppView {
     }
 
     pub(crate) fn set_focused_game(&mut self, focused: Option<String>, cx: &mut Context<Self>) {
+        // Debounce focus flicks (quick alt-tab away and back): each real
+        // transition starts a profile apply/restore whose config writes
+        // visibly stall the mouse, so a sub-second round trip should never
+        // start one. The settle only runs the transition it was scheduled
+        // for; a newer focus change supersedes it via the generation.
+        // The poll loop calls this at most every 2 s, so the 400 ms timer
+        // normally resolves on the next poll - the delay only matters
+        // across polls, which is exactly the flick window.
+        self.focus_gen += 1;
+        let gen = self.focus_gen;
+        let focused = focused.clone();
+        cx.spawn(async move |view, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(400))
+                .await;
+            let _ = view.update(cx, |v: &mut Self, cx| {
+                if v.focus_gen != gen {
+                    return;
+                }
+                v.apply_focus_settle(focused, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn apply_focus_settle(&mut self, focused: Option<String>, cx: &mut Context<Self>) {
         let Some(left) = std::mem::replace(&mut self.focused_game, focused) else {
             return self.sync_profiles(None, cx);
         };

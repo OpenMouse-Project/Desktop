@@ -62,7 +62,7 @@ const ATTACK_SHARK_VENDOR_ID = 0x1d57;
 const X11_DPI_PRODUCT_IDS = new Set([0xfa55, 0xfa60]);
 
 /** The receiver pid is shared with GearHub and R1 units, so the driver's own family decides. */
-function readsX11Configuration(info: HidInterfaceInfo, client: SupportedClient): boolean {
+export function readsX11Configuration(info: HidInterfaceInfo, client: SupportedClient): boolean {
   if (info.vendorId !== ATTACK_SHARK_VENDOR_ID || !X11_DPI_PRODUCT_IDS.has(info.productId)) {
     return false;
   }

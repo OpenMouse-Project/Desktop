@@ -22,6 +22,7 @@ import { Takeover, type TakeoverClient } from "./logitech-takeover";
 import { LOGITECH_BUTTON_ACTIONS, factoryDirectoryForFormat } from "@openmouse/protocol/drivers/logitech/onboard-profiles";
 import { LOGITECH_COMMANDS, commandFor } from "./lib/logitech-commands";
 import { applyGameProfile } from "./lib/game-profiles";
+import { applyX11DpiEdits, type X11DpiEdits } from "./native-hid/write";
 import { describeControls, setPrefs, writeControl, writeLighting } from "./controls";
 import { razerSessionScope, syncRazerSessions } from "./razer-session";
 import { connectToInterface, listCandidateInterfaces, type CandidateInterface } from "./native-hid/scan";
@@ -351,14 +352,75 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
     if (isMockKey(key)) return "{}";
     const applied: Record<string, unknown> = {};
     const errors: string[] = [];
+    const status = lastStatus.get(key) ?? {};
     try {
-      await applyGameProfile(candidate.info, profile, (patch) => Object.assign(applied, patch));
+      await applyGameProfile(candidate.info, profile, (patch) => {
+        Object.assign(applied, patch);
+        Object.assign(status, patch);
+      }, status);
     } catch (error) {
       errors.push(error instanceof Error ? error.message : String(error));
     }
-    const status = lastStatus.get(key) ?? {};
     if (profile.controls && typeof profile.controls === "object") {
-      for (const [id, value] of Object.entries(profile.controls as Record<string, unknown>)) {
+      // A profile apply (or the restore on focus loss) replays every saved
+      // control. Rewriting a value the device already holds costs a full
+      // config round trip - on the X11 receiver that is a live read plus a
+      // gap-spaced confirmed write per field, several per transition, which
+      // stalls input visibly. Skip controls whose target already matches
+      // the value the tab descriptors report; batch what remains on a
+      // confirmed X11 into one DPI-report write. DPI-stage and processing
+      // controls are the ones that pile up here, so those are the ones
+      // compared and batched; everything else writes as before.
+      const currents = new Map<string, unknown>();
+      try {
+        const tabs = describeControls(candidate.brands[0] ?? "", status, lastCaps.get(key), razerSessionScope(candidate.info.key, candidate.info.connectionToken));
+        for (const section of [...(tabs.performance ?? []), ...(tabs.advanced ?? [])]) {
+          for (const control of section.controls ?? []) currents.set(control.id, control.current);
+        }
+      } catch { /* descriptors unavailable - write everything, as before */ }
+      const same = (a: unknown, b: unknown) => {
+        if (typeof a === "number" && typeof b === "number") return Math.abs(a - b) < 0.5;
+        return a === b;
+      };
+      const pending = Object.entries(profile.controls as Record<string, unknown>)
+        .filter(([id, value]) => !(currents.has(id) && same(currents.get(id), value)));
+      const edits: X11DpiEdits = {};
+      const rest: [string, unknown][] = [];
+      for (const [id, value] of pending) {
+        const stageX = /^perf\.stage\.x\.(\d+)$/.exec(id);
+        if (stageX) { (edits.stageValues ??= {})[Number(stageX[1])] = Number(value); }
+        else if (id === "perf.dpiStage") edits.activeStage = Number(value);
+        else if (id === "perf.angleSnapping") edits.angleSnap = Boolean(value);
+        else if (id === "perf.rippleControl") edits.rippleControl = Boolean(value);
+        else if (id === "perf.motionSync") edits.motionSync = Boolean(value);
+        else rest.push([id, value]);
+      }
+      const batched = edits.stageValues || edits.activeStage !== undefined
+        || edits.angleSnap !== undefined || edits.rippleControl !== undefined || edits.motionSync !== undefined;
+      if (batched) {
+        try {
+          const done = await applyX11DpiEdits(candidate.info, edits);
+          if (done) {
+            if (done.stageValues && Array.isArray(status.dpiStages)) {
+              for (const [index, dpi] of Object.entries(done.stageValues)) status.dpiStages[Number(index)] = dpi;
+            }
+            if (done.activeStage !== undefined) status.activeDpiStage = done.activeStage;
+            if (done.angleSnap !== undefined) status.angleSnapping = done.angleSnap;
+            if (done.rippleControl !== undefined) status.rippleControl = done.rippleControl;
+            if (done.motionSync !== undefined) status.motionSync = done.motionSync;
+          } else {
+            // Not a confirmed X11: replay the batchable controls one by one.
+            for (const [id, value] of pending) {
+              if (rest.some(([restId]) => restId === id)) continue;
+              try { await writeControl(candidate.info, status, id, value); }
+              catch (error) { errors.push(`${id}: ${error instanceof Error ? error.message : String(error)}`); }
+            }
+          }
+        } catch (error) {
+          errors.push(`DPI settings: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      }
+      for (const [id, value] of rest) {
         try {
           await writeControl(candidate.info, status, id, value);
         } catch (error) {

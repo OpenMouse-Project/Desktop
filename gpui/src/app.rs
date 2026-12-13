@@ -166,6 +166,9 @@ pub struct AppView {
     /// One per (game, device) whose profile is currently in control.
     profile_overrides: Vec<ProfileOverride>,
     focused_game: Option<String>,
+    /// Bumped on every focus change; a debounced focus settle only applies
+    /// while its generation is still current (see `set_focused_game`).
+    focus_gen: u64,
     /// (game, device) pairs with a write in flight, so none is applied twice.
     profile_inflight: Vec<(String, String)>,
     /// The device being edited on the profile screen (None: the first connected).
@@ -340,6 +343,7 @@ impl AppView {
             profile_editor: None,
             profile_overrides: Vec::new(),
             focused_game: None,
+            focus_gen: 0,
             profile_inflight: Vec::new(),
             profile_device: None,
             toast: None,
@@ -562,6 +566,7 @@ impl Default for AppView {
             profile_editor: None,
             profile_overrides: Vec::new(),
             focused_game: None,
+            focus_gen: 0,
             profile_inflight: Vec::new(),
             profile_device: None,
             toast: None,
