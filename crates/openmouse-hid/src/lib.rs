@@ -275,6 +275,8 @@ mod windows_hid_enumerate {
 /// Razer's USB vendor id.
 const RAZER_VENDOR_ID: u16 = 0x1532;
 
+const GLORIOUS_MODEL_O_WIRED: (u16, u16) = (0x258a, 0x0036);
+
 /// Devices whose feature reports must go *only* to interfaces whose descriptor
 /// declares the report, never to non-declaring siblings, for writes and reads
 /// alike (falling back to all splits only when no descriptor is readable).
@@ -288,12 +290,10 @@ const RAZER_VENDOR_ID: u16 = 0x1532;
 /// - Naga V2 HyperSpeed (0x00b4) rejects 9 of 10 collections with
 ///   ERROR_INVALID_FUNCTION on every command (#84).
 ///
-/// Routing directly from the parsed descriptors covers every current and future
-/// Razer PID without a hardcoded allowlist.
-// On the wired Model O/O-, only the vendor interface advertises reports 4/5.
-// An optional profile read can stall; the mouse input interface cannot answer it.
+/// The wired Glorious Model O/O- (258a:0036) declares reports 4/5 only on its
+/// vendor interface; the pointer interface cannot answer them.
 fn feature_reports_declaring_only(vendor_id: u16, product_id: u16) -> bool {
-    vendor_id == RAZER_VENDOR_ID || (vendor_id, product_id) == (0x258a, 0x0036)
+    vendor_id == RAZER_VENDOR_ID || (vendor_id, product_id) == GLORIOUS_MODEL_O_WIRED
 }
 
 /// The split indices a declaring-only request may use: those that declare the
@@ -1578,9 +1578,8 @@ pub fn hid_send_feature_report(
         // Remembered so a read that echoes these bytes back is recognised as
         // silence rather than an answer - see `is_unprocessed_echo`.
         group.last_sent.lock().insert(report_id, data.clone());
-        // For Razer, restrict to declaring interfaces when descriptors are
-        // readable, fanning out only across those declaring splits (and falling
-        // back to all splits only when no descriptor declares the report).
+        // Restrict to declaring interfaces when descriptors are readable,
+        // falling back to all splits only when no descriptor declares the report.
         let declaring_only = feature_reports_declaring_only(vendor_id, product_id);
         send_each(
             &group.splits,
@@ -2258,17 +2257,28 @@ mod tests {
 
     #[test]
     fn glorious_wired_profiles_use_only_the_declared_feature_interface() {
-        let pointer = [0x05,0x01,0x09,0x02,0xa1,0x01,0x75,0x08,0x95,0x01,0x81,0x02,0xc0];
-        let vendor = [0x06,0x00,0xff,0x09,0x01,0xa1,0x01,0x85,0x04,0x75,0x08,0x96,0x07,0x02,0xb1,0x02,
-                      0x85,0x05,0x95,0x05,0xb1,0x02,0xc0];
-        let layouts = [parse_report_descriptor(&pointer).unwrap().1, parse_report_descriptor(&vendor).unwrap().1];
-        for (report, length) in [(4,520),(5,6)] {
-            let declares: Vec<bool> = layouts.iter().map(|layout| layout.declares(report,true)).collect();
+        let pointer = [
+            0x05, 0x01, 0x09, 0x02, 0xa1, 0x01, 0x75, 0x08, 0x95, 0x01, 0x81, 0x02, 0xc0,
+        ];
+        let vendor = [
+            0x06, 0x00, 0xff, 0x09, 0x01, 0xa1, 0x01, 0x85, 0x04, 0x75, 0x08, 0x96, 0x07, 0x02,
+            0xb1, 0x02, 0x85, 0x05, 0x95, 0x05, 0xb1, 0x02, 0xc0,
+        ];
+        let layouts = [
+            parse_report_descriptor(&pointer).unwrap().1,
+            parse_report_descriptor(&vendor).unwrap().1,
+        ];
+        for (report, length) in [(4, 520), (5, 6)] {
+            let declares: Vec<bool> = layouts
+                .iter()
+                .map(|layout| layout.declares(report, true))
+                .collect();
             assert_eq!(declaring_only_splits(&declares), vec![1]);
-            assert_eq!(feature_read_len(&layouts[1],report,90),length);
+            assert_eq!(feature_read_len(&layouts[1], report, 90), length);
         }
-        assert!(feature_reports_declaring_only(0x258a,0x0036));
-        assert!(!feature_reports_declaring_only(0x258a,0x0033));
+        let (glorious, model_o) = GLORIOUS_MODEL_O_WIRED;
+        assert!(feature_reports_declaring_only(glorious, model_o));
+        assert!(!feature_reports_declaring_only(glorious, 0x0033));
     }
 
     /// Descriptor-based declaring-only routing applies to every Razer device

@@ -418,14 +418,12 @@ export const setLighting = (info: HidInterfaceInfo, lighting: MouseLighting): Pr
   withClient(info, "setLighting", async (client, beginConfirmation) => {
     if (!client.setLighting) throw new Error("setLighting not supported");
     const result = await client.setLighting(lighting);
-    if (result !== undefined || info.vendorId !== 0x258a || info.productId !== 0x0036)
+    if (result !== undefined || client.constructor.name !== "GloriousSinowealthHidClient")
       return result as MouseLighting;
-    // The SinoWealth setter verifies the stored profile block and resolves void.
-    // The desktop bridge requires a JSON value, not JSON.stringify(undefined).
     beginConfirmation();
     const status = await client.readStatus?.();
     const confirmed = status?.lighting;
-    if (!status?.ui?.settingsReady || !status.ui.valuesVerified || !confirmed || confirmed.mode !== lighting.mode)
+    if (!status?.ui?.valuesVerified || !confirmed || confirmed.mode !== lighting.mode)
       throw new LightingConfirmationError();
     return confirmed;
   });
