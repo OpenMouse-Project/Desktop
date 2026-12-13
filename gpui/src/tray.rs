@@ -715,7 +715,7 @@ mod imp {
         #[link(name = "user32")]
         extern "system" {
             fn ShowWindow(hwnd: isize, cmd: i32) -> i32;
-            fn SetForegroundWindow(hwnd: isize) -> i32;
+            fn ShowWindowAsync(hwnd: isize, cmd: i32) -> i32;
             fn IsIconic(hwnd: isize) -> i32;
         }
 
@@ -756,9 +756,11 @@ mod imp {
 
         pub fn show_window(window: &mut Window) {
             if let Some(hwnd) = hwnd_of(window) {
+                // Callers hold the App RefCell borrow, and ShowWindow re-enters GPUI's WndProc
+                // synchronously ("RefCell already borrowed"), so only post the request. The
+                // `activate_window` that follows takes the foreground from its own task.
                 unsafe {
-                    ShowWindow(hwnd, if IsIconic(hwnd) != 0 { SW_RESTORE } else { SW_SHOW });
-                    SetForegroundWindow(hwnd);
+                    ShowWindowAsync(hwnd, if IsIconic(hwnd) != 0 { SW_RESTORE } else { SW_SHOW });
                 }
             }
         }
