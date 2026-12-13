@@ -83,6 +83,7 @@ pub fn lookup(english: &str) -> Option<&'static str> {
 /// [`lookup`] can binary-search. Keep new entries in sort order (the test
 /// below enforces it).
 static ZH_CN: &[(&str, &str)] = &[
+    ("\"Playing …\" while a game from your library is running.", "游戏库中的游戏运行时显示“Playing …”。"),
     ("+ New macro", "+ 新建宏"),
     ("A short, quiet chime once your mouse has accepted a change.", "鼠标接受更改后播放一声轻柔的提示音。"),
     ("A short, quiet chime with each on-screen notification.", "每次屏幕通知时播放一声轻柔的提示音。"),
@@ -308,6 +309,7 @@ static ZH_CN: &[(&str, &str)] = &[
     ("Open-source libraries and protocols powering OpenMouse Desktop.", "为 OpenMouse Desktop 提供支持的开源库与协议。"),
     ("Open-source, driverless desktop configuration for gaming mice and keyboards - no bloat, no accounts, no telemetry.", "开源、免驱动的游戏鼠标与键盘桌面配置工具——无臃肿、无账号、无遥测。"),
     ("OpenMouse Marketplace", "OpenMouse 市场"),
+    ("OpenMouse crashed. A report was saved on this computer; nothing was sent.", "OpenMouse 崩溃了。报告已保存在这台电脑上，未发送任何内容。"),
     ("OpenMouse stays free and independent thanks to the people and companies backing it.", "OpenMouse 能保持免费与独立，离不开支持它的人和公司。"),
     ("Optional overrides for cards, titlebar, status indicators, and inputs. Leave blank for auto.", "可选覆盖卡片、标题栏、状态指示器和输入框的样式，留空则自动。"),
     ("Or run it in a terminal", "或在终端中运行"),
@@ -441,7 +443,6 @@ static ZH_CN: &[(&str, &str)] = &[
     ("Your installed version and release history", "你已安装的版本与发行历史"),
     ("Your mouse's current DPI and polling rate.", "你的鼠标当前的 DPI 与回报率。"),
     ("Your mouse's name, e.g. PRO X SUPERLIGHT 2c.", "你的鼠标名称，例如 PRO X SUPERLIGHT 2c。"),
-    ("\\\"Playing …\\\" while a game from your library is running.", "游戏库中的游戏运行时显示“Playing …”。"),
     ("active", "使用中"),
     ("by OpenMouse · Built-in", "由 OpenMouse 提供 · 内置"),
     ("charging", "充电中"),

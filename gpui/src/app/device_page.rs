@@ -448,8 +448,12 @@ impl AppView {
         .collect();
         for tab in tabs {
             tab_bar = tab_bar.child(self.chip(
-                format!("tab-{}", tab.label()),
-                if tile.keyboard && tab == DeviceTab::Buttons { "Macros".to_string() } else { tab.label().to_string() },
+                format!("tab-{}", tab.id_key()),
+                if tile.keyboard && tab == DeviceTab::Buttons {
+                    crate::i18n::t("Macros").to_string()
+                } else {
+                    tab.label().to_string()
+                },
                 self.devices.tab == tab,
                 cx,
                 move |this, cx| {

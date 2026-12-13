@@ -59,6 +59,16 @@ impl AppView {
         self.refresh_supported_once(cx);
         if self.supported_search.is_none() {
             self.supported_search = Some(Self::new_supported_search(String::new(), window, cx));
+            self.supported_search_language = crate::i18n::language();
+        } else if self.supported_search_language != crate::i18n::language() {
+            // The placeholder is baked into the cached InputState at creation;
+            // refresh it in place after a language switch, keeping the
+            // current query untouched.
+            self.supported_search_language = crate::i18n::language();
+            if let Some((state, _)) = &self.supported_search {
+                let placeholder = crate::i18n::t("Search brand or model");
+                state.update(cx, |state, cx| state.set_placeholder(placeholder, window, cx));
+            }
         }
     }
 
@@ -68,6 +78,7 @@ impl AppView {
         if let Some((state, _)) = self.supported_search.take() {
             let query = state.read(cx).value().to_string();
             self.supported_search = Some(Self::new_supported_search(query, window, cx));
+            self.supported_search_language = crate::i18n::language();
         }
     }
 

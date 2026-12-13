@@ -106,6 +106,23 @@ pub(super) enum DeviceTab {
 }
 
 impl DeviceTab {
+    /// Stable, untranslated key for element ids. Never derive an id from
+    /// [`Self::label`]: translations can collide (Buttons and Keys are both
+    /// 按键 in Simplified Chinese), which would break tab clicks.
+    pub(super) fn id_key(self) -> &'static str {
+        match self {
+            DeviceTab::Overview => "overview",
+            DeviceTab::Performance => "performance",
+            DeviceTab::Buttons => "buttons",
+            DeviceTab::Lighting => "lighting",
+            DeviceTab::Receiver => "receiver",
+            DeviceTab::Advanced => "advanced",
+            DeviceTab::Profiles => "profiles",
+            DeviceTab::Actuation => "actuation",
+            DeviceTab::Keys => "keys",
+        }
+    }
+
     pub(super) fn label(self) -> &'static str {
         crate::i18n::t(match self {
             DeviceTab::Overview => "Overview",
