@@ -1254,8 +1254,10 @@ impl AppView {
                         );
                         if let Some(note) = readout.status_banner_text() {
                             crate::logging::log(&format!(
-                                "[device] {} ({}) settings unavailable (settingsReady={}): {}",
-                                tile.name, tile.brand, readout.settings_ready, note
+                                "[device] {} ({}) {} (settingsReady={}): {}",
+                                tile.name, tile.brand,
+                                if readout.settings_ready { "device notice" } else { "settings unavailable" },
+                                readout.settings_ready, note
                             ));
                         }
                         tile.status = TileStatus::Connected(readout);

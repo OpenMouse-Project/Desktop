@@ -199,6 +199,7 @@ export interface WritableClient {
   setWheelAcceleration?(enabled: boolean): Promise<unknown>;
   setAngleTuning?(value: number): Promise<unknown>;
   setLighting?(lighting: MouseLighting): Promise<unknown>;
+  readStatus?(): Promise<MouseStatus>;
   // ── brand-specific setters (each only exists on that brand's driver) ──
   // Endgame Gear (egg-op1)
   setSlamclickFilter?(enabled: boolean): Promise<unknown>;
@@ -242,6 +243,8 @@ export type SensorMode = NonNullable<MouseStatus["sensorMode"]>;
 export type UsbSpeed = NonNullable<MouseStatus["usbSpeed"]>;
 export type PrimaryButton = NonNullable<MouseStatus["primaryButton"]>;
 
+type WriteAction<T> = (client: WritableClient, beginConfirmation: () => void) => Promise<T>;
+
 /**
  * Opens each candidate driver for `info` in turn and runs `action` against
  * the first whose `open()` and the action both succeed within their own
@@ -256,7 +259,7 @@ export type PrimaryButton = NonNullable<MouseStatus["primaryButton"]>;
 async function withClient<T>(
   info: HidInterfaceInfo,
   label: string,
-  action: (client: WritableClient) => Promise<T>,
+  action: WriteAction<T>,
 ): Promise<T> {
   // `Retrying`, not plain `withHidOpenLock`: this is the click-path writer for
   // every brand the Logitech-specific path doesn't cover (it is where the
@@ -268,10 +271,17 @@ async function withClient<T>(
   return withHidOpenLockRetrying(info.key, () => withClientLocked(info, label, action));
 }
 
+// A setter completed, so a failed confirmation must not trigger another write.
+class LightingConfirmationError extends Error {
+  constructor() {
+    super("The command completed, but the saved lighting could not be confirmed. Reconnect and check the displayed mode before retrying.");
+  }
+}
+
 async function withClientLocked<T>(
   info: HidInterfaceInfo,
   label: string,
-  action: (client: WritableClient) => Promise<T>,
+  action: WriteAction<T>,
 ): Promise<T> {
   const attempts: string[] = [];
   const candidates = candidatesForDevice(info);
@@ -288,6 +298,9 @@ async function withClientLocked<T>(
     // that says "queued, not processed" can arrive while the status walk's
     // last request is still being processed on the mouse.
     for (let attempt = 0; attempt < DEVICE_BUSY_RETRIES; attempt += 1) {
+      let confirming = false;
+      let expired = false;
+      let pendingAction: Promise<T> | undefined;
       try {
         await withTimeout(client.open(), OPEN_TIMEOUT_MS, `${name}.open()`);
         if (typeof (client as { resolveDeviceIndex?: () => Promise<void> }).resolveDeviceIndex === "function") {
@@ -297,7 +310,12 @@ async function withClientLocked<T>(
             `${name}.resolveDeviceIndex()`,
           );
         }
-        const result = await withTimeout(action(client), ACTION_TIMEOUT_MS, `${name}.${label}`);
+        pendingAction = action(client, () => {
+          // An expired setter must not start a new read after losing its lock.
+          if (expired) throw new LightingConfirmationError();
+          confirming = true;
+        });
+        const result = await withTimeout(pendingAction, ACTION_TIMEOUT_MS, `${name}.${label}`);
         await client.close().catch(() => undefined);
         if (attempt > 0) {
           void invoke("log_line", {
@@ -306,7 +324,13 @@ async function withClientLocked<T>(
         }
         return result;
       } catch (error) {
+        expired = true;
+        // Racing the deadline does not cancel the protocol's readStatus walk.
+        // Drain it under the same lock before closing or allowing another walk.
+        if (confirming) await pendingAction?.catch(() => undefined);
         await client.close().catch(() => undefined);
+        if (error instanceof LightingConfirmationError) throw error;
+        if (confirming) throw new LightingConfirmationError();
         message = error instanceof Error ? error.message : String(error);
         if (!isQueuedNotProcessedError(message)) {
           if (isTransportDisconnectError(message)) dropRetainedClients(info.key);
@@ -391,9 +415,17 @@ export const setPerformanceMode = (info: HidInterfaceInfo, enabled: boolean): Pr
   });
 
 export const setLighting = (info: HidInterfaceInfo, lighting: MouseLighting): Promise<MouseLighting> =>
-  withClient(info, "setLighting", async (client) => {
+  withClient(info, "setLighting", async (client, beginConfirmation) => {
     if (!client.setLighting) throw new Error("setLighting not supported");
-    return (await client.setLighting(lighting)) as MouseLighting;
+    const result = await client.setLighting(lighting);
+    if (result !== undefined || client.constructor.name !== "GloriousSinowealthHidClient")
+      return result as MouseLighting;
+    beginConfirmation();
+    const status = await client.readStatus?.();
+    const confirmed = status?.lighting;
+    if (!status?.ui?.valuesVerified || !confirmed || confirmed.mode !== lighting.mode)
+      throw new LightingConfirmationError();
+    return confirmed;
   });
 
 export const setHyperMode = (info: HidInterfaceInfo, enabled: boolean): Promise<boolean> =>
