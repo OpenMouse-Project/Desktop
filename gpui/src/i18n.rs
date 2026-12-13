@@ -80,20 +80,33 @@ fn language_for_locale(locale: &str) -> Language {
     }
 }
 
-/// The operating system's preferred language, without new dependencies:
-/// the locale environment variables on Unix, `GetUserDefaultLocaleName`
-/// on Windows, and `AppleLocale` on macOS (GUI apps there often have no
-/// locale variables set).
-fn system_language() -> Language {
-    for var in ["LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE"] {
-        if let Ok(value) = std::env::var(var) {
-            // LANGUAGE is a colon-separated preference list; take the first.
-            let first = value.split(':').next().unwrap_or_default();
-            if !first.is_empty() && first != "C" && first != "POSIX" {
-                return language_for_locale(first);
+/// Language from the Unix locale environment variables, in precedence
+/// order `LC_ALL`, `LANGUAGE`, `LC_MESSAGES`, `LANG` (gettext gives
+/// `LANGUAGE`, a colon-separated preference list, priority over `LANG`).
+/// The first non-empty variable decides; an explicit `C`/`POSIX` locale
+/// means English messages and stops the search instead of falling
+/// through to a lower-precedence variable.
+fn language_from_locale_vars(vars: impl Fn(&str) -> Option<String>) -> Option<Language> {
+    for var in ["LC_ALL", "LANGUAGE", "LC_MESSAGES", "LANG"] {
+        if let Some(value) = vars(var) {
+            let first = value.split(':').next().unwrap_or_default().trim();
+            if first.is_empty() {
+                continue;
             }
+            if first == "C" || first == "POSIX" {
+                return Some(Language::English);
+            }
+            return Some(language_for_locale(first));
         }
     }
+    None
+}
+
+/// The platform's own locale setting, without new dependencies:
+/// `GetUserDefaultLocaleName` on Windows and `AppleLocale` on macOS
+/// (GUI apps there often have no locale variables set). `None` on other
+/// platforms, where the environment variables are the source.
+fn native_system_language() -> Option<Language> {
     #[cfg(windows)]
     {
         // SAFETY: fixed-size buffer, the API writes at most `len` UTF-16
@@ -109,7 +122,7 @@ fn system_language() -> Language {
             let written = GetUserDefaultLocaleName(buffer.as_mut_ptr(), buffer.len() as i32);
             if written > 1 {
                 let name = String::from_utf16_lossy(&buffer[..(written - 1) as usize]);
-                return language_for_locale(&name);
+                return Some(language_for_locale(&name));
             }
         }
     }
@@ -120,11 +133,21 @@ fn system_language() -> Language {
             .output()
         {
             if output.status.success() {
-                return language_for_locale(&String::from_utf8_lossy(&output.stdout));
+                return Some(language_for_locale(&String::from_utf8_lossy(
+                    &output.stdout,
+                )));
             }
         }
     }
-    Language::English
+    None
+}
+
+/// The operating system's preferred language: the platform locale setting
+/// where one exists, otherwise the Unix locale environment variables.
+fn system_language() -> Language {
+    native_system_language()
+        .or_else(|| language_from_locale_vars(|var| std::env::var(var).ok()))
+        .unwrap_or(Language::English)
 }
 
 static CURRENT: AtomicU8 = AtomicU8::new(0);
@@ -590,5 +613,48 @@ mod tests {
         for locale in ["en", "en_US.UTF-8", "en-GB", "fr_FR", "C", ""] {
             assert_eq!(language_for_locale(locale), Language::English, "{locale}");
         }
+    }
+
+    #[test]
+    fn locale_variable_precedence() {
+        let vars = |pairs: &[(&str, &str)]| {
+            let pairs: Vec<(String, String)> = pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect();
+            move |name: &str| {
+                pairs
+                    .iter()
+                    .find(|(k, _)| k == name)
+                    .map(|(_, v)| v.clone())
+            }
+        };
+        // LANGUAGE beats LANG, as in gettext.
+        assert_eq!(
+            language_from_locale_vars(vars(&[
+                ("LANG", "en_US.UTF-8"),
+                ("LANGUAGE", "zh_CN:en"),
+            ])),
+            Some(Language::SimplifiedChinese)
+        );
+        // An explicit C locale stops the search with English.
+        assert_eq!(
+            language_from_locale_vars(vars(&[("LC_ALL", "C"), ("LANG", "zh_CN.UTF-8")])),
+            Some(Language::English)
+        );
+        // LC_ALL beats everything else.
+        assert_eq!(
+            language_from_locale_vars(vars(&[
+                ("LC_ALL", "zh_CN.UTF-8"),
+                ("LANGUAGE", "en"),
+            ])),
+            Some(Language::SimplifiedChinese)
+        );
+        // Empty values fall through; no variables means no opinion.
+        assert_eq!(
+            language_from_locale_vars(vars(&[("LC_ALL", ""), ("LANG", "zh_CN.UTF-8")])),
+            Some(Language::SimplifiedChinese)
+        );
+        assert_eq!(language_from_locale_vars(vars(&[])), None);
     }
 }
