@@ -390,6 +390,7 @@ interface X11DpiState {
   activeStage?: number;
   angleSnap?: boolean;
   rippleControl?: boolean;
+  motionSync?: boolean;
   enabledMask?: number;
   base?: Uint8Array;
 }
@@ -457,6 +458,11 @@ export function applyX11DpiEdits(info: HidInterfaceInfo, edits: X11DpiEdits): Pr
       if (edits.angleSnap !== undefined) { state.angleSnap = edits.angleSnap; applied.angleSnap = edits.angleSnap; }
       if (edits.rippleControl !== undefined) { state.rippleControl = edits.rippleControl; applied.rippleControl = edits.rippleControl; }
       if (edits.motionSync !== undefined) {
+        // The report builder takes motionSync from state (config.motionSync)
+        // and rewrites byte 4's 0x10 bit from it, so flipping the base alone
+        // would be overwritten. Set both: state for the builder, base copy
+        // for the rollback-preserving state.base the driver keeps.
+        state.motionSync = edits.motionSync;
         if (edits.motionSync) base[4] |= 0x10;
         else base[4] &= ~0x10;
         applied.motionSync = edits.motionSync;

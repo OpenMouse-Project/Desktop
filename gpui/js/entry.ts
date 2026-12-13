@@ -23,6 +23,33 @@ import { LOGITECH_BUTTON_ACTIONS, factoryDirectoryForFormat } from "@openmouse/p
 import { LOGITECH_COMMANDS, commandFor } from "./lib/logitech-commands";
 import { applyGameProfile } from "./lib/game-profiles";
 import { applyX11DpiEdits, type X11DpiEdits } from "./native-hid/write";
+
+/** Controls the batched X11 edit in write.ts can carry in one report write. */
+const batchableControl = (id: string) =>
+  /^perf\.stage\.x\.\d+$/.test(id)
+  || id === "perf.dpiStage"
+  || id === "perf.angleSnapping"
+  || id === "perf.rippleControl"
+  || id === "perf.motionSync";
+
+/**
+ * The `status` field a live write maintains for a control, where one
+ * exists. Controls with no entry here keep a possibly-stale descriptor
+ * value, so applyProfile must not skip them on that cache (see its
+ * unchanged filter). Keep in sync with controls.ts writeControl /
+ * dpi-stages.ts writeStage.
+ */
+function maintainedStatusField(id: string): string | undefined {
+  if (/^perf\.stage\.x\.\d+$/.test(id)) return "dpiStages";
+  switch (id) {
+    case "perf.dpiStage": return "activeDpiStage";
+    case "perf.angleSnapping": return "angleSnapping";
+    case "perf.rippleControl": return "rippleControl";
+    case "perf.motionSync": return "motionSync";
+    case "perf.angleTuning": return "angleTuning";
+    default: return undefined;
+  }
+}
 import { describeControls, setPrefs, writeControl, writeLighting } from "./controls";
 import { razerSessionScope, syncRazerSessions } from "./razer-session";
 import { connectToInterface, listCandidateInterfaces, type CandidateInterface } from "./native-hid/scan";
@@ -375,15 +402,34 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
       try {
         const tabs = describeControls(candidate.brands[0] ?? "", status, lastCaps.get(key), razerSessionScope(candidate.info.key, candidate.info.connectionToken));
         for (const section of [...(tabs.performance ?? []), ...(tabs.advanced ?? [])]) {
-          for (const control of section.controls ?? []) currents.set(control.id, control.current);
+          for (const control of section.controls ?? []) {
+            // Record the control's step so the unchanged check below can use
+            // a tolerance derived from its own precision (see `same`).
+            currents.set(control.id, { current: control.current, step: (control as any).step });
+          }
         }
       } catch { /* descriptors unavailable - write everything, as before */ }
-      const same = (a: unknown, b: unknown) => {
-        if (typeof a === "number" && typeof b === "number") return Math.abs(a - b) < 0.5;
+      // Unchanged means equal at the control's own precision: a step-sized
+      // tolerance for stepped controls, exact equality otherwise. A flat
+      // 0.5 would swallow real changes on fine controls (actuation points
+      // step 0.01 mm, lift-off 0.1 mm, curve gains 0.01).
+      const same = (meta: { current: unknown; step?: unknown } | undefined, b: unknown) => {
+        if (!meta) return false;
+        const a = meta.current;
+        if (typeof a === "number" && typeof b === "number") {
+          const step = typeof meta.step === "number" && meta.step > 0 ? meta.step : 0;
+          return step > 0 ? Math.abs(a - b) < step / 2 : a === b;
+        }
         return a === b;
       };
+      // Only replay controls the skip can prove: a DPI-report control is in
+      // the batched set below; anything else is skipped only when
+      // writeControl maintains its status field (see maintainedStatusField).
+      // An unmaintained cache would suppress a required restore when it has
+      // gone stale since the last connect.
       const pending = Object.entries(profile.controls as Record<string, unknown>)
-        .filter(([id, value]) => !(currents.has(id) && same(currents.get(id), value)));
+        .filter(([id, value]) => !(currents.has(id) && same(currents.get(id) as { current: unknown; step?: unknown }, value)
+          && (batchableControl(id) || maintainedStatusField(id) !== undefined)));
       const edits: X11DpiEdits = {};
       const rest: [string, unknown][] = [];
       for (const [id, value] of pending) {
@@ -475,6 +521,17 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
       const status = lastStatus.get(key) ?? {};
       const id = action.slice("control:".length);
       await writeControl(info, status, id, value);
+      // writeControl maintains `status` for only a few controls (see
+      // maintainedStatusField); patch the rest here from the confirmed
+      // write so a later profile apply's unchanged check reads the value
+      // the device actually holds, not the one from connect time. Stage
+      // values are already patched by writeStage into dpiStages.
+      const field = maintainedStatusField(id);
+      if (field && field !== "dpiStages") {
+        status[field] = field === "activeDpiStage" || field === "angleTuning"
+          ? Number(value)
+          : Boolean(value);
+      }
       // A few controls decide which others are shown (a Starlight X switch in
       // TMR mode gains its analog settings, a magnetic button's rapid trigger its
       // sensitivity); their write returns the new layout.

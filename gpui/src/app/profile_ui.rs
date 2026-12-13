@@ -391,7 +391,47 @@ impl AppView {
             let text = format!("{} has a profile - apply it in Games", self.game_name(id));
             self.announce(text, false, true, cx);
         }
+        // A focused game launching with a focus-only auto-apply profile
+        // applies immediately: the user is looking at the game, and the
+        // 400 ms focus debounce exists for focus *transitions*, not for
+        // first entry. Focus is normally already on the game by the time
+        // its process appears, but accept the live foreground window too
+        // so a launch that wins the race against the 2 s focus poll is not
+        // left waiting for the next poll.
+        if self.focused_game.as_deref() != Some(id) && self.foreground_names_game(id) {
+            self.focused_game = Some(id.to_string());
+            self.focus_gen += 1;
+        }
         self.sync_running_profiles(cx);
+    }
+
+    /// True when the foreground window's process is one of this game's
+    /// executables (basename match, the same rule the watcher uses).
+    fn foreground_names_game(&self, game_id: &str) -> bool {
+        let Some(pid) = crate::proc::foreground_pid() else { return false };
+        let mut system = sysinfo::System::new();
+        system.refresh_processes_specifics(
+            sysinfo::ProcessesToUpdate::Some(&[sysinfo::Pid::from_u32(pid)]),
+            true,
+            sysinfo::ProcessRefreshKind::nothing(),
+        );
+        let Some(process) = system.process(sysinfo::Pid::from_u32(pid)) else { return false };
+        let Some(exe) = process.exe() else { return false };
+        let name = exe
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if name.is_empty() {
+            return false;
+        }
+        self.games
+            .iter()
+            .find(|g| g.id == game_id)
+            .is_some_and(|g| g.executables.iter().any(|e| {
+                let base = e.rsplit(['/', '\\']).next().unwrap_or(e).to_ascii_lowercase();
+                !base.is_empty() && base == name
+            }))
     }
 
     /// Applies every auto-apply profile that should be in force: for each game
@@ -425,6 +465,20 @@ impl AppView {
                 .await;
             let _ = view.update(cx, |v: &mut Self, cx| {
                 if v.focus_gen != gen {
+                    return;
+                }
+                // Revalidate against the view's current focus, not just the
+                // generation. The generation advances only when the watcher
+                // reports a change, and it polls every 2 s, so a flick that
+                // departs (settle for `None` scheduled) and returns within
+                // one poll re-reports the game before the timer expires:
+                // `focused_game` is the game again, the generation has
+                // moved on, and this settle would wrongly restore it.
+                // Suppress when the game this settle would restore away
+                // from is focused again; a sustained departure (focus
+                // still away at settle time) restores as before.
+                if matches!(&v.focused_game, Some(game) if focused.as_deref() != Some(game.as_str())) {
+                    // Focus is on a game again - this departure is stale.
                     return;
                 }
                 v.apply_focus_settle(focused, cx);

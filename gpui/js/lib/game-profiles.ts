@@ -196,8 +196,11 @@ export async function applyGameProfile(
     // the current status, skip fields that already hold the target value and
     // just align the reported status. Without a status (the WebHID path)
     // everything writes, as before.
+    // Skip only when both axes already hold their targets: X against
+    // profile.dpi, Y against its effective target (profile.dpiY, else dpi).
+    // Without a reported Y the write stays - it cannot prove Y matches.
     const sameDpi = profile.dpi !== undefined && status?.dpi === profile.dpi
-      && (profile.dpiY === undefined || status?.dpiY === profile.dpiY || status?.dpiY == null);
+      && status?.dpiY != null && status.dpiY === (profile.dpiY ?? profile.dpi);
     if (profile.dpi !== undefined) {
       if (sameDpi) {
         onApplied({ dpi: profile.dpi, ...(profile.dpiY !== undefined ? { dpiY: profile.dpiY } : {}) });
