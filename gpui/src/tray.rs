@@ -69,6 +69,7 @@ pub struct BatteryStatus {
     pub theme: TrayBatteryTheme,
     pub alert_threshold: u8,
     pub estimate: Option<String>,
+    pub light_taskbar: bool,
 }
 
 pub(crate) fn format_tooltip(status: Option<&BatteryStatus>) -> String {
@@ -98,13 +99,28 @@ pub(crate) fn render_battery_rgba(
     charging: bool,
     theme: TrayBatteryTheme,
     alert_threshold: u8,
+    light: bool,
 ) -> Vec<u8> {
     match theme {
-        TrayBatteryTheme::Percent => render_percent_rgba(percent, charging, alert_threshold),
-        TrayBatteryTheme::Pill => render_pill_battery_rgba(percent, charging),
-        TrayBatteryTheme::Minimal => render_outline_battery_rgba(percent, charging, true),
-        TrayBatteryTheme::Classic => render_outline_battery_rgba(percent, charging, false),
+        TrayBatteryTheme::Percent => render_percent_rgba(percent, charging, alert_threshold, light),
+        TrayBatteryTheme::Pill => render_pill_battery_rgba(percent, charging, light),
+        TrayBatteryTheme::Minimal => render_outline_battery_rgba(percent, charging, true, light),
+        TrayBatteryTheme::Classic => render_outline_battery_rgba(percent, charging, false, light),
     }
+}
+
+#[cfg(windows)]
+pub fn light_taskbar() -> bool {
+    use winreg::enums::HKEY_CURRENT_USER;
+    winreg::RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")
+        .and_then(|key| key.get_value::<u32, _>("SystemUsesLightTheme"))
+        .is_ok_and(|value| value == 1)
+}
+
+#[cfg(not(windows))]
+pub fn light_taskbar() -> bool {
+    false
 }
 
 #[cfg(windows)]
@@ -191,7 +207,7 @@ fn draw_bolt(set_px: &mut impl FnMut(usize, usize, [u8; 4]), color: [u8; 4]) {
     }
 }
 
-fn render_outline_battery_rgba(percent: u8, charging: bool, monochrome: bool) -> Vec<u8> {
+fn render_outline_battery_rgba(percent: u8, charging: bool, monochrome: bool, light: bool) -> Vec<u8> {
     const SIZE: usize = 32;
     let percent = percent.min(100);
     let mut buf = vec![0u8; SIZE * SIZE * 4];
@@ -206,6 +222,8 @@ fn render_outline_battery_rgba(percent: u8, charging: bool, monochrome: bool) ->
     let fill_color = if monochrome {
         if !charging && percent <= 15 {
             [239, 68, 68, 255]
+        } else if light {
+            [40, 42, 50, 255]
         } else {
             [244, 244, 248, 255]
         }
@@ -215,6 +233,8 @@ fn render_outline_battery_rgba(percent: u8, charging: bool, monochrome: bool) ->
 
     let outline = if !charging && percent <= 15 {
         [239, 68, 68, 255]
+    } else if light {
+        [64, 68, 78, 255]
     } else {
         [218, 222, 230, 255]
     };
@@ -254,14 +274,14 @@ fn render_outline_battery_rgba(percent: u8, charging: bool, monochrome: bool) ->
     }
 
     if charging {
-        let bolt_color = if monochrome { [24, 24, 28, 255] } else { [255, 255, 255, 255] };
+        let bolt_color = if monochrome && !light { [24, 24, 28, 255] } else { [255, 255, 255, 255] };
         draw_bolt(&mut set_px, bolt_color);
     }
 
     buf
 }
 
-fn render_pill_battery_rgba(percent: u8, charging: bool) -> Vec<u8> {
+fn render_pill_battery_rgba(percent: u8, charging: bool, light: bool) -> Vec<u8> {
     const SIZE: usize = 32;
     let percent = percent.min(100);
     let mut buf = vec![0u8; SIZE * SIZE * 4];
@@ -275,7 +295,13 @@ fn render_pill_battery_rgba(percent: u8, charging: bool) -> Vec<u8> {
 
     let fill_color = level_color(percent, charging);
     let empty_bg = [72, 76, 86, 220];
-    let nub_color = if percent >= 95 { fill_color } else { [180, 186, 196, 235] };
+    let nub_color = if percent >= 95 {
+        fill_color
+    } else if light {
+        [110, 116, 128, 235]
+    } else {
+        [180, 186, 196, 235]
+    };
 
     // Solid rounded pill body: x in [2..26] (24px wide), y in [8..24] (16px tall).
     let fill_x = if percent == 0 { 2 } else { 2 + ((percent as usize * 24 + 50) / 100).max(2) };
@@ -306,21 +332,22 @@ fn render_pill_battery_rgba(percent: u8, charging: bool) -> Vec<u8> {
     buf
 }
 
-fn percent_text_color(percent: u8, charging: bool, alert_threshold: u8) -> [u8; 4] {
+fn percent_text_color(percent: u8, charging: bool, alert_threshold: u8, light: bool) -> [u8; 4] {
+    let plain = if light { [32, 34, 42, 255] } else { [255, 255, 255, 255] };
     if charging {
-        return [255, 255, 255, 255];
+        return plain;
     }
     let warning_threshold = alert_threshold.saturating_add(20).max(50);
     if percent <= alert_threshold {
         [239, 68, 68, 255] // red at or below alert threshold
     } else if percent <= warning_threshold {
-        [250, 204, 21, 255] // yellow below warning threshold
+        if light { [180, 120, 0, 255] } else { [250, 204, 21, 255] }
     } else {
-        [255, 255, 255, 255] // white
+        plain
     }
 }
 
-fn render_percent_rgba(percent: u8, charging: bool, alert_threshold: u8) -> Vec<u8> {
+fn render_percent_rgba(percent: u8, charging: bool, alert_threshold: u8, light: bool) -> Vec<u8> {
     const SIZE: usize = 32;
     let percent = percent.min(100);
     let mut buf = vec![0u8; SIZE * SIZE * 4];
@@ -332,7 +359,7 @@ fn render_percent_rgba(percent: u8, charging: bool, alert_threshold: u8) -> Vec<
         }
     };
 
-    let text_color = percent_text_color(percent, charging, alert_threshold);
+    let text_color = percent_text_color(percent, charging, alert_threshold, light);
 
     const DIGITS_5X7: [[u8; 7]; 10] = [
         [0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110],
@@ -414,6 +441,7 @@ mod linux_imp {
                         status.charging,
                         status.theme,
                         status.alert_threshold,
+                        status.light_taskbar,
                     ),
                     32,
                     32,
@@ -804,8 +832,8 @@ mod imp {
         }
     }
 
-    fn battery_icon(percent: u8, charging: bool, theme: TrayBatteryTheme, alert_threshold: u8) -> Option<Icon> {
-        Icon::from_rgba(render_battery_rgba(percent, charging, theme, alert_threshold), 32, 32).ok()
+    fn battery_icon(percent: u8, charging: bool, theme: TrayBatteryTheme, alert_threshold: u8, light: bool) -> Option<Icon> {
+        Icon::from_rgba(render_battery_rgba(percent, charging, theme, alert_threshold, light), 32, 32).ok()
     }
 
     /// Creates the tray icon and makes closing `window` hide it. Returns
@@ -889,7 +917,7 @@ mod imp {
                         match &last_battery {
                             Some(b) => {
                                 let _ = tray.set_icon(
-                                    battery_icon(b.percent, b.charging, b.theme, b.alert_threshold)
+                                    battery_icon(b.percent, b.charging, b.theme, b.alert_threshold, b.light_taskbar)
                                         .or_else(platform::icon),
                                 );
                                 #[cfg(target_os = "macos")]
@@ -965,6 +993,7 @@ mod tests {
             theme: TrayBatteryTheme::Classic,
             alert_threshold: 15,
             estimate: None,
+            light_taskbar: false,
         };
         assert_eq!(format_tooltip(Some(&status)), "Superlight 2 - 84%");
         assert_eq!(format_menu_status(Some(&status)), "Superlight 2 · 84%");
@@ -1000,27 +1029,43 @@ mod tests {
         };
         for theme in TrayBatteryTheme::ALL {
             for (pct, charging) in [(0, false), (10, false), (20, false), (45, false), (84, false), (100, true)] {
-                let rgba = render_battery_rgba(pct, charging, theme, 15);
+                let rgba = render_battery_rgba(pct, charging, theme, 15, false);
                 assert_eq!(rgba.len(), 32 * 32 * 4);
                 assert_eq!(px_at(&rgba, 0, 0)[3], 0);
             }
         }
         // Classic: 0% has empty interior; 100% fills the full interior; colors match level.
-        assert_eq!(px_at(&render_battery_rgba(0, false, TrayBatteryTheme::Classic, 15), 6, 16)[3], 0);
-        assert_eq!(px_at(&render_battery_rgba(10, false, TrayBatteryTheme::Classic, 15), 6, 16), [239, 68, 68, 255]);
-        assert_eq!(px_at(&render_battery_rgba(40, false, TrayBatteryTheme::Classic, 15), 6, 16), [245, 158, 11, 255]);
-        assert_eq!(px_at(&render_battery_rgba(85, false, TrayBatteryTheme::Classic, 15), 6, 16), [34, 197, 94, 255]);
-        assert_eq!(px_at(&render_battery_rgba(100, false, TrayBatteryTheme::Classic, 15), 22, 16), [34, 197, 94, 255]);
+        assert_eq!(px_at(&render_battery_rgba(0, false, TrayBatteryTheme::Classic, 15, false), 6, 16)[3], 0);
+        assert_eq!(px_at(&render_battery_rgba(10, false, TrayBatteryTheme::Classic, 15, false), 6, 16), [239, 68, 68, 255]);
+        assert_eq!(px_at(&render_battery_rgba(40, false, TrayBatteryTheme::Classic, 15, false), 6, 16), [245, 158, 11, 255]);
+        assert_eq!(px_at(&render_battery_rgba(85, false, TrayBatteryTheme::Classic, 15, false), 6, 16), [34, 197, 94, 255]);
+        assert_eq!(px_at(&render_battery_rgba(100, false, TrayBatteryTheme::Classic, 15, false), 22, 16), [34, 197, 94, 255]);
         // Minimal: stays monochrome above 15%, turns red at <= 15%.
-        assert_eq!(px_at(&render_battery_rgba(85, false, TrayBatteryTheme::Minimal, 15), 6, 16), [244, 244, 248, 255]);
-        assert_eq!(px_at(&render_battery_rgba(15, false, TrayBatteryTheme::Minimal, 15), 6, 16), [239, 68, 68, 255]);
+        assert_eq!(px_at(&render_battery_rgba(85, false, TrayBatteryTheme::Minimal, 15, false), 6, 16), [244, 244, 248, 255]);
+        assert_eq!(px_at(&render_battery_rgba(15, false, TrayBatteryTheme::Minimal, 15, false), 6, 16), [239, 68, 68, 255]);
         // Percent: plain transparent background (no box/bar), white -> yellow -> red at alert_threshold.
-        let p_high = render_battery_rgba(71, false, TrayBatteryTheme::Percent, 20);
+        let p_high = render_battery_rgba(71, false, TrayBatteryTheme::Percent, 20, false);
         assert_eq!(px_at(&p_high, 16, 28)[3], 0);
         assert_eq!(px_at(&p_high, 1, 6), [255, 255, 255, 255]);
-        let p_warn = render_battery_rgba(35, false, TrayBatteryTheme::Percent, 20);
+        let p_warn = render_battery_rgba(35, false, TrayBatteryTheme::Percent, 20, false);
         assert_eq!(px_at(&p_warn, 4, 6), [250, 204, 21, 255]);
-        let p_alert = render_battery_rgba(20, false, TrayBatteryTheme::Percent, 20);
+        let p_alert = render_battery_rgba(20, false, TrayBatteryTheme::Percent, 20, false);
         assert_eq!(px_at(&p_alert, 4, 6), [239, 68, 68, 255]);
+    }
+
+    #[test]
+    fn a_light_taskbar_gets_dark_outlines_and_digits_but_keeps_level_colors() {
+        let px_at = |rgba: &[u8], x: usize, y: usize| -> [u8; 4] {
+            let i = (y * 32 + x) * 4;
+            [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
+        };
+        let classic = render_battery_rgba(85, false, TrayBatteryTheme::Classic, 15, true);
+        assert_eq!(px_at(&classic, 2, 16), [64, 68, 78, 255]);
+        assert_eq!(px_at(&classic, 6, 16), [34, 197, 94, 255]);
+        assert_eq!(px_at(&render_battery_rgba(85, false, TrayBatteryTheme::Minimal, 15, true), 6, 16), [40, 42, 50, 255]);
+        assert_eq!(px_at(&render_battery_rgba(10, false, TrayBatteryTheme::Classic, 15, true), 2, 16), [239, 68, 68, 255]);
+        assert_eq!(px_at(&render_battery_rgba(71, false, TrayBatteryTheme::Percent, 20, true), 1, 6), [32, 34, 42, 255]);
+        assert_eq!(px_at(&render_battery_rgba(35, false, TrayBatteryTheme::Percent, 20, true), 4, 6), [180, 120, 0, 255]);
+        assert_eq!(px_at(&render_battery_rgba(85, false, TrayBatteryTheme::Classic, 15, false), 2, 16), [218, 222, 230, 255]);
     }
 }
