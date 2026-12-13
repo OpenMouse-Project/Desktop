@@ -207,7 +207,10 @@ export async function applyGameProfile(
       } else {
         await run("DPI", async () => {
           const applied = await setDpi(info, profile.dpi!, profile.dpiY);
-          onApplied({ dpi: applied });
+          // setDpi confirms only X. Clear dpiY in the patch so a stale Y in
+          // the caller's status cannot satisfy a later apply's skip check
+          // (sameDpi requires a reported Y equal to its target).
+          onApplied({ dpi: applied, dpiY: undefined });
         });
       }
     }

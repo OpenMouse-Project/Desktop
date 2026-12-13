@@ -467,19 +467,27 @@ impl AppView {
                 if v.focus_gen != gen {
                     return;
                 }
-                // Revalidate against the view's current focus, not just the
-                // generation. The generation advances only when the watcher
-                // reports a change, and it polls every 2 s, so a flick that
-                // departs (settle for `None` scheduled) and returns within
-                // one poll re-reports the game before the timer expires:
-                // `focused_game` is the game again, the generation has
-                // moved on, and this settle would wrongly restore it.
-                // Suppress when the game this settle would restore away
-                // from is focused again; a sustained departure (focus
-                // still away at settle time) restores as before.
-                if matches!(&v.focused_game, Some(game) if focused.as_deref() != Some(game.as_str())) {
-                    // Focus is on a game again - this departure is stale.
-                    return;
+                // Revalidate against a fresh foreground observation, not
+                // just the generation and the previously committed
+                // `focused_game`. The watcher polls every 2 s, so a flick
+                // that departs and returns between polls never advances the
+                // generation, and a departure that returns *after* the
+                // timer but before the next poll would still look
+                // committed. At settle time, ask the OS which process is
+                // in front now:
+                // - back on the game being left: suppress the restore (the
+                //   flick never really left, for profile purposes);
+                // - still away (or on another game): process the sustained
+                //   departure through apply_focus_settle, which restores
+                //   the left game's settings and applies the newly focused
+                //   game's profile.
+                // Where focus cannot be observed (Linux), the observation
+                // is unknown and the settle proceeds as before.
+                let left = v.focused_game.clone();
+                if let Some(game) = &left {
+                    if v.foreground_names_game(game) {
+                        return;
+                    }
                 }
                 v.apply_focus_settle(focused, cx);
             });

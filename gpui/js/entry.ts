@@ -549,8 +549,27 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
       onboard.dpi = typeof value === "number" ? value : value.x;
       if (typeof value !== "number") onboard.dpiY = value.y;
     }
+    // Manual writes (below) confirm their result but nothing wrote it into
+    // lastStatus, so a later profile apply compared against connect-time
+    // values and could skip a needed setter (game-profiles.ts). Patch the
+    // confirmed fields here, on both the Logitech-onboard return and the
+    // generic switch below. DPI clears dpiY: setDpi confirms only X.
+    const patchManual = (applied: unknown) => {
+      const s = lastStatus.get(key);
+      if (!s) return;
+      if (action === "dpi") {
+        s.dpi = typeof applied === "number" ? applied : Number((applied as any)?.x ?? applied);
+        s.dpiY = undefined;
+      } else if (action === "pollingRate") {
+        s.pollingRateHz = Number(applied);
+      } else if (action === "liftOff") {
+        s.liftOffDistance = applied;
+      } else if (action === "surface") {
+        s.gamingSurfaceMode = applied;
+      }
+    };
     if (brand === "Logitech" && (action === "dpi" || action === "pollingRate" || action === "liftOff") && onboard?.deviceMode === "Onboard" && onboard?.onboardProfileFormat?.writable) {
-      return JSON.stringify(await withLogitechClient(info, `profile ${action}`, async (client: any) => {
+      const applied = await withLogitechClient(info, `profile ${action}`, async (client: any) => {
         const profile = (await client.readOnboardProfiles()).find((p: any) => p.isCurrent);
         if (!profile) throw new Error("Couldn't find the profile the mouse is running.");
         if (action === "liftOff") {
@@ -573,7 +592,9 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
         }
         await client.setCurrentProfile(profile.sector);
         return typeof value === "number" ? value : { x: Math.round(value.x), y: Math.round(value.y) };
-      }));
+      });
+      patchManual(applied);
+      return JSON.stringify(applied);
     }
     switch (action) {
       case "dpi": {
@@ -581,28 +602,39 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
         // Incott keeps the axes apart only through its own setter.
         if (typeof value !== "number" && has("setAxisDpi")) {
           await genericCall(info, "setAxisDpi", Math.round(value.x), Math.round(value.y));
+          patchManual(Math.round(value.x));
           return JSON.stringify(Math.round(value.x));
         }
         // The Instant A825 has no ordinary DPI setter.
         if (has("setLiveDpi") && !has("setDpi")) {
           const dpi = Math.round(typeof value === "number" ? value : value.x);
           await genericCall(info, "setLiveDpi", dpi);
+          patchManual(dpi);
           return JSON.stringify(dpi);
         }
         // A number moves both axes; {x, y} sets them apart (mice that report
         // separate axes, with X and Y unlinked).
-        return JSON.stringify(
-          typeof value === "number"
-            ? await w.setDpi(info, Math.round(value))
-            : await w.setDpi(info, Math.round(value.x), Math.round(value.y)),
-        );
+        const dpi = typeof value === "number"
+          ? await w.setDpi(info, Math.round(value))
+          : await w.setDpi(info, Math.round(value.x), Math.round(value.y));
+        patchManual(dpi);
+        return JSON.stringify(dpi);
       }
-      case "pollingRate":
-        return JSON.stringify(await w.setPollingRate(info, value));
-      case "liftOff":
-        return JSON.stringify(await w.setLiftOffDistance(info, value));
-      case "surface":
-        return JSON.stringify(await w.setGamingSurfaceMode(info, value));
+      case "pollingRate": {
+        const applied = await w.setPollingRate(info, value);
+        patchManual(applied);
+        return JSON.stringify(applied);
+      }
+      case "liftOff": {
+        const applied = await w.setLiftOffDistance(info, value);
+        patchManual(applied);
+        return JSON.stringify(applied);
+      }
+      case "surface": {
+        const applied = await w.setGamingSurfaceMode(info, value);
+        patchManual(applied);
+        return JSON.stringify(applied);
+      }
       default:
         throw new Error(`Unknown action ${action}`);
     }
