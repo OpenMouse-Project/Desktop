@@ -50,7 +50,7 @@ impl AppView {
             .items_center()
             .justify_between()
             .gap_3()
-            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child("Sensitivity (DPI)"));
+            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(crate::i18n::t("Sensitivity (DPI)")));
         if let Some(c) = find("perf.stageCount".into()) {
             let (now, most) = (c.current.as_u64().unwrap_or(count as u64), c.options.len() as u64);
             let step = |label: &'static str, to: u64, enabled: bool, cx: &mut Context<Self>| {
@@ -177,7 +177,7 @@ impl AppView {
                 h_flex()
                     .gap_3()
                     .items_center()
-                    .child(div().w(px(48.)).text_sm().text_color(muted).child("Colour"))
+                    .child(div().w(px(48.)).text_sm().text_color(muted).child(crate::i18n::t("Colour")))
                     .child(swatches),
             );
         }

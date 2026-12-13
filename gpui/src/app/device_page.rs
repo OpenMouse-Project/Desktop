@@ -71,7 +71,7 @@ impl AppView {
             .border_color(cx.theme().primary)
             .bg(cx.theme().sidebar)
             .shadow_lg()
-            .child(div().text_sm().text_color(fg).child("You have unsaved changes"))
+            .child(div().text_sm().text_color(fg).child(crate::i18n::t("You have unsaved changes")))
             .child(
                 h_flex()
                     .gap_2()
@@ -79,7 +79,7 @@ impl AppView {
                         Button::new("revert")
                             .ghost()
                             .compact()
-                            .label("Revert")
+                            .label(crate::i18n::t("Revert"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.devices.staged = Staged::default();
                                 this.devices.write_error = None;
@@ -200,7 +200,7 @@ impl AppView {
                     if unread {
                         col = col.child(
                             Button::new("stages-read-again")
-                                .label("Read DPI stages")
+                                .label(crate::i18n::t("Read DPI stages"))
                                 .on_click(cx.listener(|this, _, _, cx| this.load_onboard_profiles(cx))),
                         );
                     }
@@ -283,8 +283,8 @@ impl AppView {
                                         cx.notify();
                                     })),
                                 )
-                                .child(div().text_sm().text_color(fg).child("Link X and Y"))
-                                .child(div().text_xs().text_color(muted).child("Move both axes together")),
+                                .child(div().text_sm().text_color(fg).child(crate::i18n::t("Link X and Y")))
+                                .child(div().text_xs().text_color(muted).child(crate::i18n::t("Move both axes together"))),
                         );
                     }
                     let now = if (cur_y - current).abs() > 0.5 { format!("now {current:.0} (Y {cur_y:.0})") } else { format!("now {current:.0}") };
@@ -316,7 +316,7 @@ impl AppView {
                     }
                     let mut card = section("Polling rate", cx).child(h_flex().child(row.when(read_only, |r| r.opacity(0.45))));
                     if read_only {
-                        card = card.child(div().text_xs().text_color(muted).child("This mouse reports its polling rate but doesn't let it be changed."));
+                        card = card.child(div().text_xs().text_color(muted).child(crate::i18n::t("This mouse reports its polling rate but doesn't let it be changed.")));
                     }
                     col = col.child(card);
                 }
@@ -400,7 +400,7 @@ impl AppView {
                 .text_color(cx.theme().danger)
                 .child(format!("Could not read this device: {error}"))
                 .into_any_element(),
-            _ => div().text_sm().text_color(muted).child("Connecting…").into_any_element(),
+            _ => div().text_sm().text_color(muted).child(crate::i18n::t("Connecting…")).into_any_element(),
         };
 
         let firmware = match &tile.status {

@@ -787,7 +787,7 @@ impl AppView {
                         h_flex()
                             .gap_2()
                             .items_center()
-                            .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(fg).child("Auto-apply"))
+                            .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(fg).child(crate::i18n::t("Auto-apply")))
                             .child(
                                 Switch::new("profile-auto")
                                     .checked(active_profile.auto_apply)
@@ -803,7 +803,7 @@ impl AppView {
                             h_flex()
                                 .gap_2()
                                 .items_center()
-                                .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(fg).child("Only while in focus"))
+                                .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(fg).child(crate::i18n::t("Only while in focus")))
                                 .child(
                                     Switch::new("profile-focus-only")
                                         .checked(active_profile.focus_only)
@@ -819,7 +819,7 @@ impl AppView {
                         Button::new("profile-apply")
                             .primary()
                             .compact()
-                            .label("Apply now")
+                            .label(crate::i18n::t("Apply now"))
                             .disabled(!active_profile.is_meaningful())
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if applying.is_meaningful() {
@@ -831,7 +831,7 @@ impl AppView {
                         row.child(
                             Button::new("profile-clear")
                                 .compact()
-                                .label("Clear")
+                                .label(crate::i18n::t("Clear"))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.ask_before_clearing_profile(&gid_clear, &dev_clear, cx);
                                 })),
@@ -845,7 +845,7 @@ impl AppView {
             toolbar = toolbar.child(
                 Button::new("custom-remove")
                     .compact()
-                    .label("Remove")
+                    .label(crate::i18n::t("Remove"))
                     .on_click(cx.listener(move |this, _, _, cx| this.ask_before_removing_game(&gid_remove, cx))),
             );
         }
@@ -863,7 +863,7 @@ impl AppView {
                         Button::new("profile-back")
                             .ghost()
                             .icon(IconName::ArrowLeft)
-                            .tooltip("Back to games")
+                            .tooltip(crate::i18n::t("Back to games"))
                             .accessibility_label("Back to games")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.profile_editor = None;
@@ -920,7 +920,7 @@ impl AppView {
             None => div()
                 .text_sm()
                 .text_color(muted)
-                .child("No device found. Connect a mouse and it will appear here.")
+                .child(crate::i18n::t("No device found. Connect a mouse and it will appear here."))
                 .into_any_element(),
             Some(tile) => {
                 let virtual_tile = tile_with_profile(tile, &active_profile);

@@ -268,7 +268,7 @@ impl AppView {
                             .ghost()
                             .compact()
                             .icon(IconName::Pencil)
-                            .tooltip("Rename")
+                            .tooltip(crate::i18n::t("Rename"))
                             .accessibility_label("Rename device")
                             .on_click(cx.listener(|this, _, window, cx| this.start_device_name_edit(window, cx))),
                     )
@@ -278,7 +278,7 @@ impl AppView {
                                 .ghost()
                                 .compact()
                                 .icon(IconName::RotateCcw)
-                                .tooltip("Reset name")
+                                .tooltip(crate::i18n::t("Reset name"))
                                 .accessibility_label("Reset name")
                                 .on_click(cx.listener(move |this, _, _, cx| this.reset_device_name(&reset_key, cx))),
                         )
@@ -312,7 +312,7 @@ impl AppView {
                     .opacity(0.)
                     .group_hover("device-art", |style| style.opacity(1.))
                     .child(Icon::new(IconName::Image).size(px(32.)))
-                    .child("Change picture"),
+                    .child(crate::i18n::t("Change picture")),
             )
             .child(
                 h_flex()
@@ -328,7 +328,7 @@ impl AppView {
                                 .ghost()
                                 .compact()
                                 .icon(IconName::RotateCcw)
-                                .tooltip("Reset picture")
+                                .tooltip(crate::i18n::t("Reset picture"))
                                 .accessibility_label("Reset picture")
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();

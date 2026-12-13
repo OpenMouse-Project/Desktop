@@ -107,7 +107,7 @@ pub(super) enum DeviceTab {
 
 impl DeviceTab {
     pub(super) fn label(self) -> &'static str {
-        match self {
+        crate::i18n::t(match self {
             DeviceTab::Overview => "Overview",
             DeviceTab::Performance => "Performance",
             DeviceTab::Buttons => "Buttons",
@@ -117,7 +117,7 @@ impl DeviceTab {
             DeviceTab::Profiles => "Profiles",
             DeviceTab::Actuation => "Actuation",
             DeviceTab::Keys => "Keys",
-        }
+        })
     }
 }
 

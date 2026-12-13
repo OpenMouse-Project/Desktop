@@ -429,7 +429,7 @@ impl AppView {
             .child(
                 Button::new("confirm-cancel")
                     .ghost()
-                    .label("Cancel")
+                    .label(crate::i18n::t("Cancel"))
                     .on_click(cx.listener(|this, _, _, cx| this.answer_confirm(false, cx))),
             )
             .child(

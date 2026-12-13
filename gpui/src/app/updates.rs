@@ -100,7 +100,7 @@ pub(super) fn release_row(entry: &crate::changelog::Entry, current: bool, c: Pag
                         .child(format!("v{}", entry.version)),
                 )
                 .child(div().text_xs().text_color(c.muted).child(display_date(&entry.date)))
-                .children(current.then(|| div().text_xs().font_weight(FontWeight::MEDIUM).text_color(c.accent).child("Installed"))),
+                .children(current.then(|| div().text_xs().font_weight(FontWeight::MEDIUM).text_color(c.accent).child(crate::i18n::t("Installed")))),
         )
         .child(changes)
         .into_any_element()
@@ -266,7 +266,7 @@ impl AppView {
         let on_click = cx.listener(|this, _, _, cx| this.check_for_updates_now(cx));
         let check_button = Button::new("check-updates")
             .compact()
-            .label("Check for updates")
+            .label(crate::i18n::t("Check for updates"))
             .loading(checking)
             .disabled(checking)
             .on_click(on_click)
@@ -325,7 +325,7 @@ impl AppView {
                         .pt_2()
                         .text_xs()
                         .text_color(colors.accent)
-                        .child("Verifying SHA-256 checksum…")
+                        .child(crate::i18n::t("Verifying SHA-256 checksum…"))
                         .into_any_element(),
                 ),
                 UpdateState::Installing => Some(
@@ -333,7 +333,7 @@ impl AppView {
                         .pt_2()
                         .text_xs()
                         .text_color(colors.accent)
-                        .child("Launching installer and restarting…")
+                        .child(crate::i18n::t("Launching installer and restarting…"))
                         .into_any_element(),
                 ),
                 UpdateState::Failed(err) => Some(
@@ -369,7 +369,7 @@ impl AppView {
             buttons = buttons.child(
                 Button::new("view-release")
                     .compact()
-                    .label("View release")
+                    .label(crate::i18n::t("View release"))
                     .on_click(cx.listener(|_, _, _, cx| {
                         cx.open_url("https://github.com/OpenMouse-Project/Desktop/releases/latest")
                     })),
@@ -429,8 +429,8 @@ impl AppView {
                     .flex_col()
                     .gap_1()
                     .pt_2()
-                    .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).text_color(c.fg).child("Updates"))
-                    .child(div().text_sm().text_color(c.muted).child("Your installed version and release history"))
+                    .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).text_color(c.fg).child(crate::i18n::t("Updates")))
+                    .child(div().text_sm().text_color(c.muted).child(crate::i18n::t("Your installed version and release history")))
                     .into_any_element(),
                 1 => div()
                     .flex()
@@ -470,8 +470,8 @@ impl AppView {
                     .gap_1()
                     .pt_6()
                     .pb_1()
-                    .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(c.fg).child("Release notes"))
-                    .children(entries.is_empty().then(|| div().text_sm().text_color(c.muted).child("No release notes yet.")))
+                    .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(c.fg).child(crate::i18n::t("Release notes")))
+                    .children(entries.is_empty().then(|| div().text_sm().text_color(c.muted).child(crate::i18n::t("No release notes yet."))))
                     .into_any_element(),
                 n => match entries.get(n - UPDATES_LEADING_ROWS) {
                     Some(entry) => release_row(entry, entry.version == APP_VERSION, c),

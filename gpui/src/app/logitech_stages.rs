@@ -308,11 +308,11 @@ impl AppView {
         let header = h_flex()
             .justify_between()
             .items_center()
-            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child("Sensitivity (DPI)"))
+            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(crate::i18n::t("Sensitivity (DPI)")))
             .child(
                 h_flex()
                     .gap_2()
-                    .child(div().text_xs().text_color(muted).child("Slots in use"))
+                    .child(div().text_xs().text_color(muted).child(crate::i18n::t("Slots in use")))
                     .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(format!("{used} / {MOST}"))),
             );
 
@@ -375,7 +375,7 @@ impl AppView {
                         }))
                         .child(Input::new(input).small().disabled(busy))
                     }
-                    None => cell.justify_center().text_sm().text_color(muted).child("Off"),
+                    None => cell.justify_center().text_sm().text_color(muted).child(crate::i18n::t("Off")),
                 }
             };
             let slider = |y_axis: bool| {

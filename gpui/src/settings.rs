@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::i18n::Language;
 use crate::native_window::OverlayCorner;
 use crate::theme::ThemeChoice;
 use crate::tray::TrayBatteryTheme;
@@ -158,6 +159,9 @@ struct StoredSettings {
     /// shortcut that restores a remapped left mouse button.
     #[serde(default = "default_true")]
     rescue_hotkey: bool,
+    /// Interface language id (`en`, `zh-CN`); see `crate::i18n`.
+    #[serde(default = "default_language")]
+    language: String,
 }
 
 fn default_tray_battery_theme() -> String {
@@ -168,6 +172,9 @@ fn default_low_battery_threshold() -> u8 {
 }
 fn default_obs_theme() -> String {
     "card".to_string()
+}
+fn default_language() -> String {
+    Language::default().as_str().to_string()
 }
 fn default_true() -> bool {
     true
@@ -227,6 +234,7 @@ impl Default for StoredSettings {
             low_battery_threshold: default_low_battery_threshold(),
             auto_check_updates: true,
             rescue_hotkey: true,
+            language: default_language(),
         }
     }
 }
@@ -281,6 +289,7 @@ pub struct Settings {
     pub low_battery_threshold: u8,
     pub auto_check_updates: bool,
     pub rescue_hotkey: bool,
+    pub language: Language,
 }
 
 impl Default for Settings {
@@ -336,6 +345,7 @@ impl Settings {
         let stored: StoredSettings = settings_path()
             .and_then(|path| read_json(&path))
             .unwrap_or_default();
+        crate::i18n::set_language(Language::parse(&stored.language));
         Self {
             dynamic_hex: stored.dynamic_hex.map(|[r, g, b]| (r, g, b)),
             launch_on_startup: stored.launch_on_startup,
@@ -376,6 +386,7 @@ impl Settings {
             low_battery_threshold: stored.low_battery_threshold.clamp(5, 50),
             auto_check_updates: stored.auto_check_updates,
             rescue_hotkey: stored.rescue_hotkey,
+            language: Language::parse(&stored.language),
         }
     }
 
@@ -426,6 +437,7 @@ impl Settings {
             low_battery_threshold: self.low_battery_threshold,
             auto_check_updates: self.auto_check_updates,
             rescue_hotkey: self.rescue_hotkey,
+            language: self.language.as_str().to_string(),
         };
         if let Ok(text) = serde_json::to_string_pretty(&stored) {
             let _ = write_atomic(&path, &text);

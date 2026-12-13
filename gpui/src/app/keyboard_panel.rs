@@ -464,7 +464,7 @@ impl AppView {
             _ => false,
         };
         if no_save {
-            return div().text_xs().text_color(cx.theme().muted_foreground).child("Changes are saved on the keyboard at once.");
+            return div().text_xs().text_color(cx.theme().muted_foreground).child(crate::i18n::t("Changes are saved on the keyboard at once."));
         }
         h_flex()
             .gap_3()
@@ -472,7 +472,7 @@ impl AppView {
             .child(
                 Button::new(SharedString::from(format!("kb-save-{scope}")))
                     .compact()
-                    .label("Save to keyboard")
+                    .label(crate::i18n::t("Save to keyboard"))
                     .disabled(self.keyboard.busy)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.keyboard_run("save", json!({ "scope": scope }), cx, |v, _, cx| {
@@ -485,7 +485,7 @@ impl AppView {
                 div()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
-                    .child("Changes work at once. Saving keeps them after the keyboard is unplugged."),
+                    .child(crate::i18n::t("Changes work at once. Saving keeps them after the keyboard is unplugged.")),
             )
     }
 
@@ -565,7 +565,7 @@ impl AppView {
                 "The keyboard has not been read yet."
             }));
             if !self.keyboard.busy {
-                col = col.child(h_flex().child(Button::new("kb-retry").compact().label("Read again").on_click(
+                col = col.child(h_flex().child(Button::new("kb-retry").compact().label(crate::i18n::t("Read again")).on_click(
                     cx.listener(|this, _, _, cx| {
                         let tab = this.devices.tab;
                         this.load_keyboard_tab(tab, cx);
@@ -582,7 +582,7 @@ impl AppView {
             };
         }
         if ready && self.keyboard.busy {
-            col = col.child(div().text_sm().text_color(muted).child("Working…"));
+            col = col.child(div().text_sm().text_color(muted).child(crate::i18n::t("Working…")));
         }
         if let Some(error) = &self.keyboard.error {
             col = col.child(div().text_sm().text_color(cx.theme().danger).child(error.clone()));
@@ -637,7 +637,7 @@ impl AppView {
                     .child(choose),
             )
             .child(grid)
-            .child(div().text_xs().text_color(muted).child("Click keys to select them. Each shows its actuation point in mm."));
+            .child(div().text_xs().text_color(muted).child(crate::i18n::t("Click keys to select them. Each shows its actuation point in mm.")));
 
         let count = self.keyboard.selected.len();
         // A board that keeps changes as they are made has nothing to save.
@@ -758,7 +758,7 @@ impl AppView {
             h_flex()
                 .gap_2()
                 .justify_end()
-                .child(Button::new("kb-discard").compact().ghost().label("Discard").disabled(!changed).on_click(cx.listener(
+                .child(Button::new("kb-discard").compact().ghost().label(crate::i18n::t("Discard")).disabled(!changed).on_click(cx.listener(
                     |this, _, _, cx| {
                         this.keyboard.draft.clear();
                         cx.notify();
@@ -806,7 +806,7 @@ impl AppView {
                     .child(layers),
             )
             .child(grid)
-            .child(div().text_xs().text_color(muted).child("Click a key to change it. Changed keys are in the accent colour."));
+            .child(div().text_xs().text_color(muted).child(crate::i18n::t("Click a key to change it. Changed keys are in the accent colour.")));
 
         // The picker needs exactly one key.
         let picked = (self.keyboard.selected.len() == 1)
@@ -852,7 +852,7 @@ impl AppView {
                         Button::new("kb-default")
                             .compact()
                             .ghost()
-                            .label("Use default")
+                            .label(crate::i18n::t("Use default"))
                             .disabled(now == standard || self.keyboard.busy)
                             .on_click(cx.listener(move |this, _, _, cx| this.assign_key(row, col, standard, cx))),
                     )),
@@ -955,7 +955,7 @@ impl AppView {
             .child(super::device_overview::card_title("Lighting", cx))
             .child(row("Backlight", power))
             .child(super::device_page::divider(cx))
-            .child(div().flex().flex_col().gap_2().child(div().text_sm().text_color(fg).child("Effect")).child(effects))
+            .child(div().flex().flex_col().gap_2().child(div().text_sm().text_color(fg).child(crate::i18n::t("Effect"))).child(effects))
             .child(super::device_page::divider(cx))
             .child(row("Brightness", self.light_stepper("brightness", lights.brightness, 10, 100, |l, v| l.brightness = v, cx)));
         if current.is_some_and(|e| e.speed) {
@@ -995,7 +995,7 @@ impl AppView {
         let note = div()
             .text_xs()
             .text_color(cx.theme().muted_foreground)
-            .child("Changes work at once and stay on the keyboard.");
+            .child(crate::i18n::t("Changes work at once and stay on the keyboard."));
         let mut page = div().flex().flex_col().gap_3().child(card).child(note);
         if let Some(board) = &self.keyboard.colours {
             page = page.child(self.render_key_paint(board, cx));
@@ -1041,7 +1041,7 @@ impl AppView {
             .child(
                 Button::new("kb-paint-all")
                     .compact()
-                    .label("Colour every key")
+                    .label(crate::i18n::t("Colour every key"))
                     .disabled(self.keyboard.busy)
                     .on_click(cx.listener(|this, _, _, cx| this.paint_keys(true, cx))),
             );
@@ -1051,7 +1051,7 @@ impl AppView {
                 div()
                     .text_xs()
                     .text_color(muted)
-                    .child("Pick keys, choose a colour and colour them. The keyboard shows these with the Custom effect, which is switched on for you."),
+                    .child(crate::i18n::t("Pick keys, choose a colour and colour them. The keyboard shows these with the Custom effect, which is switched on for you.")),
             )
             .child(h_flex().gap_1().child(pick("kb-colour-all", "All", true, cx)).child(pick("kb-colour-none", "Clear", false, cx)))
             .child(grid)

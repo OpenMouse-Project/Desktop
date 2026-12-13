@@ -36,7 +36,7 @@ impl AppView {
                             .text_xl()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(fg)
-                            .child("Overview"),
+                            .child(crate::i18n::t("Overview")),
                     )
                     .child(div().text_sm().text_color(muted).child(match devices.tiles.len() {
                         0 => "No mouse connected".to_string(),
@@ -118,7 +118,7 @@ impl AppView {
                     details = details.child(stats);
                 }
                 TileStatus::Connecting => {
-                    details = details.child(div().text_sm().text_color(muted).child("Connecting…"));
+                    details = details.child(div().text_sm().text_color(muted).child(crate::i18n::t("Connecting…")));
                 }
                 TileStatus::Failed(error) => {
                     details = details
@@ -132,7 +132,7 @@ impl AppView {
                             let key = tile.key.clone();
                             Button::new("retry")
                                 .compact()
-                                .label("Try again")
+                                .label(crate::i18n::t("Try again"))
                                 .on_click(cx.listener(move |this, _, _, cx| this.connect_tile(&key, false, cx)))
                         });
                 }
@@ -141,7 +141,7 @@ impl AppView {
                         let key = tile.key.clone();
                         Button::new("connect")
                             .compact()
-                            .label("Connect")
+                            .label(crate::i18n::t("Connect"))
                             .on_click(cx.listener(move |this, _, _, cx| this.connect_tile(&key, false, cx)))
                     });
                 }
@@ -248,7 +248,7 @@ impl AppView {
                         .rounded_full()
                         .bg(Hsla { a: 0.14, ..accent })
                         .child(div().size(px(6.)).rounded_full().bg(accent))
-                        .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(accent).child("Connected"))
+                        .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(accent).child(crate::i18n::t("Connected")))
                 });
                 let open_key = key.clone();
                 let btn_key = key.clone();
@@ -391,7 +391,7 @@ impl AppView {
                             .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(fg)
-                            .child("Mouse access is blocked"),
+                            .child(crate::i18n::t("Mouse access is blocked")),
                     )
                     .child(
                         Button::new("fix-hid-permissions")
@@ -417,13 +417,13 @@ impl AppView {
                         .gap_2()
                         .text_xs()
                         .text_color(muted)
-                        .child(div().flex_1().truncate().child("Or run it in a terminal"))
+                        .child(div().flex_1().truncate().child(crate::i18n::t("Or run it in a terminal")))
                         .child(
                             Button::new("copy-udev-command")
                                 .ghost()
                                 .small()
                                 .icon(IconName::Copy)
-                                .label("Copy command")
+                                .label(crate::i18n::t("Copy command"))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     cx.write_to_clipboard(ClipboardItem::new_string(command.clone()));
                                     this.show_toast("Copied udev install command", false, cx);

@@ -91,7 +91,7 @@ pub enum Page {
 
 impl Page {
     pub fn label(self) -> &'static str {
-        match self {
+        crate::i18n::t(match self {
             Page::Overview => "Overview",
             Page::UsbMap => "USB Routing",
             Page::Games => "Games",
@@ -100,7 +100,7 @@ impl Page {
             Page::Settings => "Settings",
             Page::Updates => "Updates",
             Page::About => "About",
-        }
+        })
     }
 
     fn icon(self) -> IconName {
@@ -1000,7 +1000,7 @@ impl AppView {
                                 .child(
                                     Button::new("conflict-recheck")
                                         .compact()
-                                        .label("Recheck")
+                                        .label(crate::i18n::t("Recheck"))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.check_conflicting_apps(cx);
                                         })),
@@ -1008,7 +1008,7 @@ impl AppView {
                                 .child(
                                     Button::new("conflict-dismiss")
                                         .compact()
-                                        .label("Dismiss")
+                                        .label(crate::i18n::t("Dismiss"))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.conflict_alert_dismissed = true;
                                             cx.notify();

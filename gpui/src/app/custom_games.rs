@@ -184,13 +184,13 @@ impl AppView {
                         Button::new("custom-rename-save")
                             .primary()
                             .compact()
-                            .label("Save")
+                            .label(crate::i18n::t("Save"))
                             .on_click(cx.listener(|this, _, _, cx| this.rename_custom_game(cx))),
                     )
                     .child(
                         Button::new("custom-rename-cancel")
                             .compact()
-                            .label("Cancel")
+                            .label(crate::i18n::t("Cancel"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 if let Some(editor) = &mut this.name_editor {
                                     editor.editing = false;
@@ -208,7 +208,7 @@ impl AppView {
                 .child(
                     Button::new("custom-rename-open")
                         .compact()
-                        .label("Rename")
+                        .label(crate::i18n::t("Rename"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             if let Some(editor) = &mut this.name_editor {
                                 editor.editing = true;

@@ -56,8 +56,8 @@ fn settings_section(icon: IconName, title: &'static str, description: &'static s
                     div()
                         .flex()
                         .flex_col()
-                        .child(div().text_base().font_weight(FontWeight::SEMIBOLD).child(title))
-                        .child(div().text_xs().text_color(cx.theme().muted_foreground).child(description)),
+                        .child(div().text_base().font_weight(FontWeight::SEMIBOLD).child(crate::i18n::t(title)))
+                        .child(div().text_xs().text_color(cx.theme().muted_foreground).child(crate::i18n::t(description))),
                 ),
         )
         .child(card)
@@ -66,6 +66,9 @@ fn settings_section(icon: IconName, title: &'static str, description: &'static s
 /// Icon, title and description, with the control (if any) on the right.
 fn settings_row(icon: IconName, title: &'static str, description: impl Into<SharedString>, cx: &App) -> Div {
     let description: SharedString = description.into();
+    let description: SharedString = crate::i18n::lookup(&description)
+        .map(SharedString::from)
+        .unwrap_or(description);
     h_flex()
         .items_center()
         .gap_3()
@@ -83,7 +86,7 @@ fn settings_row(icon: IconName, title: &'static str, description: impl Into<Shar
                         .text_sm()
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(cx.theme().foreground)
-                        .child(title),
+                        .child(crate::i18n::t(title)),
                 )
                 .child(div().text_xs().text_color(cx.theme().muted_foreground).child(description)),
         )
@@ -265,7 +268,7 @@ impl AppView {
         let reset = self.settings.accent.is_some().then(|| {
             Button::new("accent-reset")
                 .compact()
-                .label("Reset")
+                .label(crate::i18n::t("Reset"))
                 .on_click(cx.listener(|this, _, window, cx| this.set_accent(None, window, cx)))
         });
         let blur = Switch::new("background-blur")
@@ -301,7 +304,7 @@ impl AppView {
                     .child(
                         Button::new("open-theme-marketplace")
                             .compact()
-                            .label("Browse themes")
+                            .label(crate::i18n::t("Browse themes"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.marketplace_tab = plugins_page::MarketplaceTab::Themes;
                                 this.plugin_open = None;
@@ -359,7 +362,32 @@ impl AppView {
     }
 
     fn render_general_card(&self, cx: &mut Context<Self>) -> Div {
+        let mut languages = segmented(cx);
+        for language in crate::i18n::Language::ALL {
+            languages = languages.child(self.chip(
+                format!("language-{}", language.as_str()),
+                language.native_name().to_string(),
+                self.settings.language == language,
+                cx,
+                move |this, cx| {
+                    this.settings.language = language;
+                    crate::i18n::set_language(language);
+                    this.settings.save();
+                    cx.notify();
+                },
+            ));
+        }
         let card = settings_card(cx)
+            .child(
+                settings_row(
+                    IconName::Globe,
+                    "Language",
+                    "Interface language. Applies immediately.",
+                    cx,
+                )
+                .child(languages),
+            )
+            .child(settings_divider(cx))
             .child(self.render_switch_row(
                 "startup-switch",
                 IconName::Power,
@@ -529,7 +557,7 @@ impl AppView {
             }
             let test = Button::new("test-low-battery")
                 .compact()
-                .label("Test")
+                .label(crate::i18n::t("Test"))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let name = this
                         .active_battery_mouse_name()
@@ -609,7 +637,7 @@ impl AppView {
 
     /// The logs folder, with a button that opens it.
     fn render_troubleshooting_card(&self, cx: &mut Context<Self>) -> Div {
-        let open = Button::new("open-logs").compact().label("Open folder").on_click(cx.listener(
+        let open = Button::new("open-logs").compact().label(crate::i18n::t("Open folder")).on_click(cx.listener(
             |this, _, _, cx| match crate::logging::dir().filter(|dir| std::fs::create_dir_all(dir).is_ok()) {
                 Some(dir) => cx.open_with_system(&dir),
                 None => this.show_toast("Couldn't open the logs folder.", true, cx),
@@ -665,8 +693,8 @@ impl AppView {
                             .flex()
                             .flex_col()
                             .gap_1()
-                            .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child("Settings"))
-                            .child(div().text_sm().text_color(cx.theme().muted_foreground).child("Appearance and app preferences")),
+                            .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child(crate::i18n::t("Settings")))
+                            .child(div().text_sm().text_color(cx.theme().muted_foreground).child(crate::i18n::t("Appearance and app preferences"))),
                     )
                     .child(tab_bar)
                     .child(settings_section(icon, title, description, body, cx)),

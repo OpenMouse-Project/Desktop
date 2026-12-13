@@ -201,7 +201,7 @@ impl AppView {
                     .truncate()
                     .child(url),
             )
-            .child(Button::new("obs-copy").compact().icon(IconName::Copy).label("Copy").on_click(cx.listener(
+            .child(Button::new("obs-copy").compact().icon(IconName::Copy).label(crate::i18n::t("Copy")).on_click(cx.listener(
                 move |this, _, _, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
                     this.show_toast("Overlay address copied.", false, cx);
@@ -211,19 +211,19 @@ impl AppView {
                 Button::new("obs-open")
                     .compact()
                     .icon(IconName::ExternalLink)
-                    .label("Preview")
+                    .label(crate::i18n::t("Preview"))
                     .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&opened))),
             );
 
         card = card
             .child(settings_divider(cx))
-            .child(div().text_sm().font_weight(FontWeight::MEDIUM).text_color(fg).child("Theme"))
+            .child(div().text_sm().font_weight(FontWeight::MEDIUM).text_color(fg).child(crate::i18n::t("Theme")))
             .child(h_flex().child(themes))
             .child(div().text_xs().text_color(muted).child(
                 "The overlay changes within a second. A source can have its own with ?theme=minimal on its address.",
             ))
             .child(settings_divider(cx))
-            .child(div().text_sm().font_weight(FontWeight::MEDIUM).text_color(fg).child("Add it to OBS"))
+            .child(div().text_sm().font_weight(FontWeight::MEDIUM).text_color(fg).child(crate::i18n::t("Add it to OBS")))
             .child(address)
             .child(note("1. In your scene, add a source: + then Browser."))
             .child(note(&format!("2. Paste the address. For this theme, set the width to {width} and the height to {height}.")))
@@ -241,7 +241,7 @@ impl AppView {
         }
         card.child(settings_divider(cx)).child(
             settings_card(cx)
-                .child(div().text_xs().text_color(muted).child("Showing now"))
+                .child(div().text_xs().text_color(muted).child(crate::i18n::t("Showing now")))
                 .child(
                     div()
                         .text_sm()

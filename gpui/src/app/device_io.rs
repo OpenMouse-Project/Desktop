@@ -1355,14 +1355,14 @@ pub(super) fn is_sleep_timeout_error(error: &str) -> bool {
 
 /// What a live setting is called in a "saved" message.
 fn setting_name(action: &str) -> &'static str {
-    match action {
+    crate::i18n::t(match action {
         "dpi" => "DPI",
         "pollingRate" => "Polling rate",
         "liftOff" => "Lift-off distance",
         "surface" => "Surface mode",
         "lighting" => "Lighting",
         _ => "Setting",
-    }
+    })
 }
 
 #[cfg(test)]

@@ -95,7 +95,7 @@ impl AppView {
                             .then(|| div().text_xs().text_color(muted).truncate().child(app.title.clone())),
                     ),
             )
-            .children(self.listed_as(app).then(|| Tag::secondary().small().child("In your list")))
+            .children(self.listed_as(app).then(|| Tag::secondary().small().child(crate::i18n::t("In your list"))))
             .into_any_element()
     }
 
@@ -124,7 +124,7 @@ impl AppView {
         let footer = h_flex()
             .gap_2()
             .justify_between()
-            .child(Button::new("picker-browse").ghost().label("Browse files…").on_click(cx.listener(
+            .child(Button::new("picker-browse").ghost().label(crate::i18n::t("Browse files…")).on_click(cx.listener(
                 |this, _, _, cx| {
                     this.close_app_picker(cx);
                     this.choose_custom_game(cx);
@@ -132,7 +132,7 @@ impl AppView {
             )))
             .child(
                 Button::new("picker-cancel")
-                    .label("Cancel")
+                    .label(crate::i18n::t("Cancel"))
                     .on_click(cx.listener(|this, _, _, cx| this.close_app_picker(cx))),
             );
         Some(
@@ -166,8 +166,8 @@ impl AppView {
                                 .flex()
                                 .flex_col()
                                 .gap_1()
-                                .child(div().text_base().font_weight(FontWeight::SEMIBOLD).child("Add a game or app"))
-                                .child(div().text_sm().text_color(muted).child("Pick one that's open right now.")),
+                                .child(div().text_base().font_weight(FontWeight::SEMIBOLD).child(crate::i18n::t("Add a game or app")))
+                                .child(div().text_sm().text_color(muted).child(crate::i18n::t("Pick one that's open right now."))),
                         )
                         .child(list)
                         .child(footer),
