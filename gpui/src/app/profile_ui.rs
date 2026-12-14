@@ -480,16 +480,10 @@ impl AppView {
                 let left = v.focused_game.clone();
                 if let Some(game) = &left {
                     if v.foreground_names_game(game) {
-                        // Focus is back on the game being left. If the
-                        // scheduled target is a different game (or none),
-                        // the departure may still become sustained:
-                        // reschedule a fresh settle (new generation) so it
-                        // is applied once focus has *stayed* away, rather
-                        // than being lost until the next poll. If the
-                        // target is the same game, nothing changed - drop.
-                        if focused.as_deref() != Some(game.as_str()) {
-                            v.set_focused_game(focused, cx);
-                        }
+                        // Focus is back on the game being left: suppress the
+                        // stale departure rather than re-committing it later;
+                        // if focus leaves again, the watcher reports the new
+                        // foreground and schedules a fresh settle.
                         return;
                     }
                 }

@@ -461,6 +461,7 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
         .filter(([id, value]) => !(currents.has(id) && same(currents.get(id) as { current: unknown; step?: unknown }, value)
           && (batchableControl(id) || maintainedStatusField(id) !== undefined)));
       const edits: X11DpiEdits = {};
+      const preStageRest: [string, unknown][] = [];
       const rest: [string, unknown][] = [];
       for (const [id, value] of pending) {
         const stageX = /^perf\.stage\.x\.(\d+)$/.exec(id);
@@ -469,7 +470,17 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
         else if (id === "perf.angleSnapping") edits.angleSnap = Boolean(value);
         else if (id === "perf.rippleControl") edits.rippleControl = Boolean(value);
         else if (id === "perf.motionSync") edits.motionSync = Boolean(value);
+        else if (id === "perf.stageCount") preStageRest.push([id, value]);
         else rest.push([id, value]);
+      }
+      // Apply stage-count changes before dependent stage edits so newly enabled
+      // stage indices are accepted by setDpiStageValue.
+      for (const [id, value] of preStageRest) {
+        try {
+          await writeControl(candidate.info, status, id, value);
+        } catch (error) {
+          errors.push(`${id}: ${error instanceof Error ? error.message : String(error)}`);
+        }
       }
       const batched = edits.stageValues || edits.activeStage !== undefined
         || edits.angleSnap !== undefined || edits.rippleControl !== undefined || edits.motionSync !== undefined;
@@ -481,7 +492,11 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
             if (done.stageValues && Array.isArray(live.dpiStages)) {
               for (const [index, dpi] of Object.entries(done.stageValues)) live.dpiStages[Number(index)] = dpi;
             }
-            if (done.activeStage !== undefined) live.activeDpiStage = done.activeStage;
+            if (done.activeStage !== undefined) {
+              live.activeDpiStage = done.activeStage;
+              delete live.dpi;
+              delete live.dpiY;
+            }
             if (done.angleSnap !== undefined) live.angleSnapping = done.angleSnap;
             if (done.rippleControl !== undefined) live.rippleControl = done.rippleControl;
             if (done.motionSync !== undefined) live.motionSync = done.motionSync;
@@ -495,7 +510,7 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
           } else {
             // Not a confirmed X11: replay the batchable controls one by one.
             for (const [id, value] of pending) {
-              if (rest.some(([restId]) => restId === id)) continue;
+              if (preStageRest.some(([pId]) => pId === id) || rest.some(([restId]) => restId === id)) continue;
               try {
                 await writeControl(candidate.info, status, id, value);
                 // writeControl does not maintain these status fields (the
@@ -507,7 +522,14 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
                 if (id === "perf.motionSync") { live.motionSync = Boolean(value); status.motionSync = Boolean(value); }
                 else if (id === "perf.angleSnapping") { live.angleSnapping = Boolean(value); status.angleSnapping = Boolean(value); }
                 else if (id === "perf.rippleControl") { live.rippleControl = Boolean(value); status.rippleControl = Boolean(value); }
-                else if (id === "perf.dpiStage") { live.activeDpiStage = Number(value); status.activeDpiStage = Number(value); }
+                else if (id === "perf.dpiStage") {
+                  live.activeDpiStage = Number(value);
+                  status.activeDpiStage = Number(value);
+                  delete live.dpi;
+                  delete live.dpiY;
+                  delete status.dpi;
+                  delete status.dpiY;
+                }
               }
               catch (error) { errors.push(`${id}: ${error instanceof Error ? error.message : String(error)}`); }
             }
