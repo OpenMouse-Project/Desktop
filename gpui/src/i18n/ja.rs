@@ -492,7 +492,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Save & Apply", "保存して適用"),
     ("Save & Publish", "保存して公開"),
     ("Save as", "名前を付けて保存"),
-    ("Save the loaded one under a new name", "読み込み中のものを新しい名前で保存"),
+    ("Save the loaded one under a new name", "読み込み済みのプロファイルを新しい名前で保存"),
     ("Save to keyboard", "キーボードに保存"),
     ("Saved", "保存しました"),
     ("Saved in a clean /* @ascii ... */ block inside the CSS file.", "CSSファイル内の /* @ascii ... */ ブロックにきれいに保存されます。"),

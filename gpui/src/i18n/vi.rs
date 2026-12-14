@@ -492,7 +492,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Save & Apply", "Lưu & Áp dụng"),
     ("Save & Publish", "Lưu & Xuất bản"),
     ("Save as", "Lưu thành"),
-    ("Save the loaded one under a new name", "Lưu cái đang tải với tên mới"),
+    ("Save the loaded one under a new name", "Lưu hồ sơ đã tải bằng tên mới"),
     ("Save to keyboard", "Lưu vào bàn phím"),
     ("Saved", "Đã lưu"),
     ("Saved in a clean /* @ascii ... */ block inside the CSS file.", "Được lưu gọn gàng trong khối /* @ascii ... */ bên trong tệp CSS."),

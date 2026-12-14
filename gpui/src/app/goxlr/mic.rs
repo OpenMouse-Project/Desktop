@@ -46,7 +46,7 @@ pub(super) fn meter(level: Option<f64>, threshold: Option<f32>, cx: &App) -> Any
                         }),
                 )
                 .children(threshold.map(|t| {
-                    div().absolute().left(px(-4.)).w(px(18.)).h(px(2.)).bg(cx.theme().danger).bottom(px(height * at(t as f64)))
+                    div().absolute().left(px(-4.)).w(px(18.)).h(px(2.)).bg(cx.theme().danger).bottom(px((height * at(t as f64)).clamp(0.0, height - 2.0)))
                 })),
         )
         .child(

@@ -764,7 +764,7 @@ impl GoxlrPanel {
     ) -> (Entity<SliderState>, f32) {
         let value = value.clamp(range.0, range.1);
         if self.sliders.get(key).is_none_or(|entry| entry.range != range) {
-            let state = cx.new(|_| SliderState::new().min(range.0).max(range.1).step(range.2).default_value(value));
+            let state = cx.new(|_| slider_bounds(range).default_value(value));
             let owned = key.to_string();
             let sub = cx.subscribe(&state, move |this: &mut Self, _, event: &SliderEvent, cx| {
                 let Some(entry) = this.sliders.get_mut(&owned) else { return };
@@ -1508,6 +1508,12 @@ pub(in crate::app) fn connected() -> Vec<(String, &'static str, bool)> {
     mixers
 }
 
+fn slider_bounds((min, max, step): (f32, f32, f32)) -> SliderState {
+    let state = SliderState::new();
+    let state = if min > 0.0 { state.max(max).min(min) } else { state.min(min).max(max) };
+    state.step(step)
+}
+
 pub(super) fn is_mini(mixer: &MixerStatus) -> bool {
     mixer.hardware.device_type == DeviceType::Mini
 }
@@ -1561,8 +1567,15 @@ pub(super) fn nth<T: IntoEnumIterator>(index: f32) -> Option<T> {
 
 #[cfg(test)]
 mod tests {
-    use super::{can_route, colour_of, hex_of, version_at_least};
+    use super::{can_route, colour_of, hex_of, slider_bounds, version_at_least};
     use openmouse_goxlr::types::{InputDevice, OutputDevice, VersionNumber};
+
+    #[test]
+    fn sliders_accept_ranges_outside_the_default_bounds() {
+        for range in [(310.0, 1000.0, 1.0), (125.0, 400.0, 1.0), (-59.0, 0.0, 1.0), (-20.0, -1.0, 1.0), (0.0, 100.0, 1.0)] {
+            slider_bounds(range).default_value(range.0);
+        }
+    }
 
     #[test]
     fn colours_round_trip_as_the_daemon_stores_them() {

@@ -191,7 +191,9 @@ pub(super) fn render_configuration(p: &mut GoxlrPanel, ctx: &Ctx, cx: &mut Conte
     let mixer = ctx.mixer;
     let fader = p.fader;
     let status = &mixer.fader_status[fader];
-    let mute_states: Vec<(MuteState, String, bool)> = MuteState::iter().map(|s| (s, mute_state_label(s).to_string(), false)).collect();
+    let mute_states: Vec<(MuteState, String, bool)> = MuteState::iter()
+        .map(|s| (s, mute_state_label(s).to_string(), s == MuteState::MutedToX && status.mute_state == MuteState::MutedToAll))
+        .collect();
     let primary = cx.theme().primary;
 
     let faders: Vec<(FaderName, String)> = FaderName::iter().map(|f| (f, trf("Fader {}", &[&fader_number(f).to_string()]))).collect();

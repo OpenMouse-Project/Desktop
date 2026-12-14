@@ -5219,7 +5219,6 @@ dependencies = [
  "enum-map",
  "enumset",
  "fancy-regex",
- "futures",
  "futures-util",
  "glob",
  "goxlr-audio",
