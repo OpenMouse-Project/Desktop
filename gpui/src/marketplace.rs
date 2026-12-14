@@ -628,7 +628,16 @@ pub struct MarketplaceTheme {
     pub css: Option<String>,
 }
 
-/// Reserved for future community plugins in the same Marketplace catalog.
+/// Per-OS native executable asset for a downloadable Marketplace plugin.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PluginPlatformBinary {
+    pub url: String,
+    pub sha256: String,
+    #[serde(default)]
+    pub filename: Option<String>,
+}
+
+/// Downloadable native sidecar plugin listing in the Marketplace catalog.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MarketplacePlugin {
     pub id: String,
@@ -640,6 +649,29 @@ pub struct MarketplacePlugin {
     pub description: String,
     #[serde(default)]
     pub verified: bool,
+    #[serde(default = "default_plugin_icon")]
+    pub icon: String,
+    #[serde(default)]
+    pub permissions: Vec<crate::plugins::PluginPermission>,
+    #[serde(default)]
+    pub settings: Vec<crate::plugins::PluginSettingDef>,
+    #[serde(default)]
+    pub homepage: Option<String>,
+    /// Keyed by `update_check::current_platform_key()` (e.g. `"windows-x86_64"`,
+    /// `"macos-aarch64"`, `"linux-x86_64"`).
+    #[serde(default)]
+    pub platforms: std::collections::BTreeMap<String, PluginPlatformBinary>,
+}
+
+impl MarketplacePlugin {
+    pub fn current_platform_binary(&self) -> Option<&PluginPlatformBinary> {
+        self.platforms
+            .get(crate::update_check::current_platform_key())
+    }
+}
+
+fn default_plugin_icon() -> String {
+    "plug".to_string()
 }
 
 fn default_version() -> String {
@@ -653,6 +685,138 @@ fn default_mode() -> String {
 /// `<config_dir>/openmouse/themes`.
 pub fn themes_dir() -> Option<PathBuf> {
     dirs::config_dir().map(|c| c.join("openmouse").join("themes"))
+}
+
+/// `<config_dir>/openmouse/plugins` — downloaded native sidecar plugins live
+/// here, each in `<id>/` with `plugin.json` and its verified executable.
+pub fn plugins_dir() -> Option<PathBuf> {
+    dirs::config_dir().map(|c| c.join("openmouse").join("plugins"))
+}
+
+/// Downloads, SHA-256 verifies, and installs (or updates) a native sidecar
+/// plugin for the current platform without requiring a Desktop app release.
+pub fn install_or_update_plugin(entry: &MarketplacePlugin) -> Result<PathBuf, String> {
+    let id = sanitize_id(&entry.id);
+    if id.is_empty() {
+        return Err("Invalid plugin id.".to_string());
+    }
+    if id == crate::plugins::PLUGIN_ID_OBS || id == crate::plugins::PLUGIN_ID_DISCORD {
+        return Err(format!("Cannot overwrite built-in plugin \"{id}\"."));
+    }
+    let asset = entry.current_platform_binary().ok_or_else(|| {
+        format!(
+            "No native build available for {}.",
+            crate::update_check::current_platform_key()
+        )
+    })?;
+    if !(asset.url.starts_with("https://") || asset.url.starts_with("http://127.0.0.1")) {
+        return Err("Plugin download URL must use HTTPS.".to_string());
+    }
+    let expected_sha = asset.sha256.trim().to_ascii_lowercase();
+    if expected_sha.len() != 64 || !expected_sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("Plugin listing is missing a valid SHA-256 checksum.".to_string());
+    }
+
+    let root = plugins_dir().ok_or_else(|| "Could not locate config directory.".to_string())?;
+    let plugin_dir = root.join(&id);
+    std::fs::create_dir_all(&plugin_dir)
+        .map_err(|e| format!("Could not create plugin folder: {e}"))?;
+
+    let default_bin = if cfg!(windows) {
+        format!("{id}.exe")
+    } else {
+        id.clone()
+    };
+    let bin_name = asset
+        .filename
+        .as_deref()
+        .filter(|n| !n.is_empty() && !n.contains("..") && !n.contains('/') && !n.contains('\\'))
+        .map(str::to_string)
+        .unwrap_or(default_bin);
+
+    let final_bin = plugin_dir.join(&bin_name);
+    let tmp_bin = plugin_dir.join(format!("{bin_name}.part"));
+    let _ = std::fs::remove_file(&tmp_bin);
+
+    let mut cmd = std::process::Command::new("curl");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let output = cmd
+        .args([
+            "-fsSL",
+            "--max-time",
+            "120",
+            "--max-filesize",
+            &(128 * 1024 * 1024usize).to_string(),
+            "-o",
+            &tmp_bin.to_string_lossy(),
+            &asset.url,
+        ])
+        .output()
+        .map_err(|e| format!("Download failed: {e}"))?;
+    if !output.status.success() {
+        let _ = std::fs::remove_file(&tmp_bin);
+        return Err(format!("Download failed (status {}).", output.status));
+    }
+
+    if let Err(err) = crate::update_check::verify_file_sha256(&tmp_bin, &expected_sha) {
+        let _ = std::fs::remove_file(&tmp_bin);
+        return Err(format!("Checksum verification failed: {err}"));
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(meta) = std::fs::metadata(&tmp_bin) {
+            let mut perms = meta.permissions();
+            perms.set_mode(0o755);
+            let _ = std::fs::set_permissions(&tmp_bin, perms);
+        }
+    }
+
+    let _ = std::fs::remove_file(&final_bin);
+    std::fs::rename(&tmp_bin, &final_bin)
+        .map_err(|e| format!("Could not install plugin binary: {e}"))?;
+
+    let manifest = crate::plugins::PluginManifest {
+        id: id.clone(),
+        name: entry.name.clone(),
+        author: entry.author.clone(),
+        version: entry.version.clone(),
+        description: entry.description.clone(),
+        verified: entry.verified,
+        builtin: false,
+        icon: entry.icon.clone(),
+        permissions: entry.permissions.clone(),
+        settings: entry.settings.clone(),
+        entry: Some(bin_name),
+        homepage: entry.homepage.clone(),
+    };
+    let manifest_json = serde_json::to_string_pretty(&manifest)
+        .map_err(|e| format!("Could not serialize plugin.json: {e}"))?;
+    std::fs::write(plugin_dir.join("plugin.json"), manifest_json)
+        .map_err(|e| format!("Could not write plugin.json: {e}"))?;
+    Ok(plugin_dir)
+}
+
+/// Removes an installed downloaded sidecar plugin folder.
+pub fn remove_plugin(id: &str) -> Result<(), String> {
+    let clean = sanitize_id(id);
+    if clean == crate::plugins::PLUGIN_ID_OBS || clean == crate::plugins::PLUGIN_ID_DISCORD {
+        return Err("Built-in official plugins cannot be uninstalled.".to_string());
+    }
+    let Some(dir) = plugins_dir() else {
+        return Err("Could not locate config directory.".to_string());
+    };
+    let target = dir.join(&clean);
+    if target.exists() {
+        std::fs::remove_dir_all(&target)
+            .map_err(|e| format!("Could not remove plugin folder: {e}"))?;
+    }
+    Ok(())
 }
 
 /// `<config_dir>/openmouse/fonts` — custom `.ttf`/`.otf` fonts dropped or imported here

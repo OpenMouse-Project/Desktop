@@ -310,6 +310,80 @@ impl AppView {
         .detach();
     }
 
+    fn install_or_update_catalog_plugin(
+        &mut self,
+        entry: crate::marketplace::MarketplacePlugin,
+        cx: &mut Context<Self>,
+    ) {
+        if self.marketplace_busy_id.is_some() {
+            return;
+        }
+        let id = entry.id.clone();
+        let name = entry.name.clone();
+        let version = entry.version.clone();
+        let was_installed = self.plugins.is_installed(&id);
+        let was_enabled = self.settings.is_plugin_enabled(&id);
+
+        // Stop the running sidecar first so Windows releases the binary file lock before swapping.
+        if was_enabled {
+            let cfg = self.settings.plugin_config(&id);
+            let snap = self.plugin_snapshot();
+            let _ = self.plugins.set_enabled(&id, false, &cfg, &snap);
+        }
+
+        self.marketplace_busy_id = Some(id.clone());
+        cx.notify();
+        cx.spawn(async move |view, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { crate::marketplace::install_or_update_plugin(&entry) })
+                .await;
+            let _ = view.update(cx, |this: &mut Self, cx| {
+                this.marketplace_busy_id = None;
+                match result {
+                    Ok(dir) => match this.plugins.register_sidecar_dir(&dir) {
+                        Ok(_) => {
+                            if was_enabled {
+                                let cfg = this.settings.plugin_config(&id);
+                                let snap = this.plugin_snapshot();
+                                let _ = this.plugins.set_enabled(&id, true, &cfg, &snap);
+                            }
+                            let verb = if was_installed { "Updated" } else { "Installed" };
+                            this.show_toast(format!("{verb} {name} v{version}"), false, cx);
+                        }
+                        Err(err) => {
+                            this.show_toast(format!("Couldn't load plugin: {err}"), true, cx);
+                        }
+                    },
+                    Err(err) => {
+                        if was_enabled {
+                            let cfg = this.settings.plugin_config(&id);
+                            let snap = this.plugin_snapshot();
+                            let _ = this.plugins.set_enabled(&id, true, &cfg, &snap);
+                        }
+                        this.show_toast(format!("Plugin download failed: {err}"), true, cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn uninstall_plugin(&mut self, id: &str, name: &str, cx: &mut Context<Self>) {
+        if let Err(err) = self.plugins.uninstall(id) {
+            self.show_toast(err, true, cx);
+            return;
+        }
+        self.settings.plugins.remove(id);
+        self.settings.save();
+        if self.plugin_open.as_deref() == Some(id) {
+            self.plugin_open = None;
+        }
+        self.show_toast(format!("Removed plugin: {name}"), false, cx);
+        cx.notify();
+    }
+
     fn install_and_apply_theme(
         &mut self,
         entry: crate::marketplace::MarketplaceTheme,
@@ -1475,6 +1549,26 @@ impl AppView {
         let card_bw = px(style.border_width());
         let card_border = style.border_color(border, 0.55);
 
+        let toolbar = h_flex()
+            .justify_between()
+            .items_center()
+            .gap_3()
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(fg)
+                    .child("Installed plugins"),
+            )
+            .child(
+                Button::new("refresh-plugins-catalog")
+                    .compact()
+                    .icon(IconName::RefreshCw)
+                    .label(if self.marketplace_loading { "Checking…" } else { "Check for updates" })
+                    .disabled(self.marketplace_loading)
+                    .on_click(cx.listener(|this, _, _, cx| this.refresh_marketplace(cx))),
+            );
+
         let mut grid = h_flex().flex_wrap().gap_4().items_stretch();
         for plugin in self.plugins.list() {
             let m = plugin.manifest();
@@ -1483,11 +1577,30 @@ impl AppView {
             let status = plugin.status();
             let active = status.is_running();
             let is_enabled = self.settings.is_plugin_enabled(&id);
+            let is_builtin = m.builtin;
+            let is_busy = self.marketplace_busy_id.as_deref() == Some(id.as_str());
             let open_id = id.clone();
             let open_id_btn = id.clone();
             let toggle_id = id.clone();
+            let remove_id = id.clone();
+            let remove_name = name.clone();
 
-            let meta_line = if m.builtin {
+            // Check if a newer release-free update is available in the remote catalog.
+            let update_entry = if is_builtin {
+                None
+            } else {
+                self.marketplace_catalog
+                    .plugins
+                    .iter()
+                    .find(|c| {
+                        c.id == id
+                            && c.current_platform_binary().is_some()
+                            && crate::update_check::is_newer(&m.version, &c.version)
+                    })
+                    .cloned()
+            };
+
+            let meta_line = if is_builtin {
                 format!("by {} · Official", m.author)
             } else {
                 format!("by {} · v{}", m.author, m.version)
@@ -1576,14 +1689,43 @@ impl AppView {
                                         cx.notify();
                                     })),
                             )
+                            .when_some(update_entry, |row, entry| {
+                                let label = if is_busy {
+                                    "Updating…".to_string()
+                                } else {
+                                    format!("Update v{}", entry.version)
+                                };
+                                row.child(
+                                    Button::new(SharedString::from(format!("update-plugin-{id}")))
+                                        .compact()
+                                        .primary()
+                                        .disabled(is_busy)
+                                        .label(label)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.install_or_update_catalog_plugin(entry.clone(), cx);
+                                        })),
+                                )
+                            })
                             .child(
                                 Button::new(SharedString::from(format!("toggle-plugin-{id}")))
                                     .compact()
+                                    .disabled(is_busy)
                                     .label(if is_enabled { "Disable" } else { "Enable" })
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.set_plugin_enabled(&toggle_id, !is_enabled, cx);
                                     })),
-                            ),
+                            )
+                            .when(!is_builtin, |row| {
+                                row.child(
+                                    Button::new(SharedString::from(format!("remove-plugin-{id}")))
+                                        .compact()
+                                        .disabled(is_busy)
+                                        .label("Remove")
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.uninstall_plugin(&remove_id, &remove_name, cx);
+                                        })),
+                                )
+                            }),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.plugin_open = Some(open_id.clone());
@@ -1592,7 +1734,116 @@ impl AppView {
             );
         }
 
-        div().flex().flex_col().gap_4().child(grid)
+        let mut col = div().flex().flex_col().gap_6().child(
+            div().flex().flex_col().gap_3().child(toolbar).child(grid),
+        );
+
+        let available_catalog: Vec<&crate::marketplace::MarketplacePlugin> = self
+            .marketplace_catalog
+            .plugins
+            .iter()
+            .filter(|entry| !self.plugins.is_installed(&entry.id))
+            .collect();
+
+        if !available_catalog.is_empty() {
+            let mut catalog_grid = h_flex().flex_wrap().gap_4().items_stretch();
+            for entry in available_catalog {
+                let id = entry.id.clone();
+                let is_busy = self.marketplace_busy_id.as_deref() == Some(id.as_str());
+                let supported_here = entry.current_platform_binary().is_some();
+                let install_entry = (*entry).clone();
+                catalog_grid = catalog_grid.child(
+                    div()
+                        .w(px(card_w))
+                        .flex()
+                        .flex_col()
+                        .justify_between()
+                        .gap(style.card_gap())
+                        .p(style.card_padding())
+                        .rounded(card_radius)
+                        .border(card_bw)
+                        .border_color(card_border)
+                        .bg(surface)
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_3()
+                                .child(self.render_plugin_banner(&id, &entry.icon, &entry.name, cx))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap_1()
+                                        .child(
+                                            h_flex()
+                                                .gap_1p5()
+                                                .items_center()
+                                                .child(
+                                                    div()
+                                                        .text_base()
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .text_color(fg)
+                                                        .truncate()
+                                                        .child(entry.name.clone()),
+                                                )
+                                                .when(entry.verified, |r| {
+                                                    r.child(
+                                                        Icon::new(IconName::BadgeCheck)
+                                                            .size(px(14.))
+                                                            .text_color(accent),
+                                                    )
+                                                }),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(muted)
+                                                .child(format!("by {} · v{}", entry.author, entry.version)),
+                                        )
+                                        .when(!entry.description.is_empty(), |d| {
+                                            d.child(div().text_xs().text_color(muted).child(entry.description.clone()))
+                                        })
+                                        .when(!entry.permissions.is_empty(), |c| {
+                                            c.child(h_flex().gap_1().flex_wrap().pt_1().children(
+                                                entry
+                                                    .permissions
+                                                    .iter()
+                                                    .map(|p| Tag::secondary().small().child(p.label())),
+                                            ))
+                                        }),
+                                ),
+                        )
+                        .child(
+                            Button::new(SharedString::from(format!("install-plugin-{id}")))
+                                .w_full()
+                                .compact()
+                                .when(supported_here, |b| b.primary())
+                                .disabled(is_busy || !supported_here)
+                                .label(if is_busy {
+                                    "Downloading…"
+                                } else if !supported_here {
+                                    "Unavailable on this OS"
+                                } else {
+                                    "Install"
+                                })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.install_or_update_catalog_plugin(install_entry.clone(), cx);
+                                })),
+                        ),
+                );
+            }
+            col = col.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child("Available on Marketplace"))
+                    .child(catalog_grid),
+            );
+        }
+
+        col
     }
 
     fn render_plugin_detail(&self, plugin_id: &str, cx: &mut Context<Self>) -> Div {

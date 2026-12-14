@@ -14,8 +14,13 @@
  *   POST   /api/admin/themes/<id>/verify   - Toggle "Verified by OpenMouse"
  *   POST   /api/admin/themes/<id>/approve  - Publish a pending submission
  *   DELETE /api/admin/themes/<id>          - Remove a theme from the catalog
+ *   POST   /api/admin/plugins              - Publish or update a native plugin listing (per-OS URL + SHA-256)
+ *   POST   /api/admin/plugins/<id>/verify  - Toggle "Verified by OpenMouse" on a plugin
+ *   DELETE /api/admin/plugins/<id>         - Remove a plugin from the catalog
  *   POST   /api/admin/users/<id>/ban       - Ban a Discord user id from submitting
  */
+
+const RESERVED_PLUGIN_IDS = new Set(["obs-overlay", "discord-rpc"]);
 
 const MAX_CSS_BYTES = 64 * 1024;
 const INDEX_KEY = "index.json";
@@ -547,6 +552,76 @@ export default {
         await writeIndex(env.MARKETPLACE_BUCKET, index);
         await env.MARKETPLACE_BUCKET.delete(`themes/${id}.css`);
         await env.MARKETPLACE_BUCKET.delete(`pending/${id}.json`);
+        return json({ status: "deleted", id });
+      }
+    }
+
+    // Admin native plugin catalog management (release-free downloads & updates)
+    if (request.method === "POST" && path === "/api/admin/plugins") {
+      if (!isAdmin(request, env)) return json({ error: "Unauthorized." }, 401);
+      let body;
+      try {
+        body = await request.json();
+      } catch {
+        return json({ error: "Invalid JSON body." }, 400);
+      }
+      const id = sanitizeId(body.id || body.name);
+      if (!id) return json({ error: "Invalid plugin id." }, 400);
+      if (RESERVED_PLUGIN_IDS.has(id)) {
+        return json({ error: `Plugin id "${id}" is reserved for a built-in plugin.` }, 409);
+      }
+      const name = String(body.name || "").trim().slice(0, 48);
+      if (!name) return json({ error: "Plugin name is required." }, 400);
+      const author = String(body.author || "OpenMouse").trim().slice(0, 32);
+      const version = String(body.version || "1.0.0").trim().slice(0, 16);
+      const description = String(body.description || "").trim().slice(0, 180);
+      const platforms = body.platforms && typeof body.platforms === "object" ? body.platforms : {};
+      for (const [plat, asset] of Object.entries(platforms)) {
+        if (!asset || typeof asset.url !== "string" || !/^https:\/\//i.test(asset.url)) {
+          return json({ error: `Platform "${plat}" must have an https:// url.` }, 400);
+        }
+        if (typeof asset.sha256 !== "string" || !/^[0-9a-f]{64}$/i.test(asset.sha256.trim())) {
+          return json({ error: `Platform "${plat}" must have a 64-char hex sha256.` }, 400);
+        }
+      }
+      const entry = {
+        id,
+        name,
+        author,
+        version,
+        description,
+        verified: Boolean(body.verified),
+        icon: sanitizeId(body.icon || "plug") || "plug",
+        permissions: Array.isArray(body.permissions) ? body.permissions : [],
+        settings: Array.isArray(body.settings) ? body.settings : [],
+        ...(typeof body.homepage === "string" && /^https?:\/\//i.test(body.homepage)
+          ? { homepage: body.homepage }
+          : {}),
+        platforms,
+      };
+      const index = await readIndex(env.MARKETPLACE_BUCKET);
+      const idx = index.plugins.findIndex((p) => p.id === id);
+      if (idx >= 0) index.plugins[idx] = entry;
+      else index.plugins.push(entry);
+      await writeIndex(env.MARKETPLACE_BUCKET, index);
+      return json({ status: "published", plugin: entry }, 201);
+    }
+
+    const adminPluginMatch = path.match(/^\/api\/admin\/plugins\/([a-z0-9_-]+)(?:\/(verify))?$/);
+    if (adminPluginMatch) {
+      if (!isAdmin(request, env)) return json({ error: "Unauthorized." }, 401);
+      const [, id, action] = adminPluginMatch;
+      const index = await readIndex(env.MARKETPLACE_BUCKET);
+      if (request.method === "POST" && action === "verify") {
+        const plugin = index.plugins.find((p) => p.id === id);
+        if (!plugin) return json({ error: "Plugin not found." }, 404);
+        plugin.verified = !plugin.verified;
+        await writeIndex(env.MARKETPLACE_BUCKET, index);
+        return json({ status: "updated", plugin });
+      }
+      if (request.method === "DELETE" && !action) {
+        index.plugins = index.plugins.filter((p) => p.id !== id);
+        await writeIndex(env.MARKETPLACE_BUCKET, index);
         return json({ status: "deleted", id });
       }
     }

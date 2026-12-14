@@ -42,4 +42,18 @@ curl -X POST https://marketplace.openmouse.app/api/admin/themes/<id>/approve \
 # Remove a theme
 curl -X DELETE https://marketplace.openmouse.app/api/admin/themes/<id> \
   -H "Authorization: Bearer $ADMIN_TOKEN"
+
+# Publish or update a native sidecar plugin (release-free download/update)
+curl -X POST https://marketplace.openmouse.app/api/admin/plugins \
+  -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"id":"my-plugin","name":"My Plugin","author":"OpenMouse","version":"1.0.0","description":"...","verified":true,"platforms":{"windows-x86_64":{"url":"https://...","sha256":"..."}}}'
+
+# Toggle "Verified by OpenMouse" on a plugin
+curl -X POST https://marketplace.openmouse.app/api/admin/plugins/<id>/verify \
+  -H "Authorization: Bearer $ADMIN_TOKEN"
+
+# Remove a plugin from the catalog
+curl -X DELETE https://marketplace.openmouse.app/api/admin/plugins/<id> \
+  -H "Authorization: Bearer $ADMIN_TOKEN"
 ```

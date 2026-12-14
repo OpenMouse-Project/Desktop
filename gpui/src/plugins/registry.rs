@@ -1,14 +1,20 @@
-//! Central registry and lifecycle manager for all native OpenMouse plugins.
+//! Central registry and lifecycle manager for all native OpenMouse plugins
+//! (always-installed built-ins + downloadable release-free native sidecars).
 
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 use super::discord::DiscordPlugin;
 use super::manifest::{
-    AppSnapshot, Plugin, PluginConfig, PluginStatus, PLUGIN_ID_DISCORD, PLUGIN_ID_OBS,
+    AppSnapshot, Plugin, PluginConfig, PluginManifest, PluginStatus, PLUGIN_ID_DISCORD,
+    PLUGIN_ID_OBS,
 };
 use super::obs::ObsPlugin;
+use super::sidecar::SidecarPlugin;
 
-/// Manages every registered native plugin.
+const MAX_MANIFEST_BYTES: usize = 64 * 1024;
+
+/// Manages every registered native plugin (built-in + downloaded sidecars).
 pub struct PluginManager {
     plugins: Vec<Box<dyn Plugin>>,
     enabled_ids: BTreeMap<String, bool>,
@@ -21,14 +27,42 @@ impl Default for PluginManager {
 }
 
 impl PluginManager {
-    /// Creates the manager with all official native plugins.
+    /// Creates the manager with all official built-in plugins and loads any
+    /// downloaded native sidecar plugins from `<config_dir>/openmouse/plugins/`.
     pub fn new() -> Self {
-        Self {
+        let mut mgr = Self {
             plugins: vec![
                 Box::new(ObsPlugin::new()),
                 Box::new(DiscordPlugin::new()),
             ],
             enabled_ids: BTreeMap::new(),
+        };
+        if let Some(dir) = crate::marketplace::plugins_dir() {
+            mgr.load_sidecars_from(&dir);
+        }
+        mgr
+    }
+
+    pub fn load_sidecars_from(&mut self, dir: &Path) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        let mut dirs: Vec<PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_dir())
+            .collect();
+        dirs.sort();
+
+        for plugin_dir in dirs {
+            let Some(plugin) = load_sidecar_from_dir(&plugin_dir) else {
+                continue;
+            };
+            let id = plugin.manifest().id.clone();
+            if self.plugins.iter().any(|p| p.manifest().id == id) {
+                continue;
+            }
+            self.plugins.push(Box::new(plugin));
         }
     }
 
@@ -107,7 +141,7 @@ impl PluginManager {
         snapshot: &AppSnapshot,
     ) -> Result<(), String> {
         let Some(plugin) = self.plugins.iter_mut().find(|p| p.manifest().id == id) else {
-            return Err(format!("Plugin \"{id}\" is not available."));
+            return Err(format!("Plugin \"{id}\" is not installed."));
         };
         if enabled {
             self.enabled_ids.insert(id.to_string(), true);
@@ -138,6 +172,68 @@ impl PluginManager {
             }
         }
     }
+
+    /// Registers (or hot-replaces on update) a downloaded native sidecar plugin.
+    pub fn register_sidecar_dir(&mut self, dir: &Path) -> Result<PluginManifest, String> {
+        let plugin = load_sidecar_from_dir(dir).ok_or_else(|| {
+            "Downloaded plugin is missing a valid plugin.json or native executable.".to_string()
+        })?;
+        let manifest = plugin.manifest().clone();
+        if self.is_builtin(&manifest.id) {
+            return Err(format!("Cannot override built-in plugin \"{}\".", manifest.id));
+        }
+        if let Some(pos) = self
+            .plugins
+            .iter()
+            .position(|p| p.manifest().id == manifest.id)
+        {
+            let mut old = self.plugins.remove(pos);
+            old.disable();
+        }
+        self.plugins.push(Box::new(plugin));
+        Ok(manifest)
+    }
+
+    /// Stops and uninstalls a downloaded sidecar plugin. Built-ins cannot be removed.
+    pub fn uninstall(&mut self, id: &str) -> Result<(), String> {
+        if self.is_builtin(id) {
+            return Err("Built-in official plugins cannot be uninstalled.".to_string());
+        }
+        if let Some(pos) = self.plugins.iter().position(|p| p.manifest().id == id) {
+            let mut plugin = self.plugins.remove(pos);
+            plugin.disable();
+            self.enabled_ids.remove(id);
+        }
+        crate::marketplace::remove_plugin(id)
+    }
+}
+
+pub fn load_sidecar_from_dir(dir: &Path) -> Option<SidecarPlugin> {
+    let manifest_path = dir.join("plugin.json");
+    let meta = std::fs::metadata(&manifest_path).ok()?;
+    if meta.len() as usize > MAX_MANIFEST_BYTES {
+        return None;
+    }
+    let raw = std::fs::read_to_string(&manifest_path).ok()?;
+    let mut manifest: PluginManifest = serde_json::from_str(&raw).ok()?;
+    manifest.id = crate::marketplace::sanitize_id(&manifest.id);
+    if manifest.id.is_empty() || manifest.name.trim().is_empty() {
+        return None;
+    }
+    manifest.builtin = false;
+    let bin_name = manifest.entry.as_deref()?;
+    if bin_name.is_empty()
+        || bin_name.contains("..")
+        || bin_name.contains('/')
+        || bin_name.contains('\\')
+    {
+        return None;
+    }
+    let binary = dir.join(bin_name);
+    if !binary.is_file() {
+        return None;
+    }
+    Some(SidecarPlugin::new(manifest, dir.to_path_buf(), binary))
 }
 
 #[cfg(test)]
@@ -145,10 +241,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn manager_includes_obs_and_discord_native_plugins() {
-        let mgr = PluginManager::new();
+    fn manager_includes_obs_and_discord_builtins_and_blocks_uninstall() {
+        let mut mgr = PluginManager {
+            plugins: vec![Box::new(ObsPlugin::new()), Box::new(DiscordPlugin::new())],
+            enabled_ids: BTreeMap::new(),
+        };
         assert!(mgr.is_builtin(PLUGIN_ID_OBS));
         assert!(mgr.is_builtin(PLUGIN_ID_DISCORD));
+        assert!(mgr.uninstall(PLUGIN_ID_OBS).is_err());
+        assert!(mgr.uninstall(PLUGIN_ID_DISCORD).is_err());
         assert!(!mgr.any_enabled());
     }
 }
