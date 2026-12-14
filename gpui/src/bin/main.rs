@@ -231,6 +231,7 @@ fn open_main_window(
         window_decorations: Some(WindowDecorations::Client),
         #[cfg(not(target_os = "linux"))]
         focus: !openmouse_gpui::autostart::launched_by_os(),
+        app_id: Some("app.openmouse.desktop".to_string()),
         ..TitleBar::window_options()
     };
 
