@@ -54,6 +54,13 @@ pub fn choose_presence_device(
 }
 
 fn select_device(snapshot: &AppSnapshot) -> Option<&DeviceSnapshot> {
+    let open_keyboard = snapshot
+        .devices
+        .iter()
+        .find(|d| d.keyboard && snapshot.open_device_key.as_deref() == Some(d.key.as_str()));
+    if open_keyboard.is_some() {
+        return open_keyboard;
+    }
     let tiles: Vec<(&str, bool)> = snapshot
         .devices
         .iter()
@@ -82,6 +89,11 @@ pub fn compose_presence_text(
             stats: config.get_bool(SETTING_SHOW_STATS, false),
         },
         &crate::presence_text::Facts {
+            topic: if chosen.is_some_and(|d| d.keyboard) {
+                crate::presence_text::Topic::Keyboard
+            } else {
+                crate::presence_text::Topic::Mouse
+            },
             running_game: snapshot.running_game.as_deref().or(sample_game),
             device_name: chosen.map(|d| d.name.as_str()),
             dpi: chosen.and_then(|d| d.dpi),
@@ -96,7 +108,7 @@ pub fn discord_manifest() -> PluginManifest {
         name: "Discord Rich Presence".to_string(),
         author: "OpenMouse".to_string(),
         version: env!("CARGO_PKG_VERSION").to_string(),
-        description: "Show your mouse and current game in your Discord status.".to_string(),
+        description: "Show your device and current game in your Discord status.".to_string(),
         verified: true,
         builtin: true,
         icon: "discord".to_string(),
@@ -108,8 +120,8 @@ pub fn discord_manifest() -> PluginManifest {
         settings: vec![
             PluginSettingDef::Toggle {
                 key: SETTING_SHOW_DEVICE.to_string(),
-                title: "Connected mouse".to_string(),
-                description: "Your mouse's name, e.g. PRO X SUPERLIGHT 2c.".to_string(),
+                title: "Connected device".to_string(),
+                description: "The device you're working on, e.g. PRO X SUPERLIGHT 2c.".to_string(),
                 default: true,
                 icon: Some("mouse".to_string()),
             },
