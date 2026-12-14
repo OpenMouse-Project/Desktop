@@ -89,7 +89,7 @@ impl AppView {
                     .child(
                         Button::new("apply-changes")
                             .compact()
-                            .label(if busy { self.progress_label("Applyingâ€¦") } else { "Apply Changes" })
+                            .label(if busy { self.progress_label("Applying…") } else { "Apply Changes" })
                             .on_click(cx.listener(|this, _, _, cx| this.apply_staged(cx))),
                     ),
             );
@@ -186,7 +186,7 @@ impl AppView {
                     let running = self.onboard().and_then(|list| list.profiles.iter().find(|p| p.is_current && p.crc_valid));
                     let unread = self.onboard().is_none() && !self.devices.onboard_loading;
                     let note = if self.devices.onboard_loading {
-                        "Reading the profile's DPI stagesâ€¦"
+                        "Reading the profile's DPI stages…"
                     } else if unread {
                         "DPI stages haven't been read yet."
                     } else {
@@ -240,7 +240,7 @@ impl AppView {
                             .gap_3()
                             .items_center()
                             .children(label.map(|l| div().w(px(14.)).text_sm().text_color(muted).child(l.to_string())))
-                            .child(Button::new(SharedString::from(down_id)).compact().label("âˆ’").on_click(
+                            .child(Button::new(SharedString::from(down_id)).compact().label("−").on_click(
                                 cx.listener(move |this, _, _, cx| apply(this, -step, cx)),
                             ))
                             .child(
@@ -369,7 +369,7 @@ impl AppView {
                 }
 
                 // Everything else the device reports (sleep, motion sync, DPI stages,
-                // debounce, low-power threshold, USB speed, primary buttonâ€¦), from the
+                // debounce, low-power threshold, USB speed, primary button…), from the
                 // shared JS with the Tauri tab's own gating. These apply immediately.
                 for group in r.tabs.performance.iter().filter(|g| g.title != "DPI stages") {
                     if super::curve_panel::is_curve(group) {
@@ -387,7 +387,7 @@ impl AppView {
                 }
 
                 if busy && instant {
-                    col = col.child(div().text_sm().text_color(muted).child(self.progress_label("Applyingâ€¦")));
+                    col = col.child(div().text_sm().text_color(muted).child(self.progress_label("Applying…")));
                 }
                 if let Some(error) = &self.devices.write_error {
                     col = col.child(div().text_sm().text_color(cx.theme().danger).child(format!("Could not apply: {error}")));
@@ -399,7 +399,7 @@ impl AppView {
                 .text_color(cx.theme().danger)
                 .child(format!("Could not read this device: {error}"))
                 .into_any_element(),
-            _ => div().text_sm().text_color(muted).child(crate::i18n::t("Connectingâ€¦")).into_any_element(),
+            _ => div().text_sm().text_color(muted).child(crate::i18n::t("Connecting…")).into_any_element(),
         };
 
         let facts = match &tile.status {
