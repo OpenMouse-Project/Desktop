@@ -236,10 +236,6 @@ impl BatteryLog {
 
     /// Keeps a reading if the level moved, charging changed, the device just
     /// woke from sleep, or the last reading is old. Says whether it was kept.
-    pub(super) fn record(&mut self, key: &str, at: u64, percent: f64, charging: bool) -> bool {
-        self.record_sample(key, at, percent, charging, false)
-    }
-
     pub(super) fn record_sample(
         &mut self,
         key: &str,
@@ -825,26 +821,21 @@ fn tray_estimate(samples: &[BatterySample], now: u64, percent: f64, charging: bo
 /// Picks the mouse whose battery should be shown in the system tray.
 ///
 /// Each entry is `(key, is_connected_mouse, has_battery)`.
-/// - When active-mouse tracking is supported and the last-used mouse matches a
-///   connected mouse, that mouse wins (returning `None` if it is wired / has no
-///   battery so another mouse's battery is not shown in its place).
+/// - When active-mouse tracking is supported and the last-used mouse is known,
+///   only that mouse is shown: `None` if it is wired, has no battery, is not
+///   connected or is not in the list, so another mouse's battery is never shown
+///   in its place.
 /// - Otherwise (before any mouse moves, on platforms without raw-input tracking,
-///   or when the last-used mouse is not in the list), falls back to the open
-///   mouse if it has a battery, or the first connected mouse with a battery.
+///   or when the last-used mouse's identity could not be read), falls back to the
+///   open mouse if it has a battery, or the first connected mouse with a battery.
 fn choose_tray_battery(
     tiles: &[(&str, bool, bool)],
     active: Option<&str>,
     open: Option<&str>,
     follows: bool,
 ) -> Option<usize> {
-    if follows {
-        if let Some(active_key) = active {
-            if let Some((i, &(_, _, has_battery))) =
-                tiles.iter().enumerate().find(|(_, (key, connected, _))| *connected && *key == active_key)
-            {
-                return has_battery.then_some(i);
-            }
-        }
+    if let Some(active_key) = active.filter(|key| follows && !key.is_empty()) {
+        return tiles.iter().position(|&(key, connected, has_battery)| connected && has_battery && key == active_key);
     }
     let with_battery = |wanted: Option<&str>| {
         tiles.iter().position(|(key, connected, has_battery)| *connected && *has_battery && Some(*key) == wanted)
@@ -965,14 +956,14 @@ impl AppView {
     }
 
     /// Logs the level a device's readout holds now.
-    pub(super) fn sample_battery(&mut self, key: &str) {
+    pub(super) fn sample_battery(&mut self, key: &str, after_sleep: bool) {
         let reading = self
             .connected_devices()
             .into_iter()
             .find(|(k, _)| k == key)
             .and_then(|(_, r)| r.battery.map(|level| (level, r.charging)));
         if let Some((level, charging)) = reading {
-            self.battery.record(key, now_unix(), level, charging);
+            self.battery.record_sample(key, now_unix(), level, charging, after_sleep);
         }
     }
 
@@ -999,10 +990,11 @@ impl AppView {
                 // Not while the app is writing, or streaming a mouse's travel.
                 let Ok(Some((service, keys))) = view.update(cx, |v: &mut Self, _| {
                     let busy = v.devices.writing.is_some() || v.devices.tab == DeviceTab::Buttons && v.devices.open.is_some();
-                    let connected: Vec<String> = v
-                        .connected_devices()
+                    let mice = v.connected_devices();
+                    sleeping.retain(|key| mice.iter().any(|(k, _)| k == key));
+                    let connected: Vec<String> = mice
                         .into_iter()
-                        .filter(|(_, r)| r.battery.is_some())
+                        .filter(|(key, r)| r.battery.is_some() || sleeping.contains(key))
                         .map(|(key, _)| key)
                         .collect();
                     let keys: Vec<String> = if busy {
@@ -1021,20 +1013,25 @@ impl AppView {
                     last_full = Instant::now();
                 }
                 for key in keys {
-                    match service.connect(&key).await {
+                    let error = match service.connect(&key).await {
                         Ok(Ok(device)) => {
-                            let woke = sleeping.remove(&key);
                             let readout = DeviceReadout::from_status(&device.status, None, Default::default());
+                            let woke = readout.battery.is_some() && sleeping.remove(&key);
+                            let missed_again = readout.battery.is_none() && !sleeping.insert(key.clone());
                             let updated = view.update(cx, |v: &mut Self, cx| {
                                 let Some(Tile { status: TileStatus::Connected(r), .. }) =
                                     v.devices.tiles.iter_mut().find(|t| t.key == key)
                                 else {
                                     return;
                                 };
-                                let Some(percent) = readout.battery else { return };
-                                r.battery = Some(percent);
+                                if readout.battery.is_none() && (!missed_again || r.battery.is_none()) {
+                                    return;
+                                }
+                                r.battery = readout.battery;
                                 r.charging = readout.charging;
-                                v.battery.record_sample(&key, now_unix(), percent, readout.charging, woke);
+                                if let Some(percent) = readout.battery {
+                                    v.battery.record_sample(&key, now_unix(), percent, readout.charging, woke);
+                                }
                                 v.notify_plugins();
                                 v.refresh_tray_battery();
                                 v.check_low_battery_alerts(cx);
@@ -1043,13 +1040,34 @@ impl AppView {
                             if updated.is_err() {
                                 return;
                             }
+                            continue;
                         }
-                        Ok(Err(error)) if super::device_io::is_sleep_timeout_error(&error) => {
-                            sleeping.insert(key);
-                        }
-                        _ => {
+                        Ok(Err(error)) => error,
+                        Err(_) => {
                             sleeping.remove(&key);
+                            continue;
                         }
+                    };
+                    if sleeping.insert(key.clone()) {
+                        continue;
+                    }
+                    sleeping.remove(&key);
+                    let updated = view.update(cx, |v: &mut Self, cx| {
+                        let Some(tile) = v.devices.tiles.iter_mut().find(|t| t.key == key) else { return };
+                        if !matches!(tile.status, TileStatus::Connected(_)) {
+                            return;
+                        }
+                        tile.status = TileStatus::Failed(if super::device_io::is_sleep_timeout_error(&error) {
+                            error
+                        } else {
+                            format!("The mouse did not answer: {error}")
+                        });
+                        v.retry_sleeping(key.clone(), cx);
+                        v.refresh_presence(cx);
+                        cx.notify();
+                    });
+                    if updated.is_err() {
+                        return;
                     }
                 }
             }
@@ -1497,8 +1515,13 @@ mod tests {
         assert_eq!(choose_tray_battery(&tiles, None, Some("ulx"), true), Some(2));
         assert_eq!(choose_tray_battery(&tiles, None, None, true), Some(1));
         assert_eq!(choose_tray_battery(&tiles, Some("ulx"), Some("slx"), false), Some(1));
-        // Unrecognized active mouse falls back to connected wireless mouse.
-        assert_eq!(choose_tray_battery(&tiles, Some("other"), None, true), Some(1));
+        // An active mouse that is unknown, unread or not connected never borrows another mouse's battery.
+        assert_eq!(choose_tray_battery(&tiles, Some("other"), None, true), None);
+        assert_eq!(choose_tray_battery(&tiles, Some("other"), Some("slx"), true), None);
+        let idle = [("moving", false, false), ("idle", true, true)];
+        assert_eq!(choose_tray_battery(&idle, Some("moving"), Some("idle"), true), None);
+        assert_eq!(choose_tray_battery(&tiles, Some(""), Some("ulx"), true), Some(2));
+        assert_eq!(choose_tray_battery(&tiles, Some(""), None, true), Some(1));
     }
 
     #[test]
@@ -1506,13 +1529,13 @@ mod tests {
         let mut log = BatteryLog::default();
         let start = 1_700_000_000u64;
         let step = REFRESH.as_secs();
-        assert!(log.record("m", start, 80.0, false));
-        assert!(!log.record("m", start + 60, 80.0, false));
-        assert!(log.record("m", start + 90, 79.0, false));
-        assert!(log.record("m", start + 120, 79.0, true));
-        assert!(log.record("m", start + 120 + step, 79.0, true));
+        assert!(log.record_sample("m", start, 80.0, false, false));
+        assert!(!log.record_sample("m", start + 60, 80.0, false, false));
+        assert!(log.record_sample("m", start + 90, 79.0, false, false));
+        assert!(log.record_sample("m", start + 120, 79.0, true, false));
+        assert!(log.record_sample("m", start + 120 + step, 79.0, true, false));
         for i in 0..MAX_SAMPLES + 5 {
-            log.record("m", start + step * (i as u64 + 3), 50.0, false);
+            log.record_sample("m", start + step * (i as u64 + 3), 50.0, false, false);
         }
         assert!(log.samples["m"].len() <= MAX_SAMPLES);
     }
@@ -1521,9 +1544,9 @@ mod tests {
     fn prunes_samples_older_than_retention_and_roundtrips_disk() {
         let mut log = BatteryLog::default();
         let now = 1_800_000_000u64;
-        log.record("m", now - RETENTION_SECS - 100, 95.0, false);
-        log.record("m", now - 3600, 72.0, false);
-        log.record("m", now, 70.0, true);
+        log.record_sample("m", now - RETENTION_SECS - 100, 95.0, false, false);
+        log.record_sample("m", now - 3600, 72.0, false, false);
+        log.record_sample("m", now, 70.0, true, false);
         assert_eq!(log.samples["m"].len(), 2);
 
         let path = std::env::temp_dir().join(format!("openmouse-battery-test-{now}.json"));
