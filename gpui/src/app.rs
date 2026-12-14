@@ -216,8 +216,6 @@ pub struct AppView {
     marketplace_auth_modal: bool,
     /// Theme queued to upload automatically once Discord sign-in finishes.
     pending_upload_theme: Option<crate::marketplace::InstalledTheme>,
-    /// Local community plugin folder queued to upload once Discord sign-in finishes.
-    pending_upload_plugin: Option<(String, String, std::path::PathBuf)>,
     /// Open visual Theme Studio editor (when creating or editing a CSS theme).
     theme_studio: Option<theme_studio::ThemeStudio>,
     /// The open "add a game or app" panel, and how many have been opened.
@@ -378,7 +376,6 @@ impl AppView {
             marketplace_signing_in: false,
             marketplace_auth_modal: false,
             pending_upload_theme: None,
-            pending_upload_plugin: None,
             theme_studio: None,
             app_picker: None,
             picker_round: 0,
@@ -598,7 +595,6 @@ impl Default for AppView {
             marketplace_signing_in: false,
             marketplace_auth_modal: false,
             pending_upload_theme: None,
-            pending_upload_plugin: None,
             theme_studio: None,
             app_picker: None,
             picker_round: 0,
@@ -879,8 +875,6 @@ impl AppView {
         }
         if page == Page::Plugins {
             self.installed_themes = crate::marketplace::list_installed_themes();
-            let snapshot = self.plugin_snapshot();
-            self.plugins.reload_community(&self.settings.plugins, &snapshot);
         }
         cx.notify();
     }
