@@ -50,5 +50,5 @@ pub(super) fn connection(kind: &str, cx: &App) -> Div {
         .items_center()
         .gap_1()
         .child(Icon::new(icon).size(px(14.)).text_color(cx.theme().muted_foreground))
-        .child(kind.to_string())
+        .child(crate::i18n::lookup(kind).map(str::to_string).unwrap_or_else(|| kind.to_string()))
 }

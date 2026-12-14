@@ -388,7 +388,7 @@ impl AppView {
             .filter_map(|(key, _)| self.profile_for(id, key))
             .any(|p| p.is_meaningful() && !p.auto_apply);
         if notice {
-            let text = format!("{} has a profile - apply it in Games", self.game_name(id));
+            let text = crate::i18n::tf("{name} has a profile - apply it in Games", &[("name", &self.game_name(id))]);
             self.announce(text, false, true, cx);
         }
         // A focused game launching with a focus-only auto-apply profile
@@ -537,8 +537,11 @@ impl AppView {
                 continue;
             }
             let text = match closed {
-                Some((name, why)) => format!("{name} {why} - defaults restored"),
-                None => "Defaults restored".to_string(),
+                Some((name, why)) => crate::i18n::tf(
+                    "{name} {why} - defaults restored",
+                    &[("name", name), ("why", crate::i18n::lookup(why).unwrap_or(why))],
+                ),
+                None => crate::i18n::t("Defaults restored").to_string(),
             };
             self.profile_inflight.push((String::new(), device.clone()));
             self.apply_profile_inner("", closed.map_or("default", |(name, _)| name), &device, restore.clone(), None, Some(text), true, cx);
@@ -607,7 +610,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         let Some(r) = self.connected_devices().into_iter().find(|(k, _)| k == device).map(|(_, r)| r) else {
-            self.announce("Connect this device to apply a profile.".into(), true, auto, cx);
+            self.announce(crate::i18n::t("Connect this device to apply a profile.").into(), true, auto, cx);
             return;
         };
         let name = self.game_name(game_id);
@@ -679,7 +682,11 @@ impl AppView {
         if auto {
             self.profile_inflight.push((game_id.to_string(), device.to_string()));
         }
-        self.apply_profile_inner(game_id, &name, device, profile, override_, Some(if auto { format!("{name} profile applied") } else { format!("Applied \"{name}\" profile - {described}.") }), auto, cx);
+        self.apply_profile_inner(game_id, &name, device, profile, override_, Some(if auto {
+                crate::i18n::tf("{name} profile applied", &[("name", &name)])
+            } else {
+                crate::i18n::tf("Applied \"{name}\" profile - {described}.", &[("name", &name), ("described", &described)])
+            }), auto, cx);
     }
 
     pub(super) fn apply_profile_inner(
@@ -730,15 +737,15 @@ impl AppView {
                     }
                     Ok(Err(_)) | Err(_) if overlay => {
                         crate::logging::log(&format!("[profiles] couldn't apply {name} on {key}: {result:?}"));
-                        v.announce(format!("Couldn't apply {name} profile"), true, true, cx);
+                        v.announce(crate::i18n::tf("Couldn't apply {name} profile", &[("name", &name)]), true, true, cx);
                     }
                     Ok(Err(error)) => {
                         let problem = crate::write_safety::problem(&error);
-                        v.announce(format!("Couldn't apply \"{name}\" profile. {problem}"), true, overlay, cx);
+                        v.announce(crate::i18n::tf("Couldn't apply \"{name}\" profile. {problem}", &[("name", &name), ("problem", &problem)]), true, overlay, cx);
                     }
                     Err(_) => {
                         let problem = crate::write_safety::problem("device runtime stopped");
-                        v.announce(format!("Couldn't apply \"{name}\" profile. {problem}"), true, overlay, cx);
+                        v.announce(crate::i18n::tf("Couldn't apply \"{name}\" profile. {problem}", &[("name", &name), ("problem", &problem)]), true, overlay, cx);
                     }
                 }
                 if orphaned || restored {
@@ -847,7 +854,7 @@ impl AppView {
             (Some(exe), true) => format!("{exe} · {}", active_profile.describe()),
             (Some(exe), false) => exe,
             (None, true) => active_profile.describe(),
-            (None, false) => "No overrides yet".to_string(),
+            (None, false) => crate::i18n::t("No overrides yet").to_string(),
         };
 
         let mut toolbar = h_flex()
@@ -950,7 +957,7 @@ impl AppView {
                             .ghost()
                             .icon(IconName::ArrowLeft)
                             .tooltip(crate::i18n::t("Back to games"))
-                            .accessibility_label("Back to games")
+                            .accessibility_label(crate::i18n::t("Back to games"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.profile_editor = None;
                                 this.control_sliders.clear();
@@ -977,8 +984,8 @@ impl AppView {
                 let key = tile.key.clone();
                 let has_profile = self.profiles.get(game_id, &tile.key).is_some_and(|p| p.is_meaningful());
                 let label = match (tile.name.as_str(), tile.display_brand.as_str()) {
-                    ("", "") => "Unknown device".to_string(),
-                    ("", brand) => format!("{brand} device"),
+                    ("", "") => crate::i18n::t("Unknown device").to_string(),
+                    ("", brand) => crate::i18n::tf("{brand} device", &[("brand", brand)]),
                     (name, _) => name.to_string(),
                 };
                 row = row.child(self.chip(

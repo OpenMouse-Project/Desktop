@@ -200,7 +200,7 @@ impl AppView {
         let Some(name) = gone.iter().find(|t| t.key == open).map(|t| t.name.clone()) else { return };
         self.devices.open = None;
         self.devices.staged = Staged::default();
-        self.show_toast(format!("{name} was disconnected."), false, cx);
+        self.show_toast(crate::i18n::tf("{name} was disconnected.", &[("name", &name)]), false, cx);
     }
 
     pub(super) async fn load_art(
@@ -624,7 +624,7 @@ impl AppView {
                             v.show_toast("Factory profiles restored.", false, cx);
                         }
                         if action == "useProfile" {
-                            v.show_toast(format!("Now running profile {}.", value), false, cx);
+                            v.show_toast(crate::i18n::tf("Now running profile {profile}.", &[("profile", &value.to_string())]), false, cx);
                         }
                         // Which profile is running changed; read the list again.
                         v.load_onboard_profiles(cx);
@@ -1107,7 +1107,7 @@ impl AppView {
     pub(super) fn blocked_by_profile(&mut self, cx: &mut Context<Self>) -> bool {
         match self.locked_game() {
             Some(game) => {
-                self.show_toast(format!("Locked while {game} is running - your game profile is in control."), true, cx);
+                self.show_toast(crate::i18n::tf("Locked while {game} is running - your game profile is in control.", &[("game", &game)]), true, cx);
                 true
             }
             None => false,

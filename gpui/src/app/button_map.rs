@@ -136,8 +136,8 @@ impl AppView {
                 .rounded_lg()
                 .cursor_pointer()
                 .hover(move |style| style.bg(hover))
-                .child(div().max_w_full().truncate().text_sm().text_color(fg).child(button.label))
-                .child(div().max_w_full().truncate().text_xs().text_color(muted).child(button.shown))
+                .child(div().max_w_full().truncate().text_sm().text_color(fg).child(crate::i18n::lookup(&button.label).map(str::to_string).unwrap_or(button.label)))
+                .child(div().max_w_full().truncate().text_xs().text_color(muted).child(crate::i18n::lookup(&button.shown).map(str::to_string).unwrap_or(button.shown)))
                 .on_click(cx.listener(move |this, _, _, cx| this.pick_button(n, false, label_offer.clone(), cx)));
             canvas = canvas.child(match side {
                 Side::Left => label.left_0().top(px(y - 22.0)).items_end(),

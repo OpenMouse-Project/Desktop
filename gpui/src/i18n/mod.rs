@@ -281,6 +281,18 @@ pub fn t(english: &'static str) -> &'static str {
     lookup(english).unwrap_or(english)
 }
 
+/// Translate a template with `{name}` placeholders, then substitute the
+/// given values. The English template is the key, so in English (or when a
+/// translation is missing) the result is the template with values filled
+/// in, unchanged.
+pub fn tf(template: &'static str, args: &[(&str, &str)]) -> String {
+    let mut out = t(template).to_string();
+    for (name, value) in args {
+        out = out.replace(&format!("{{{name}}}"), value);
+    }
+    out
+}
+
 /// Like [`t`] for strings that are not `'static` (e.g. a `SharedString`
 /// description): returns the translation when one exists.
 pub fn lookup(english: &str) -> Option<&'static str> {
@@ -353,6 +365,23 @@ mod tests {
         set_language(Language::SimplifiedChinese);
         assert_eq!(t("Settings"), "设置");
         assert_eq!(t("No such string"), "No such string");
+        set_language(Language::English);
+    }
+
+    #[test]
+    fn templates_substitute_placeholders() {
+        set_language(Language::English);
+        assert_eq!(
+            tf("{n} supported devices found", &[("n", "3")]),
+            "3 supported devices found"
+        );
+        set_language(Language::SimplifiedChinese);
+        assert_eq!(
+            tf("{n} supported devices found", &[("n", "3")]),
+            "找到 3 台支持的设备"
+        );
+        // Unknown templates fall back to the English text, still substituted.
+        assert_eq!(tf("Hello {name}", &[("name", "x")]), "Hello x");
         set_language(Language::English);
     }
 

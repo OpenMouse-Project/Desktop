@@ -18,7 +18,7 @@ fn badge(text: &'static str, accent: Hsla, cx: &App) -> Div {
         .bg(Hsla { a: 0.92, ..cx.theme().sidebar })
         .text_xs()
         .text_color(cx.theme().foreground)
-        .child(text)
+        .child(crate::i18n::t(text))
 }
 
 impl AppView {
@@ -42,12 +42,15 @@ impl AppView {
             let _ = view.update(cx, |this, cx| {
                 this.games_scanning = false;
                 let message = match this.apply_install_scan(scan, true, cx) {
-                    None => "Games rescanned — already up to date".to_string(),
-                    Some(0) => "Games rescanned — no changes found".to_string(),
-                    Some(changed) => format!(
-                        "Games rescanned — {} {} updated",
-                        changed,
-                        if changed == 1 { "game" } else { "games" }
+                    None => crate::i18n::t("Games rescanned — already up to date").to_string(),
+                    Some(0) => crate::i18n::t("Games rescanned — no changes found").to_string(),
+                    Some(changed) => crate::i18n::tf(
+                        if changed == 1 {
+                            "Games rescanned — {n} game updated"
+                        } else {
+                            "Games rescanned — {n} games updated"
+                        },
+                        &[("n", &changed.to_string())],
                     ),
                 };
                 this.show_toast(message, false, cx);
@@ -67,11 +70,20 @@ impl AppView {
         let fg = cx.theme().foreground;
         let muted = cx.theme().muted_foreground;
         let subtitle = {
-            let mut parts = vec![format!("{} installed", installed.len())];
+            let mut parts = vec![crate::i18n::tf(
+                "{n} installed",
+                &[("n", &installed.len().to_string())],
+            )];
             if running > 0 {
-                parts.push(format!("{running} running"));
+                parts.push(crate::i18n::tf(
+                    "{n} running",
+                    &[("n", &running.to_string())],
+                ));
             }
-            parts.push(format!("{profiles} with a profile"));
+            parts.push(crate::i18n::tf(
+                "{n} with a profile",
+                &[("n", &profiles.to_string())],
+            ));
             parts.join(" · ")
         };
         div()
@@ -99,7 +111,11 @@ impl AppView {
                         Button::new("rescan-games")
                             .compact()
                             .icon(IconName::RefreshCw)
-                            .label(if self.games_scanning { "Scanning…" } else { "Rescan" })
+                            .label(crate::i18n::t(if self.games_scanning {
+                                "Scanning…"
+                            } else {
+                                "Rescan"
+                            }))
                             .loading(self.games_scanning)
                             .disabled(self.games_scanning)
                             .tooltip(crate::i18n::t("Look for newly installed games again"))
@@ -141,7 +157,7 @@ impl AppView {
                             .flex_row()
                             .items_baseline()
                             .gap_2()
-                            .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(title.to_string()))
+                            .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(crate::i18n::lookup(title).unwrap_or(title).to_string()))
                             .child(
                                 div()
                                     .text_xs()
@@ -153,7 +169,7 @@ impl AppView {
                                     .child(games.len().to_string()),
                             ),
                     )
-                    .child(div().text_sm().text_color(subtle).child(blurb.to_string())),
+                    .child(div().text_sm().text_color(subtle).child(crate::i18n::lookup(blurb).unwrap_or(blurb).to_string())),
             )
             .child(div().h(px(1.)).w_full().bg(Hsla { a: 0.7, ..border }))
             .child(

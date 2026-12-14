@@ -1130,7 +1130,7 @@ impl AppView {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Import .ttf or .otf font".into()),
+            prompt: Some(crate::i18n::t("Import .ttf or .otf font").into()),
         });
         let win = window.window_handle();
         cx.spawn(async move |view, cx| {
@@ -1162,7 +1162,7 @@ impl AppView {
                                     }
                                 }
                                 this.sync_studio_visual_to_css(window, cx);
-                                this.show_toast(format!("Loaded font “{filename}” — pick its family name below."), false, cx);
+                                this.show_toast(crate::i18n::tf("Loaded font “{filename}” — pick its family name below.", &[("filename", &filename)]), false, cx);
                             }
                             Err(err) => this.show_toast(err, true, cx),
                         }
@@ -1184,7 +1184,7 @@ impl AppView {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Choose backdrop image".into()),
+            prompt: Some(crate::i18n::t("Choose backdrop image").into()),
         });
         let win = window.window_handle();
         cx.spawn(async move |view, cx| {
@@ -1208,7 +1208,7 @@ impl AppView {
                                     studio.backdrop.image = Some(asset_rel.clone());
                                 }
                                 this.sync_studio_visual_to_css(window, cx);
-                                this.show_toast(format!("Added backdrop image ({asset_rel})"), false, cx);
+                                this.show_toast(crate::i18n::tf("Added backdrop image ({path})", &[("path", &asset_rel)]), false, cx);
                             }
                             Err(err) => this.show_toast(err, true, cx),
                         }
@@ -1235,7 +1235,7 @@ impl AppView {
         let missing = crate::marketplace::missing_theme_fields(&css);
         if !missing.is_empty() {
             self.show_toast(
-                format!("Complete all required fields first - missing or invalid: {}", missing.join(", ")),
+                crate::i18n::tf("Complete all required fields first - missing or invalid: {fields}", &[("fields", &missing.join(", "))]),
                 true,
                 cx,
             );
@@ -1251,11 +1251,11 @@ impl AppView {
                 if also_upload {
                     self.upload_local_theme(installed, cx);
                 } else {
-                    self.show_toast(format!("Saved & applied “{name}”"), false, cx);
+                    self.show_toast(crate::i18n::tf("Saved & applied “{name}”", &[("name", &name)]), false, cx);
                 }
             }
             Err(err) => {
-                self.show_toast(format!("Couldn't save theme: {err}"), true, cx);
+                self.show_toast(crate::i18n::tf("Couldn't save theme: {error}", &[("error", &err.to_string())]), true, cx);
             }
         }
     }
@@ -1271,6 +1271,7 @@ impl AppView {
     ) -> Stateful<Div> {
         let id: SharedString = id.into();
         let label: SharedString = label.into();
+        let label: SharedString = crate::i18n::lookup(&label).map(SharedString::from).unwrap_or(label);
         let fg = cx.theme().foreground;
         let muted = cx.theme().muted_foreground;
         let accent = cx.theme().primary;
@@ -1362,7 +1363,7 @@ impl AppView {
                 .gap_1()
                 .flex_1()
                 .min_w(px(180.))
-                .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(muted).child(label))
+                .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(muted).child(crate::i18n::t(label)))
                 .child(Input::new(input))
         };
 
@@ -1410,7 +1411,7 @@ impl AppView {
                                 h_flex()
                                     .justify_between()
                                     .items_center()
-                                    .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(fg).child(label))
+                                    .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(fg).child(crate::i18n::t(label)))
                                     .child(div().text_xs().text_color(muted).child(format!("--{var}"))),
                             )
                             .child(Input::new(input)),
@@ -1458,7 +1459,7 @@ impl AppView {
                                     .justify_between()
                                     .items_center()
                                     .gap_1()
-                                    .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(fg).child(label))
+                                    .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(fg).child(crate::i18n::t(label)))
                                     .child(
                                         h_flex()
                                             .gap_1()
@@ -1585,7 +1586,7 @@ impl AppView {
             )
             .child(Input::new(&studio.ui_font))
             .when_some(studio.typography.font_file.clone(), |card, file| {
-                card.child(div().text_xs().text_color(muted).child(format!("Loaded font file: {file}")))
+                card.child(div().text_xs().text_color(muted).child(crate::i18n::tf("Loaded font file: {file}", &[("file", &file)])))
             })
             .child(
                 div()
@@ -1675,10 +1676,9 @@ impl AppView {
                     .flex_col()
                     .gap_0p5()
                     .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(crate::i18n::t("Installed & custom fonts")))
-                    .child(div().text_xs().text_color(muted).child(format!(
-                        "{} families detected. Click to set UI font, or use the Mono button beside it.",
-                        studio.available_fonts.len()
-                    ))),
+                    .child(div().text_xs().text_color(muted).child(
+                        crate::i18n::tf("{n} families detected. Click to set UI font, or use the Mono button beside it.", &[("n", &studio.available_fonts.len().to_string())])
+                    )),
             )
             .child(Input::new(&studio.font_search))
             .child(
@@ -1829,7 +1829,7 @@ impl AppView {
                                 || (current_chars.is_empty() && ramp == super::ascii::DEFAULT_ASCII_RAMP);
                             self.studio_pill(
                                 format!("ascii-ramp-{label}"),
-                                format!("{label}  {ramp}"),
+                                format!("{}  {ramp}", crate::i18n::t(label)),
                                 selected,
                                 cx,
                                 move |this, window, cx| {
@@ -2055,7 +2055,7 @@ impl AppView {
                                     .child(self.studio_pill(
                                         "ascii-seed-roll",
                                         match ascii.seed {
-                                            Some(n) => format!("Seed #{n} ↻"),
+                                            Some(n) => crate::i18n::tf("Seed #{n} ↻", &[("n", &n.to_string())]),
                                             None => "Lock random seed".to_string(),
                                         },
                                         ascii.seed.is_some(),
@@ -2521,7 +2521,7 @@ impl AppView {
                                 backdrop
                                     .image
                                     .clone()
-                                    .unwrap_or_else(|| "None selected — local image stored in themes/assets/.".to_string()),
+                                    .unwrap_or_else(|| crate::i18n::t("None selected — local image stored in themes/assets/.").to_string()),
                             )),
                     )
                     .child(
@@ -2641,11 +2641,11 @@ impl AppView {
                             .text_lg()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(fg)
-                            .child(if studio.editing_id.is_some() {
+                            .child(crate::i18n::t(if studio.editing_id.is_some() {
                                 "Edit Theme"
                             } else {
                                 "Theme Studio"
-                            }),
+                            })),
                     ),
             )
             .child(
@@ -2655,7 +2655,7 @@ impl AppView {
                     .child(
                         Button::new("studio-preview-live")
                             .compact()
-                            .label(if is_previewing { "Exit live preview" } else { "Preview on app" })
+                            .label(crate::i18n::t(if is_previewing { "Exit live preview" } else { "Preview on app" }))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 if this.marketplace_preview.is_some() {
                                     this.set_preview_theme(None, window, cx);
@@ -2738,7 +2738,7 @@ impl AppView {
                     .text_color(if active { fg } else { muted })
                     .when(active, |el| el.bg(Hsla { a: 0.22, ..accent }))
                     .when(!active, |el| el.hover(move |h| h.bg(Hsla { a: 0.06, ..fg }).text_color(fg)))
-                    .child(tab.label())
+                    .child(crate::i18n::t(tab.label()))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(s) = &mut this.theme_studio {
                             s.tab = tab;
@@ -2946,7 +2946,7 @@ impl AppView {
                                             .text_color(p_fg)
                                             .truncate()
                                             .child(if preview_title.trim().is_empty() {
-                                                "Live Preview".to_string()
+                                                crate::i18n::t("Live Preview").to_string()
                                             } else {
                                                 preview_title
                                             }),
@@ -2979,7 +2979,7 @@ impl AppView {
                                                     .child("84%"),
                                             ),
                                     )
-                                    .child(div().text_xs().text_color(p_muted).child("800 DPI · 1000 Hz · Wireless"))
+                                    .child(div().text_xs().text_color(p_muted).child(crate::i18n::t("800 DPI · 1000 Hz · Wireless")))
                                     .child(
                                         h_flex()
                                             .gap_2()
@@ -3088,11 +3088,11 @@ impl AppView {
                         div()
                             .text_xs()
                             .text_color(if css_valid { muted } else { cx.theme().danger })
-                            .child(if css_valid {
+                            .child(crate::i18n::t(if css_valid {
                                 "Complete & synced"
                             } else {
                                 "Missing or invalid fields"
-                            }),
+                            })),
                     ),
             )
             .child(Editor::new(&studio.css_editor).h(px(280.)));
@@ -3112,14 +3112,14 @@ impl AppView {
                             div()
                                 .text_xs()
                                 .text_color(cx.theme().danger)
-                                .child(format!("Missing or invalid: {}", missing_fields.join(", "))),
+                                .child(crate::i18n::tf("Missing or invalid: {fields}", &[("fields", &missing_fields.join(", "))])),
                         )
                     })
                     .child(actions)
                     .child(div().text_xs().text_color(muted).child(
                         match &self.settings.marketplace_session {
-                            Some(s) => format!("Publishing as {} (Discord verified).", s.username),
-                            None => "Publishing requires Discord sign-in to prevent spam and bot activity.".to_string(),
+                            Some(s) => crate::i18n::tf("Publishing as {username} (Discord verified).", &[("username", &s.username)]),
+                            None => crate::i18n::t("Publishing requires Discord sign-in to prevent spam and bot activity.").to_string(),
                         },
                     )),
             )

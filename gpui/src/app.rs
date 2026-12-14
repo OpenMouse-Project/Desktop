@@ -208,6 +208,8 @@ pub struct AppView {
     marketplace_theme_filter: plugins_page::ThemeFilter,
     /// Search box on the Marketplace Themes tab.
     marketplace_search: Option<(Entity<InputState>, Subscription)>,
+    /// Language the marketplace search placeholder was last set in.
+    marketplace_search_language: crate::i18n::Language,
     /// Installed `.css` themes from `<config_dir>/openmouse/themes/`.
     installed_themes: Vec<crate::marketplace::InstalledTheme>,
     /// Marketplace catalog (bundled starter themes/plugins merged with remote index).
@@ -378,6 +380,7 @@ impl AppView {
             marketplace_tab: plugins_page::MarketplaceTab::Plugins,
             marketplace_theme_filter: plugins_page::ThemeFilter::All,
             marketplace_search: None,
+            marketplace_search_language: crate::i18n::Language::English,
             installed_themes: crate::marketplace::list_installed_themes(),
             marketplace_catalog: crate::marketplace::bundled_catalog(),
             marketplace_loading: false,
@@ -601,6 +604,7 @@ impl Default for AppView {
             marketplace_tab: plugins_page::MarketplaceTab::Plugins,
             marketplace_theme_filter: plugins_page::ThemeFilter::All,
             marketplace_search: None,
+            marketplace_search_language: crate::i18n::Language::English,
             installed_themes: crate::marketplace::list_installed_themes(),
             marketplace_catalog: crate::marketplace::bundled_catalog(),
             marketplace_loading: false,
@@ -838,7 +842,11 @@ impl AppView {
     fn show_toast(&mut self, text: impl Into<String>, error: bool, cx: &mut Context<Self>) {
         self.toast_seq += 1;
         let id = self.toast_seq;
-        self.toast = Some(Toast { id, text: text.into(), error });
+        let text = text.into();
+        let text = crate::i18n::lookup(&text)
+            .map(str::to_string)
+            .unwrap_or(text);
+        self.toast = Some(Toast { id, text, error });
         cx.notify();
         cx.spawn(async move |view, cx| {
             cx.background_executor().timer(std::time::Duration::from_secs(4)).await;
@@ -1021,9 +1029,15 @@ impl AppView {
 
         let names: Vec<&str> = self.conflicting_apps.iter().map(|a| a.name).collect();
         let title = if names.len() == 1 {
-            format!("{} is running in the background", names[0])
+            crate::i18n::tf(
+                "{name} is running in the background",
+                &[("name", names[0])],
+            )
         } else {
-            format!("{} are running in the background", names.join(" and "))
+            crate::i18n::tf(
+                "{names} are running in the background",
+                &[("names", &names.join(crate::i18n::t(" and ")))],
+            )
         };
         let proc_hint: Vec<String> = self
             .conflicting_apps
@@ -1072,9 +1086,9 @@ impl AppView {
                                     div()
                                         .text_xs()
                                         .text_color(muted)
-                                        .child(format!(
-                                            "Running manufacturer software alongside OpenMouse can cause settings to freeze, time out, or revert. Close it from the system tray or Task Manager ({}).",
-                                            proc_hint.join(", ")
+                                        .child(crate::i18n::tf(
+                                            "Running manufacturer software alongside OpenMouse can cause settings to freeze, time out, or revert. Close it from the system tray or Task Manager ({processes}).",
+                                            &[("processes", &proc_hint.join(", "))],
                                         )),
                                 ),
                         )

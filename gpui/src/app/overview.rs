@@ -42,9 +42,12 @@ impl AppView {
                             .child(crate::i18n::t("Overview")),
                     )
                     .child(div().text_sm().text_color(muted).child(match devices.tiles.len() {
-                        0 => "No mouse connected".to_string(),
-                        1 => "1 supported device found".to_string(),
-                        n => format!("{n} supported devices found"),
+                        0 => crate::i18n::t("No mouse connected").to_string(),
+                        1 => crate::i18n::t("1 supported device found").to_string(),
+                        n => crate::i18n::tf(
+                            "{n} supported devices found",
+                            &[("n", &n.to_string())],
+                        ),
                     })),
             );
 
@@ -60,7 +63,7 @@ impl AppView {
                     .rounded_md()
                     .border_1()
                     .border_color(border)
-                    .child(div().text_xs().text_color(muted).child(label.to_string()))
+                    .child(div().text_xs().text_color(muted).child(crate::i18n::lookup(label).map(str::to_string).unwrap_or_else(|| label.to_string())))
                     .child(
                         div()
                             .text_base()
@@ -84,9 +87,12 @@ impl AppView {
                                 .flex_col()
                                 .gap_1()
                                 .child(
-                                    div().text_sm().text_color(muted).child(format!(
-                                        "Battery {b:.0}%{}",
-                                        if r.charging { " · charging" } else { "" }
+                                    div().text_sm().text_color(muted).child(crate::i18n::tf(
+                                        "Battery {percent}%{charging}",
+                                        &[
+                                            ("percent", &format!("{b:.0}")),
+                                            ("charging", if r.charging { crate::i18n::t(" · charging") } else { "" }),
+                                        ],
                                     )),
                                 )
                                 .child(
@@ -116,7 +122,19 @@ impl AppView {
                         stats = stats.child(stat("Polling rate", format!("{hz:.0} Hz")));
                     }
                     if !r.firmware.is_empty() {
-                        stats = stats.child(stat("Firmware", r.firmware.join(" · ")));
+                        stats = stats.child(stat(
+                            "Firmware",
+                            r.firmware
+                                .iter()
+                                .map(|version| {
+                                    version
+                                        .strip_prefix("Firmware ")
+                                        .map(|rest| crate::i18n::tf("Firmware {version}", &[("version", rest)]))
+                                        .unwrap_or_else(|| version.clone())
+                                })
+                                .collect::<Vec<_>>()
+                                .join(" · "),
+                        ));
                     }
                     details = details.child(stats);
                 }
@@ -129,7 +147,7 @@ impl AppView {
                             div()
                                 .text_sm()
                                 .text_color(cx.theme().danger)
-                                .child(format!("Could not read this device: {error}")),
+                                .child(crate::i18n::tf("Could not read this device: {error}", &[("error", error)])),
                         )
                         .child({
                             let key = tile.key.clone();
@@ -174,7 +192,7 @@ impl AppView {
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(fg)
                                         .child(if tile.name.is_empty() {
-                                            "Unknown device".to_string()
+                                            crate::i18n::t("Unknown device").to_string()
                                         } else {
                                             tile.name.clone()
                                         }),
@@ -199,16 +217,16 @@ impl AppView {
                 let key = t.key.clone();
                 let active = i == devices.selected;
                 let (status_line, status_color) = match &t.status {
-                    TileStatus::Idle => ("Click to connect".to_string(), muted),
-                    TileStatus::Connecting => ("Connecting…".to_string(), muted),
+                    TileStatus::Idle => (crate::i18n::t("Click to connect").to_string(), muted),
+                    TileStatus::Connecting => (crate::i18n::t("Connecting…").to_string(), muted),
                     // A wireless mouse that is off or asleep answers nothing; say what to do.
                     TileStatus::Failed(error) if super::device_io::is_sleep_timeout_error(error) => {
-                        ("Asleep or out of range - wake to retry".to_string(), cx.theme().danger)
+                        (crate::i18n::t("Asleep or out of range - wake to retry").to_string(), cx.theme().danger)
                     }
-                    TileStatus::Failed(_) => ("Couldn't connect - click to retry".to_string(), cx.theme().danger),
-                    TileStatus::Connected(_) => ("Connected".to_string(), muted),
+                    TileStatus::Failed(_) => (crate::i18n::t("Couldn't connect - click to retry").to_string(), cx.theme().danger),
+                    TileStatus::Connected(_) => (crate::i18n::t("Connected").to_string(), muted),
                 };
-                let kind_label = if t.keyboard { "Keyboard" } else { "Mouse" };
+                let kind_label = crate::i18n::t(if t.keyboard { "Keyboard" } else { "Mouse" });
                 let subtitle = if t.display_brand.trim().is_empty() {
                     kind_label.to_string()
                 } else {
@@ -305,7 +323,7 @@ impl AppView {
                                                         .text_color(fg)
                                                         .truncate()
                                                         .child(if t.name.is_empty() {
-                                                            "Unknown device".to_string()
+                                                            crate::i18n::t("Unknown device").to_string()
                                                         } else {
                                                             t.name.clone()
                                                         }),
@@ -339,9 +357,9 @@ impl AppView {
             col.into_any_element()
         } else {
             let message = match (&devices.error, devices.scanning) {
-                (Some(error), _) => format!("Could not scan for devices: {error}"),
-                (None, true) => "Looking for devices…".to_string(),
-                (None, false) => "No supported mouse or keyboard found. Plug one in and it will appear here.".to_string(),
+                (Some(error), _) => crate::i18n::tf("Could not scan for devices: {error}", &[("error", error)]),
+                (None, true) => crate::i18n::t("Looking for devices…").to_string(),
+                (None, false) => crate::i18n::t("No supported mouse or keyboard found. Plug one in and it will appear here.").to_string(),
             };
             div()
                 .p_6()

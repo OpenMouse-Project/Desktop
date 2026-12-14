@@ -227,12 +227,14 @@ pub(super) struct DeviceReadout {
 impl DeviceReadout {
     pub(super) fn status_banner_text(&self) -> Option<String> {
         if let Some(note) = self.status_note.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            return Some(note.to_string());
+            return Some(crate::i18n::lookup(note).map(str::to_string).unwrap_or_else(|| note.to_string()));
         }
         if !self.settings_ready {
             return Some(
-                "Connected to the receiver, but the device did not answer settings reads. Wake the device and reconnect."
-                    .to_string(),
+                crate::i18n::t(
+                    "Connected to the receiver, but the device did not answer settings reads. Wake the device and reconnect.",
+                )
+                .to_string(),
             );
         }
         None

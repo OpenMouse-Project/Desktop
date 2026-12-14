@@ -553,20 +553,31 @@ fn build_swap_plans(
             (needy_mice.first(), movable_on_cpu.first(), open_chipset)
         {
             let kind_note = if *is_isoch {
-                " (audio/video isochronous device)"
+                crate::i18n::t(" (audio/video isochronous device)")
             } else {
                 ""
             };
             plans.push(SwapPlan {
-                title: format!("Best swap: give {} a direct CPU port", mouse.device_name),
+                title: crate::i18n::tf(
+                    "Best swap: give {mouse} a direct CPU port",
+                    &[("mouse", &mouse.device_name)],
+                ),
                 steps: vec![
-                    format!(
-                        "Move {move_name}{kind_note} from CPU Direct Root Port {cpu_port} → open Chipset {}.",
-                        chipset_port.label
+                    crate::i18n::tf(
+                        "Move {name}{kind_note} from CPU Direct Root Port {cpu_port} → open Chipset {chipset_port}.",
+                        &[
+                            ("name", move_name),
+                            ("kind_note", kind_note),
+                            ("cpu_port", &cpu_port.to_string()),
+                            ("chipset_port", &chipset_port.label),
+                        ],
                     ),
-                    format!(
-                        "Plug {} directly into the freed CPU Direct Root Port {cpu_port}.",
-                        mouse.device_name
+                    crate::i18n::tf(
+                        "Plug {mouse} directly into the freed CPU Direct Root Port {cpu_port}.",
+                        &[
+                            ("mouse", &mouse.device_name),
+                            ("cpu_port", &cpu_port.to_string()),
+                        ],
                     ),
                 ],
                 why: if mouse.hub_depth > 0 && *is_isoch {
@@ -589,11 +600,16 @@ fn build_swap_plans(
                 (movable_on_cpu.first(), open_chipset)
             {
                 plans.push(SwapPlan {
-                    title: format!("Dedicate your CPU USB controller to mice"),
+                    title: crate::i18n::t("Dedicate your CPU USB controller to mice")
+                        .to_string(),
                     steps: vec![
-                        format!(
-                            "Move {move_name} (isochronous audio/video) from CPU Direct Root Port {cpu_port} → open Chipset {}.",
-                            chipset_port.label
+                        crate::i18n::tf(
+                            "Move {name} (isochronous audio/video) from CPU Direct Root Port {cpu_port} → open Chipset {chipset_port}.",
+                            &[
+                                ("name", move_name),
+                                ("cpu_port", &cpu_port.to_string()),
+                                ("chipset_port", &chipset_port.label),
+                            ],
                         ),
                     ],
                     why: "Audio interfaces and webcams reserve periodic isochronous USB slots; moving them to the Chipset keeps the CPU controller clean for 4K/8KHz mouse polling.".to_string(),
@@ -822,8 +838,17 @@ fn rank_open_ports(topo: &UsbTopology) -> Vec<RecommendedPort> {
             }
 
             let label = match g.companion_port {
-                Some(c) => format!("Port {} / {} (USB 3.x physical slot)", g.primary_port, c),
-                None => format!("Port {}", g.primary_port),
+                Some(c) => crate::i18n::tf(
+                    "Port {port} / {companion} (USB 3.x physical slot)",
+                    &[
+                        ("port", &g.primary_port.to_string()),
+                        ("companion", &c.to_string()),
+                    ],
+                ),
+                None => crate::i18n::tf(
+                    "Port {port}",
+                    &[("port", &g.primary_port.to_string())],
+                ),
             };
 
             ranked.push(RecommendedPort {
@@ -930,29 +955,54 @@ fn collect_mouse_advice(
                 }
                 PlacementGrade::Good => {
                     if !ctrl.stats.isochronous_devices.is_empty() {
-                        format!(
-                            "Good placement (direct on {}). For lowest possible jitter, consider moving {} to a Chipset port.",
-                            ctrl.routing.label(),
-                            ctrl.stats.isochronous_devices.join(", ")
+                        crate::i18n::tf(
+                            "Good placement (direct on {routing}). For lowest possible jitter, consider moving {devices} to a Chipset port.",
+                            &[
+                                (
+                                    "routing",
+                                    crate::i18n::lookup(ctrl.routing.label())
+                                        .unwrap_or_else(|| ctrl.routing.label()),
+                                ),
+                                (
+                                    "devices",
+                                    &ctrl.stats.isochronous_devices.join(", "),
+                                ),
+                            ],
                         )
                     } else {
-                        format!("Good placement: direct on {}.", ctrl.routing.label())
+                        crate::i18n::tf(
+                            "Good placement: direct on {routing}.",
+                            &[(
+                                "routing",
+                                crate::i18n::lookup(ctrl.routing.label())
+                                    .unwrap_or_else(|| ctrl.routing.label()),
+                            )],
+                        )
                     }
                 }
                 PlacementGrade::Suboptimal | PlacementGrade::Warning => {
                     if let Some(best) = best_port {
-                        format!(
-                            "Move directly to {} on [{}] ({}) to bypass {}.",
-                            best.label,
-                            best.routing.label(),
-                            best.controller_name,
-                            if hub_depth == 1 && onboard_hub {
-                                "the onboard motherboard USB hub"
-                            } else if hub_depth > 0 {
-                                "the USB hub"
-                            } else {
-                                "the chipset uplink"
-                            }
+                        crate::i18n::tf(
+                            "Move directly to {port} on [{routing}] ({controller}) to bypass {bypass}.",
+                            &[
+                                ("port", &best.label),
+                                (
+                                    "routing",
+                                    crate::i18n::lookup(best.routing.label())
+                                        .unwrap_or_else(|| best.routing.label()),
+                                ),
+                                ("controller", &best.controller_name),
+                                (
+                                    "bypass",
+                                    crate::i18n::t(if hub_depth == 1 && onboard_hub {
+                                        "the onboard motherboard USB hub"
+                                    } else if hub_depth > 0 {
+                                        "the USB hub"
+                                    } else {
+                                        "the chipset uplink"
+                                    }),
+                                ),
+                            ],
                         )
                     } else if hub_depth > 0 {
                         "Try a different rear I/O port cluster wired directly to a root hub instead of an external or onboard motherboard hub.".to_string()
@@ -963,12 +1013,21 @@ fn collect_mouse_advice(
             };
 
             let port_path = if hub_depth == 0 {
-                format!("Root Port {}", port.port_number)
+                crate::i18n::tf(
+                    "Root Port {port}",
+                    &[("port", &port.port_number.to_string())],
+                )
             } else {
                 path_ports
                     .iter()
                     .enumerate()
-                    .map(|(i, p)| if i == 0 { format!("Root Port {p}") } else { format!("Hub Port {p}") })
+                    .map(|(i, p)| {
+                        if i == 0 {
+                            crate::i18n::tf("Root Port {port}", &[("port", &p.to_string())])
+                        } else {
+                            crate::i18n::tf("Hub Port {port}", &[("port", &p.to_string())])
+                        }
+                    })
                     .collect::<Vec<_>>()
                     .join(" -> ")
             };

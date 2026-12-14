@@ -34,7 +34,7 @@ impl AppView {
                 Button::new("device-back")
                     .ghost()
                     .icon(IconName::ArrowLeft)
-                    .accessibility_label("Back to devices")
+                    .accessibility_label(crate::i18n::t("Back to devices"))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.devices.open = None;
                         this.devices.write_error = None;
@@ -89,7 +89,7 @@ impl AppView {
                     .child(
                         Button::new("apply-changes")
                             .compact()
-                            .label(if busy { self.progress_label("Applying…") } else { "Apply Changes" })
+                            .label(crate::i18n::t(if busy { self.progress_label("Applying…") } else { "Apply Changes" }))
                             .on_click(cx.listener(|this, _, _, cx| this.apply_staged(cx))),
                     ),
             );
@@ -134,7 +134,11 @@ impl AppView {
         let instant = !profile_mode && self.settings.instant_apply;
 
         let heading = move |title: &str| {
-            div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(title.to_string())
+            div()
+                .text_sm()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(fg)
+                .child(crate::i18n::lookup(title).map(str::to_string).unwrap_or_else(|| title.to_string()))
         };
         let section = |title: &str, cx: &App| panel(cx).child(heading(title));
 
@@ -169,8 +173,9 @@ impl AppView {
 
                 // Locked while a game profile is in control of this device.
                 if let Some(game) = self.locked_game() {
-                    col = col.child(div().text_sm().text_color(muted).child(format!(
-                        "Locked while {game} is running - these are your game profile's settings, and they're editable again once the game closes."
+                    col = col.child(div().text_sm().text_color(muted).child(crate::i18n::tf(
+                        "Locked while {game} is running - these are your game profile's settings, and they're editable again once the game closes.",
+                        &[("game", &game)],
                     )));
                 }
 
@@ -195,7 +200,7 @@ impl AppView {
                     };
                     match running.and_then(|p| self.render_logitech_stages(p, cx)) {
                         Some(stages) => col = col.child(stages),
-                        None => col = col.child(div().text_sm().text_color(muted).child(note)),
+                        None => col = col.child(div().text_sm().text_color(muted).child(crate::i18n::t(note))),
                     }
                     if unread {
                         col = col.child(
@@ -287,7 +292,14 @@ impl AppView {
                                 .child(div().text_xs().text_color(muted).child(crate::i18n::t("Move both axes together"))),
                         );
                     }
-                    let now = if (cur_y - current).abs() > 0.5 { format!("now {current:.0} (Y {cur_y:.0})") } else { format!("now {current:.0}") };
+                    let now = if (cur_y - current).abs() > 0.5 {
+                        crate::i18n::tf(
+                            "now {current} (Y {y})",
+                            &[("current", &format!("{current:.0}")), ("y", &format!("{cur_y:.0}"))],
+                        )
+                    } else {
+                        crate::i18n::tf("now {current}", &[("current", &format!("{current:.0}"))])
+                    };
                     col = col.child(card.child(div().text_xs().text_color(muted).child(now)));
                 }
 
@@ -343,13 +355,13 @@ impl AppView {
                             },
                         ));
                     }
-                    col = col.child(section("Lift-off distance", cx).child(h_flex().child(row.when(disabled, |r| r.opacity(0.45)))).child(div().text_xs().text_color(muted).child(
+                    col = col.child(section("Lift-off distance", cx).child(h_flex().child(row.when(disabled, |r| r.opacity(0.45)))).child(div().text_xs().text_color(muted).child(crate::i18n::t(
                         if disabled {
                             "Available with a gaming surface mode selected - lift-off distance is ignored while surface tracking is off."
                         } else {
                             "How far you can lift the mouse before tracking stops. Higher values keep tracking a little longer."
                         },
-                    )));
+                    ))));
                 }
 
                 if let (Some(current), Some(c)) = (&r.surface, &r.controls) {
@@ -364,9 +376,9 @@ impl AppView {
                             move |this, cx| this.edit("surface", serde_json::json!(mode), cx),
                         ));
                     }
-                    col = col.child(section("Gaming surface mode", cx).child(h_flex().child(row)).child(div().text_xs().text_color(muted).child(
+                    col = col.child(section("Gaming surface mode", cx).child(h_flex().child(row)).child(div().text_xs().text_color(muted).child(crate::i18n::t(
                         "Tunes the sensor for gaming mouse pads. Auto lets the mouse decide; turn it off if tracking misbehaves on a non-gaming surface.",
-                    )));
+                    ))));
                 }
 
                 // Everything else the device reports (sleep, motion sync, DPI stages,
@@ -388,24 +400,24 @@ impl AppView {
                 }
 
                 if busy && instant {
-                    col = col.child(div().text_sm().text_color(muted).child(self.progress_label("Applying…")));
+                    col = col.child(div().text_sm().text_color(muted).child(crate::i18n::t(self.progress_label("Applying…"))));
                 }
                 if let Some(error) = &self.devices.write_error {
-                    col = col.child(div().text_sm().text_color(cx.theme().danger).child(format!("Could not apply: {error}")));
+                    col = col.child(div().text_sm().text_color(cx.theme().danger).child(crate::i18n::tf("Could not apply: {error}", &[("error", error)])));
                 }
                 col.into_any_element()
             }
             TileStatus::Failed(error) => div()
                 .text_sm()
                 .text_color(cx.theme().danger)
-                .child(format!("Could not read this device: {error}"))
+                .child(crate::i18n::tf("Could not read this device: {error}", &[("error", error)]))
                 .into_any_element(),
             _ => div().text_sm().text_color(muted).child(crate::i18n::t("Connecting…")).into_any_element(),
         };
 
         let firmware = match &tile.status {
             TileStatus::Connected(r) if !r.firmware.is_empty() => {
-                Some(format!("Firmware {}", r.firmware.join(" · ")))
+                Some(crate::i18n::tf("Firmware {version}", &[("version", &r.firmware.join(" · "))]))
             }
             _ => None,
         };
