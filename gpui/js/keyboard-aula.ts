@@ -1,4 +1,4 @@
-// AULA HERO 68 XS (8K wireless receiver, 372E:106C, Bytech V3 / Wireless8K):
+// AULA HERO 68 XS (Bytech V3 over USB 372E:103E or the 8K receiver 372E:106C):
 // main & side lighting, per-key RGB, 68-key actuation / rapid trigger /
 // deadzone, key remapping, onboard profile and OS mode.
 // Every write is confirmed by independent read-back in the driver.
