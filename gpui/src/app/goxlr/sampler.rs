@@ -19,6 +19,7 @@ pub(super) fn render_sampler(p: &mut GoxlrPanel, ctx: &Ctx, window: &mut Window,
     let slot = sampler.banks.get(&bank).and_then(|b| b.get(&button));
     let samples = slot.map(|s| s.samples.clone()).unwrap_or_default();
     let index = p.sample_index.min(samples.len().saturating_sub(1));
+    p.sample_index = index;
     let sample = samples.get(index).cloned();
 
     let mut page = div().flex().flex_col().gap_3();

@@ -414,7 +414,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Ping pong", "Ping-pong"),
     ("Pitch", "Hauteur"),
     ("Play a sound", "Jouer un son"),
-    ("Play and fade out", "Lire et fondu de sortie"),
+    ("Play and fade out", "Lire puis effectuer un fondu de sortie"),
     ("Play and stop", "Lire et arrêter"),
     ("Play next", "Lire le suivant"),
     ("Play on the GoXLR", "Lire sur le GoXLR"),

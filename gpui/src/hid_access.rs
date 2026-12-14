@@ -377,9 +377,7 @@ mod imp {
     /// node while its plugin is on, that OpenMouse Desktop cannot open for
     /// reading and writing. Empty when all are reachable or none are plugged in.
     pub fn blocked_devices() -> Vec<String> {
-        let Ok(entries) = fs::read_dir("/sys/class/hidraw") else {
-            return Vec::new();
-        };
+        let entries = fs::read_dir("/sys/class/hidraw").into_iter().flatten();
         let mut mice = HashMap::new();
         let mut blocked: Vec<String> = entries
             .flatten()

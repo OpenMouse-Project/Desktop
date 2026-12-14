@@ -47,7 +47,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Apply to all", "تطبيق على الكل"),
     ("Apply to group", "تطبيق على المجموعة"),
     ("Assign", "تعيين"),
-    ("Attack", "الهجوم"),
+    ("Attack", "زمن الهجوم"),
     ("Attenuation", "التخفيف"),
     ("Audio firmware (DICE)", "البرنامج الثابت للصوت (DICE)"),
     ("Auto-apply", "تطبيق تلقائي"),
