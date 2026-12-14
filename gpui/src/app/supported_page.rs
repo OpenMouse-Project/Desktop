@@ -59,6 +59,16 @@ impl AppView {
         self.refresh_supported_once(cx);
         if self.supported_search.is_none() {
             self.supported_search = Some(Self::new_supported_search(String::new(), window, cx));
+            self.supported_search_language = crate::i18n::language();
+        } else if self.supported_search_language != crate::i18n::language() {
+            // The placeholder is baked into the cached InputState at creation;
+            // refresh it in place after a language switch, keeping the
+            // current query untouched.
+            self.supported_search_language = crate::i18n::language();
+            if let Some((state, _)) = &self.supported_search {
+                let placeholder = crate::i18n::t("Search brand or model");
+                state.update(cx, |state, cx| state.set_placeholder(placeholder, window, cx));
+            }
         }
     }
 
@@ -68,11 +78,12 @@ impl AppView {
         if let Some((state, _)) = self.supported_search.take() {
             let query = state.read(cx).value().to_string();
             self.supported_search = Some(Self::new_supported_search(query, window, cx));
+            self.supported_search_language = crate::i18n::language();
         }
     }
 
     fn new_supported_search(query: String, window: &mut Window, cx: &mut Context<Self>) -> (Entity<InputState>, Subscription) {
-        let state = cx.new(|cx| InputState::new(window, cx).placeholder("Search brand or model").default_value(query));
+        let state = cx.new(|cx| InputState::new(window, cx).placeholder(crate::i18n::t("Search brand or model")).default_value(query));
         let changed = cx.subscribe(&state, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 cx.notify();
@@ -154,7 +165,7 @@ impl AppView {
                     .flex_1()
                     .min_w_0()
                     .gap_1()
-                    .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).text_color(fg).child("Supported devices"))
+                    .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(crate::i18n::t("Supported devices")))
                     .child(div().text_sm().text_color(muted).child(summary)),
             )
             .child(
@@ -163,7 +174,7 @@ impl AppView {
                     .ghost()
                     .small()
                     .icon(IconName::Globe)
-                    .label("Full list & progress")
+                    .label(crate::i18n::t("Full list & progress"))
                     .on_click(cx.listener(|_, _, _, cx| cx.open_url(SUPPORTED_URL))),
             );
 
@@ -233,7 +244,7 @@ impl AppView {
         }
 
         let clear =|cx: &mut Context<Self>| {
-            Button::new("supported-clear").ghost().small().label("Clear filters").on_click(cx.listener(
+            Button::new("supported-clear").ghost().small().label(crate::i18n::t("Clear filters")).on_click(cx.listener(
                 |this, _, window, cx| {
                     this.supported_brand = None;
                     if let Some((state, _)) = &this.supported_search {
@@ -256,7 +267,7 @@ impl AppView {
                         div()
                             .text_sm()
                             .text_color(muted)
-                            .child("It may still be in progress. Check the full list, or ask on Discord."),
+                            .child(crate::i18n::t("It may still be in progress. Check the full list, or ask on Discord.")),
                     )
                     .child(
                         h_flex()
@@ -317,7 +328,7 @@ impl AppView {
                 }
                 if !untested.is_empty() {
                     card = card
-                        .child(div().text_xs().text_color(muted).child("Driver ready, not yet confirmed on hardware"))
+                        .child(div().text_xs().text_color(muted).child(crate::i18n::t("Driver ready, not yet confirmed on hardware")))
                         .child(chips(untested.iter().map(|d| d.model.clone()).collect(), muted));
                 }
                 results = results.child(card);

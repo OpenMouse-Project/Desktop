@@ -10,6 +10,7 @@ mod game_watcher;
 pub mod games;
 mod fine_timer;
 pub mod hid;
+pub mod i18n;
 pub mod hid_access;
 mod hotplug;
 pub mod logging;

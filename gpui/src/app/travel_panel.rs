@@ -262,7 +262,7 @@ impl AppView {
             .flex()
             .flex_col()
             .gap_2()
-            .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(muted).child("Live travel"))
+            .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(muted).child(crate::i18n::t("Live travel")))
             .child(h_flex().gap_4().child(graph(0, "Left button")).child(graph(1, "Right button")));
         let note = match (&self.travel.failed, self.travel.samples.is_empty()) {
             (Some(problem), _) => Some(problem.clone()),

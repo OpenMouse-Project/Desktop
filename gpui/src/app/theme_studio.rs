@@ -437,9 +437,9 @@ impl ThemeStudio {
 
         let ui_font_val = typography.font_family.clone().unwrap_or_default();
         let mono_font_val = typography.mono_font_family.clone().unwrap_or_default();
-        let ui_font = cx.new(|cx| InputState::new(window, cx).placeholder("System UI default").default_value(ui_font_val));
-        let mono_font = cx.new(|cx| InputState::new(window, cx).placeholder("System Mono default").default_value(mono_font_val));
-        let font_search = cx.new(|cx| InputState::new(window, cx).placeholder("Filter installed fonts…"));
+        let ui_font = cx.new(|cx| InputState::new(window, cx).placeholder(crate::i18n::t("System UI default")).default_value(ui_font_val));
+        let mono_font = cx.new(|cx| InputState::new(window, cx).placeholder(crate::i18n::t("System Mono default")).default_value(mono_font_val));
+        let font_search = cx.new(|cx| InputState::new(window, cx).placeholder(crate::i18n::t("Filter installed fonts…")));
         let available_fonts = crate::theme::available_font_families(cx);
 
         let ascii_chars_val = ascii.chars.clone().unwrap_or_default();
@@ -449,7 +449,7 @@ impl ThemeStudio {
                 .default_value(ascii_chars_val)
         });
         let ascii_col_val = ascii.color.map(hsla_to_css_hex).unwrap_or_default();
-        let ascii_color_input = cx.new(|cx| InputState::new(window, cx).placeholder("Follow accent").default_value(ascii_col_val.clone()));
+        let ascii_color_input = cx.new(|cx| InputState::new(window, cx).placeholder(crate::i18n::t("Follow accent")).default_value(ascii_col_val.clone()));
         let ascii_color_picker = {
             let init = ascii.color.unwrap_or_else(|| parse_css_color("#38bdf8").unwrap());
             cx.new(|cx| ColorPickerState::new(window, cx).default_value(init))
@@ -459,12 +459,12 @@ impl ThemeStudio {
 
         let gf_val = backdrop.gradient_from.map(hsla_to_css_hex).unwrap_or_default();
         let gt_val = backdrop.gradient_to.map(hsla_to_css_hex).unwrap_or_default();
-        let grad_from_input = cx.new(|cx| InputState::new(window, cx).placeholder("None").default_value(gf_val));
+        let grad_from_input = cx.new(|cx| InputState::new(window, cx).placeholder(crate::i18n::t("None")).default_value(gf_val));
         let grad_from_picker = {
             let init = backdrop.gradient_from.unwrap_or_else(|| parse_css_color("#38bdf8").unwrap());
             cx.new(|cx| ColorPickerState::new(window, cx).default_value(init))
         };
-        let grad_to_input = cx.new(|cx| InputState::new(window, cx).placeholder("Transparent").default_value(gt_val));
+        let grad_to_input = cx.new(|cx| InputState::new(window, cx).placeholder(crate::i18n::t("Transparent")).default_value(gt_val));
         let grad_to_picker = {
             let init = backdrop.gradient_to.unwrap_or_else(|| parse_css_color("#a855f7").unwrap());
             cx.new(|cx| ColorPickerState::new(window, cx).default_value(init))
@@ -1328,7 +1328,7 @@ impl AppView {
                     .text_sm()
                     .when(!studio.is_light, |c| c.bg(Hsla { a: 0.22, ..accent }).font_weight(FontWeight::MEDIUM).text_color(fg))
                     .when(studio.is_light, |c| c.text_color(muted))
-                    .child("Dark")
+                    .child(crate::i18n::t("Dark"))
                     .on_click(cx.listener(|this, _, window, cx| {
                         if let Some(s) = &mut this.theme_studio {
                             s.is_light = false;
@@ -1346,7 +1346,7 @@ impl AppView {
                     .text_sm()
                     .when(studio.is_light, |c| c.bg(Hsla { a: 0.22, ..accent }).font_weight(FontWeight::MEDIUM).text_color(fg))
                     .when(!studio.is_light, |c| c.text_color(muted))
-                    .child("Light")
+                    .child(crate::i18n::t("Light"))
                     .on_click(cx.listener(|this, _, window, cx| {
                         if let Some(s) = &mut this.theme_studio {
                             s.is_light = true;
@@ -1372,7 +1372,7 @@ impl AppView {
                 h_flex()
                     .justify_between()
                     .items_center()
-                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child("Theme details"))
+                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(crate::i18n::t("Theme details")))
                     .child(mode_toggle),
             )
             .child(
@@ -1425,8 +1425,8 @@ impl AppView {
                     .flex()
                     .flex_col()
                     .gap_0p5()
-                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child("Core palette"))
-                    .child(div().text_xs().text_color(muted).child("Required tokens. Enter any hex, rgb(), or hsl() value.")),
+                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(crate::i18n::t("Core palette")))
+                    .child(div().text_xs().text_color(muted).child(crate::i18n::t("Required tokens. Enter any hex, rgb(), or hsl() value."))),
             )
             .child(core_grid);
 
@@ -1497,8 +1497,8 @@ impl AppView {
                     .flex()
                     .flex_col()
                     .gap_0p5()
-                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child("Extended surface & semantic colors"))
-                    .child(div().text_xs().text_color(muted).child("Optional overrides for cards, titlebar, status indicators, and inputs. Leave blank for auto.")),
+                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(crate::i18n::t("Extended surface & semantic colors")))
+                    .child(div().text_xs().text_color(muted).child(crate::i18n::t("Optional overrides for cards, titlebar, status indicators, and inputs. Leave blank for auto."))),
             )
             .child(extra_grid);
 
@@ -1550,8 +1550,8 @@ impl AppView {
                             .flex()
                             .flex_col()
                             .gap_0p5()
-                            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child("UI typeface"))
-                            .child(div().text_xs().text_color(muted).child("Applied across headings, sidebar, buttons, and cards (--font-family).")),
+                            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(crate::i18n::t("UI typeface")))
+                            .child(div().text_xs().text_color(muted).child(crate::i18n::t("Applied across headings, sidebar, buttons, and cards (--font-family)."))),
                     )
                     .child(
                         h_flex()
@@ -1560,7 +1560,7 @@ impl AppView {
                                 Button::new("studio-import-ui-font")
                                     .compact()
                                     .icon(IconName::Plus)
-                                    .label("Import .ttf / .otf")
+                                    .label(crate::i18n::t("Import .ttf / .otf"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.import_studio_font(false, window, cx);
                                     })),
@@ -1570,7 +1570,7 @@ impl AppView {
                                     Button::new("studio-clear-ui-font")
                                         .compact()
                                         .ghost()
-                                        .label("Reset")
+                                        .label(crate::i18n::t("Reset"))
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             if let Some(s) = &mut this.theme_studio {
                                                 s.typography.font_file = None;
@@ -1592,7 +1592,7 @@ impl AppView {
                     .flex()
                     .flex_col()
                     .gap_1p5()
-                    .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(muted).child("Base UI font size (--font-size)"))
+                    .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(muted).child(crate::i18n::t("Base UI font size (--font-size)")))
                     .child(h_flex().gap_1p5().flex_wrap().children(ui_sizes.into_iter().map(|(val, label)| {
                         let selected = studio.typography.font_size == val;
                         self.studio_pill(format!("ui-size-{label}"), label, selected, cx, move |this, window, cx| {
@@ -1616,8 +1616,8 @@ impl AppView {
                             .flex()
                             .flex_col()
                             .gap_0p5()
-                            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child("Monospace typeface"))
-                            .child(div().text_xs().text_color(muted).child("Used by ASCII art, the CSS editor, and telemetry (--mono-font-family).")),
+                            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(crate::i18n::t("Monospace typeface")))
+                            .child(div().text_xs().text_color(muted).child(crate::i18n::t("Used by ASCII art, the CSS editor, and telemetry (--mono-font-family)."))),
                     )
                     .child(
                         h_flex()
@@ -1626,7 +1626,7 @@ impl AppView {
                                 Button::new("studio-import-mono-font")
                                     .compact()
                                     .icon(IconName::Plus)
-                                    .label("Import .ttf / .otf")
+                                    .label(crate::i18n::t("Import .ttf / .otf"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.import_studio_font(true, window, cx);
                                     })),
@@ -1636,7 +1636,7 @@ impl AppView {
                                     Button::new("studio-clear-mono-font")
                                         .compact()
                                         .ghost()
-                                        .label("Reset")
+                                        .label(crate::i18n::t("Reset"))
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             if let Some(s) = &mut this.theme_studio {
                                                 s.typography.mono_font_file = None;
@@ -1655,7 +1655,7 @@ impl AppView {
                     .flex()
                     .flex_col()
                     .gap_1p5()
-                    .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(muted).child("Monospace font size (--mono-font-size)"))
+                    .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(muted).child(crate::i18n::t("Monospace font size (--mono-font-size)")))
                     .child(h_flex().gap_1p5().flex_wrap().children(mono_sizes.into_iter().map(|(val, label)| {
                         let selected = studio.typography.mono_font_size == val;
                         self.studio_pill(format!("mono-size-{label}"), label, selected, cx, move |this, window, cx| {
@@ -1674,7 +1674,7 @@ impl AppView {
                     .flex()
                     .flex_col()
                     .gap_0p5()
-                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child("Installed & custom fonts"))
+                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(crate::i18n::t("Installed & custom fonts")))
                     .child(div().text_xs().text_color(muted).child(format!(
                         "{} families detected. Click to set UI font, or use the Mono button beside it.",
                         studio.available_fonts.len()
@@ -1753,8 +1753,8 @@ impl AppView {
                             .flex()
                             .flex_col()
                             .gap_0p5()
-                            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child("ASCII art backdrop"))
-                            .child(div().text_xs().text_color(muted).child("Procedural noise, digital rain, waves, contours, or your own custom ASCII art.")),
+                            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(crate::i18n::t("ASCII art backdrop")))
+                            .child(div().text_xs().text_color(muted).child(crate::i18n::t("Procedural noise, digital rain, waves, contours, or your own custom ASCII art."))),
                     )
                     .child(
                         Switch::new("studio-ascii-enabled")
@@ -1780,7 +1780,7 @@ impl AppView {
                     .flex()
                     .flex_col()
                     .gap_1p5()
-                    .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(muted).child("Pattern (--ascii-pattern)"))
+                    .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(muted).child(crate::i18n::t("Pattern (--ascii-pattern)")))
                     .child(h_flex().gap_1p5().flex_wrap().children(AsciiPattern::ALL.into_iter().map(|pat| {
                         self.studio_pill(
                             format!("ascii-pat-{}", pat.as_str()),
@@ -1801,7 +1801,7 @@ impl AppView {
                     .flex()
                     .flex_col()
                     .gap_1p5()
-                    .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(muted).child("Origin / Falloff anchor (--ascii-origin)"))
+                    .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(muted).child(crate::i18n::t("Origin / Falloff anchor (--ascii-origin)")))
                     .child(h_flex().gap_1p5().flex_wrap().children(AsciiOrigin::ALL.into_iter().map(|origin| {
                         self.studio_pill(
                             format!("ascii-origin-{}", origin.as_str()),
@@ -1823,7 +1823,7 @@ impl AppView {
                         .flex()
                         .flex_col()
                         .gap_1p5()
-                        .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(muted).child("Character ramp (--ascii-chars, lightest → densest, Unicode supported)"))
+                        .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(muted).child(crate::i18n::t("Character ramp (--ascii-chars, lightest → densest, Unicode supported)")))
                         .child(h_flex().gap_1p5().flex_wrap().children(ASCII_RAMP_PRESETS.iter().map(|&(label, ramp)| {
                             let selected = current_chars == ramp
                                 || (current_chars.is_empty() && ramp == super::ascii::DEFAULT_ASCII_RAMP);
@@ -1862,8 +1862,8 @@ impl AppView {
                                 .flex()
                                 .flex_col()
                                 .gap_0p5()
-                                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child("Custom ASCII art"))
-                                .child(div().text_xs().text_color(muted).child("Saved in a clean /* @ascii ... */ block inside the CSS file.")),
+                                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(crate::i18n::t("Custom ASCII art")))
+                                .child(div().text_xs().text_color(muted).child(crate::i18n::t("Saved in a clean /* @ascii ... */ block inside the CSS file."))),
                         )
                         .child(
                             h_flex()
@@ -1894,7 +1894,7 @@ impl AppView {
                                 )),
                         ),
                 )
-                .child(h_flex().gap_1p5().flex_wrap().items_center().child(div().text_xs().text_color(muted).child("Samples:")).children(
+                .child(h_flex().gap_1p5().flex_wrap().items_center().child(div().text_xs().text_color(muted).child(crate::i18n::t("Samples:"))).children(
                     CUSTOM_ART_SAMPLES.iter().map(|&(label, art)| {
                         self.studio_pill(
                             format!("ascii-sample-{label}"),
@@ -1935,13 +1935,13 @@ impl AppView {
 
         let tuning_card = self
             .studio_card(cx)
-            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child("Appearance & motion"))
+            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(crate::i18n::t("Appearance & motion")))
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .gap_1p5()
-                    .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(muted).child("Opacity (--ascii-opacity)"))
+                    .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(muted).child(crate::i18n::t("Opacity (--ascii-opacity)")))
                     .child(h_flex().gap_1p5().flex_wrap().children(opacities.into_iter().map(|(val, label)| {
                         let selected = match (ascii.opacity, val) {
                             (None, None) => true,
@@ -1967,7 +1967,7 @@ impl AppView {
                             .gap_1p5()
                             .flex_1()
                             .min_w(px(180.))
-                            .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(muted).child("Cell size (--ascii-size)"))
+                            .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(muted).child(crate::i18n::t("Cell size (--ascii-size)")))
                             .child(h_flex().gap_1p5().flex_wrap().children(cell_sizes.into_iter().map(|(val, label)| {
                                 self.studio_pill(format!("ascii-sz-{label}"), label, ascii.font_size == val, cx, move |this, window, cx| {
                                     if let Some(s) = &mut this.theme_studio {
@@ -1984,7 +1984,7 @@ impl AppView {
                             .gap_1p5()
                             .flex_1()
                             .min_w(px(180.))
-                            .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(muted).child("Pattern scale (--ascii-scale)"))
+                            .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(muted).child(crate::i18n::t("Pattern scale (--ascii-scale)")))
                             .child(h_flex().gap_1p5().flex_wrap().children(scales.into_iter().map(|(val, label)| {
                                 self.studio_pill(format!("ascii-sc-{label}"), label, (ascii.scale - val).abs() < 0.05, cx, move |this, window, cx| {
                                     if let Some(s) = &mut this.theme_studio {
@@ -2006,7 +2006,7 @@ impl AppView {
                             .gap_1p5()
                             .flex_1()
                             .min_w(px(180.))
-                            .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(muted).child("Fade reach (--ascii-reach)"))
+                            .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(muted).child(crate::i18n::t("Fade reach (--ascii-reach)")))
                             .child(h_flex().gap_1p5().flex_wrap().children(reaches.into_iter().map(|(val, label)| {
                                 self.studio_pill(format!("ascii-reach-{label}"), label, (ascii.reach - val).abs() < 0.05, cx, move |this, window, cx| {
                                     if let Some(s) = &mut this.theme_studio {
@@ -2023,7 +2023,7 @@ impl AppView {
                             .gap_1p5()
                             .flex_1()
                             .min_w(px(180.))
-                            .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(muted).child("Entrance & seed"))
+                            .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(muted).child(crate::i18n::t("Entrance & seed")))
                             .child(
                                 h_flex()
                                     .gap_1p5()
@@ -2108,13 +2108,13 @@ impl AppView {
                                 h_flex()
                                     .justify_between()
                                     .items_center()
-                                    .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(fg).child("ASCII ink color (--ascii-color)"))
+                                    .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(fg).child(crate::i18n::t("ASCII ink color (--ascii-color)")))
                                     .when(!ascii_col_raw.is_empty(), |r| {
                                         r.child(
                                             Button::new("studio-clear-ascii-color")
                                                 .compact()
                                                 .ghost()
-                                                .label("Follow accent")
+                                                .label(crate::i18n::t("Follow accent"))
                                                 .on_click(cx.listener(|this, _, window, cx| {
                                                     if let Some(s) = &this.theme_studio {
                                                         let ent = s.ascii_color_input.clone();
@@ -2185,13 +2185,13 @@ impl AppView {
 
         let geometry_card = self
             .studio_card(cx)
-            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child("Shape, borders & density"))
+            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(crate::i18n::t("Shape, borders & density")))
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .gap_1p5()
-                    .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(muted).child("Corner radius (--radius)"))
+                    .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(muted).child(crate::i18n::t("Corner radius (--radius)")))
                     .child(h_flex().gap_1p5().flex_wrap().children(radii.into_iter().map(|(val, label)| {
                         self.studio_pill(format!("rad-{label}"), label, layout.radius == val, cx, move |this, window, cx| {
                             if let Some(s) = &mut this.theme_studio {
@@ -2213,7 +2213,7 @@ impl AppView {
                             .gap_1p5()
                             .flex_1()
                             .min_w(px(180.))
-                            .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(muted).child("Border width (--border-width)"))
+                            .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(muted).child(crate::i18n::t("Border width (--border-width)")))
                             .child(h_flex().gap_1p5().flex_wrap().children(border_widths.into_iter().map(|(val, label)| {
                                 self.studio_pill(format!("bw-{label}"), label, (layout.border_width - val).abs() < 0.05, cx, move |this, window, cx| {
                                     if let Some(s) = &mut this.theme_studio {
@@ -2230,7 +2230,7 @@ impl AppView {
                             .gap_1p5()
                             .flex_1()
                             .min_w(px(180.))
-                            .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(muted).child("Border opacity (--border-opacity)"))
+                            .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(muted).child(crate::i18n::t("Border opacity (--border-opacity)")))
                             .child(h_flex().gap_1p5().flex_wrap().children(border_opacities.into_iter().map(|(val, label)| {
                                 let selected = match (layout.border_opacity, val) {
                                     (None, None) => true,
@@ -2257,7 +2257,7 @@ impl AppView {
                             .gap_1p5()
                             .flex_1()
                             .min_w(px(180.))
-                            .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(muted).child("Active nav style (--nav-style)"))
+                            .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(muted).child(crate::i18n::t("Active nav style (--nav-style)")))
                             .child(h_flex().gap_1p5().flex_wrap().children(NavStyle::ALL.into_iter().map(|ns| {
                                 self.studio_pill(format!("nav-{}", ns.as_str()), ns.label(), layout.nav_style == ns, cx, move |this, window, cx| {
                                     if let Some(s) = &mut this.theme_studio {
@@ -2274,7 +2274,7 @@ impl AppView {
                             .gap_1p5()
                             .flex_1()
                             .min_w(px(180.))
-                            .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(muted).child("UI density (--density)"))
+                            .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(muted).child(crate::i18n::t("UI density (--density)")))
                             .child(h_flex().gap_1p5().flex_wrap().children(UiDensity::ALL.into_iter().map(|den| {
                                 self.studio_pill(format!("den-{}", den.as_str()), den.label(), layout.density == den, cx, move |this, window, cx| {
                                     if let Some(s) = &mut this.theme_studio {
@@ -2295,8 +2295,8 @@ impl AppView {
                             .flex()
                             .flex_col()
                             .gap_0p5()
-                            .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(fg).child("Drop shadows (--shadow)"))
-                            .child(div().text_xs().text_color(muted).child("Turn off for crisp flat / terminal aesthetics.")),
+                            .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(fg).child(crate::i18n::t("Drop shadows (--shadow)")))
+                            .child(div().text_xs().text_color(muted).child(crate::i18n::t("Turn off for crisp flat / terminal aesthetics."))),
                     )
                     .child(
                         Switch::new("studio-shadow")
@@ -2312,13 +2312,13 @@ impl AppView {
 
         let surfaces_card = self
             .studio_card(cx)
-            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child("Surfaces & sidebar"))
+            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(crate::i18n::t("Surfaces & sidebar")))
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .gap_1p5()
-                    .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(muted).child("Card surface opacity (--card-opacity)"))
+                    .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(muted).child(crate::i18n::t("Card surface opacity (--card-opacity)")))
                     .child(h_flex().gap_1p5().flex_wrap().children(card_opacities.into_iter().map(|(val, label)| {
                         let selected = match (layout.card_opacity, val) {
                             (None, None) => true,
@@ -2338,7 +2338,7 @@ impl AppView {
                     .flex()
                     .flex_col()
                     .gap_1p5()
-                    .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(muted).child("Sidebar backdrop opacity (--sidebar-opacity)"))
+                    .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(muted).child(crate::i18n::t("Sidebar backdrop opacity (--sidebar-opacity)")))
                     .child(h_flex().gap_1p5().flex_wrap().children(sidebar_opacities.into_iter().map(|(val, label)| {
                         let selected = match (layout.sidebar_opacity, val) {
                             (None, None) => true,
@@ -2358,7 +2358,7 @@ impl AppView {
                     .flex()
                     .flex_col()
                     .gap_1p5()
-                    .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(muted).child("Sidebar width (--sidebar-width)"))
+                    .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(muted).child(crate::i18n::t("Sidebar width (--sidebar-width)")))
                     .child(h_flex().gap_1p5().flex_wrap().children(sidebar_widths.into_iter().map(|(val, label)| {
                         self.studio_pill(format!("sw-{label}"), label, layout.sidebar_width == val, cx, move |this, window, cx| {
                             if let Some(s) = &mut this.theme_studio {
@@ -2394,15 +2394,15 @@ impl AppView {
                             .flex()
                             .flex_col()
                             .gap_0p5()
-                            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child("Backdrop gradient & image"))
-                            .child(div().text_xs().text_color(muted).child("Layered behind the ASCII field for subtle glow or custom wallpaper textures.")),
+                            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(crate::i18n::t("Backdrop gradient & image")))
+                            .child(div().text_xs().text_color(muted).child(crate::i18n::t("Layered behind the ASCII field for subtle glow or custom wallpaper textures."))),
                     )
                     .when(has_grad, |r| {
                         r.child(
                             Button::new("studio-clear-grad")
                                 .compact()
                                 .ghost()
-                                .label("Clear gradient")
+                                .label(crate::i18n::t("Clear gradient"))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     if let Some(s) = &this.theme_studio {
                                         let f = s.grad_from_input.clone();
@@ -2438,7 +2438,7 @@ impl AppView {
                                     .gap_1()
                                     .flex_1()
                                     .min_w_0()
-                                    .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(fg).child("Gradient start"))
+                                    .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(fg).child(crate::i18n::t("Gradient start")))
                                     .child(Input::new(&studio.grad_from_input)),
                             ),
                     )
@@ -2459,7 +2459,7 @@ impl AppView {
                                     .gap_1()
                                     .flex_1()
                                     .min_w_0()
-                                    .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(fg).child("Gradient end"))
+                                    .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(fg).child(crate::i18n::t("Gradient end")))
                                     .child(Input::new(&studio.grad_to_input)),
                             ),
                     ),
@@ -2476,7 +2476,7 @@ impl AppView {
                                 .gap_1p5()
                                 .flex_1()
                                 .min_w(px(180.))
-                                .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(muted).child("Angle"))
+                                .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(muted).child(crate::i18n::t("Angle")))
                                 .child(h_flex().gap_1p5().flex_wrap().children(grad_angles.into_iter().map(|(val, label)| {
                                     self.studio_pill(format!("ga-{label}"), label, (backdrop.gradient_angle - val).abs() < 1.0, cx, move |this, window, cx| {
                                         if let Some(s) = &mut this.theme_studio {
@@ -2493,7 +2493,7 @@ impl AppView {
                                 .gap_1p5()
                                 .flex_1()
                                 .min_w(px(180.))
-                                .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(muted).child("Gradient opacity"))
+                                .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(muted).child(crate::i18n::t("Gradient opacity")))
                                 .child(h_flex().gap_1p5().flex_wrap().children(grad_ops.into_iter().map(|(val, label)| {
                                     self.studio_pill(format!("go-{label}"), label, (backdrop.gradient_opacity - val).abs() < 0.02, cx, move |this, window, cx| {
                                         if let Some(s) = &mut this.theme_studio {
@@ -2516,7 +2516,7 @@ impl AppView {
                             .flex()
                             .flex_col()
                             .gap_0p5()
-                            .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(fg).child("Custom background image (--bg-image)"))
+                            .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(fg).child(crate::i18n::t("Custom background image (--bg-image)")))
                             .child(div().text_xs().text_color(muted).child(
                                 backdrop
                                     .image
@@ -2531,7 +2531,7 @@ impl AppView {
                                 Button::new("studio-pick-bg-image")
                                     .compact()
                                     .icon(IconName::Image)
-                                    .label("Browse image")
+                                    .label(crate::i18n::t("Browse image"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.import_studio_backdrop_image(window, cx);
                                     })),
@@ -2541,7 +2541,7 @@ impl AppView {
                                     Button::new("studio-clear-bg-image")
                                         .compact()
                                         .ghost()
-                                        .label("Clear")
+                                        .label(crate::i18n::t("Clear"))
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             if let Some(s) = &mut this.theme_studio {
                                                 s.backdrop_image_req_id = s.backdrop_image_req_id.wrapping_add(1);
@@ -2565,7 +2565,7 @@ impl AppView {
                                 .gap_1p5()
                                 .flex_1()
                                 .min_w(px(160.))
-                                .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(muted).child("Image fit"))
+                                .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(muted).child(crate::i18n::t("Image fit")))
                                 .child(h_flex().gap_1p5().flex_wrap().children(BackdropFit::ALL.into_iter().map(|fit| {
                                     self.studio_pill(format!("bfit-{}", fit.as_str()), fit.label(), backdrop.image_fit == fit, cx, move |this, window, cx| {
                                         if let Some(s) = &mut this.theme_studio {
@@ -2582,7 +2582,7 @@ impl AppView {
                                 .gap_1p5()
                                 .flex_1()
                                 .min_w(px(160.))
-                                .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(muted).child("Image opacity"))
+                                .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(muted).child(crate::i18n::t("Image opacity")))
                                 .child(h_flex().gap_1p5().flex_wrap().children(img_ops.into_iter().map(|(val, label)| {
                                     self.studio_pill(format!("bop-img-{label}"), label, (backdrop.image_opacity - val).abs() < 0.02, cx, move |this, window, cx| {
                                         if let Some(s) = &mut this.theme_studio {
@@ -2631,7 +2631,7 @@ impl AppView {
                             .ghost()
                             .compact()
                             .icon(IconName::ArrowLeft)
-                            .label("Marketplace")
+                            .label(crate::i18n::t("Marketplace"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.close_theme_studio(window, cx);
                             })),
@@ -2669,7 +2669,7 @@ impl AppView {
                             .compact()
                             .ghost()
                             .icon(IconName::Copy)
-                            .label("Copy CSS")
+                            .label(crate::i18n::t("Copy CSS"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 if let Some(studio) = &this.theme_studio {
                                     let (_, css) = studio.current_css(cx);
@@ -2685,7 +2685,7 @@ impl AppView {
             .gap_2()
             .flex_wrap()
             .items_center()
-            .child(div().text_xs().text_color(muted).child("Start from:"))
+            .child(div().text_xs().text_color(muted).child(crate::i18n::t("Start from:")))
             .children(STUDIO_PRESETS.iter().enumerate().map(|(idx, preset)| {
                 let swatch_bg = parse_css_color(preset.colors[0]).unwrap_or(surface);
                 let swatch_accent = parse_css_color(preset.colors[6]).unwrap_or(accent);
@@ -2829,7 +2829,7 @@ impl AppView {
                 .when(is_outline, |el| el.border_1().border_color(p_accent).bg(Hsla { a: 0.08, ..p_accent }))
                 .when(is_bar, |el| el.child(div().w(px(3.)).h(px(12.)).rounded_full().bg(p_accent)))
                 .child(div().size(px(6.)).rounded_full().bg(if is_solid { p_accent_fg } else { p_accent }))
-                .child(div().text_size(p_body_size).font_weight(FontWeight::MEDIUM).text_color(nav_ink).child("Overview"))
+                .child(div().text_size(p_body_size).font_weight(FontWeight::MEDIUM).text_color(nav_ink).child(crate::i18n::t("Overview")))
         };
 
         let live_mockup = div()
@@ -2921,10 +2921,10 @@ impl AppView {
                             .gap_2()
                             .child(div().text_size(p_body_size).font_weight(FontWeight::SEMIBOLD).text_color(p_fg).child("OpenMouse"))
                             .child(active_nav)
-                            .child(div().px_2().text_size(p_body_size).text_color(p_muted).child("Games"))
-                            .child(div().px_2().text_size(p_body_size).text_color(p_muted).child("Marketplace"))
+                            .child(div().px_2().text_size(p_body_size).text_color(p_muted).child(crate::i18n::t("Games")))
+                            .child(div().px_2().text_size(p_body_size).text_color(p_muted).child(crate::i18n::t("Marketplace")))
                             .child(div().flex_1())
-                            .child(div().px_2().text_size(p_body_size).text_color(p_muted).child("Settings")),
+                            .child(div().px_2().text_size(p_body_size).text_color(p_muted).child(crate::i18n::t("Settings"))),
                     )
                     .child(
                         div()
@@ -2951,7 +2951,7 @@ impl AppView {
                                                 preview_title
                                             }),
                                     )
-                                    .child(div().text_size(p_body_size).text_color(p_muted).child("Colors, font, ASCII & shape")),
+                                    .child(div().text_size(p_body_size).text_color(p_muted).child(crate::i18n::t("Colors, font, ASCII & shape"))),
                             )
                             .child(
                                 div()
@@ -2997,7 +2997,7 @@ impl AppView {
                                                     .text_xs()
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(p_fg)
-                                                    .child("Configure"),
+                                                    .child(crate::i18n::t("Configure")),
                                             )
                                             .child(
                                                 div()
@@ -3012,7 +3012,7 @@ impl AppView {
                                                     .justify_center()
                                                     .text_xs()
                                                     .text_color(p_danger)
-                                                    .child("Reset"),
+                                                    .child(crate::i18n::t("Reset")),
                                             ),
                                     ),
                             ),
@@ -3038,7 +3038,7 @@ impl AppView {
                     .text_sm()
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(fg)
-                    .child("Save & Apply")
+                    .child(crate::i18n::t("Save & Apply"))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.save_studio_theme(false, window, cx);
                     })),
@@ -3060,7 +3060,7 @@ impl AppView {
                     .text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(fg)
-                    .child("Save & Publish")
+                    .child(crate::i18n::t("Save & Publish"))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.save_studio_theme(true, window, cx);
                     })),
@@ -3083,7 +3083,7 @@ impl AppView {
                 h_flex()
                     .justify_between()
                     .items_center()
-                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child("CSS editor"))
+                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(crate::i18n::t("CSS editor")))
                     .child(
                         div()
                             .text_xs()
@@ -3105,7 +3105,7 @@ impl AppView {
             .flex_none()
             .child(
                 self.studio_card(cx)
-                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child("Live preview"))
+                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(crate::i18n::t("Live preview")))
                     .child(live_mockup)
                     .when(!is_complete, |card| {
                         card.child(

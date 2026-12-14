@@ -132,7 +132,7 @@ impl AppView {
         col = col.child(self.render_receiver_buttons(sections, cx));
         if let Some(lights) = sections.iter().find(|s| s.title == "Receiver lighting") {
             let mut card = panel(cx).child(
-                div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(cx.theme().foreground).child("Receiver lighting"),
+                div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(cx.theme().foreground).child(crate::i18n::t("Receiver lighting")),
             );
             for (i, control) in lights.controls.iter().enumerate() {
                 if i > 0 {
@@ -143,7 +143,7 @@ impl AppView {
                         h_flex()
                             .items_center()
                             .justify_between()
-                            .child(div().text_sm().text_color(cx.theme().foreground).child("Colour"))
+                            .child(div().text_sm().text_color(cx.theme().foreground).child(crate::i18n::t("Colour")))
                             .child(ColorPicker::new(state)),
                     ),
                     _ => card.child(self.render_control(control, cx)),
@@ -156,7 +156,7 @@ impl AppView {
                 h_flex().child(
                     Button::new("receiver-refresh")
                         .compact()
-                        .label("Refresh receiver")
+                        .label(crate::i18n::t("Refresh receiver"))
                         .on_click(cx.listener(move |this, _, _, cx| this.connect_tile(&key, true, cx))),
                 ),
             );
@@ -234,7 +234,7 @@ impl AppView {
                 div()
                     .flex()
                     .flex_col()
-                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child("Receiver buttons"))
+                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(crate::i18n::t("Receiver buttons")))
                     .child(div().text_xs().text_color(muted).child(format!("{name} {firmware}"))),
             )
             .child(h_flex().gap_3().items_center().child(left).child(picture).child(right));
@@ -279,7 +279,7 @@ impl AppView {
                 ));
             }
             card = card
-                .child(h_flex().gap_3().items_center().child(div().text_xs().text_color(muted).child("Held with the key")).child(row));
+                .child(h_flex().gap_3().items_center().child(div().text_xs().text_color(muted).child(crate::i18n::t("Held with the key"))).child(row));
         }
         let current = button.current.as_str().unwrap_or_default();
         let mut actions = h_flex().gap_1().flex_wrap();
@@ -414,7 +414,7 @@ impl AppView {
         let id = button.id.clone();
         let assign = Button::new("receiver-assign-key")
             .compact()
-            .label("Assign")
+            .label(crate::i18n::t("Assign"))
             .disabled(heard.is_none())
             .on_click(cx.listener(move |this, _, _, cx| {
                 if let Some(action) = this.receiver.heard.take() {

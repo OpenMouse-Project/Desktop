@@ -210,7 +210,7 @@ impl AppView {
         );
         if !editable {
             return card
-                .child(div().text_xs().text_color(muted).child("This preset fixes the curve. Choose Custom to edit it."))
+                .child(div().text_xs().text_color(muted).child(crate::i18n::t("This preset fixes the curve. Choose Custom to edit it.")))
                 .into_any_element();
         }
         let changed = typed != editor.source.2;
@@ -221,7 +221,7 @@ impl AppView {
         card.child(
             Button::new("curve-apply")
                 .primary()
-                .label("Apply")
+                .label(crate::i18n::t("Apply"))
                 .disabled(ready.is_none())
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(points) = &ready {

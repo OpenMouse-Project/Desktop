@@ -704,13 +704,13 @@ impl AppView {
                             .text_2xl()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(fg)
-                            .child("USB Routing"),
+                            .child(crate::i18n::t("USB Routing")),
                     )
                     .child(
                         div()
                             .text_sm()
                             .text_color(muted)
-                            .child("Plug mice directly into CPU-wired ports for the lowest latency and cleanest 4K/8KHz polling."),
+                            .child(crate::i18n::t("Plug mice directly into CPU-wired ports for the lowest latency and cleanest 4K/8KHz polling.")),
                     ),
             )
             .child(
@@ -737,7 +737,7 @@ impl AppView {
                         Button::new("usb-copy-report")
                             .compact()
                             .icon(IconName::Copy)
-                            .label("Copy report")
+                            .label(crate::i18n::t("Copy report"))
                             .disabled(self.usb_map.topology.is_none() || self.usb_map.advice.is_none())
                             .on_click(cx.listener(|this, _, _, cx| {
                                 if let (Some(topo), Some(advice)) =
@@ -1049,7 +1049,7 @@ impl AppView {
                                     .text_xs()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(green)
-                                    .child("CPU"),
+                                    .child(crate::i18n::t("CPU")),
                             ),
                     )
                     .child(
@@ -1383,7 +1383,7 @@ impl AppView {
                     .text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(fg)
-                    .child("Live Port Map"),
+                    .child(crate::i18n::t("Live Port Map")),
             )
             .child(
                 h_flex()
@@ -1446,7 +1446,7 @@ impl AppView {
                             .children(inspector_open_key.map(|key| {
                                 Button::new("usb-open-device")
                                     .compact()
-                                    .label("Open device")
+                                    .label(crate::i18n::t("Open device"))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.page = Page::Overview;
                                         this.open_device(&key, cx);
@@ -1456,7 +1456,7 @@ impl AppView {
                             .child(
                                 Button::new("usb-clear-selection")
                                     .compact()
-                                    .label("Clear")
+                                    .label(crate::i18n::t("Clear"))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.usb_map.selected = None;
                                         cx.notify();
@@ -1469,7 +1469,7 @@ impl AppView {
                 div()
                     .text_xs()
                     .text_color(muted)
-                    .child("Click any node to inspect its details · Pulse speed reflects polling rate · Plug or move a mouse to watch ports update live."),
+                    .child(crate::i18n::t("Click any node to inspect its details · Pulse speed reflects polling rate · Plug or move a mouse to watch ports update live.")),
             );
         }
 
@@ -1495,7 +1495,7 @@ impl AppView {
                 .text_sm()
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(fg)
-                .child("Mouse Health & Recommendations"),
+                .child(crate::i18n::t("Mouse Health & Recommendations")),
         );
 
         if advice.mice.is_empty() {
@@ -1503,7 +1503,7 @@ impl AppView {
                 div()
                     .text_xs()
                     .text_color(muted)
-                    .child("No USB mice or wireless mouse receivers detected."),
+                    .child(crate::i18n::t("No USB mice or wireless mouse receivers detected.")),
             );
         } else {
             for m in &advice.mice {
@@ -1568,14 +1568,14 @@ impl AppView {
                                     .text_xs()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(fg)
-                                    .child("Windows USB Selective Suspend is enabled"),
+                                    .child(crate::i18n::t("Windows USB Selective Suspend is enabled")),
                             ),
                     )
                     .child(
                         div()
                             .text_xs()
                             .text_color(muted)
-                            .child("Idle USB ports can sleep and cause brief wake-up stutters on wireless receivers. Disable it in Edit Power Plan > Advanced > USB settings > USB selective suspend."),
+                            .child(crate::i18n::t("Idle USB ports can sleep and cause brief wake-up stutters on wireless receivers. Disable it in Edit Power Plan > Advanced > USB settings > USB selective suspend.")),
                     ),
             );
         }
@@ -1714,7 +1714,7 @@ impl AppView {
                     .text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(fg)
-                    .child("Quick Guide"),
+                    .child(crate::i18n::t("Quick Guide")),
             )
             .child(grid)
     }

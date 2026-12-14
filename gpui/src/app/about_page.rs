@@ -54,8 +54,8 @@ fn section_header(icon: IconName, title: &'static str, subtitle: &'static str, c
             div()
                 .flex()
                 .flex_col()
-                .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(title))
-                .child(div().text_xs().text_color(muted).child(subtitle)),
+                .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(crate::i18n::t(title)))
+                .child(div().text_xs().text_color(muted).child(crate::i18n::t(subtitle))),
         )
 }
 
@@ -211,7 +211,7 @@ impl AppView {
                                 div()
                                     .text_sm()
                                     .text_color(muted)
-                                    .child("Open-source, driverless desktop configuration for gaming mice and keyboards - no bloat, no accounts, no telemetry."),
+                                    .child(crate::i18n::t("Open-source, driverless desktop configuration for gaming mice and keyboards - no bloat, no accounts, no telemetry.")),
                             ),
                     ),
             )
@@ -249,7 +249,7 @@ impl AppView {
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(fg)
                         .child(Icon::new(IconName::Sparkles).size(px(13.)).text_color(accent))
-                        .child("Become a sponsor")
+                        .child(crate::i18n::t("Become a sponsor"))
                         .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&sponsor_url))),
                 )
             });
@@ -379,7 +379,7 @@ impl AppView {
                     div()
                         .text_xs()
                         .text_color(muted)
-                        .child("Licensed under GNU AGPL-3.0-or-later"),
+                        .child(crate::i18n::t("Licensed under GNU AGPL-3.0-or-later")),
                 )
                 .when(!license_url.is_empty(), |row| {
                     row.child(
@@ -387,7 +387,7 @@ impl AppView {
                             .ghost()
                             .compact()
                             .icon(IconName::ExternalLink)
-                            .label("View license")
+                            .label(crate::i18n::t("View license"))
                             .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&license_url))),
                     )
                 }),

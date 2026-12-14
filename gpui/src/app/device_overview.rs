@@ -44,7 +44,7 @@ impl AppView {
                         .child(
                             Button::new("status-banner-reconnect")
                                 .compact()
-                                .label("Reconnect")
+                                .label(crate::i18n::t("Reconnect"))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.connect_tile(&key_owned, false, cx);
                                 })),
@@ -254,7 +254,7 @@ impl AppView {
 }
 
 pub(super) fn card_title(title: &'static str, cx: &App) -> Div {
-    div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(cx.theme().foreground).child(title)
+    div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(cx.theme().foreground).child(crate::i18n::t(title))
 }
 
 fn quick_row(label: &'static str, control: Div, cx: &App) -> Div {
@@ -262,6 +262,6 @@ fn quick_row(label: &'static str, control: Div, cx: &App) -> Div {
         .flex()
         .flex_col()
         .gap_2()
-        .child(div().text_xs().text_color(cx.theme().muted_foreground).child(label))
+        .child(div().text_xs().text_color(cx.theme().muted_foreground).child(crate::i18n::t(label)))
         .child(control)
 }

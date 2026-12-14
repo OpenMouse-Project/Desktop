@@ -444,7 +444,7 @@ impl AppView {
                 ))
                 .child(
                     Button::new("buttons-onboard")
-                        .label("Switch to Onboard memory mode")
+                        .label(crate::i18n::t("Switch to Onboard memory mode"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.onboard_action("mode", serde_json::json!("Onboard"), cx)
                         })),
@@ -697,7 +697,7 @@ impl AppView {
                             .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(if gshift { format!("{} (G-Shift)", name_of(n)) } else { name_of(n) }))
                             .child(div().text_xs().text_color(muted).child(format!("Now: {now}"))),
                     )
-                    .child(Button::new("button-modal-close").compact().label("Close").on_click(cx.listener(move |this, _, _, cx| close(this, cx)))),
+                    .child(Button::new("button-modal-close").compact().label(crate::i18n::t("Close")).on_click(cx.listener(move |this, _, _, cx| close(this, cx)))),
             )
             .children(tabs)
             // Only the commands scroll; the name and Close stay in view.
@@ -785,7 +785,7 @@ impl AppView {
             let cid = id.to_string();
             let assign = Button::new(SharedString::from(format!("assign-{id}")))
                 .compact()
-                .label("Assign")
+                .label(crate::i18n::t("Assign"))
                 .disabled(heard.is_none())
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if let Some((_, text)) = this.devices.button_heard.take() {
@@ -796,7 +796,7 @@ impl AppView {
             let mut row = h_flex().gap_2().items_center().child(boxed).child(assign);
             if let Some(default) = default.filter(|d| *d != current) {
                 let cid = id.to_string();
-                row = row.child(Button::new(SharedString::from(format!("reset-{id}"))).compact().label("Reset").on_click(
+                row = row.child(Button::new(SharedString::from(format!("reset-{id}"))).compact().label(crate::i18n::t("Reset")).on_click(
                     cx.listener(move |this, _, _, cx| {
                         this.devices.expanded = None;
                         this.set_control(cid.clone(), serde_json::json!(default), cx);
@@ -862,7 +862,7 @@ impl AppView {
                             .gap_0p5()
                             .flex_1()
                             .min_w_0()
-                            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child("Onboard memory mode"))
+                            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(crate::i18n::t("Onboard memory mode")))
                             .child(div().text_xs().text_color(muted).child(if onboard_mode {
                                 "The mouse is running its own stored profile. DPI, polling rate and lift-off changes are saved into that profile."
                             } else {
@@ -956,7 +956,7 @@ impl AppView {
                                                                 .ghost()
                                                                 .xsmall()
                                                                 .icon(IconName::Pencil)
-                                                                .tooltip("Rename")
+                                                                .tooltip(crate::i18n::t("Rename"))
                                                                 .on_click(cx.listener(move |this, _, window, cx| {
                                                                     this.start_profile_rename(sector, current.clone(), window, cx)
                                                                 })),
@@ -965,7 +965,7 @@ impl AppView {
                                                     .into_any_element(),
                                             })
                                             .when(running, |row| row.child(accent_badge("Running", accent, ink)))
-                                            .when(!p.enabled, |row| row.child(Tag::secondary().small().child("Disabled"))),
+                                            .when(!p.enabled, |row| row.child(Tag::secondary().small().child(crate::i18n::t("Disabled")))),
                                     )
                                     .child(div().text_xs().text_color(muted).child(facts.join("  ·  "))),
                             )
@@ -1000,12 +1000,12 @@ impl AppView {
                                 )
                             })
                             .when(p.enabled && !p.crc_valid, |row| {
-                                row.child(Tag::secondary().small().child("Bad checksum"))
+                                row.child(Tag::secondary().small().child(crate::i18n::t("Bad checksum")))
                             }),
                     );
                 }
                 let has_bad_crc = list.profiles.iter().any(|p| p.enabled && !p.crc_valid);
-                col = col.child(card().child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child("Stored profiles")).child(rows));
+                col = col.child(card().child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(crate::i18n::t("Stored profiles"))).child(rows));
                 if has_bad_crc {
                     col = col.child(div().text_xs().text_color(muted).child(
                         "Profiles with a checksum mismatch can't be activated here because the mouse refuses corrupt slots.",
@@ -1042,7 +1042,7 @@ impl AppView {
                                 .gap_0p5()
                                 .flex_1()
                                 .min_w_0()
-                                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child("Factory profiles"))
+                                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(crate::i18n::t("Factory profiles")))
                                 .child(div().text_xs().text_color(muted).child(
                                     "Writes Logitech's default profiles into the mouse, replacing every stored profile. Also sets up a mouse that has none yet.",
                                 )),
@@ -1050,7 +1050,7 @@ impl AppView {
                         .child(
                             Button::new("factory-profiles")
                                 .compact()
-                                .label("Restore")
+                                .label(crate::i18n::t("Restore"))
                                 .disabled(busy)
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.ask_before_onboard(
@@ -1105,7 +1105,7 @@ impl AppView {
             let travel = super::travel_panel::Travel::from_hits(hits);
             col = col.child(
                 super::widgets::panel(cx)
-                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child("Live press depth"))
+                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(crate::i18n::t("Live press depth")))
                     .child(self.render_travel(&travel, cx)),
             );
         }

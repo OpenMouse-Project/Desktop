@@ -31,10 +31,10 @@ impl AppView {
                         .shadow_lg()
                         // `min_w_0` lets the message wrap; without it the text
                         // keeps its full width and pushes the buttons out.
-                        .child(div().flex_1().min_w_0().text_sm().text_color(cx.theme().foreground).child(
+                        .child(div().flex_1().min_w_0().text_sm().text_color(cx.theme().foreground).child(crate::i18n::t(
                             "OpenMouse crashed. A report was saved on this computer; nothing was sent.",
-                        ))
-                        .child(Button::new("crash-show").compact().label("Show report").on_click(cx.listener(
+                        )))
+                        .child(Button::new("crash-show").compact().label(crate::i18n::t("Show report")).on_click(cx.listener(
                             |this, _, _, cx| {
                                 if let Some(report) = this.crash_report.take() {
                                     cx.reveal_path(&crate::logging::mark_seen(&report));
@@ -42,7 +42,7 @@ impl AppView {
                                 cx.notify();
                             },
                         )))
-                        .child(Button::new("crash-dismiss").compact().label("Dismiss").on_click(cx.listener(
+                        .child(Button::new("crash-dismiss").compact().label(crate::i18n::t("Dismiss")).on_click(cx.listener(
                             |this, _, _, cx| {
                                 if let Some(report) = this.crash_report.take() {
                                     crate::logging::mark_seen(&report);

@@ -44,7 +44,7 @@ impl AppView {
         let mut header = h_flex()
             .items_center()
             .justify_between()
-            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child("Magnetic buttons"));
+            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(crate::i18n::t("Magnetic buttons")));
         if pair {
             let mut modes = segmented(cx);
             for (label, value) in [("Both buttons", true), ("Independent", false)] {
@@ -266,7 +266,7 @@ fn magnetic_row(label: &'static str, hint: Option<String>, control: Div, cx: &Ap
                 .pt_1()
                 .flex()
                 .flex_col()
-                .child(div().text_sm().text_color(cx.theme().foreground).child(label))
+                .child(div().text_sm().text_color(cx.theme().foreground).child(crate::i18n::t(label)))
                 .children(hint.map(|hint| div().text_xs().text_color(cx.theme().muted_foreground).child(hint))),
         )
         .child(control.flex_1().min_w_0())

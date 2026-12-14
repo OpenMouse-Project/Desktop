@@ -1158,20 +1158,20 @@ impl AppView {
                 Some(
                     div().flex().flex_col()
                         .gap(px(2.))
-                        .child(div().text_xs().text_color(muted).child("Status"))
+                        .child(div().text_xs().text_color(muted).child(crate::i18n::t("Status")))
                         .child(
                             div()
                                 .text_lg()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(green)
-                                .child("Fully charged"),
+                                .child(crate::i18n::t("Fully charged")),
                         ),
                 )
             } else if let Some(to_full) = insights.est_to_full_secs {
                 Some(
                     div().flex().flex_col()
                         .gap(px(2.))
-                        .child(div().text_xs().text_color(muted).child("Est. to full"))
+                        .child(div().text_xs().text_color(muted).child(crate::i18n::t("Est. to full")))
                         .child(
                             h_flex()
                                 .items_baseline()
@@ -1183,20 +1183,20 @@ impl AppView {
                                         .text_color(green)
                                         .child(format!("~{}", format_duration_short(to_full))),
                                 )
-                                .child(div().text_xs().text_color(muted).child("charging")),
+                                .child(div().text_xs().text_color(muted).child(crate::i18n::t("charging"))),
                         ),
                 )
             } else {
                 Some(
                     div().flex().flex_col()
                         .gap(px(2.))
-                        .child(div().text_xs().text_color(muted).child("Status"))
+                        .child(div().text_xs().text_color(muted).child(crate::i18n::t("Status")))
                         .child(
                             div()
                                 .text_lg()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(green)
-                                .child("Charging"),
+                                .child(crate::i18n::t("Charging")),
                         ),
                 )
             }
@@ -1204,7 +1204,7 @@ impl AppView {
             insights.est_remaining_secs.map(|rem| {
                 div().flex().flex_col()
                     .gap(px(2.))
-                    .child(div().text_xs().text_color(muted).child("Est. remaining"))
+                    .child(div().text_xs().text_color(muted).child(crate::i18n::t("Est. remaining")))
                     .child(
                         h_flex()
                             .items_baseline()
@@ -1216,7 +1216,7 @@ impl AppView {
                                     .text_color(if is_low { danger } else { fg })
                                     .child(format!("~{}", format_duration_short(rem))),
                             )
-                            .child(div().text_xs().text_color(muted).child("active")),
+                            .child(div().text_xs().text_color(muted).child(crate::i18n::t("active"))),
                     )
             })
         };
@@ -1232,7 +1232,7 @@ impl AppView {
                 secondary_stats.push(
                     div().flex().flex_col()
                         .gap(px(2.))
-                        .child(div().text_xs().text_color(muted).child("Charge rate"))
+                        .child(div().text_xs().text_color(muted).child(crate::i18n::t("Charge rate")))
                         .child(
                             div()
                                 .text_sm()
@@ -1247,7 +1247,7 @@ impl AppView {
             secondary_stats.push(
                 div().flex().flex_col()
                     .gap(px(2.))
-                    .child(div().text_xs().text_color(muted).child("Active drain"))
+                    .child(div().text_xs().text_color(muted).child(crate::i18n::t("Active drain")))
                     .child(
                         div()
                             .text_sm()
@@ -1262,7 +1262,7 @@ impl AppView {
                 secondary_stats.push(
                     div().flex().flex_col()
                         .gap(px(2.))
-                        .child(div().text_xs().text_color(muted).child("Last charged"))
+                        .child(div().text_xs().text_color(muted).child(crate::i18n::t("Last charged")))
                         .child(
                             div()
                                 .text_sm()

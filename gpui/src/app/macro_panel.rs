@@ -155,7 +155,7 @@ impl AppView {
                     .items_start()
                     .gap_4()
                     .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(format!("{name} - macro")))
-                    .child(Button::new("macro-modal-close").compact().label("Close").on_click(cx.listener(|this, _, _, cx| {
+                    .child(Button::new("macro-modal-close").compact().label(crate::i18n::t("Close")).on_click(cx.listener(|this, _, _, cx| {
                         this.macros.open = None;
                         cx.notify();
                     }))),
@@ -355,20 +355,20 @@ impl AppView {
             .children(crate::macro_runner::inject::permission_note().map(|n| div().text_xs().text_color(cx.theme().warning).child(n)));
         let saved = self.macros.lib.as_ref().map(|l| l.macros()).unwrap_or_default();
         if saved.is_empty() {
-            col = col.child(div().text_sm().text_color(muted).child("No macros yet. A macro you make here can be used on any button."));
+            col = col.child(div().text_sm().text_color(muted).child(crate::i18n::t("No macros yet. A macro you make here can be used on any button.")));
         }
         let hover = Hsla { a: 0.06, ..fg };
         for m in saved {
             let id = m.id;
             let mut actions = h_flex().gap_1().items_center();
             actions = if used == Some(id) {
-                actions.child(div().px_2().text_xs().text_color(accent).child("✓ On this button"))
+                actions.child(div().px_2().text_xs().text_color(accent).child(crate::i18n::t("✓ On this button")))
             } else {
                 let spec = spec.clone();
                 actions.child(
                     Button::new(SharedString::from(format!("macro-use-{id}")))
                         .compact()
-                        .label("Use")
+                        .label(crate::i18n::t("Use"))
                         .disabled(self.macros.busy)
                         .on_click(cx.listener(move |this, _, _, cx| this.use_macro(&spec, target, id, cx))),
                 )
@@ -378,7 +378,7 @@ impl AppView {
                     Button::new(SharedString::from(format!("macro-edit-{id}")))
                         .compact()
                         .ghost()
-                        .label("Edit")
+                        .label(crate::i18n::t("Edit"))
                         .on_click(cx.listener(move |this, _, window, cx| this.edit_library_macro(Some(id), window, cx))),
                 )
                 .child(
@@ -418,11 +418,11 @@ impl AppView {
         let mut footer = h_flex().justify_between().items_center().gap_2().child(
             Button::new("macro-new")
                 .compact()
-                .label("+ New macro")
+                .label(crate::i18n::t("+ New macro"))
                 .on_click(cx.listener(|this, _, window, cx| this.edit_library_macro(None, window, cx))),
         );
         if spec.takeover && on_button {
-            footer = footer.child(Button::new("macro-unassign").compact().ghost().label("Remove from this button").on_click(cx.listener(
+            footer = footer.child(Button::new("macro-unassign").compact().ghost().label(crate::i18n::t("Remove from this button")).on_click(cx.listener(
                 move |this, _, _, cx| {
                     this.macros.steps.clear();
                     this.takeover_save(target, cx);
@@ -434,7 +434,7 @@ impl AppView {
         }
         col = col.child(footer);
         if self.macros.busy {
-            col = col.child(div().text_xs().text_color(muted).child("Writing to the mouse…"));
+            col = col.child(div().text_xs().text_color(muted).child(crate::i18n::t("Writing to the mouse…")));
         }
         col.children(self.macros.error.clone().map(|e| div().text_sm().text_color(cx.theme().danger).child(e))).into_any_element()
     }
@@ -443,7 +443,7 @@ impl AppView {
         let muted = cx.theme().muted_foreground;
         let mut col = div().flex().flex_col().gap_3();
         if let Some(state) = &self.macros.naming {
-            col = col.child(div().text_xs().text_color(muted).child("Name")).child(Input::new(state));
+            col = col.child(div().text_xs().text_color(muted).child(crate::i18n::t("Name"))).child(Input::new(state));
         }
         let mut kinds = segmented(cx);
         for (kind, text) in KINDS {
@@ -455,7 +455,7 @@ impl AppView {
                 cx.notify();
             }));
         }
-        col = col.child(div().text_xs().text_color(muted).child("Type")).child(h_flex().flex_wrap().child(kinds));
+        col = col.child(div().text_xs().text_color(muted).child(crate::i18n::t("Type"))).child(h_flex().flex_wrap().child(kinds));
         if self.macros.mode() == Mode::Sequence {
             let mut parts = segmented(cx);
             for (part, text) in PARTS.into_iter().enumerate() {
@@ -464,13 +464,13 @@ impl AppView {
                     cx.notify();
                 }));
             }
-            col = col.child(div().text_xs().text_color(muted).child("Part")).child(h_flex().child(parts));
+            col = col.child(div().text_xs().text_color(muted).child(crate::i18n::t("Part"))).child(h_flex().child(parts));
             if !spec.takeover {
-                col = col.child(div().text_xs().text_color(muted).child("This mouse stores On press and On release. Leave While holding empty."));
+                col = col.child(div().text_xs().text_color(muted).child(crate::i18n::t("This mouse stores On press and On release. Leave While holding empty.")));
             }
         }
         if self.macros.mode() == Mode::Toggle && !spec.takeover {
-            col = col.child(div().text_xs().text_color(muted).child("Toggle plays while OpenMouse is running."));
+            col = col.child(div().text_xs().text_color(muted).child(crate::i18n::t("Toggle plays while OpenMouse is running.")));
         }
         col.child(self.render_macro_body(spec, Some(target), cx)).into_any_element()
     }
@@ -623,7 +623,7 @@ impl AppView {
                     .cursor_pointer()
                     .text_sm()
                     .text_color(muted)
-                    .child("Click here, then type. Each key is added as a press and a release.")
+                    .child(crate::i18n::t("Click here, then type. Each key is added as a press and a release."))
                     .on_click(cx.listener(move |_, _, window, cx| window.focus(&focus, cx)))
                     .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
                         cx.stop_propagation();
@@ -683,13 +683,13 @@ impl AppView {
                         .child(note(format!("Wait before {} {}", if step.down { "↓" } else { "↑" }, step.key)))
                         .child(div().w(px(90.)).child(Input::new(input)))
                         .child(note("ms".to_string()))
-                        .child(Button::new("macro-step-all").compact().ghost().label("Use for all steps").on_click(cx.listener(move |this, _, _, cx| {
+                        .child(Button::new("macro-step-all").compact().ghost().label(crate::i18n::t("Use for all steps")).on_click(cx.listener(move |this, _, _, cx| {
                             if let Some(delay) = this.macros.steps.get(index).map(|s| s.delay) {
                                 this.macros.steps.iter_mut().for_each(|s| s.delay = delay);
                             }
                             cx.notify();
                         })))
-                        .child(Button::new("macro-step-done").compact().ghost().label("Done").on_click(cx.listener(|this, _, _, cx| {
+                        .child(Button::new("macro-step-done").compact().ghost().label(crate::i18n::t("Done")).on_click(cx.listener(|this, _, _, cx| {
                             this.macros.step_edit = None;
                             cx.notify();
                         }))),

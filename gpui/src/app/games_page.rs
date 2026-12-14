@@ -92,7 +92,7 @@ impl AppView {
                             .flex()
                             .flex_col()
                             .gap_1()
-                            .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).text_color(fg).child("Games"))
+                            .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(crate::i18n::t("Games")))
                             .child(div().text_sm().text_color(muted).child(subtitle)),
                     )
                     .child(
@@ -102,7 +102,7 @@ impl AppView {
                             .label(if self.games_scanning { "Scanning…" } else { "Rescan" })
                             .loading(self.games_scanning)
                             .disabled(self.games_scanning)
-                            .tooltip("Look for newly installed games again")
+                            .tooltip(crate::i18n::t("Look for newly installed games again"))
                             .on_click(cx.listener(|this, _, _, cx| this.rescan_games(cx))),
                     ),
             )
@@ -201,7 +201,7 @@ impl AppView {
                     .bg(Hsla { a: 0.14, ..accent })
                     .child(Icon::new(IconName::Plus).size(px(20.)).text_color(accent)),
             )
-            .child(div().text_xs().text_color(muted).child("Add game or app"))
+            .child(div().text_xs().text_color(muted).child(crate::i18n::t("Add game or app")))
             .into_any_element()
     }
 

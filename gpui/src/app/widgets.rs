@@ -96,6 +96,7 @@ impl AppView {
         cx: &mut Context<Self>,
         on_click: impl Fn(&mut Self, &mut Context<Self>) + 'static,
     ) -> Stateful<Div> {
+        let label = crate::i18n::lookup(&label).map(str::to_string).unwrap_or(label);
         let primary = cx.theme().primary;
         let fg = cx.theme().foreground;
         let style = crate::theme::active_style();

@@ -116,7 +116,7 @@ impl AppView {
         };
         let state = state.clone();
         let (id, most, optional) = (c.id.clone(), c.max.map(|m| m as usize), c.optional);
-        let save = Button::new(SharedString::from(format!("save-{id}"))).compact().label("Save").on_click(cx.listener({
+        let save = Button::new(SharedString::from(format!("save-{id}"))).compact().label(crate::i18n::t("Save")).on_click(cx.listener({
             let state = state.clone();
             move |this, _, _, cx| {
                 let text = state.read(cx).value().trim().to_string();
@@ -325,7 +325,7 @@ impl AppView {
                             Button::new(SharedString::from(format!("clear-img-{slot_key}-{slot}")))
                                 .compact()
                                 .ghost()
-                                .label("Clear")
+                                .label(crate::i18n::t("Clear"))
                                 .disabled(disabled)
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.clear_dongle_slot(&clear_key, slot, cx);
@@ -382,7 +382,7 @@ impl AppView {
         let id = c.id.clone();
         let assign = Button::new(SharedString::from(format!("assign-{id}")))
             .compact()
-            .label("Assign")
+            .label(crate::i18n::t("Assign"))
             .disabled(heard.is_none())
             .on_click(cx.listener(move |this, _, _, cx| {
                 if let Some((_, text)) = this.text_controls.heard.take() {
