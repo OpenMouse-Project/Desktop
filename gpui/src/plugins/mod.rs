@@ -10,9 +10,14 @@ pub mod manifest;
 pub mod obs;
 pub mod registry;
 pub mod sidecar;
+pub mod ui_schema;
 
 pub use manifest::{
     AppSnapshot, DeviceSnapshot, Plugin, PluginConfig, PluginManifest, PluginPermission,
     PluginSelectOption, PluginSettingDef, PluginStatus, PLUGIN_ID_DISCORD, PLUGIN_ID_OBS,
 };
 pub use registry::PluginManager;
+pub use ui_schema::{
+    MeterMap, PluginDevice, PluginUiNode, PluginUiPage, PluginUiSection, PluginUiTab,
+    SectionLayout, UiOption,
+};

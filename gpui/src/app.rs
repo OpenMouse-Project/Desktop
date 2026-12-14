@@ -38,6 +38,7 @@ mod logitech_stages;
 mod macro_panel;
 mod magnetic_panel;
 mod overview;
+mod plugin_ui;
 mod plugins_page;
 mod profile_ui;
 mod receiver_panel;
@@ -195,6 +196,12 @@ pub struct AppView {
     conflict_alert_dismissed: bool,
     /// The plugin id whose detail page is open on the Marketplace page; the tiles otherwise.
     plugin_open: Option<String>,
+    /// Virtual device page currently open from Overview (`(plugin_id, device_id)`).
+    plugin_device_open: Option<(String, String)>,
+    /// Active tab id per declarative plugin UI page (`"plugin_id::device_id"` -> `tab_id`).
+    plugin_ui_tabs: std::collections::HashMap<String, String>,
+    /// Last seen combined revision from enabled sidecar plugins.
+    plugin_ui_rev: u64,
     /// Active tab on the Marketplace page (Plugins / Themes).
     marketplace_tab: plugins_page::MarketplaceTab,
     /// Active filter pill on the Marketplace Themes tab.
@@ -365,6 +372,9 @@ impl AppView {
             conflicting_apps: Vec::new(),
             conflict_alert_dismissed: false,
             plugin_open: None,
+            plugin_device_open: None,
+            plugin_ui_tabs: Default::default(),
+            plugin_ui_rev: 0,
             marketplace_tab: plugins_page::MarketplaceTab::Plugins,
             marketplace_theme_filter: plugins_page::ThemeFilter::All,
             marketplace_search: None,
@@ -430,6 +440,7 @@ impl AppView {
         }
         let initial_snapshot = view.plugin_snapshot();
         view.plugins.start_enabled(&view.settings.plugins, &initial_snapshot);
+        view.watch_sidecar_ui(cx);
         view.scan_devices(cx);
         view.watch_devices(cx);
         view.watch_battery(cx);
@@ -584,6 +595,9 @@ impl Default for AppView {
             conflicting_apps: Vec::new(),
             conflict_alert_dismissed: false,
             plugin_open: None,
+            plugin_device_open: None,
+            plugin_ui_tabs: Default::default(),
+            plugin_ui_rev: 0,
             marketplace_tab: plugins_page::MarketplaceTab::Plugins,
             marketplace_theme_filter: plugins_page::ThemeFilter::All,
             marketplace_search: None,
@@ -873,10 +887,75 @@ impl AppView {
                 self.repaint_theme(None, cx);
             }
         }
+        if page != Page::Overview {
+            if let Some((old_pid, _)) = self.plugin_device_open.take() {
+                self.plugins.set_device_visibility(&old_pid, None);
+            }
+        }
         if page == Page::Plugins {
             self.refresh_marketplace(cx);
         }
         cx.notify();
+    }
+
+    /// Opens a plugin-registered virtual device page on Overview and notifies
+    /// the plugin so it can stream live meters while visible.
+    pub(super) fn open_plugin_device(
+        &mut self,
+        plugin_id: String,
+        device_id: String,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((old_pid, _)) = self.plugin_device_open.take() {
+            self.plugins.set_device_visibility(&old_pid, None);
+        }
+        self.page = Page::Overview;
+        self.devices.open = None;
+        self.plugins.set_device_visibility(&plugin_id, Some(&device_id));
+        self.plugin_device_open = Some((plugin_id, device_id));
+        cx.notify();
+    }
+
+    pub(super) fn close_plugin_device(&mut self, cx: &mut Context<Self>) {
+        if let Some((old_pid, _)) = self.plugin_device_open.take() {
+            self.plugins.set_device_visibility(&old_pid, None);
+        }
+        cx.notify();
+    }
+
+    /// Adaptive reactive watcher for enabled sidecar plugins: sleeps when no
+    /// sidecar is enabled, polls at 33ms (~30fps) only while a plugin device
+    /// page is open, and only triggers GPUI repaints when `combined_ui_revision`
+    /// actually advances.
+    fn watch_sidecar_ui(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |view, cx| {
+            loop {
+                let Ok(interval_ms) = view.update(cx, |v: &mut Self, cx| {
+                    if !v.plugins.any_sidecar_enabled() {
+                        return 1000u64;
+                    }
+                    for (msg, err) in v.plugins.drain_toasts() {
+                        v.show_toast(msg, err, cx);
+                    }
+                    let rev = v.plugins.combined_ui_revision();
+                    if rev != v.plugin_ui_rev {
+                        v.plugin_ui_rev = rev;
+                        cx.notify();
+                    }
+                    if v.plugin_device_open.is_some() || v.plugin_open.is_some() {
+                        33u64
+                    } else {
+                        250u64
+                    }
+                }) else {
+                    return;
+                };
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(interval_ms))
+                    .await;
+            }
+        })
+        .detach();
     }
 
     /// Opens a specific plugin's configuration page on the Marketplace tab.
