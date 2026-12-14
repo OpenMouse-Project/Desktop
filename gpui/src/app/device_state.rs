@@ -293,8 +293,9 @@ impl DeviceReadout {
                 .get("batteryState")
                 .and_then(|v| v.as_str())
                 .is_some_and(|b| b.starts_with("Charging")),
-            dpi: num("dpi"),
-            polling_hz: num("pollingRateHz"),
+            // A driver answers 0 when it cannot know the value: show nothing.
+            dpi: num("dpi").filter(|v| *v > 0.0),
+            polling_hz: num("pollingRateHz").filter(|v| *v > 0.0),
             connection: s.get("connectionType").and_then(|v| v.as_str()).map(str::to_string),
             unit_id: s.get("unitId").and_then(|v| v.as_str()).filter(|v| !v.is_empty()).map(str::to_string),
             firmware: s

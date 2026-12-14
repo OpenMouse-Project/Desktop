@@ -285,7 +285,8 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
       // Attack Shark R5 Ultra is driven by the Lamzu driver and says so), which is
       // what a person should be shown.
       displayBrand: device.status.brand || device.brand,
-      controls: { dpi: bounds, dpiPresets: presets, surfaceModes: GAMING_SURFACE_MODES },
+      // On Bluetooth the AJ139 has no settings channel, so it gets no DPI or surface editors.
+      controls: (device.status as any).ui?.family === "ajazz-aj139-bluetooth" ? null : { dpi: bounds, dpiPresets: presets, surfaceModes: GAMING_SURFACE_MODES },
       tabs: describeControls(device.brand, device.status, caps, razerSessionScope(candidate.info.key, candidate.info.connectionToken)),
     });
   },
