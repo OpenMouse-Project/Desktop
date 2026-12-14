@@ -259,7 +259,7 @@ impl AppView {
         });
     }
 
-    fn retry_sleeping(&mut self, key: String, cx: &mut Context<Self>) {
+    pub(super) fn retry_sleeping(&mut self, key: String, cx: &mut Context<Self>) {
         if !self.devices.retrying_sleep.insert(key.clone()) {
             return;
         }
@@ -318,7 +318,7 @@ impl AppView {
                             );
                             tile.status = TileStatus::Connected(readout);
                             v.remember_name(&key);
-                            v.sample_battery(&key);
+                            v.sample_battery(&key, true);
                             v.sync_running_profiles(cx);
                             v.refresh_presence(cx);
                             cx.notify();
@@ -328,7 +328,7 @@ impl AppView {
                         }
                         return;
                     }
-                    Ok(Err(error)) if is_sleep_timeout_error(&error) => continue,
+                    Ok(Err(_)) => continue,
                     _ => {
                         let _ = view.update(cx, |v: &mut Self, _| {
                             v.devices.retrying_sleep.remove(&key);
@@ -1293,7 +1293,7 @@ impl AppView {
                 }
                 if connected_now {
                     v.remember_name(&key);
-                    v.sample_battery(&key);
+                    v.sample_battery(&key, false);
                     v.sync_running_profiles(cx);
                 }
                 v.refresh_presence(cx);

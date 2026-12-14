@@ -160,7 +160,7 @@ impl AppView {
                         ));
                         crate::logging::log(&format!("[device] checked {key} for a cable twin"));
                         v.remember_name(&key);
-                        v.sample_battery(&key);
+                        v.sample_battery(&key, false);
                         v.sync_running_profiles(cx);
                         v.refresh_presence(cx);
                         v.follow_wired_twin(cx);
