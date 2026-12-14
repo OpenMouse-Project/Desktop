@@ -1035,7 +1035,7 @@ impl AppView {
                                 r.battery = Some(percent);
                                 r.charging = readout.charging;
                                 v.battery.record_sample(&key, now_unix(), percent, readout.charging, woke);
-                                v.refresh_obs();
+                                v.notify_plugins();
                                 v.refresh_tray_battery();
                                 v.check_low_battery_alerts(cx);
                                 cx.notify();

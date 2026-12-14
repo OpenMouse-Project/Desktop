@@ -71,6 +71,9 @@ pub const DEFAULT_CATALOG_URL: &str = "https://marketplace.openmouse.app/index.j
 /// Default Marketplace submission endpoint (can be overridden via `OPENMOUSE_MARKETPLACE_API`).
 pub const DEFAULT_SUBMIT_URL: &str = "https://marketplace.openmouse.app/api/themes/submit";
 
+/// Default Marketplace plugin submission endpoint (can be overridden via `OPENMOUSE_MARKETPLACE_PLUGIN_API`).
+pub const DEFAULT_PLUGIN_SUBMIT_URL: &str = "https://marketplace.openmouse.app/api/plugins/submit";
+
 /// Default Discord OAuth2 start endpoint (can be overridden via `OPENMOUSE_MARKETPLACE_AUTH_URL`).
 pub const DEFAULT_AUTH_START_URL: &str = "https://marketplace.openmouse.app/auth/discord/start";
 
@@ -628,7 +631,14 @@ pub struct MarketplaceTheme {
     pub css: Option<String>,
 }
 
-/// Reserved for future community plugins in the same Marketplace catalog.
+/// Downloadable / bundled community plugin payload (`plugin.json` + JS entry).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PluginBundle {
+    pub manifest: crate::plugins::PluginManifest,
+    pub script: String,
+}
+
+/// One plugin listing in the Marketplace catalog (official built-in or community).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MarketplacePlugin {
     pub id: String,
@@ -640,6 +650,24 @@ pub struct MarketplacePlugin {
     pub description: String,
     #[serde(default)]
     pub verified: bool,
+    #[serde(default)]
+    pub builtin: bool,
+    #[serde(default = "default_plugin_icon")]
+    pub icon: String,
+    #[serde(default)]
+    pub permissions: Vec<crate::plugins::PluginPermission>,
+    #[serde(default)]
+    pub homepage: Option<String>,
+    /// Remote JSON bundle URL (`GET /plugins/<id>/bundle.json`).
+    #[serde(default)]
+    pub bundle_url: Option<String>,
+    /// Inline plugin bundle (for bundled starter community plugins).
+    #[serde(default)]
+    pub bundle: Option<PluginBundle>,
+}
+
+fn default_plugin_icon() -> String {
+    "plug".to_string()
 }
 
 fn default_version() -> String {
@@ -653,6 +681,251 @@ fn default_mode() -> String {
 /// `<config_dir>/openmouse/themes`.
 pub fn themes_dir() -> Option<PathBuf> {
     dirs::config_dir().map(|c| c.join("openmouse").join("themes"))
+}
+
+/// `<config_dir>/openmouse/plugins` — community Marketplace plugins live here,
+/// each in its own `<id>/` subfolder containing `plugin.json` and `main.js`.
+pub fn plugins_dir() -> Option<PathBuf> {
+    dirs::config_dir().map(|c| c.join("openmouse").join("plugins"))
+}
+
+/// Opens `<config_dir>/openmouse/plugins` in the OS file manager (creating it first).
+pub fn open_plugins_folder() {
+    let Some(dir) = plugins_dir() else {
+        return;
+    };
+    let _ = std::fs::create_dir_all(&dir);
+    #[cfg(target_os = "windows")]
+    let _ = std::process::Command::new("explorer").arg(&dir).spawn();
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("open").arg(&dir).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let _ = std::process::Command::new("xdg-open").arg(&dir).spawn();
+}
+
+/// Downloads a remote community plugin bundle or returns its inline bundle.
+pub fn fetch_plugin_bundle(entry: &MarketplacePlugin) -> Result<PluginBundle, String> {
+    if let Some(bundle) = &entry.bundle {
+        return Ok(bundle.clone());
+    }
+    let url = entry
+        .bundle_url
+        .as_deref()
+        .ok_or_else(|| "Plugin has no download URL.".to_string())?;
+    let raw = curl_get(url, MAX_THEME_BYTES * 2)?;
+    serde_json::from_str::<PluginBundle>(&raw)
+        .map_err(|e| format!("Invalid plugin bundle: {e}"))
+}
+
+/// Installs a community plugin bundle into `<config_dir>/openmouse/plugins/<id>/`.
+pub fn install_plugin_bundle(bundle: &PluginBundle) -> Result<PathBuf, String> {
+    let dir = plugins_dir().ok_or_else(|| "Could not locate config directory.".to_string())?;
+    install_plugin_bundle_in(&dir, bundle)
+}
+
+pub fn install_plugin_bundle_in(root: &Path, bundle: &PluginBundle) -> Result<PathBuf, String> {
+    let id = sanitize_id(&bundle.manifest.id);
+    if id.is_empty() {
+        return Err("Invalid plugin id.".to_string());
+    }
+    if id == crate::plugins::PLUGIN_ID_OBS || id == crate::plugins::PLUGIN_ID_DISCORD {
+        return Err(format!("Cannot overwrite built-in plugin \"{id}\"."));
+    }
+    let mut manifest = bundle.manifest.clone();
+    manifest.id = id.clone();
+    manifest.builtin = false;
+    let entry_name = manifest.entry.clone().unwrap_or_else(|| "main.js".to_string());
+    if entry_name.contains("..") || entry_name.contains('/') || entry_name.contains('\\') {
+        return Err("Invalid plugin entry filename.".to_string());
+    }
+    manifest.entry = Some(entry_name.clone());
+
+    let plugin_dir = root.join(&id);
+    std::fs::create_dir_all(&plugin_dir)
+        .map_err(|e| format!("Could not create plugin folder: {e}"))?;
+    let manifest_json = serde_json::to_string_pretty(&manifest)
+        .map_err(|e| format!("Could not serialize plugin manifest: {e}"))?;
+    std::fs::write(plugin_dir.join("plugin.json"), manifest_json)
+        .map_err(|e| format!("Could not write plugin.json: {e}"))?;
+    std::fs::write(plugin_dir.join(&entry_name), &bundle.script)
+        .map_err(|e| format!("Could not write {entry_name}: {e}"))?;
+    Ok(plugin_dir)
+}
+
+/// Removes an installed community plugin folder from `<config_dir>/openmouse/plugins/<id>`.
+pub fn remove_plugin(id: &str) -> Result<(), String> {
+    let clean = sanitize_id(id);
+    if clean == crate::plugins::PLUGIN_ID_OBS || clean == crate::plugins::PLUGIN_ID_DISCORD {
+        return Err("Built-in official plugins cannot be uninstalled.".to_string());
+    }
+    let Some(dir) = plugins_dir() else {
+        return Err("Could not locate config directory.".to_string());
+    };
+    let target = dir.join(&clean);
+    if target.exists() {
+        std::fs::remove_dir_all(&target)
+            .map_err(|e| format!("Could not remove plugin folder: {e}"))?;
+    }
+    Ok(())
+}
+
+/// Scaffolds a working starter community JS plugin in `<config_dir>/openmouse/plugins/`
+/// and opens the plugins folder so developers can iterate immediately.
+pub fn create_starter_plugin() -> Result<PathBuf, String> {
+    let root = plugins_dir().ok_or_else(|| "Could not locate config directory.".to_string())?;
+    std::fs::create_dir_all(&root)
+        .map_err(|e| format!("Could not create plugins folder: {e}"))?;
+    let mut id = "my-plugin".to_string();
+    let mut n = 1u32;
+    while root.join(&id).exists() {
+        n += 1;
+        id = format!("my-plugin-{n}");
+    }
+    let manifest = crate::plugins::PluginManifest {
+        id: id.clone(),
+        name: "My Custom Plugin".to_string(),
+        author: "Community".to_string(),
+        version: "1.0.0".to_string(),
+        description: "Logs active mouse DPI and running game changes.".to_string(),
+        verified: false,
+        builtin: false,
+        icon: "plug".to_string(),
+        permissions: vec![
+            crate::plugins::PluginPermission::DeviceRead,
+            crate::plugins::PluginPermission::GameRead,
+        ],
+        settings: vec![crate::plugins::PluginSettingDef::Toggle {
+            key: "log_changes".to_string(),
+            title: "Log changes".to_string(),
+            description: "Write device and game updates to the OpenMouse log.".to_string(),
+            default: true,
+            icon: Some("gauge".to_string()),
+        }],
+        entry: Some("main.js".to_string()),
+        homepage: None,
+    };
+    let script = r#"// OpenMouse Community Plugin (QuickJS)
+// Host API: openmouse.log(msg), openmouse.setStatus(kind, text), openmouse.setNote(text)
+
+let config = { log_changes: true };
+
+function summarize(state) {
+  const mice = (state.devices || []).filter((d) => !d.keyboard && d.dpi);
+  const active = mice.find((d) => d.key === state.activeMouseKey) || mice[0];
+  const mouseText = active ? `${active.name} (${Math.round(active.dpi)} DPI)` : "No active mouse";
+  const gameText = state.runningGame ? ` · Playing ${state.runningGame}` : "";
+  const summary = mouseText + gameText;
+  openmouse.setNote(summary);
+  if (config.log_changes) {
+    openmouse.log(summary);
+  }
+}
+
+module.exports = {
+  onEnable(cfg, state) {
+    config = Object.assign({ log_changes: true }, cfg);
+    openmouse.setStatus("running", "Running");
+    summarize(state);
+  },
+  onConfigChange(cfg, state) {
+    config = Object.assign({ log_changes: true }, cfg);
+    summarize(state);
+  },
+  onStateChange(state) {
+    summarize(state);
+  },
+  onDisable() {
+    openmouse.log("Plugin disabled");
+  },
+};
+"#
+    .to_string();
+    let dir = install_plugin_bundle_in(&root, &PluginBundle { manifest, script })?;
+    open_plugins_folder();
+    Ok(dir)
+}
+
+/// Uploads a local community plugin directly to the Marketplace Worker.
+pub fn submit_plugin(plugin_dir: &Path, session_token: &str) -> Result<String, String> {
+    if session_token.trim().is_empty() {
+        return Err("Sign in with Discord first to publish plugins.".to_string());
+    }
+    let manifest_raw = std::fs::read_to_string(plugin_dir.join("plugin.json"))
+        .map_err(|e| format!("Could not read plugin.json: {e}"))?;
+    let manifest: crate::plugins::PluginManifest = serde_json::from_str(&manifest_raw)
+        .map_err(|e| format!("Invalid plugin.json: {e}"))?;
+    let entry_name = manifest.entry.as_deref().unwrap_or("main.js");
+    if entry_name.contains("..") || entry_name.contains('/') || entry_name.contains('\\') {
+        return Err("Invalid plugin entry filename.".to_string());
+    }
+    let script = std::fs::read_to_string(plugin_dir.join(entry_name))
+        .map_err(|e| format!("Could not read {entry_name}: {e}"))?;
+
+    let payload = serde_json::json!({
+        "manifest": manifest,
+        "script": script,
+    });
+    let body = serde_json::to_string(&payload).map_err(|e| e.to_string())?;
+    let url = std::env::var("OPENMOUSE_MARKETPLACE_PLUGIN_API")
+        .unwrap_or_else(|_| DEFAULT_PLUGIN_SUBMIT_URL.to_string());
+    let curl_quote = |v: &str| format!("\"{}\"", v.replace('\\', "\\\\").replace('"', "\\\""));
+    let config = format!(
+        "header = {}\ndata-binary = {}\n",
+        curl_quote(&format!("Authorization: Bearer {session_token}")),
+        curl_quote(&body)
+    );
+
+    let mut cmd = std::process::Command::new("curl");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let output = cmd
+        .args([
+            "-sS",
+            "--max-time",
+            "15",
+            "-X",
+            "POST",
+            "-H",
+            "Content-Type: application/json",
+            "-K",
+            "-",
+            "-w",
+            "\n%{http_code}",
+            &url,
+        ])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .and_then(|mut child| {
+            use std::io::Write;
+            if let Some(mut stdin) = child.stdin.take() {
+                let _ = stdin.write_all(config.as_bytes());
+            }
+            child.wait_with_output()
+        })
+        .map_err(|e| format!("Upload failed: {e}"))?;
+
+    let text = String::from_utf8_lossy(&output.stdout);
+    let (resp_body, status_line) = text.rsplit_once('\n').unwrap_or((&text, "0"));
+    let status: u16 = status_line.trim().parse().unwrap_or(0);
+    let parsed: serde_json::Value = serde_json::from_str(resp_body).unwrap_or_default();
+
+    if (200..300).contains(&status) {
+        let state = parsed
+            .get("status")
+            .and_then(|v| v.as_str())
+            .unwrap_or("published")
+            .to_string();
+        return Ok(state);
+    }
+    if let Some(err) = parsed.get("error").and_then(|v| v.as_str()) {
+        return Err(err.to_string());
+    }
+    Err(format!("Plugin upload failed (HTTP {status})."))
 }
 
 /// `<config_dir>/openmouse/fonts` — custom `.ttf`/`.otf` fonts dropped or imported here
@@ -2003,7 +2276,20 @@ pub fn fetch_catalog() -> MarketplaceCatalog {
                     catalog.themes.push(item);
                 }
             }
-            catalog.plugins = remote.plugins;
+            for mut item in remote.plugins {
+                item.id = sanitize_id(&item.id);
+                if item.id == crate::plugins::PLUGIN_ID_OBS
+                    || item.id == crate::plugins::PLUGIN_ID_DISCORD
+                {
+                    continue;
+                }
+                item.builtin = false;
+                if let Some(existing) = catalog.plugins.iter_mut().find(|p| p.id == item.id) {
+                    *existing = item;
+                } else {
+                    catalog.plugins.push(item);
+                }
+            }
         }
     }
     catalog
@@ -2119,7 +2405,43 @@ pub fn bundled_catalog() -> MarketplaceCatalog {
                 css: Some(STARTER_SYNTHWAVE.into()),
             },
         ],
-        plugins: Vec::new(),
+        plugins: vec![
+            MarketplacePlugin {
+                id: crate::plugins::PLUGIN_ID_OBS.into(),
+                name: "OBS Overlay".into(),
+                author: "OpenMouse".into(),
+                version: env!("CARGO_PKG_VERSION").into(),
+                description: "Show the mouse you're using on stream, with its DPI, polling rate and battery.".into(),
+                verified: true,
+                builtin: true,
+                icon: "obs".into(),
+                permissions: vec![
+                    crate::plugins::PluginPermission::DeviceRead,
+                    crate::plugins::PluginPermission::LocalHttp,
+                ],
+                homepage: Some("https://openmouse.app".into()),
+                bundle_url: None,
+                bundle: None,
+            },
+            MarketplacePlugin {
+                id: crate::plugins::PLUGIN_ID_DISCORD.into(),
+                name: "Discord Rich Presence".into(),
+                author: "OpenMouse".into(),
+                version: env!("CARGO_PKG_VERSION").into(),
+                description: "Show your mouse and current game in your Discord status.".into(),
+                verified: true,
+                builtin: true,
+                icon: "discord".into(),
+                permissions: vec![
+                    crate::plugins::PluginPermission::DeviceRead,
+                    crate::plugins::PluginPermission::GameRead,
+                    crate::plugins::PluginPermission::DiscordIpc,
+                ],
+                homepage: Some("https://openmouse.app".into()),
+                bundle_url: None,
+                bundle: None,
+            },
+        ],
     }
 }
 
