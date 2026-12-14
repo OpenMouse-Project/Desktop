@@ -156,7 +156,7 @@ pub struct AppView {
     /// Bounded retry state for discovered game artwork downloads.
     art_retries: ArtRetryTracker,
     devices: Devices,
-    presence_open: Option<String>,
+    presence_open: (Option<String>, Option<String>),
     /// Linux `/dev/hidraw*` mouse nodes blocked by permissions (always empty off Linux).
     hid_blocked: Vec<String>,
     udev_fix: UdevFix,
@@ -347,7 +347,7 @@ impl AppView {
             last_install_scan_seq: 0,
             art_retries: ArtRetryTracker::default(),
             devices: Devices::default(),
-            presence_open: None,
+            presence_open: (None, None),
             hid_blocked: Vec::new(),
             udev_fix: UdevFix::Idle,
             hid: None,
@@ -594,7 +594,7 @@ impl Default for AppView {
             last_install_scan_seq: 0,
             art_retries: ArtRetryTracker::default(),
             devices: Devices::default(),
-            presence_open: None,
+            presence_open: (None, None),
             hid_blocked: Vec::new(),
             udev_fix: UdevFix::Idle,
             hid: None,
@@ -714,6 +714,12 @@ impl AppView {
             active_mouse_key: crate::active_mouse::last_key(),
             active_mouse_supported: crate::active_mouse::SUPPORTED,
             open_device_key: self.devices.open.clone(),
+            open_goxlr: self
+                .goxlr_device
+                .as_ref()
+                .filter(|_| self.page == Page::Overview)
+                .and_then(|serial| goxlr::connected().into_iter().find(|(s, ..)| s == serial))
+                .map(|(_, name, _)| name.to_string()),
             running_game: self
                 .games
                 .iter()
@@ -1248,8 +1254,9 @@ impl AppView {
 
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.presence_open != self.devices.open {
-            self.presence_open = self.devices.open.clone();
+        let presence_open = (self.devices.open.clone(), self.goxlr_device.clone().filter(|_| self.page == Page::Overview));
+        if self.presence_open != presence_open {
+            self.presence_open = presence_open;
             self.notify_plugins();
         }
         if self.page == Page::Games && self.profile_editor.is_some() {

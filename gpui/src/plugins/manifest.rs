@@ -204,6 +204,7 @@ pub struct AppSnapshot {
     pub active_mouse_supported: bool,
     /// Key of the device page currently open in the UI, if any.
     pub open_device_key: Option<String>,
+    pub open_goxlr: Option<String>,
     /// Name of the currently running game from the library, if any.
     pub running_game: Option<String>,
 }

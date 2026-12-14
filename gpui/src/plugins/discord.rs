@@ -81,13 +81,21 @@ pub fn compose_presence_text(
     snapshot: &AppSnapshot,
     sample_game: Option<&str>,
 ) -> (String, String) {
+    if let Some(goxlr) = snapshot.open_goxlr.as_deref() {
+        return crate::presence_text::compose(
+            share(config),
+            &crate::presence_text::Facts {
+                topic: crate::presence_text::Topic::Goxlr,
+                running_game: snapshot.running_game.as_deref().or(sample_game),
+                device_name: Some(goxlr),
+                dpi: None,
+                polling_hz: None,
+            },
+        );
+    }
     let chosen = select_device(snapshot);
     crate::presence_text::compose(
-        crate::presence_text::Share {
-            game: config.get_bool(SETTING_SHOW_GAME, true),
-            device: config.get_bool(SETTING_SHOW_DEVICE, true),
-            stats: config.get_bool(SETTING_SHOW_STATS, false),
-        },
+        share(config),
         &crate::presence_text::Facts {
             topic: if chosen.is_some_and(|d| d.keyboard) {
                 crate::presence_text::Topic::Keyboard
@@ -100,6 +108,14 @@ pub fn compose_presence_text(
             polling_hz: chosen.and_then(|d| d.polling_hz),
         },
     )
+}
+
+fn share(config: &PluginConfig) -> crate::presence_text::Share {
+    crate::presence_text::Share {
+        game: config.get_bool(SETTING_SHOW_GAME, true),
+        device: config.get_bool(SETTING_SHOW_DEVICE, true),
+        stats: config.get_bool(SETTING_SHOW_STATS, false),
+    }
 }
 
 pub fn discord_manifest() -> PluginManifest {

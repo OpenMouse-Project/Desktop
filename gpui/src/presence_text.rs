@@ -13,6 +13,7 @@ pub enum Topic {
     #[default]
     Mouse,
     Keyboard,
+    Goxlr,
 }
 
 /// What is true right now.
@@ -30,8 +31,8 @@ pub struct Facts<'a> {
 ///
 /// Whatever is shared and known (the game, the mouse, its stats) fills the lines
 /// in that order: the first becomes the top line and the rest join the second.
-/// With nothing to say the top line is "Managing mouse settings" (or keyboard,
-/// for a keyboard) and the second is empty (the caller omits an empty line;
+/// With nothing to say the top line is "Managing mouse settings" (or keyboard or
+/// GoXLR, for those) and the second is empty (the caller omits an empty line;
 /// Discord rejects blank ones).
 pub fn compose(share: Share, facts: &Facts) -> (String, String) {
     let mut lines: Vec<String> = Vec::new();
@@ -62,6 +63,7 @@ pub fn compose(share: Share, facts: &Facts) -> (String, String) {
             let topic = match facts.topic {
                 Topic::Mouse => "Managing mouse settings",
                 Topic::Keyboard => "Managing keyboard settings",
+                Topic::Goxlr => "Managing GoXLR settings",
             };
             (topic.to_string(), String::new())
         }
@@ -119,5 +121,10 @@ mod tests {
         assert_eq!((d.as_str(), s.as_str()), ("Managing keyboard settings", ""));
         let (d, s) = compose(ALL, &keyboard);
         assert_eq!((d.as_str(), s.as_str()), ("Wooting 60HE+", ""));
+        let goxlr = Facts { topic: Topic::Goxlr, device_name: Some("GoXLR Mini"), ..keyboard };
+        let (d, s) = compose(Share { game: true, device: false, stats: true }, &goxlr);
+        assert_eq!((d.as_str(), s.as_str()), ("Managing GoXLR settings", ""));
+        let (d, s) = compose(ALL, &Facts { running_game: Some("Counter-Strike 2"), ..goxlr });
+        assert_eq!((d.as_str(), s.as_str()), ("Playing Counter-Strike 2", "GoXLR Mini"));
     }
 }
