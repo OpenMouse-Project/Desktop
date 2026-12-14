@@ -33,6 +33,8 @@ SUBSYSTEM=="hidraw", SUBSYSTEMS=="usb", PROGRAM="/bin/sh /etc/udev/openmouse-des
 # Logitech mouse, whose spare keys start and stop Toggle macros.
 KERNEL=="uinput", SUBSYSTEM=="misc", OPTIONS+="static_node=uinput", @ACCESS@
 SUBSYSTEM=="input", KERNEL=="event*", ATTRS{idVendor}=="046d", PROGRAM="/bin/sh /etc/udev/openmouse-desktop-is-mouse %S%p", @ACCESS@
+SUBSYSTEM=="usb", ATTR{idVendor}=="1220", ATTR{idProduct}=="8fe0", @ACCESS@
+SUBSYSTEM=="usb", ATTR{idVendor}=="1220", ATTR{idProduct}=="8fe4", @ACCESS@
 "#;
 
 /// Access for the user at the seat only, through an ACL logind (or elogind)
@@ -192,7 +194,7 @@ place() {
 place "$1" /etc/udev/openmouse-desktop-is-mouse
 place "$2" /etc/udev/rules.d/69-openmouse-desktop.rules
 udevadm control --reload-rules
-udevadm trigger --subsystem-match=hidraw --subsystem-match=input --subsystem-match=misc --action=change
+udevadm trigger --subsystem-match=hidraw --subsystem-match=input --subsystem-match=misc --subsystem-match=usb --action=change
 udevadm settle --timeout=5 || true
 "#;
 
@@ -203,7 +205,7 @@ const RULE_FILE: &str = "69-openmouse-desktop.rules";
 /// `dir`, for when `pkexec` is missing or fails.
 pub fn manual_command(dir: &Path) -> String {
     format!(
-        "sudo install -m 0644 {helper} {HELPER_PATH} && sudo install -m 0644 {rule} {RULE_PATH} && sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=hidraw --subsystem-match=input --subsystem-match=misc --action=change",
+        "sudo install -m 0644 {helper} {HELPER_PATH} && sudo install -m 0644 {rule} {RULE_PATH} && sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=hidraw --subsystem-match=input --subsystem-match=misc --subsystem-match=usb --action=change",
         helper = shell_quote(&dir.join(HELPER_FILE)),
         rule = shell_quote(&dir.join(RULE_FILE)),
     )
@@ -237,6 +239,24 @@ fn usb_device(hidraw: &Path) -> Option<PathBuf> {
         .ancestors()
         .find(|dir| dir.join("bNumInterfaces").is_file())
         .map(Path::to_path_buf)
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn goxlr_nodes(usb_devices: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(usb_devices) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| {
+            let dir = entry.path();
+            let read = |name: &str| fs::read_to_string(dir.join(name)).ok().map(|text| text.trim().to_string());
+            let goxlr = read("idVendor")? == "1220" && matches!(read("idProduct")?.as_str(), "8fe0" | "8fe4");
+            let bus: u16 = read("busnum")?.parse().ok()?;
+            let device: u16 = read("devnum")?.parse().ok()?;
+            goxlr.then(|| PathBuf::from(format!("/dev/bus/usb/{bus:03}/{device:03}")))
+        })
+        .collect()
 }
 
 /// Whether the USB device at `usb` (a sysfs directory) has a HID interface
@@ -351,15 +371,13 @@ mod imp {
 
     use anyhow::{Context, Result, bail};
 
-    use super::{HELPER, INSTALL_SCRIPT, has_mouse_interface, rule, usb_device};
+    use super::{HELPER, INSTALL_SCRIPT, goxlr_nodes, has_mouse_interface, rule, usb_device};
 
-    /// The `/dev/hidraw*` nodes of USB mice and receivers that OpenMouse Desktop
-    /// cannot open for reading and writing. Empty when all are reachable or none
-    /// are plugged in.
+    /// The `/dev/hidraw*` nodes of USB mice and receivers, and the GoXLR's USB
+    /// node while its plugin is on, that OpenMouse Desktop cannot open for
+    /// reading and writing. Empty when all are reachable or none are plugged in.
     pub fn blocked_devices() -> Vec<String> {
-        let Ok(entries) = fs::read_dir("/sys/class/hidraw") else {
-            return Vec::new();
-        };
+        let entries = fs::read_dir("/sys/class/hidraw").into_iter().flatten();
         let mut mice = HashMap::new();
         let mut blocked: Vec<String> = entries
             .flatten()
@@ -376,6 +394,14 @@ mod imp {
             .collect();
         if crate::macro_runner::plays_macros() && !accessible(Path::new("/dev/uinput")) {
             blocked.push("/dev/uinput".to_string());
+        }
+        if openmouse_goxlr::enabled() {
+            blocked.extend(
+                goxlr_nodes(Path::new("/sys/bus/usb/devices"))
+                    .into_iter()
+                    .filter(|node| !accessible(node))
+                    .map(|node| node.display().to_string()),
+            );
         }
         blocked.sort();
         blocked
@@ -436,6 +462,26 @@ pub use imp::{blocked_devices, install_rule};
 mod tests {
     use super::*;
 
+    #[test]
+    fn goxlr_usb_nodes_come_from_the_sysfs_bus_and_device_numbers() {
+        let root = std::env::temp_dir().join(format!("openmouse-goxlr-sysfs-{}", std::process::id()));
+        let device = |name: &str, vendor: &str, product: &str, bus: &str, number: &str| {
+            let dir = root.join(name);
+            fs::create_dir_all(&dir).unwrap();
+            for (file, text) in [("idVendor", vendor), ("idProduct", product), ("busnum", bus), ("devnum", number)] {
+                fs::write(dir.join(file), format!("{text}\n")).unwrap();
+            }
+        };
+        device("1-1", "1220", "8fe4", "1", "7");
+        device("1-2", "046d", "c539", "1", "8");
+        device("2-3", "1220", "8fe0", "2", "12");
+        fs::create_dir_all(root.join("1-1.interface")).unwrap();
+        let mut nodes = goxlr_nodes(&root);
+        nodes.sort();
+        let _ = fs::remove_dir_all(&root);
+        assert_eq!(nodes, [PathBuf::from("/dev/bus/usb/001/007"), PathBuf::from("/dev/bus/usb/002/012")]);
+    }
+
     /// The text between `<<'MARKER'` and `MARKER` in install-linux.sh.
     fn installer_heredoc(marker: &str) -> String {
         let script = include_str!("../../install-linux.sh").replace("\r\n", "\n");
@@ -481,6 +527,17 @@ mod tests {
 
         assert!(INSTALL_SCRIPT.contains(HELPER_PATH));
         assert!(INSTALL_SCRIPT.contains(RULE_PATH));
+    }
+
+    #[test]
+    fn the_rule_opens_both_goxlr_models_and_applies_to_plugged_in_ones() {
+        let seat = rule_for(true, 1000);
+        for product in ["8fe0", "8fe4"] {
+            let line = format!(r#"SUBSYSTEM=="usb", ATTR{{idVendor}}=="1220", ATTR{{idProduct}}=="{product}", TAG+="uaccess""#);
+            assert!(seat.lines().any(|l| l == line), "{seat}");
+        }
+        assert!(INSTALL_SCRIPT.contains("--subsystem-match=usb"));
+        assert!(manual_command(Path::new("/tmp")).contains("--subsystem-match=usb"));
     }
 
     #[test]

@@ -20,7 +20,7 @@
  *   POST   /api/admin/users/<id>/ban       - Ban a Discord user id from submitting
  */
 
-const RESERVED_PLUGIN_IDS = new Set(["obs-overlay", "discord-rpc"]);
+const RESERVED_PLUGIN_IDS = new Set(["obs-overlay", "discord-rpc", "goxlr"]);
 
 const MAX_CSS_BYTES = 64 * 1024;
 const INDEX_KEY = "index.json";

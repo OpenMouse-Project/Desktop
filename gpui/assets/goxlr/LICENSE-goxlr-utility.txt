@@ -1,0 +1,28 @@
+The GoXLR types, value tables and command mappings in this folder are derived
+from goxlr-utility (https://github.com/GoXLR-on-Linux/goxlr-utility, commit
+49ab4e434f1d88c1b6005926a5734070cf8a709b) and goxlr-ui
+(https://github.com/GoXLR-on-Linux/goxlr-ui, commit
+69ad81840f2a716ab65f73970612e49822134e57), both under the MIT License:
+
+goxlr-utility: Copyright (c) 2022 - 2024 Craig McLure, Nathan Adams
+goxlr-ui:      Copyright (c) 2022 Craig McLure
+
+MIT License
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

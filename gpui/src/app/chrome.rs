@@ -189,7 +189,10 @@ impl AppView {
                 cx.listener(move |this, _, _, cx| {
                     // Choosing the page you are on goes back to its top level.
                     match page {
-                        Page::Overview => this.devices.open = None,
+                        Page::Overview => {
+                            this.devices.open = None;
+                            this.goxlr_device = None;
+                        }
                         Page::UsbMap => this.ensure_usb_topology(cx),
                         Page::Games => this.profile_editor = None,
                         Page::Plugins => this.plugin_open = None,

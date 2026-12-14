@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 /// Stable plugin identifiers for official always-installed plugins.
 pub const PLUGIN_ID_OBS: &str = "obs-overlay";
 pub const PLUGIN_ID_DISCORD: &str = "discord-rpc";
+pub const PLUGIN_ID_GOXLR: &str = "goxlr";
 
 /// Capabilities a plugin may request in its manifest.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -203,6 +204,7 @@ pub struct AppSnapshot {
     pub active_mouse_supported: bool,
     /// Key of the device page currently open in the UI, if any.
     pub open_device_key: Option<String>,
+    pub open_goxlr: Option<String>,
     /// Name of the currently running game from the library, if any.
     pub running_game: Option<String>,
 }
