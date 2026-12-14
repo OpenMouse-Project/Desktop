@@ -183,7 +183,7 @@ fn show_kind(
         })
         .unwrap_or_else(|| point(px(MARGIN), px(MARGIN)));
 
-    let options = WindowOptions {
+    let make_options = |window_kind: WindowKind| WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds {
             origin,
             size: size(px(WIDTH), px(HEIGHT)),
@@ -191,16 +191,56 @@ fn show_kind(
         titlebar: None,
         focus: false,
         show: true,
-        kind: WindowKind::PopUp,
+        kind: window_kind,
         is_movable: false,
         is_resizable: false,
         is_minimizable: false,
         window_background: WindowBackgroundAppearance::Transparent,
+        #[cfg(target_os = "linux")]
+        window_decorations: Some(WindowDecorations::Client),
         app_id: Some("app.openmouse.desktop.notification".to_string()),
         ..Default::default()
     };
+
+    // On Wayland, regular xdg_toplevel/PopUp windows ignore client-set origin
+    // coordinates and get centered by the compositor. Use wlr-layer-shell when
+    // supported (KDE Plasma, Hyprland, Sway, Cosmic, etc.) so the toast anchors
+    // cleanly to the chosen corner without a titlebar or stealing focus, and
+    // fall back to PopUp on X11 or GNOME Wayland.
+    #[cfg(target_os = "linux")]
+    let handle = {
+        let anchor = match corner {
+            OverlayCorner::TopLeft => layer_shell::Anchor::TOP | layer_shell::Anchor::LEFT,
+            OverlayCorner::TopRight => layer_shell::Anchor::TOP | layer_shell::Anchor::RIGHT,
+            OverlayCorner::BottomLeft => layer_shell::Anchor::BOTTOM | layer_shell::Anchor::LEFT,
+            OverlayCorner::BottomRight => layer_shell::Anchor::BOTTOM | layer_shell::Anchor::RIGHT,
+        };
+        let m = px(MARGIN);
+        let layer_options = make_options(WindowKind::LayerShell(layer_shell::LayerShellOptions {
+            namespace: "app.openmouse.desktop.notification".to_string(),
+            layer: layer_shell::Layer::Overlay,
+            anchor,
+            margin: Some((m, m, m, m)),
+            keyboard_interactivity: layer_shell::KeyboardInteractivity::None,
+            ..Default::default()
+        }));
+        let layer_kind = kind.clone();
+        cx.open_window(layer_options, move |window, cx| {
+            window.set_window_title("OpenMouse Notification");
+            cx.new(|_| OverlayView { kind: layer_kind })
+        })
+        .or_else(|_| {
+            cx.open_window(make_options(WindowKind::PopUp), move |window, cx| {
+                window.set_window_title("OpenMouse Notification");
+                cx.new(|_| OverlayView { kind })
+            })
+        })
+        .ok()?
+    };
+
+    #[cfg(not(target_os = "linux"))]
     let handle = cx
-        .open_window(options, move |window, cx| {
+        .open_window(make_options(WindowKind::PopUp), move |window, cx| {
             window.set_window_title("OpenMouse Notification");
             cx.new(|_| OverlayView { kind })
         })

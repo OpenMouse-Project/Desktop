@@ -515,6 +515,7 @@ write_launcher() {
             echo "Icon=$icon"
         fi
         echo "Terminal=false"
+        echo "StartupWMClass=app.openmouse.desktop"
         echo "Categories=Utility;Settings;HardwareSettings;"
     } >"$dest"
 }
