@@ -683,7 +683,7 @@ impl AppView {
             devices,
             active_mouse_key: crate::active_mouse::last_key(),
             active_mouse_supported: crate::active_mouse::SUPPORTED,
-            open_device_key: self.devices.open.clone(),
+            open_device_key: self.devices.open.clone().filter(|_| self.page == Page::Overview),
             running_game: self
                 .games
                 .iter()
@@ -1208,8 +1208,9 @@ impl AppView {
 
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.presence_open != self.devices.open {
-            self.presence_open = self.devices.open.clone();
+        let presence_open = self.devices.open.clone().filter(|_| self.page == Page::Overview);
+        if self.presence_open != presence_open {
+            self.presence_open = presence_open;
             self.notify_plugins();
         }
         if self.page == Page::Games && self.profile_editor.is_some() {
