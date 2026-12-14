@@ -1,0 +1,97 @@
+//! Candidate listing (`__api.listCandidates`) against a stubbed HID host.
+//!
+//! The stub serves one interface group per case, shaped like what the Rust
+//! HID layer hands the JS side on Windows: every collection of a
+//! (vendor, product) pair merged into one `collections` list. The ATK A9
+//! Plus 2.0+ cases carry the `0xff05:0x0001` configuration collection with
+//! *no* report ids listed - the shape produced when that interface's report
+//! descriptor could not be read and only its hidapi `(usage_page, usage)`
+//! was known (see `interface_collections` in crates/openmouse-hid). A
+//! browser always lists report ids, so the web app never sees this shape.
+
+use rquickjs::{Context, Runtime};
+
+const BUNDLE: &str = include_str!("../js/dist/bundle.js");
+
+const STUB: &str = r#"
+globalThis.__host = {
+  platform: "windows",
+  log() {},
+  sleep() { return new Promise(() => {}); },
+  invoke(command, argsJson) {
+    const args = JSON.parse(argsJson || "{}");
+    if (command === "hid_list_interfaces") {
+      const ids = args.vendorIds || [];
+      return Promise.resolve(ids.includes(0x373b) ? JSON.stringify(globalThis.__fakeInterfaces) : "[]");
+    }
+    if (command === "hid_vendors_with_usage") return Promise.resolve("[]");
+    return Promise.resolve("");
+  },
+};
+const collection = (usagePage, usage, outputReports = []) =>
+  ({ usagePage, usage, inputReports: [], outputReports, featureReports: [], children: [] });
+const iface = (key, productId, productString, collections) =>
+  ({ key, vendorId: 0x373b, productId, productString, manufacturerString: "ATK", collections, connectionToken: key });
+globalThis.__fakeInterfaces = [
+  // ATK A9 Plus 2.0+, wired: ff05 collection present, report ids not listed.
+  iface("373b:1263", 0x1263, "ATK A9 PLUS 2.0 NK", [collection(0x0001, 0x0002), collection(0xff05, 0x0001)]),
+  // The same mouse behind its NearLink Nano receiver.
+  iface("373b:1216", 0x1216, "NK mouse NANO dongle", [collection(0x0001, 0x0002), collection(0xff05, 0x0001)]),
+  // An unknown ATK pid with an ff05 collection: no driver may claim it.
+  iface("373b:9999", 0x9999, "Mystery ATK", [collection(0xff05, 0x0001)]),
+  // Control: a BITMOUSE pid whose descriptor did list report 8 (the browser shape).
+  iface("373b:1154", 0x1154, "ATK ZERO", [collection(0xff05, 0x0001, [{ reportId: 8, items: [{ reportSize: 8, reportCount: 63 }] }])]),
+];
+"#;
+
+/// Runs `listCandidates` in the bundle against the stub host and returns the
+/// parsed candidate array.
+fn list_candidates() -> serde_json::Value {
+    let runtime = Runtime::new().expect("runtime");
+    let context = Context::full(&runtime).expect("context");
+    let json = context
+        .with(|ctx| -> rquickjs::Result<String> {
+            ctx.eval::<(), _>(STUB)?;
+            ctx.eval::<(), _>(BUNDLE)?;
+            ctx.eval::<(), _>(
+                "__api.listCandidates().then(s => { globalThis.__done = s; }, \
+                 e => { globalThis.__error = String((e && e.stack) || e); })",
+            )?;
+            // Pump promise continuations until the listing settles: the stub
+            // host answers every invoke immediately, so this terminates.
+            for _ in 0..100_000 {
+                if ctx.globals().contains_key("__done")? || ctx.globals().contains_key("__error")? {
+                    break;
+                }
+                if !ctx.execute_pending_job() {
+                    break;
+                }
+            }
+            if let Some(error) = ctx.globals().get::<_, Option<String>>("__error")? {
+                return Ok(format!("__error__{error}"));
+            }
+            Ok(ctx.globals().get::<_, Option<String>>("__done")?.unwrap_or_default())
+        })
+        .expect("bundle runs");
+    assert!(!json.is_empty() && !json.starts_with("__error__"), "listCandidates settles: {json}");
+    serde_json::from_str(&json).expect("candidate list parses")
+}
+
+#[test]
+fn atk_a9_plus_2_0_is_listed_without_report_ids_on_its_config_collection() {
+    let candidates = list_candidates();
+    let listed: Vec<&str> = candidates
+        .as_array()
+        .expect("candidate array")
+        .iter()
+        .filter_map(|c| c["info"]["key"].as_str())
+        .collect();
+
+    // Control first: the pid with report ids listed was always claimed.
+    assert!(listed.contains(&"373b:1154"), "ATK ZERO (1154) listed, got {listed:?}");
+    // The A9 Plus 2.0+ on both transports, descriptor reports or not.
+    assert!(listed.contains(&"373b:1263"), "ATK A9 Plus 2.0+ wired (1263) listed, got {listed:?}");
+    assert!(listed.contains(&"373b:1216"), "ATK A9 Plus 2.0+ receiver (1216) listed, got {listed:?}");
+    // An ff05 collection alone never claims an unknown pid.
+    assert!(!listed.contains(&"373b:9999"), "unknown pid (9999) not listed, got {listed:?}");
+}
