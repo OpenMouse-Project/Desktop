@@ -408,7 +408,7 @@ impl AppView {
         };
         let sidebar = self.sidebar_width();
         let column = ((view_width - sidebar - 2.0 * PAGE_PAD) * 0.36).clamp(260.0, 520.0);
-        let art_side = if facts.is_some() { column.min(view_height - 400.0).max(200.0) } else { column };
+        let art_side = if facts.is_some() { column.min(view_height - 360.0).max(200.0) } else { column };
 
         let mut tab_bar = segmented(cx);
         // Only tabs this device has something for: Buttons if its driver (or a

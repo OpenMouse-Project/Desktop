@@ -224,18 +224,14 @@ pub(super) fn device_facts(r: &DeviceReadout, cx: &App) -> Option<Div> {
     let fg = cx.theme().foreground;
     let muted = cx.theme().muted_foreground;
     let mut facts: Vec<(&str, String)> = Vec::new();
-    if let Some(connection) = &r.connection {
-        facts.push(("Connection", connection.clone()));
-    }
-    if let Some(battery) = r.battery {
-        let charging = if r.charging { " · charging" } else { "" };
-        facts.push(("Battery", format!("{battery:.0}%{charging}")));
-    }
     if let Some(mode) = &r.mode {
         facts.push(("Memory mode", mode.clone()));
     }
     if let Some(version) = r.firmware.first() {
         facts.push(("Firmware", version.clone()));
+    }
+    if let Some(serial) = &r.unit_id {
+        facts.push(("Serial number", serial.clone()));
     }
     if facts.is_empty() {
         return None;
