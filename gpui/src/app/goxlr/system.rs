@@ -26,15 +26,15 @@ pub(super) fn firmware_progress(p: &GoxlrPanel, serial: &str, status: &DaemonSta
     let dismiss = request("fw-dismiss", "Dismiss", DaemonRequest::ClearFirmwareState(serial.clone()), cx);
     let (text, actions) = match &update.state {
         UpdateState::Pause(info) => (
-            format!("The downloaded firmware {} is not newer than the installed one. Install it anyway?", info.version),
+            trf("The downloaded firmware {} is not newer than the installed one. Install it anyway?", &[&info.version.to_string()]),
             h_flex().gap_2().child(request("fw-continue", "Install anyway", DaemonRequest::ContinueFirmwareUpdate(serial.clone()), cx)).child(dismiss),
         ),
-        UpdateState::Complete => ("Firmware update complete.".to_string(), h_flex().child(dismiss)),
-        UpdateState::Failed => (format!("Firmware update failed: {}", update.error.as_deref().unwrap_or("-")), h_flex().child(dismiss)),
+        UpdateState::Complete => (tr("Firmware update complete.").to_string(), h_flex().child(dismiss)),
+        UpdateState::Failed => (trf("Firmware update failed: {}", &[update.error.as_deref().unwrap_or("-")]), h_flex().child(dismiss)),
         state => {
             let step = UPDATE_STEPS.iter().position(|s| *s == format!("{state:?}")).map_or(1, |i| i + 1);
             (
-                format!("Updating firmware, step {step} of 8 ({}%). Keep the GoXLR connected and OpenMouse running.", update.progress),
+                trf("Updating firmware, step {} of 8 ({}%). Keep the GoXLR connected and OpenMouse running.", &[&step.to_string(), &update.progress.to_string()]),
                 h_flex().child(
                     div().w(px(240.)).h(px(6.)).rounded_full().bg(Hsla { a: 0.12, ..cx.theme().foreground }).child(
                         div().h_full().rounded_full().bg(cx.theme().primary).w(px(240.0 * update.progress as f32 / 100.0)),
@@ -62,7 +62,7 @@ pub(super) fn profile_manager(p: &mut GoxlrPanel, ctx: &Ctx, mic: bool, _window:
     for (index, name) in names.iter().enumerate() {
         let loaded = *name == current;
         let (panel, name) = (panel.clone(), name.clone());
-        let label = if loaded { format!("{name}  (loaded)") } else { name.clone() };
+        let label = if loaded { trf("{}  (loaded)", &[&name]) } else { name.clone() };
         let menu = Button::new(SharedString::from(format!("{key}-menu-{index}")))
             .icon(IconName::Ellipsis)
             .ghost()
@@ -75,9 +75,9 @@ pub(super) fn profile_manager(p: &mut GoxlrPanel, ctx: &Ctx, mic: bool, _window:
                     }
                 };
                 let load = if mic { GoXLRCommand::LoadMicProfile(name.clone(), true) } else { GoXLRCommand::LoadProfile(name.clone(), true) };
-                let mut menu = menu.item(PopupMenuItem::new("Load profile").disabled(loaded).on_click(send(Box::new(move || acts![load.clone()]))));
+                let mut menu = menu.item(PopupMenuItem::new(crate::i18n::t("Load profile")).disabled(loaded).on_click(send(Box::new(move || acts![load.clone()]))));
                 if !mic {
-                    menu = menu.item(PopupMenuItem::new("Load colors").on_click(send(Box::new({
+                    menu = menu.item(PopupMenuItem::new(crate::i18n::t("Load colors")).on_click(send(Box::new({
                         let name = name.clone();
                         move || acts![GoXLRCommand::LoadProfileColours(name.clone())]
                     }))));
@@ -85,13 +85,13 @@ pub(super) fn profile_manager(p: &mut GoxlrPanel, ctx: &Ctx, mic: bool, _window:
                 let delete = if mic { GoXLRCommand::DeleteMicProfile(name.clone()) } else { GoXLRCommand::DeleteProfile(name.clone()) };
                 let (delete_panel, delete_name) = (panel.clone(), name.clone());
                 let folder_panel = panel.clone();
-                menu.item(PopupMenuItem::new("Delete").disabled(loaded).on_click(move |_, _, cx| {
-                    let title = format!("Delete {delete_name}?");
+                menu.item(PopupMenuItem::new(crate::i18n::t("Delete")).disabled(loaded).on_click(move |_, _, cx| {
+                    let title = trf("Delete {}?", &[&delete_name]);
                     let acts = acts![delete.clone()];
                     let _ = delete_panel.update(cx, |this, cx| this.confirm(title, "This cannot be undone.", "Delete", acts, cx));
                 }))
                 .separator()
-                .item(PopupMenuItem::new("Open folder").on_click(move |_, _, cx| {
+                .item(PopupMenuItem::new(crate::i18n::t("Open folder")).on_click(move |_, _, cx| {
                     let path = if mic { PathTypes::MicProfiles } else { PathTypes::Profiles };
                     let _ = folder_panel.update(cx, |this, cx| this.request(vec![DaemonRequest::Daemon(DaemonCommand::OpenPath(path))], cx));
                 }))
@@ -248,7 +248,7 @@ pub(super) fn render_system(p: &mut GoxlrPanel, ctx: &Ctx, cx: &mut Context<Goxl
 fn fact(label: &str, value: String, cx: &App) -> Div {
     h_flex()
         .gap_3()
-        .child(div().w(px(180.)).text_sm().text_color(cx.theme().muted_foreground).child(label.to_string()))
+        .child(div().w(px(180.)).text_sm().text_color(cx.theme().muted_foreground).child(tr(label).to_string()))
         .child(div().text_sm().text_color(cx.theme().foreground).child(value))
 }
 
@@ -282,11 +282,11 @@ pub(super) fn render_sheet(p: &mut GoxlrPanel, sheet: Sheet, ctx: &Ctx, window: 
             .flex()
             .flex_col()
             .gap_2()
-            .child(div().text_xs().text_color(cx.theme().muted_foreground).child("New, from the defaults"))
+            .child(div().text_xs().text_color(cx.theme().muted_foreground).child(crate::i18n::t("New, from the defaults")))
             .child(p.text_action(&format!("new-{mic}"), "Name", "", "Create", false, move |name| {
                 if mic { acts![GoXLRCommand::NewMicProfile(name)] } else { acts![GoXLRCommand::NewProfile(name)] }
             }, window, cx))
-            .child(div().text_xs().text_color(cx.theme().muted_foreground).child("Save the loaded one under a new name"))
+            .child(div().text_xs().text_color(cx.theme().muted_foreground).child(crate::i18n::t("Save the loaded one under a new name")))
             .child(p.text_action(&format!("save-as-{mic}"), "Name", "", "Save as", false, move |name| {
                 if mic { acts![GoXLRCommand::SaveMicProfileAs(name)] } else { acts![GoXLRCommand::SaveProfileAs(name)] }
             }, window, cx))
@@ -324,7 +324,7 @@ pub(super) fn render_sheet(p: &mut GoxlrPanel, sheet: Sheet, ctx: &Ctx, window: 
                 .child(fact("Driver version", version(ctx.status.config.driver_interface.version.as_ref()), cx));
             if outdated {
                 body = body.child(h_flex().pt_2().child(gx_button("fw-update", "Update firmware", false, cx).on_click(cx.listener(move |this, _, _, cx| {
-                    let title = format!("Update the firmware to {shown}?");
+                    let title = trf("Update the firmware to {}?", &[&shown]);
                     let request = DaemonRequest::RunFirmwareUpdate(serial.clone(), None, false);
                     this.confirm(title, "Keep the GoXLR connected and OpenMouse running until it finishes.", "Update", vec![Act::Req(request)], cx)
                 }))));
@@ -337,7 +337,7 @@ pub(super) fn render_sheet(p: &mut GoxlrPanel, sheet: Sheet, ctx: &Ctx, window: 
             let mut body = div().flex().flex_col().gap_3().w(px(380.));
             if ctx.mini || supports_mix2(mixer) {
                 body = body.child(p.radio("vod-mode", "Stream mix 2 behaviour",
-                    vec![(VodMode::Routable, "Routable".to_string(), false), (VodMode::StreamNoMusic, "Stream mix without music".to_string(), false)],
+                    vec![(VodMode::Routable, tr("Routable").to_string(), false), (VodMode::StreamNoMusic, tr("Stream mix without music").to_string(), false)],
                     Some(settings.vod_mode), |this, m, cx| this.send(acts![GoXLRCommand::SetVodMode(m)], cx), cx).w_full());
             }
             body = body.child(widget("Mute hold duration", cx).w_full().child(div().px_3().py_2().child(p.hslider("hold-duration", settings.mute_hold_duration as f32, (0.0, 5000.0, 50.0), &ms, false,
@@ -386,7 +386,7 @@ pub(super) fn render_sheet(p: &mut GoxlrPanel, sheet: Sheet, ctx: &Ctx, window: 
                 .pr_2()
                 .py_2()
                 .bg(surface(cx, 3))
-                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(title))
+                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(tr(title).to_string()))
                 .child(
                     div()
                         .id("sheet-close")

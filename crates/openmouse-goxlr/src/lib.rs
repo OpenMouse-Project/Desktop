@@ -206,7 +206,12 @@ pub fn start() {
         state.stopping = false;
         state.wanted = true;
     }
-    let _ = std::thread::Builder::new().name("goxlr-runtime".into()).spawn(move || rt.block_on(supervise()));
+    if let Err(error) = std::thread::Builder::new().name("goxlr-runtime".into()).spawn(move || rt.block_on(supervise())) {
+        log::warn!("could not start the GoXLR runtime thread: {error}");
+        *RUNTIME.lock().unwrap_or_else(|poison| poison.into_inner()) = None;
+        set_reason(REASON_ERROR);
+        return;
+    }
     #[cfg(windows)]
     power_windows::spawn();
 }
@@ -243,7 +248,11 @@ pub fn power(event: PowerEvent) {
             let _ = events.try_send(EventTriggers::Wake(tx));
         }
         PowerEvent::EndSession { critical } => {
-            state().stopping = true;
+            let events = {
+                let mut state = state();
+                state.stopping = true;
+                state.worker.as_ref().map(|worker| worker.events.clone())
+            };
             let Some(events) = events else { return };
             if events.try_send(EventTriggers::Stop(critical)).is_ok() {
                 wait_until(Duration::from_secs(5), || state().worker.is_none());

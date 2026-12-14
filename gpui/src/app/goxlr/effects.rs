@@ -12,7 +12,7 @@ pub(super) fn preset_name(effects: &openmouse_goxlr::ipc::Effects, preset: Effec
         .get(&preset)
         .filter(|name| !name.is_empty())
         .cloned()
-        .unwrap_or_else(|| format!("Preset {}", index_of(preset) + 1))
+        .unwrap_or_else(|| trf("Preset {}", &[&(index_of(preset) + 1).to_string()]))
 }
 
 pub(super) fn render_effects(p: &mut GoxlrPanel, ctx: &Ctx, window: &mut Window, cx: &mut Context<GoxlrPanel>) -> AnyElement {
@@ -116,7 +116,7 @@ pub(super) fn render_effects(p: &mut GoxlrPanel, ctx: &Ctx, window: &mut Window,
     }
     let mega_group = p.group("Megaphone", Some("megaphone"), None, cx).child(mega_row);
 
-    let robot_styles = RobotStyle::iter().enumerate().map(|(i, s)| (s, format!("Robot {}", i + 1), false)).collect();
+    let robot_styles = RobotStyle::iter().enumerate().map(|(i, s)| (s, trf("Robot {}", &[&(i + 1).to_string()]), false)).collect();
     let mut robot_row = h_flex().gap_1().items_start()
         .child(p.radio("rb-style", "Style", robot_styles, Some(robot.style), |this, s, cx| this.send(acts![GoXLRCommand::SetRobotStyle(s)], cx), cx));
     if open(p, "robot") {
@@ -148,7 +148,7 @@ pub(super) fn render_effects(p: &mut GoxlrPanel, ctx: &Ctx, window: &mut Window,
     let robot_group = p.group("Robot", Some("robot"), None, cx).child(robot_row);
 
     let sources = HardTuneSource::iter()
-        .map(|s| (s, if s == HardTuneSource::All { "All".to_string() } else { words(s) }, false))
+        .map(|s| (s, if s == HardTuneSource::All { tr("All").to_string() } else { words(s) }, false))
         .collect();
     let mut ht_row = h_flex().gap_1().items_start()
         .child(p.radio("ht-style", "Style", styles::<HardTuneStyle>(), Some(hard_tune.style), |this, s, cx| this.send(acts![GoXLRCommand::SetHardTuneStyle(s)], cx), cx));

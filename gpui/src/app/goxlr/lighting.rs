@@ -20,6 +20,7 @@ fn off_styles() -> Vec<(ButtonColourOffStyle, String, bool)> {
                 ButtonColourOffStyle::Colour2 => "Inactive color",
                 ButtonColourOffStyle::DimmedColour2 => "Dimmed inactive color",
             };
+            let label = tr(label);
             (s, label.to_string(), false)
         })
         .collect()
@@ -114,11 +115,11 @@ fn global_lights(p: &mut GoxlrPanel, ctx: &Ctx, window: &mut Window, cx: &mut Co
                 .child(
                     widget("Animation", cx)
                         .w(px(240.))
-                        .child(div().pt_2().text_xs().text_center().text_color(cx.theme().foreground).child("Gradient modifier 1"))
+                        .child(div().pt_2().text_xs().text_center().text_color(cx.theme().foreground).child(crate::i18n::t("Gradient modifier 1")))
                         .child(div().px_3().child(p.hslider("anim-mod1", animation.mod1 as f32, (0.0, 100.0, 1.0), &pct, !mod1, |v| acts![GoXLRCommand::SetAnimationMod1(v as u8)], window, cx)))
-                        .child(div().text_xs().text_center().text_color(cx.theme().foreground).child("Gradient modifier 2"))
+                        .child(div().text_xs().text_center().text_color(cx.theme().foreground).child(crate::i18n::t("Gradient modifier 2")))
                         .child(div().px_3().child(p.hslider("anim-mod2", animation.mod2 as f32, (0.0, 100.0, 1.0), &pct, !mod2, |v| acts![GoXLRCommand::SetAnimationMod2(v as u8)], window, cx)))
-                        .child(div().text_xs().text_center().text_color(cx.theme().foreground).child("Waterfall"))
+                        .child(div().text_xs().text_center().text_color(cx.theme().foreground).child(crate::i18n::t("Waterfall")))
                         .child(div().flex().justify_center().pb_3().child(falls)),
                 ),
         );
@@ -150,7 +151,7 @@ fn mixer_lights(p: &mut GoxlrPanel, ctx: &Ctx, window: &mut Window, cx: &mut Con
     let fader = p.fader;
     let n = fader_number(fader);
     let mut out = row();
-    let faders: Vec<(FaderName, String)> = FaderName::iter().map(|f| (f, format!("Fader {}", fader_number(f)))).collect();
+    let faders: Vec<(FaderName, String)> = FaderName::iter().map(|f| (f, trf("Fader {}", &[&fader_number(f).to_string()]))).collect();
     let mut header = h_flex().gap_3().child(seg("light-fader", &faders, fader, 64.0, cx.theme().primary, |this, f, cx| {
         this.fader = f;
         cx.notify();
@@ -189,7 +190,7 @@ fn mixer_lights(p: &mut GoxlrPanel, ctx: &Ctx, window: &mut Window, cx: &mut Con
         let target = SCRIBBLES[n - 1];
         let scribble = mixer.fader_status[fader].scribble.clone();
         let icon = scribble.as_ref().and_then(|s| s.file_name.clone());
-        let mut icons: Vec<(usize, String, bool)> = vec![(0, "No icon".to_string(), false)];
+        let mut icons: Vec<(usize, String, bool)> = vec![(0, tr("No icon").to_string(), false)];
         icons.extend(ctx.status.files.icons.iter().enumerate().map(|(i, name)| (i + 1, name.clone(), false)));
         let names: Vec<String> = ctx.status.files.icons.clone();
         let current = match &icon {
@@ -232,7 +233,7 @@ fn mixer_lights(p: &mut GoxlrPanel, ctx: &Ctx, window: &mut Window, cx: &mut Con
 fn effect_lights(p: &mut GoxlrPanel, ctx: &Ctx, window: &mut Window, cx: &mut Context<GoxlrPanel>) -> Div {
     let names: Vec<String> = match &ctx.mixer.effects {
         Some(effects) => EffectBankPresets::iter().map(|preset| super::effects::preset_name(effects, preset)).collect(),
-        None => (1..=6).map(|n| format!("Preset {n}")).collect(),
+        None => (1..=6).map(|n| trf("Preset {}", &[&n.to_string()])).collect(),
     };
     let label_of = move |b: GxButton| {
         let index = PRESET_BUTTONS.iter().position(|p| *p == b).unwrap_or(0);
@@ -244,7 +245,7 @@ fn effect_lights(p: &mut GoxlrPanel, ctx: &Ctx, window: &mut Window, cx: &mut Co
         .pick("light-encoder")
         .and_then(|picked| EncoderColourTargets::iter().find(|e| e.to_string() == picked))
         .unwrap_or(EncoderColourTargets::Reverb);
-    let mut encoders = row().child(p.radio("light-encoder", "Encoder", EncoderColourTargets::iter().map(|e| (e, e.to_string(), false)).collect(),
+    let mut encoders = row().child(p.radio("light-encoder", "Encoder", EncoderColourTargets::iter().map(|e| (e, tr(&e.to_string()).to_string(), false)).collect(),
         Some(encoder), |this, e, cx| this.set_pick("light-encoder", e.to_string(), cx), cx));
     if let Some(light) = ctx.mixer.lighting.encoders.get(&encoder).cloned() {
         for (slot, title) in [(1, "Left color"), (0, "Right color"), (2, "Knob color")] {
@@ -268,7 +269,7 @@ fn sampler_lights(p: &mut GoxlrPanel, ctx: &Ctx, window: &mut Window, cx: &mut C
         .pick("light-bank")
         .and_then(|picked| SamplerColourTargets::iter().find(|b| b.to_string() == picked))
         .unwrap_or(SamplerColourTargets::SamplerSelectA);
-    let bank_label = |b: SamplerColourTargets| format!("Bank {}", b.to_string().trim_start_matches("SamplerSelect"));
+    let bank_label = |b: SamplerColourTargets| trf("Bank {}", &[b.to_string().trim_start_matches("SamplerSelect")]);
     let mut body = row().child(p.radio("light-bank", "Bank", SamplerColourTargets::iter().map(|b| (b, bank_label(b), false)).collect(), Some(bank),
         |this, b, cx| this.set_pick("light-bank", b.to_string(), cx), cx));
     if let Some(light) = ctx.mixer.lighting.sampler.get(&bank).cloned() {
@@ -309,7 +310,7 @@ pub(super) fn render_lighting(p: &mut GoxlrPanel, ctx: &Ctx, window: &mut Window
     if !tabs.iter().any(|(tab, _)| *tab == p.light) {
         p.light = LightTab::Global;
     }
-    let items: Vec<(LightTab, String, bool)> = tabs.iter().map(|(t, l)| (*t, l.to_string(), false)).collect();
+    let items: Vec<(LightTab, String, bool)> = tabs.iter().map(|(t, l)| (*t, tr(l).to_string(), false)).collect();
     let sections = widget("Section", cx).w(px(150.)).child(p.list("light-tab", items, Some(p.light), |this, tab, cx| {
         this.light = tab;
         cx.notify();

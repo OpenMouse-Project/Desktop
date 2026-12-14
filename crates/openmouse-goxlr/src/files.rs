@@ -64,10 +64,14 @@ fn add_to(directory: PathBuf, kind: Kind, source: &Path) -> Result<String, Strin
         std::io::ErrorKind::AlreadyExists => "a file with that name already exists".to_string(),
         _ => e.to_string(),
     })?;
-    if let Err(error) = std::io::copy(&mut input, &mut out) {
+    let copied = std::io::copy(&mut std::io::Read::take(&mut input, kind.limit() + 1), &mut out);
+    if !matches!(copied, Ok(n) if n <= kind.limit()) {
         drop(out);
         let _ = std::fs::remove_file(&target);
-        return Err(error.to_string());
+        return Err(match copied {
+            Err(error) => error.to_string(),
+            Ok(_) => format!("the file must be 1 to {} MB", kind.limit() / (1024 * 1024)),
+        });
     }
     Ok(name)
 }

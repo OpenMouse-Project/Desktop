@@ -19,7 +19,7 @@ pub(super) fn meter(level: Option<f64>, threshold: Option<f32>, cx: &App) -> Any
         .gap_1()
         .w(px(76.))
         .flex_none()
-        .child(div().text_xs().text_color(cx.theme().muted_foreground).child("Input level"))
+        .child(div().text_xs().text_color(cx.theme().muted_foreground).child(crate::i18n::t("Input level")))
         .child(
             div()
                 .relative()
@@ -222,8 +222,8 @@ pub(super) fn render_mic_setup(p: &mut GoxlrPanel, ctx: &Ctx, window: &mut Windo
         .map(|t| {
             let label = match t {
                 MicrophoneType::Dynamic => "XLR".to_string(),
-                MicrophoneType::Condenser => format!("XLR with {phantom} V phantom power"),
-                MicrophoneType::Jack => "3.5 mm jack".to_string(),
+                MicrophoneType::Condenser => trf("XLR with {} V phantom power", &[&phantom.to_string()]),
+                MicrophoneType::Jack => tr("3.5 mm jack").to_string(),
             };
             (t, label, false)
         })

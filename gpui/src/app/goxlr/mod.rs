@@ -44,6 +44,21 @@ pub(super) const FILES_CHROME: f32 = 112.0;
 
 pub(in crate::app) const DRIVER_URL: &str = "https://www.tc-helicon.com/downloads.html";
 
+pub(super) fn tr(english: &str) -> &str {
+    crate::i18n::lookup(english).unwrap_or(english)
+}
+
+pub(super) fn trf(template: &str, args: &[&str]) -> String {
+    let mut out = String::new();
+    for (index, part) in tr(template).split("{}").enumerate() {
+        if index > 0 {
+            out.push_str(args.get(index - 1).copied().unwrap_or_default());
+        }
+        out.push_str(part);
+    }
+    out
+}
+
 pub(super) enum Act {
     Cmd(GoXLRCommand),
     Req(DaemonRequest),
@@ -237,8 +252,12 @@ impl GoxlrPanel {
                 break;
             };
             if let Some(serial) = level_for {
-                if let Ok(DaemonResponse::MicLevel(level)) = openmouse_goxlr::request(DaemonRequest::GetMicLevel(serial)).await {
-                    let _ = this.update(cx, |panel, _| panel.mic_target = Some(level));
+                if let Ok(DaemonResponse::MicLevel(level)) = openmouse_goxlr::request(DaemonRequest::GetMicLevel(serial.clone())).await {
+                    let _ = this.update(cx, |panel, _| {
+                        if panel.serial().as_ref() == Some(&serial) {
+                            panel.mic_target = Some(level);
+                        }
+                    });
                 }
             }
         });
@@ -453,6 +472,8 @@ impl GoxlrPanel {
 
     pub fn pick_serial(&mut self, serial: String, cx: &mut Context<Self>) {
         self.picked_serial = Some(serial);
+        self.mic_level = None;
+        self.mic_target = None;
         self.sliders.clear();
         self.colours.clear();
         self.inputs.clear();
@@ -501,7 +522,7 @@ impl GoxlrPanel {
                     entry.pending = None;
                 }
                 if let Some(error) = failed {
-                    panel.show_error(format!("The GoXLR did not accept the change: {error}"), cx);
+                    panel.show_error(trf("The GoXLR did not accept the change: {}", &[&error.to_string()]), cx);
                 } else if let Some(key) = saved {
                     panel.show_saved(key, cx);
                 }
@@ -530,7 +551,7 @@ impl GoxlrPanel {
     pub(super) fn show_error(&mut self, text: String, cx: &mut Context<Self>) {
         self.error_seq += 1;
         let id = self.error_seq;
-        self.error = Some((id, text));
+        self.error = Some((id, tr(&text).to_string()));
         cx.notify();
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_secs(6)).await;
@@ -545,7 +566,7 @@ impl GoxlrPanel {
     }
 
     pub(super) fn confirm(&mut self, title: String, detail: &str, answer: &'static str, acts: Vec<Act>, cx: &mut Context<Self>) {
-        self.ask = Some(Ask { title, detail: detail.to_string(), answer, acts });
+        self.ask = Some(Ask { title, detail: tr(detail).to_string(), answer, acts });
         cx.notify();
     }
 
@@ -563,8 +584,8 @@ impl GoxlrPanel {
         let buttons = h_flex()
             .gap_2()
             .justify_end()
-            .child(Button::new("goxlr-ask-cancel").ghost().label("Cancel").on_click(cx.listener(|this, _, _, cx| this.answer(false, cx))))
-            .child(Button::new("goxlr-ask-yes").primary().label(ask.answer).on_click(cx.listener(|this, _, _, cx| this.answer(true, cx))));
+            .child(Button::new("goxlr-ask-cancel").ghost().label(crate::i18n::t("Cancel")).on_click(cx.listener(|this, _, _, cx| this.answer(false, cx))))
+            .child(Button::new("goxlr-ask-yes").primary().label(tr(ask.answer)).on_click(cx.listener(|this, _, _, cx| this.answer(true, cx))));
         let card = div()
             .w(px(420.))
             .max_w_full()
@@ -593,7 +614,7 @@ impl GoxlrPanel {
             let added = cx.background_executor().spawn(async move { openmouse_goxlr::files::add(kind, &path) }).await;
             let _ = this.update(cx, |panel, cx| match added {
                 Ok(_) => cx.notify(),
-                Err(error) => panel.show_error(format!("Upload failed: {error}"), cx),
+                Err(error) => panel.show_error(trf("Upload failed: {}", &[&error.to_string()]), cx),
             });
         })
         .detach();
@@ -697,7 +718,7 @@ impl GoxlrPanel {
                     .font_weight(FontWeight::MEDIUM)
                     .text_center()
                     .text_color(cx.theme().foreground)
-                    .child(label.to_string()),
+                    .child(tr(label).to_string()),
             )
             .child(div().h(px(110.)).flex().justify_center().child(Slider::new(&slider).vertical().disabled(disabled).bg(tone).text_color(tone)))
             .child(value_bar(format(shown), tone, cx))
@@ -832,7 +853,7 @@ impl GoxlrPanel {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         if !self.inputs.contains_key(key) {
-            let placeholder = placeholder.to_string();
+            let placeholder = tr(placeholder).to_string();
             let start = initial.to_string();
             let state = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).default_value(start));
             self.inputs.insert(key.to_string(), InputEntry { state, synced: initial.to_string() });
@@ -916,7 +937,7 @@ impl GoxlrPanel {
                     .justify_center()
                     .when(checked, |b| b.child(Icon::new(IconName::Check).size(px(11.)).text_color(fg))),
             )
-            .child(label.to_string())
+            .child(tr(label).to_string())
             .on_click(cx.listener(move |this, _, _, cx| change(this, !checked, cx)))
     }
 
@@ -936,7 +957,7 @@ impl GoxlrPanel {
             .items_center()
             .pt(px(14.))
             .pb(px(10.))
-            .child(div().flex_1().text_sm().font_weight(FontWeight::SEMIBOLD).text_center().text_color(cx.theme().foreground).child(title.to_string()));
+            .child(div().flex_1().text_sm().font_weight(FontWeight::SEMIBOLD).text_center().text_color(cx.theme().foreground).child(tr(title).to_string()));
         if let Some(end) = end {
             head = head.child(h_flex().gap_2().items_center().child(end));
         }
@@ -978,8 +999,8 @@ impl GoxlrPanel {
 
     fn notice(&self, title: &str, body: &str, action: Option<AnyElement>, cx: &mut Context<Self>) -> Div {
         panel(cx)
-            .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(cx.theme().foreground).child(title.to_string()))
-            .child(div().text_sm().text_color(cx.theme().muted_foreground).child(body.to_string()))
+            .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(cx.theme().foreground).child(tr(title).to_string()))
+            .child(div().text_sm().text_color(cx.theme().muted_foreground).child(tr(body).to_string()))
             .children(action)
     }
 
@@ -989,7 +1010,7 @@ impl GoxlrPanel {
             flashing.sort();
             if let Some(serial) = flashing.first() {
                 return panel(cx)
-                    .child(div().text_base().font_weight(FontWeight::SEMIBOLD).child("Firmware"))
+                    .child(div().text_base().font_weight(FontWeight::SEMIBOLD).child(crate::i18n::t("Firmware")))
                     .child(system::firmware_progress(self, serial, status, cx));
             }
         }
@@ -1023,7 +1044,7 @@ impl GoxlrPanel {
                 cx,
             ),
             Some(openmouse_goxlr::REASON_STARTING) | None => {
-                div().text_sm().text_color(cx.theme().muted_foreground).child("Looking for a GoXLR…")
+                div().text_sm().text_color(cx.theme().muted_foreground).child(tr("Looking for a GoXLR…").to_string())
             }
             Some(_) => self.notice(
                 "No GoXLR connected",
@@ -1083,11 +1104,9 @@ impl Render for GoxlrPanel {
         let status_line = div()
                 .text_sm()
                 .text_color(cx.theme().muted_foreground)
-                .child(format!(
+                .child(trf(
                     "{} · Profile {} · Mic profile {}",
-                    if mini { "GoXLR Mini" } else { "GoXLR" },
-                    mixer.profile_name,
-                    mixer.mic_profile_name
+                    &[if mini { "GoXLR Mini" } else { "GoXLR" }, &mixer.profile_name, &mixer.mic_profile_name],
                 ));
         let files = system::files_panel(self, &ctx, window, cx);
         let picture = self.render_picture(&ctx, window, cx);
@@ -1201,7 +1220,7 @@ pub(super) fn widget(title: &str, cx: &App) -> Div {
                 .font_weight(FontWeight::MEDIUM)
                 .text_center()
                 .text_color(cx.theme().foreground)
-                .child(title.to_string()),
+                .child(tr(title).to_string()),
         )
 }
 
@@ -1259,7 +1278,7 @@ pub(super) fn gx_button(id: impl Into<ElementId>, label: &str, disabled: bool, c
         .text_color(cx.theme().foreground)
         .when(disabled, |b| b.opacity(0.5))
         .when(!disabled, |b| b.cursor_pointer().hover(move |b| b.bg(hover)))
-        .child(label.to_string())
+        .child(tr(label).to_string())
 }
 
 pub(super) fn value_bar(text: String, tone: Hsla, cx: &App) -> Div {
@@ -1320,7 +1339,7 @@ pub(super) fn folder_tabs<T: Copy + PartialEq + 'static>(
                         .hover(move |t| t.bg(hover))
                         .on_click(cx.listener(move |this, _, _, cx| pick(this, tab, cx)))
                 })
-                .child(label.to_string()),
+                .child(tr(label).to_string()),
         );
     }
     strip
@@ -1371,7 +1390,7 @@ pub(super) fn seg<T: Copy + PartialEq + 'static>(
                         .hover(move |b| b.bg(hover))
                         .on_click(cx.listener(move |this, _, _, cx| pick(this, value, cx)))
                 })
-                .child(label.clone()),
+                .child(tr(label).to_string()),
         );
     }
     row
@@ -1409,7 +1428,7 @@ pub(super) fn big_button(id: &'static str, icon: IconName, title: &str, cx: &App
                 .text_center()
                 .text_color(fg)
                 .group_hover(id, |d| d.bg(surface(cx, 4)))
-                .child(title.to_string()),
+                .child(tr(title).to_string()),
         )
 }
 

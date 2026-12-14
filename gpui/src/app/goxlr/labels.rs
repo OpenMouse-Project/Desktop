@@ -61,7 +61,7 @@ pub(in crate::app) fn output_label(output: OutputDevice) -> &'static str {
 
 pub(in crate::app) fn mute_label(value: MuteFunction) -> String {
     let target = match value {
-        MuteFunction::All => return "Mute to all".into(),
+        MuteFunction::All => return super::tr("Mute to all").into(),
         MuteFunction::ToStream => "Stream mix",
         MuteFunction::ToStream2 => "Stream mix 2",
         MuteFunction::ToStreams => "Stream mixes 1 and 2",
@@ -69,15 +69,15 @@ pub(in crate::app) fn mute_label(value: MuteFunction) -> String {
         MuteFunction::ToPhones => "Headphones",
         MuteFunction::ToLineOut => "Line out",
     };
-    format!("Mute to {target}")
+    super::trf("Mute to {}", &[super::tr(target)])
 }
 
 pub(in crate::app) fn mute_state_label(value: MuteState) -> &'static str {
-    match value {
+    super::tr(match value {
         MuteState::Unmuted => "Unmuted",
         MuteState::MutedToX => "Muted to target",
         MuteState::MutedToAll => "Muted to all",
-    }
+    })
 }
 
 pub(in crate::app) fn fader_number(fader: FaderName) -> usize {
@@ -87,47 +87,48 @@ pub(in crate::app) fn fader_number(fader: FaderName) -> usize {
 pub(in crate::app) fn button_label(button: Button) -> String {
     let name = format!("{button}");
     if let Some(n) = name.strip_prefix("Fader").and_then(|rest| rest.chars().next()) {
-        return format!("Fader {n} mute");
+        return super::trf("Fader {} mute", &[&n.to_string()]);
     }
     if let Some(n) = name.strip_prefix("EffectSelect") {
-        return format!("Preset {n}");
+        return super::trf("Preset {}", &[n]);
     }
     if let Some(bank) = name.strip_prefix("SamplerSelect") {
-        return format!("Bank {bank}");
+        return super::trf("Bank {}", &[bank]);
     }
-    match button {
-        Button::Bleep => "Bleep".into(),
-        Button::Cough => "Cough button".into(),
-        Button::EffectFx => "Effects".into(),
-        Button::EffectMegaphone => "Megaphone".into(),
-        Button::EffectRobot => "Robot".into(),
-        Button::EffectHardTune => "Hard tune".into(),
-        Button::SamplerClear => "Clear".into(),
-        Button::SamplerTopLeft => "Top left".into(),
-        Button::SamplerTopRight => "Top right".into(),
-        Button::SamplerBottomLeft => "Bottom left".into(),
-        _ => "Bottom right".into(),
-    }
+    super::tr(match button {
+        Button::Bleep => "Bleep",
+        Button::Cough => "Cough button",
+        Button::EffectFx => "Effects",
+        Button::EffectMegaphone => "Megaphone",
+        Button::EffectRobot => "Robot",
+        Button::EffectHardTune => "Hard tune",
+        Button::SamplerClear => "Clear",
+        Button::SamplerTopLeft => "Top left",
+        Button::SamplerTopRight => "Top right",
+        Button::SamplerBottomLeft => "Bottom left",
+        _ => "Bottom right",
+    })
+    .into()
 }
 
 pub(in crate::app) fn sample_button_label(button: SampleButtons) -> &'static str {
-    match button {
+    super::tr(match button {
         SampleButtons::TopLeft => "Top left",
         SampleButtons::TopRight => "Top right",
         SampleButtons::BottomLeft => "Bottom left",
         SampleButtons::BottomRight => "Bottom right",
-    }
+    })
 }
 
 pub(in crate::app) fn playback_label(mode: SamplePlaybackMode) -> &'static str {
-    match mode {
+    super::tr(match mode {
         SamplePlaybackMode::PlayNext => "Play next",
         SamplePlaybackMode::PlayStop => "Play and stop",
         SamplePlaybackMode::PlayFade => "Play and fade out",
         SamplePlaybackMode::StopOnRelease => "Stop on release",
         SamplePlaybackMode::FadeOnRelease => "Fade out on release",
         SamplePlaybackMode::Loop => "Loop",
-    }
+    })
 }
 
 pub(in crate::app) fn words(name: impl std::fmt::Display) -> String {
@@ -141,7 +142,7 @@ pub(in crate::app) fn words(name: impl std::fmt::Display) -> String {
             out.push(c);
         }
     }
-    out
+    super::tr(&out).to_string()
 }
 
 pub(in crate::app) fn hz(value: f32) -> String {
@@ -308,6 +309,7 @@ mod tests {
         assert_eq!(button_label(Button::EffectSelect2), "Preset 2");
         assert_eq!(button_label(Button::SamplerSelectB), "Bank B");
         assert_eq!(hz(1500.0), "1.5 kHz");
+        assert_eq!(super::super::trf("{} · Profile {} · Mic profile {}", &["GoXLR", "a{}b", "c"]), "GoXLR · Profile a{}b · Mic profile c");
     }
 
     #[test]

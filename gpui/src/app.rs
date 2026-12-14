@@ -491,6 +491,11 @@ impl AppView {
         // paints the saved theme, so drop the editor and any unsaved preview.
         self.theme_studio = None;
         self.marketplace_preview = None;
+        if self.goxlr_device.is_some() {
+            if let Some(serial) = self.goxlr_panel.as_ref().and_then(|panel| panel.read(cx).serial()) {
+                self.goxlr_device = Some(serial);
+            }
+        }
         self.goxlr_panel = None;
 
         // Text input state owns a focus handle from its original window. Rebuild

@@ -23,7 +23,7 @@ pub(super) fn render_sampler(p: &mut GoxlrPanel, ctx: &Ctx, window: &mut Window,
 
     let mut page = div().flex().flex_col().gap_3();
     if let Some(progress) = sampler.processing_state.progress {
-        page = page.child(div().text_sm().child(format!("Processing sample, {progress}%")));
+        page = page.child(div().text_sm().child(trf("Processing sample, {}%", &[&progress.to_string()])));
     }
     if let Some(error) = &sampler.processing_state.last_error {
         page = page.child(
@@ -36,7 +36,7 @@ pub(super) fn render_sampler(p: &mut GoxlrPanel, ctx: &Ctx, window: &mut Window,
     }
 
     let mut controls = row()
-        .child(p.radio("bank", "Bank", SampleBank::iter().map(|b| (b, format!("Bank {b}"), false)).collect(), Some(bank),
+        .child(p.radio("bank", "Bank", SampleBank::iter().map(|b| (b, trf("Bank {}", &[&b.to_string()]), false)).collect(), Some(bank),
             |this, b, cx| this.send(acts![GoXLRCommand::SetActiveSamplerBank(b)], cx), cx))
         .child(p.radio("sample-button", "Button", SampleButtons::iter().map(|b| (b, sample_button_label(b).to_string(), false)).collect(), Some(button),
             |this, b, cx| {
@@ -46,13 +46,13 @@ pub(super) fn render_sampler(p: &mut GoxlrPanel, ctx: &Ctx, window: &mut Window,
             }, cx));
     if let Some(slot) = slot {
         let modes = SamplePlaybackMode::iter().map(|m| (m, playback_label(m).to_string(), false)).collect();
-        let orders = vec![(SamplePlayOrder::Sequential, "In order".to_string(), false), (SamplePlayOrder::Random, "Random".to_string(), false)];
+        let orders = vec![(SamplePlayOrder::Sequential, tr("In order").to_string(), false), (SamplePlayOrder::Random, tr("Random").to_string(), false)];
         let mut playback = widget("Playback", cx).gap_2();
         if slot.is_playing {
-            playback = playback.child(div().text_xs().text_color(cx.theme().primary).child("Playing"));
+            playback = playback.child(div().text_xs().text_color(cx.theme().primary).child(crate::i18n::t("Playing")));
         }
         if slot.is_recording {
-            playback = playback.child(div().text_xs().text_color(cx.theme().danger).child("Recording"));
+            playback = playback.child(div().text_xs().text_color(cx.theme().danger).child(crate::i18n::t("Recording")));
         }
         playback = playback
             .child(p.action("sample-play-next", "Play next", samples.is_empty(), move || acts![GoXLRCommand::PlayNextSample(bank, button)], cx))
@@ -82,7 +82,7 @@ pub(super) fn render_sampler(p: &mut GoxlrPanel, ctx: &Ctx, window: &mut Window,
                 .max_w(px(260.))
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
-                .child("No samples on this button. Add one from the library, upload one or record one on the GoXLR."),
+                .child(crate::i18n::t("No samples on this button. Add one from the library, upload one or record one on the GoXLR.")),
         );
     }
     list = list.child(gx_button("sample-add", "+ Add", false, cx).on_click(cx.listener(|this, _, _, cx| {

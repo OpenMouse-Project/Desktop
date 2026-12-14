@@ -94,7 +94,7 @@ fn output_mix(ctx: &Ctx, output: OutputDevice, cx: &mut Context<GoxlrPanel>) -> 
                         .child(Icon::new(IconName::Headphones).size(px(18.)))
                         .on_click(cx.listener(move |this, _, _, cx| this.send(acts![GoXLRCommand::SetMonitorMix(output)], cx))),
                 )
-                .child(div().flex_1().text_sm().text_center().text_color(fg).child(output_label(output))),
+                .child(div().flex_1().text_sm().text_center().text_color(fg).child(tr(output_label(output)).to_string())),
         )
         .child(h_flex().gap(px(2.)).p(px(3.)).rounded_md().bg(surface(cx, 1)).child(pick).child(pick_b))
 }
@@ -142,7 +142,7 @@ pub(super) fn render_mixer(p: &mut GoxlrPanel, ctx: &Ctx, window: &mut Window, c
                         .rounded_md()
                         .overflow_hidden()
                         .bg(surface(cx, 2))
-                        .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(fg).child(submix_label(input)))
+                        .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(fg).child(tr(submix_label(input)).to_string()))
                         .child(
                             h_flex()
                                 .w_full()
@@ -194,7 +194,7 @@ pub(super) fn render_configuration(p: &mut GoxlrPanel, ctx: &Ctx, cx: &mut Conte
     let mute_states: Vec<(MuteState, String, bool)> = MuteState::iter().map(|s| (s, mute_state_label(s).to_string(), false)).collect();
     let primary = cx.theme().primary;
 
-    let faders: Vec<(FaderName, String)> = FaderName::iter().map(|f| (f, format!("Fader {}", fader_number(f)))).collect();
+    let faders: Vec<(FaderName, String)> = FaderName::iter().map(|f| (f, trf("Fader {}", &[&fader_number(f).to_string()]))).collect();
     let picker = seg("fader", &faders, fader, 80.0, primary, |this, f, cx| {
         this.fader = f;
         cx.notify();
@@ -203,7 +203,7 @@ pub(super) fn render_configuration(p: &mut GoxlrPanel, ctx: &Ctx, cx: &mut Conte
     for (index, channel) in FADER_SOURCES.iter().copied().enumerate() {
         let on = status.channel == channel;
         sources = sources.child(
-            list_item(SharedString::from(format!("fader-source-{index}")), channel_label(channel).to_string(), on, false, cx)
+            list_item(SharedString::from(format!("fader-source-{index}")), tr(channel_label(channel)).to_string(), on, false, cx)
                 .when(!on, |item| item.on_click(cx.listener(move |this, _, _, cx| this.send(acts![GoXLRCommand::SetFader(fader, channel)], cx)))),
         );
     }
@@ -218,7 +218,7 @@ pub(super) fn render_configuration(p: &mut GoxlrPanel, ctx: &Ctx, cx: &mut Conte
     );
 
     let cough = &mixer.cough_button;
-    let modes = [(false, "Hold".to_string()), (true, "Toggle".to_string())];
+    let modes = [(false, tr("Hold").to_string()), (true, tr("Toggle").to_string())];
     let mode = seg("cough-mode", &modes, cough.is_toggle, 80.0, primary, |this, toggle, cx| {
         this.send(acts![GoXLRCommand::SetCoughIsHold(!toggle)], cx)
     }, cx);
@@ -255,7 +255,7 @@ pub(super) fn render_routing(p: &mut GoxlrPanel, ctx: &Ctx, cx: &mut Context<Gox
             .font_weight(FontWeight::MEDIUM)
             .text_center()
             .text_color(fg)
-            .child(text.to_string())
+            .child(tr(text).to_string())
     };
     let side = 24.0;
     let inputs_w = cell_w * ROUTE_INPUTS.len() as f32 + 4.0 * (ROUTE_INPUTS.len() as f32 - 1.0);
@@ -315,7 +315,7 @@ pub(super) fn render_routing(p: &mut GoxlrPanel, ctx: &Ctx, cx: &mut Context<Gox
         .text_xs()
         .font_weight(FontWeight::MEDIUM)
         .text_color(fg)
-        .child("Out");
+        .child(crate::i18n::t("Out"));
     table = table.child(h_flex().gap_1().items_stretch().child(outputs_label).child(rows));
     let _ = p;
     centred(row().child(table))

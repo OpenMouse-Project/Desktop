@@ -2075,10 +2075,11 @@ impl AppView {
                         .items_center()
                         .child(self.render_plugin_status(&status, cx))
                         .when_some(first, |row, serial| {
-                            row.child(Button::new("goxlr-open").compact().primary().label("Open GoXLR").on_click(cx.listener(
+                            row.child(Button::new("goxlr-open").compact().primary().label(crate::i18n::t("Open GoXLR")).on_click(cx.listener(
                                 move |this, _, _, cx| {
                                     this.goxlr_device = Some(serial.clone());
                                     this.goxlr_panel = None;
+                                    this.devices.open = None;
                                     this.set_page(Page::Overview, cx);
                                 },
                             )))
@@ -2087,7 +2088,7 @@ impl AppView {
                             row.child(
                                 Button::new("goxlr-get-driver")
                                     .compact()
-                                    .label("Get the driver")
+                                    .label(crate::i18n::t("Get the driver"))
                                     .on_click(|_, _, cx| cx.open_url(super::goxlr::DRIVER_URL)),
                             )
                         }),
