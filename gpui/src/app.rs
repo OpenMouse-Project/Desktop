@@ -713,7 +713,7 @@ impl AppView {
             devices,
             active_mouse_key: crate::active_mouse::last_key(),
             active_mouse_supported: crate::active_mouse::SUPPORTED,
-            open_device_key: self.devices.open.clone(),
+            open_device_key: self.devices.open.clone().filter(|_| self.page == Page::Overview),
             open_goxlr: self
                 .goxlr_device
                 .as_ref()
@@ -1254,7 +1254,7 @@ impl AppView {
 
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let presence_open = (self.devices.open.clone(), self.goxlr_device.clone().filter(|_| self.page == Page::Overview));
+        let presence_open = (self.devices.open.clone().filter(|_| self.page == Page::Overview), self.goxlr_device.clone().filter(|_| self.page == Page::Overview));
         if self.presence_open != presence_open {
             self.presence_open = presence_open;
             self.notify_plugins();
