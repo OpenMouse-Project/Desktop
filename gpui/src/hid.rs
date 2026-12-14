@@ -724,6 +724,16 @@ impl HidService {
         })
     }
 
+    /// Battery-only re-read for the periodic tray/history poll: the same
+    /// status shape as [`Self::connect`], without an X11's full configuration
+    /// scan (see `connectBattery` in `js/entry.ts`). Not logged as a connect:
+    /// it runs every few minutes for the app's whole life.
+    pub fn connect_battery(&self, key: &str) -> oneshot::Receiver<Result<ConnectedDevice, String>> {
+        self.call("connectBattery", Some(key.to_string()), |json| {
+            serde_json::from_str(&json).map_err(|e| e.to_string())
+        })
+    }
+
     /// Opens one listed interface, finds the driver that answers and reads its
     /// status once.
     pub fn connect(&self, key: &str) -> oneshot::Receiver<Result<ConnectedDevice, String>> {
