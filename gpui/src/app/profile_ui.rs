@@ -391,7 +391,36 @@ impl AppView {
             let text = format!("{} has a profile - apply it in Games", self.game_name(id));
             self.announce(text, false, true, cx);
         }
+        // A focused game launching with a focus-only auto-apply profile
+        // applies immediately: the user is looking at the game, and the
+        // 400 ms focus debounce exists for focus *transitions*, not for
+        // first entry. Focus is normally already on the game by the time
+        // its process appears, but accept the live foreground window too
+        // so a launch that wins the race against the 2 s focus poll is not
+        // left waiting for the next poll.
+        if self.focused_game.as_deref() != Some(id) && self.foreground_names_game(id) {
+            // Replacing an already-focused game: run its departure cleanup
+            // first (restore its focus-only override now, via
+            // apply_focus_settle, which also commits the new focus), then
+            // invalidate any pending settle timer for the old focus.
+            if self.focused_game.is_some() {
+                self.apply_focus_settle(Some(id.to_string()), cx);
+            } else {
+                self.focused_game = Some(id.to_string());
+            }
+            self.focus_gen += 1;
+        }
         self.sync_running_profiles(cx);
+    }
+
+    /// True when the foreground window's process is this game, by the
+    /// watcher's own recognition rules: executable basename, plus - for
+    /// discovered games - install-directory path scoping (with the
+    /// watcher's drive-root requirement to match a catalogued executable).
+    /// Delegates to `game_watcher::foreground_names_game` so the rules
+    /// cannot drift apart.
+    fn foreground_names_game(&self, game_id: &str) -> bool {
+        crate::game_watcher::foreground_names_game(&self.games, game_id)
     }
 
     /// Applies every auto-apply profile that should be in force: for each game
@@ -408,6 +437,63 @@ impl AppView {
     }
 
     pub(crate) fn set_focused_game(&mut self, focused: Option<String>, cx: &mut Context<Self>) {
+        // Debounce focus flicks (quick alt-tab away and back): each real
+        // transition starts a profile apply/restore whose config writes
+        // visibly stall the mouse, so a sub-second round trip should never
+        // start one. The settle only runs the transition it was scheduled
+        // for; a newer focus change supersedes it via the generation.
+        // The poll loop calls this at most every 2 s, so the 400 ms timer
+        // normally resolves on the next poll - the delay only matters
+        // across polls, which is exactly the flick window.
+        self.focus_gen += 1;
+        let gen = self.focus_gen;
+        let focused = focused.clone();
+        cx.spawn(async move |view, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(400))
+                .await;
+            let _ = view.update(cx, |v: &mut Self, cx| {
+                if v.focus_gen != gen {
+                    return;
+                }
+                // Revalidate against a fresh foreground observation, not
+                // just the generation and the previously committed
+                // `focused_game`. The watcher polls every 2 s, so a flick
+                // that departs and returns between polls never advances the
+                // generation, and a departure that returns *after* the
+                // timer but before the next poll would still look
+                // committed. At settle time, ask the OS which process is
+                // in front now:
+                // - back on the game being left: suppress for now, but do
+                //   not drop the transition - if focus later leaves again
+                //   and stays away, the watcher reports it and a fresh
+                //   settle is scheduled then. A suppressed departure whose
+                //   target is never re-reported (the game was already the
+                //   committed focus) needs no retry: there is nothing to
+                //   restore while it remains focused.
+                // - still away (or on another game): process the sustained
+                //   departure through apply_focus_settle, which restores
+                //   the left game's settings and applies the newly focused
+                //   game's profile.
+                // Where focus cannot be observed (Linux), the observation
+                // is unknown and the settle proceeds as before.
+                let left = v.focused_game.clone();
+                if let Some(game) = &left {
+                    if v.foreground_names_game(game) {
+                        // Focus is back on the game being left: suppress the
+                        // stale departure rather than re-committing it later;
+                        // if focus leaves again, the watcher reports the new
+                        // foreground and schedules a fresh settle.
+                        return;
+                    }
+                }
+                v.apply_focus_settle(focused, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn apply_focus_settle(&mut self, focused: Option<String>, cx: &mut Context<Self>) {
         let Some(left) = std::mem::replace(&mut self.focused_game, focused) else {
             return self.sync_profiles(None, cx);
         };

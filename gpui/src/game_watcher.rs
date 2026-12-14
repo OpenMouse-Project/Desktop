@@ -71,6 +71,16 @@ impl PendingCatalog {
     }
 }
 
+/// One-shot foreground recognition against `game_id`, using the watcher's
+/// own rules (see `RunningTracker::foreground_matches`). Builds a matcher
+/// from the caller's catalog snapshot; used by the profile UI at focus
+/// settle time and on focused launches so it never reimplements the
+/// watcher's basename/install-dir/drive-root matching separately.
+pub(crate) fn foreground_names_game(catalog: &[Game], game_id: &str) -> bool {
+    let mut tracker = RunningTracker::new(catalog.to_vec(), cfg!(target_os = "macos"));
+    tracker.foreground_matches(game_id)
+}
+
 /// Dropping the view drops these tasks, including any awaited background task.
 /// The foreground callbacks capture only the weak entity supplied by GPUI.
 pub(crate) struct GameWatcher {
@@ -504,6 +514,42 @@ impl RunningTracker {
             self.matches.observe_process(process);
         }
         (self.matches.finish_poll(), focused.flatten())
+    }
+
+    /// One-shot recognition of the current foreground process against
+    /// `game_id`, using exactly the rules `poll` applies to the front
+    /// process (executable basename, plus install-dir path scoping for
+    /// discovered games - including the drive-root requirement to match a
+    /// catalogued executable). Used by the profile UI to revalidate focus
+    /// at settle time and to apply a focused launch immediately, instead
+    /// of waiting for the next 2 s poll. Read-only: it does not touch the
+    /// running baseline `poll` maintains.
+    pub(crate) fn foreground_matches(&mut self, game_id: &str) -> bool {
+        // Refresh only the foreground process: the poll loop refreshes
+        // everything because it tracks running state, but this one-shot
+        // check only needs the front window's identity.
+        let Some(pid) = crate::proc::foreground_pid() else {
+            return false;
+        };
+        #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+        let mut refresh = ProcessRefreshKind::nothing()
+            .without_tasks()
+            .with_exe(UpdateKind::OnlyIfNotSet);
+        #[cfg(target_os = "linux")]
+        {
+            refresh = refresh.with_cmd(UpdateKind::Always);
+        }
+        self.system.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&[sysinfo::Pid::from_u32(pid)]),
+            true,
+            refresh,
+        );
+        let Some(process) = self.system.process(sysinfo::Pid::from_u32(pid)) else {
+            return false;
+        };
+        self.matches.begin_poll();
+        self.matches.observe_process(process);
+        self.matches.matched_so_far().as_deref() == Some(game_id)
     }
 }
 
