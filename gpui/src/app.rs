@@ -156,7 +156,7 @@ pub struct AppView {
     /// Bounded retry state for discovered game artwork downloads.
     art_retries: ArtRetryTracker,
     devices: Devices,
-    presence_open: (Option<String>, Option<String>),
+    presence_open: (Option<String>, Option<&'static str>),
     /// Linux `/dev/hidraw*` mouse nodes blocked by permissions (always empty off Linux).
     hid_blocked: Vec<String>,
     udev_fix: UdevFix,
@@ -714,12 +714,7 @@ impl AppView {
             active_mouse_key: crate::active_mouse::last_key(),
             active_mouse_supported: crate::active_mouse::SUPPORTED,
             open_device_key: self.devices.open.clone().filter(|_| self.page == Page::Overview),
-            open_goxlr: self
-                .goxlr_device
-                .as_ref()
-                .filter(|_| self.page == Page::Overview)
-                .and_then(|serial| goxlr::connected().into_iter().find(|(s, ..)| s == serial))
-                .map(|(_, name, _)| name.to_string()),
+            open_goxlr: self.open_goxlr().map(str::to_string),
             running_game: self
                 .games
                 .iter()
@@ -746,6 +741,11 @@ impl AppView {
     }
 
     /// Enables or disables a plugin by id and persists its config.
+    fn open_goxlr(&self) -> Option<&'static str> {
+        let serial = self.goxlr_device.as_ref().filter(|_| self.page == Page::Overview)?;
+        goxlr::connected().into_iter().find(|(s, ..)| s == serial).map(|(_, name, _)| name)
+    }
+
     fn close_goxlr_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(panel) = self.goxlr_panel.take() {
             panel.update(cx, |panel, _| panel.release_pictures(window));
@@ -1254,11 +1254,6 @@ impl AppView {
 
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let presence_open = (self.devices.open.clone().filter(|_| self.page == Page::Overview), self.goxlr_device.clone().filter(|_| self.page == Page::Overview));
-        if self.presence_open != presence_open {
-            self.presence_open = presence_open;
-            self.notify_plugins();
-        }
         if self.page == Page::Games && self.profile_editor.is_some() {
             if let Some(target) = self.profile_target() {
                 self.devices.selected = target;
@@ -1283,6 +1278,14 @@ impl Render for AppView {
                 }
                 panel
             }));
+        }
+        if let Some(serial) = self.goxlr_panel.as_ref().and_then(|panel| panel.read(cx).serial()) {
+            self.goxlr_device = Some(serial);
+        }
+        let presence_open = (self.devices.open.clone().filter(|_| self.page == Page::Overview), self.open_goxlr());
+        if self.presence_open != presence_open {
+            self.presence_open = presence_open;
+            self.notify_plugins();
         }
         self.ensure_control_sliders(window, cx);
         self.ensure_stage_sliders(window, cx);
