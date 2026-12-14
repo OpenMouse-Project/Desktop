@@ -22,6 +22,34 @@ import { Takeover, type TakeoverClient } from "./logitech-takeover";
 import { LOGITECH_BUTTON_ACTIONS, factoryDirectoryForFormat } from "@openmouse/protocol/drivers/logitech/onboard-profiles";
 import { LOGITECH_COMMANDS, commandFor } from "./lib/logitech-commands";
 import { applyGameProfile } from "./lib/game-profiles";
+import { applyX11DpiEdits, type X11DpiEdits } from "./native-hid/write";
+
+/** Controls the batched X11 edit in write.ts can carry in one report write. */
+const batchableControl = (id: string) =>
+  /^perf\.stage\.x\.\d+$/.test(id)
+  || id === "perf.dpiStage"
+  || id === "perf.angleSnapping"
+  || id === "perf.rippleControl"
+  || id === "perf.motionSync";
+
+/**
+ * The `status` field a live write maintains for a control, where one
+ * exists. Controls with no entry here keep a possibly-stale descriptor
+ * value, so applyProfile must not skip them on that cache (see its
+ * unchanged filter). Keep in sync with controls.ts writeControl /
+ * dpi-stages.ts writeStage.
+ */
+function maintainedStatusField(id: string): string | undefined {
+  if (/^perf\.stage\.x\.\d+$/.test(id)) return "dpiStages";
+  switch (id) {
+    case "perf.dpiStage": return "activeDpiStage";
+    case "perf.angleSnapping": return "angleSnapping";
+    case "perf.rippleControl": return "rippleControl";
+    case "perf.motionSync": return "motionSync";
+    case "perf.angleTuning": return "angleTuning";
+    default: return undefined;
+  }
+}
 import { describeControls, setPrefs, writeControl, writeLighting } from "./controls";
 import { razerSessionScope, syncRazerSessions } from "./razer-session";
 import { connectToInterface, listCandidateInterfaces, type CandidateInterface } from "./native-hid/scan";
@@ -351,14 +379,166 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
     if (isMockKey(key)) return "{}";
     const applied: Record<string, unknown> = {};
     const errors: string[] = [];
+    // Confirmations must land in the cache entry that is current when each
+    // value is confirmed, not the object captured here: a reconnect during
+    // the (multi-second) apply replaces lastStatus, and writes to the old
+    // object would leave the live cache stale for the next apply.
+    const liveStatus = () => {
+      let s = lastStatus.get(key) as Record<string, unknown> | undefined;
+      if (!s) {
+        s = {};
+        lastStatus.set(key, s);
+      }
+      return s;
+    };
+    let status = liveStatus();
+    const confirmInto = (target: Record<string, unknown>, patch: Record<string, unknown>) => {
+      const live = liveStatus();
+      Object.assign(live, patch);
+      if (live !== target) Object.assign(target, patch);
+      // A DPI write (setDpi) updates the ACTIVE stage, so sync both stage
+      // caches before descriptors are collected below - otherwise the
+      // unchanged filter reads a stale stage value and can drop a required
+      // perf.stage.x.N override.
+      if (patch.dpi !== undefined) {
+        for (const s of [live, target]) {
+          const stages = (s as any).dpiStages;
+          const active = typeof (s as any).activeDpiStage === "number" ? (s as any).activeDpiStage : 0;
+          if (Array.isArray(stages) && active >= 0 && active < stages.length) {
+            stages[active] = patch.dpi;
+          }
+        }
+      }
+    };
     try {
-      await applyGameProfile(candidate.info, profile, (patch) => Object.assign(applied, patch));
+      await applyGameProfile(candidate.info, profile, (patch) => {
+        Object.assign(applied, patch);
+        confirmInto(status, patch as Record<string, unknown>);
+      }, status);
     } catch (error) {
       errors.push(error instanceof Error ? error.message : String(error));
     }
-    const status = lastStatus.get(key) ?? {};
     if (profile.controls && typeof profile.controls === "object") {
-      for (const [id, value] of Object.entries(profile.controls as Record<string, unknown>)) {
+      // A profile apply (or the restore on focus loss) replays every saved
+      // control. Rewriting a value the device already holds costs a full
+      // config round trip - on the X11 receiver that is a live read plus a
+      // gap-spaced confirmed write per field, several per transition, which
+      // stalls input visibly. Skip controls whose target already matches
+      // the value the tab descriptors report; batch what remains on a
+      // confirmed X11 into one DPI-report write. DPI-stage and processing
+      // controls are the ones that pile up here, so those are the ones
+      // compared and batched; everything else writes as before.
+      const currents = new Map<string, unknown>();
+      try {
+        const tabs = describeControls(candidate.brands[0] ?? "", status, lastCaps.get(key), razerSessionScope(candidate.info.key, candidate.info.connectionToken));
+        for (const section of [...(tabs.performance ?? []), ...(tabs.advanced ?? [])]) {
+          for (const control of section.controls ?? []) {
+            // Record the control's step so the unchanged check below can use
+            // a tolerance derived from its own precision (see `same`).
+            currents.set(control.id, { current: control.current, step: (control as any).step });
+          }
+        }
+      } catch { /* descriptors unavailable - write everything, as before */ }
+      // Unchanged means equal at the control's own precision: a step-sized
+      // tolerance for stepped controls, exact equality otherwise. A flat
+      // 0.5 would swallow real changes on fine controls (actuation points
+      // step 0.01 mm, lift-off 0.1 mm, curve gains 0.01).
+      const same = (meta: { current: unknown; step?: unknown } | undefined, b: unknown) => {
+        if (!meta) return false;
+        const a = meta.current;
+        if (typeof a === "number" && typeof b === "number") {
+          const step = typeof meta.step === "number" && meta.step > 0 ? meta.step : 0;
+          return step > 0 ? Math.abs(a - b) < step / 2 : a === b;
+        }
+        return a === b;
+      };
+      // Only replay controls the skip can prove: a DPI-report control is in
+      // the batched set below; anything else is skipped only when
+      // writeControl maintains its status field (see maintainedStatusField).
+      // An unmaintained cache would suppress a required restore when it has
+      // gone stale since the last connect.
+      const pending = Object.entries(profile.controls as Record<string, unknown>)
+        .filter(([id, value]) => !(currents.has(id) && same(currents.get(id) as { current: unknown; step?: unknown }, value)
+          && (batchableControl(id) || maintainedStatusField(id) !== undefined)));
+      const edits: X11DpiEdits = {};
+      const preStageRest: [string, unknown][] = [];
+      const rest: [string, unknown][] = [];
+      for (const [id, value] of pending) {
+        const stageX = /^perf\.stage\.x\.(\d+)$/.exec(id);
+        if (stageX) { (edits.stageValues ??= {})[Number(stageX[1])] = Number(value); }
+        else if (id === "perf.dpiStage") edits.activeStage = Number(value);
+        else if (id === "perf.angleSnapping") edits.angleSnap = Boolean(value);
+        else if (id === "perf.rippleControl") edits.rippleControl = Boolean(value);
+        else if (id === "perf.motionSync") edits.motionSync = Boolean(value);
+        else if (id === "perf.stageCount") preStageRest.push([id, value]);
+        else rest.push([id, value]);
+      }
+      // Apply stage-count changes before dependent stage edits so newly enabled
+      // stage indices are accepted by setDpiStageValue.
+      for (const [id, value] of preStageRest) {
+        try {
+          await writeControl(candidate.info, status, id, value);
+        } catch (error) {
+          errors.push(`${id}: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      }
+      const batched = edits.stageValues || edits.activeStage !== undefined
+        || edits.angleSnap !== undefined || edits.rippleControl !== undefined || edits.motionSync !== undefined;
+      if (batched) {
+        try {
+          const done = await applyX11DpiEdits(candidate.info, edits);
+          if (done) {
+            const live = liveStatus() ?? status;
+            if (done.stageValues && Array.isArray(live.dpiStages)) {
+              for (const [index, dpi] of Object.entries(done.stageValues)) live.dpiStages[Number(index)] = dpi;
+            }
+            if (done.activeStage !== undefined) {
+              live.activeDpiStage = done.activeStage;
+              delete live.dpi;
+              delete live.dpiY;
+            }
+            if (done.angleSnap !== undefined) live.angleSnapping = done.angleSnap;
+            if (done.rippleControl !== undefined) live.rippleControl = done.rippleControl;
+            if (done.motionSync !== undefined) live.motionSync = done.motionSync;
+            // Keep the working copy in step for the writes below.
+            if (live !== status) {
+              if (Array.isArray(live.dpiStages)) status.dpiStages = live.dpiStages;
+              for (const f of ["activeDpiStage", "angleSnapping", "rippleControl", "motionSync"] as const) {
+                if (live[f] !== undefined) status[f] = live[f];
+              }
+            }
+          } else {
+            // Not a confirmed X11: replay the batchable controls one by one.
+            for (const [id, value] of pending) {
+              if (preStageRest.some(([pId]) => pId === id) || rest.some(([restId]) => restId === id)) continue;
+              try {
+                await writeControl(candidate.info, status, id, value);
+                // writeControl does not maintain these status fields (the
+                // generic setters patch the driver's own lastStatus, not
+                // this object), so patch the confirmed value here -
+                // otherwise the descriptor cache keeps the stale one and a
+                // later profile can skip a needed restore on it.
+                const live = liveStatus();
+                if (id === "perf.motionSync") { live.motionSync = Boolean(value); status.motionSync = Boolean(value); }
+                else if (id === "perf.angleSnapping") { live.angleSnapping = Boolean(value); status.angleSnapping = Boolean(value); }
+                else if (id === "perf.rippleControl") { live.rippleControl = Boolean(value); status.rippleControl = Boolean(value); }
+                else if (id === "perf.dpiStage") {
+                  live.activeDpiStage = Number(value);
+                  status.activeDpiStage = Number(value);
+                  delete live.dpi;
+                  delete live.dpiY;
+                  delete status.dpi;
+                  delete status.dpiY;
+                }
+              }
+              catch (error) { errors.push(`${id}: ${error instanceof Error ? error.message : String(error)}`); }
+            }
+          }
+        } catch (error) {
+          errors.push(`DPI settings: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      }
+      for (const [id, value] of rest) {
         try {
           await writeControl(candidate.info, status, id, value);
         } catch (error) {
@@ -368,7 +548,7 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
     }
     if (profile.lighting && typeof profile.lighting === "object") {
       try {
-        await writeLighting(candidate.info, status, profile.lighting);
+        await writeLighting(candidate.info, liveStatus() ?? status, profile.lighting);
       } catch (error) {
         errors.push(`Lighting: ${error instanceof Error ? error.message : String(error)}`);
       }
@@ -413,6 +593,17 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
       const status = lastStatus.get(key) ?? {};
       const id = action.slice("control:".length);
       await writeControl(info, status, id, value);
+      // writeControl maintains `status` for only a few controls (see
+      // maintainedStatusField); patch the rest here from the confirmed
+      // write so a later profile apply's unchanged check reads the value
+      // the device actually holds, not the one from connect time. Stage
+      // values are already patched by writeStage into dpiStages.
+      const field = maintainedStatusField(id);
+      if (field && field !== "dpiStages") {
+        status[field] = field === "activeDpiStage" || field === "angleTuning"
+          ? Number(value)
+          : Boolean(value);
+      }
       // A few controls decide which others are shown (a Starlight X switch in
       // TMR mode gains its analog settings, a magnetic button's rapid trigger its
       // sensitivity); their write returns the new layout.
@@ -430,8 +621,39 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
       onboard.dpi = typeof value === "number" ? value : value.x;
       if (typeof value !== "number") onboard.dpiY = value.y;
     }
+    // Manual writes (below) confirm their result but nothing wrote it into
+    // lastStatus, so a later profile apply compared against connect-time
+    // values and could skip a needed setter (game-profiles.ts). Patch the
+    // confirmed fields here, on both the Logitech-onboard return and the
+    // generic switch below. DPI clears dpiY: setDpi confirms only X.
+    const patchManual = (applied: unknown) => {
+      const s = lastStatus.get(key);
+      if (!s) return;
+      if (action === "dpi") {
+        const x = typeof applied === "number" ? applied : Number((applied as any)?.x ?? applied);
+        s.dpi = x;
+        // setDpi updates the ACTIVE stage (protocol 0.83 behavior), so keep
+        // the stage cache in step or a later perf.stage.x.N apply could be
+        // filtered out as unchanged.
+        const active = typeof s.activeDpiStage === "number" ? s.activeDpiStage : 0;
+        if (Array.isArray(s.dpiStages) && active >= 0 && active < s.dpiStages.length) {
+          s.dpiStages[active] = x;
+        }
+        // The Logitech-onboard path confirms {x, y}; retain its Y (it is the
+        // snap hint for the next Y adjustment). The generic path confirms
+        // only X, so clear there.
+        const y = applied != null && typeof applied === "object" ? Number((applied as any).y) : NaN;
+        s.dpiY = Number.isFinite(y) ? y : undefined;
+      } else if (action === "pollingRate") {
+        s.pollingRateHz = Number(applied);
+      } else if (action === "liftOff") {
+        s.liftOffDistance = applied;
+      } else if (action === "surface") {
+        s.gamingSurfaceMode = applied;
+      }
+    };
     if (brand === "Logitech" && (action === "dpi" || action === "pollingRate" || action === "liftOff") && onboard?.deviceMode === "Onboard" && onboard?.onboardProfileFormat?.writable) {
-      return JSON.stringify(await withLogitechClient(info, `profile ${action}`, async (client: any) => {
+      const applied = await withLogitechClient(info, `profile ${action}`, async (client: any) => {
         const profile = (await client.readOnboardProfiles()).find((p: any) => p.isCurrent);
         if (!profile) throw new Error("Couldn't find the profile the mouse is running.");
         if (action === "liftOff") {
@@ -454,7 +676,9 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
         }
         await client.setCurrentProfile(profile.sector);
         return typeof value === "number" ? value : { x: Math.round(value.x), y: Math.round(value.y) };
-      }));
+      });
+      patchManual(applied);
+      return JSON.stringify(applied);
     }
     switch (action) {
       case "dpi": {
@@ -462,28 +686,39 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
         // Incott keeps the axes apart only through its own setter.
         if (typeof value !== "number" && has("setAxisDpi")) {
           await genericCall(info, "setAxisDpi", Math.round(value.x), Math.round(value.y));
+          patchManual(Math.round(value.x));
           return JSON.stringify(Math.round(value.x));
         }
         // The Instant A825 has no ordinary DPI setter.
         if (has("setLiveDpi") && !has("setDpi")) {
           const dpi = Math.round(typeof value === "number" ? value : value.x);
           await genericCall(info, "setLiveDpi", dpi);
+          patchManual(dpi);
           return JSON.stringify(dpi);
         }
         // A number moves both axes; {x, y} sets them apart (mice that report
         // separate axes, with X and Y unlinked).
-        return JSON.stringify(
-          typeof value === "number"
-            ? await w.setDpi(info, Math.round(value))
-            : await w.setDpi(info, Math.round(value.x), Math.round(value.y)),
-        );
+        const dpi = typeof value === "number"
+          ? await w.setDpi(info, Math.round(value))
+          : await w.setDpi(info, Math.round(value.x), Math.round(value.y));
+        patchManual(dpi);
+        return JSON.stringify(dpi);
       }
-      case "pollingRate":
-        return JSON.stringify(await w.setPollingRate(info, value));
-      case "liftOff":
-        return JSON.stringify(await w.setLiftOffDistance(info, value));
-      case "surface":
-        return JSON.stringify(await w.setGamingSurfaceMode(info, value));
+      case "pollingRate": {
+        const applied = await w.setPollingRate(info, value);
+        patchManual(applied);
+        return JSON.stringify(applied);
+      }
+      case "liftOff": {
+        const applied = await w.setLiftOffDistance(info, value);
+        patchManual(applied);
+        return JSON.stringify(applied);
+      }
+      case "surface": {
+        const applied = await w.setGamingSurfaceMode(info, value);
+        patchManual(applied);
+        return JSON.stringify(applied);
+      }
       default:
         throw new Error(`Unknown action ${action}`);
     }

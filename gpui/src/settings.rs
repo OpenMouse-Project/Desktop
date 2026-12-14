@@ -155,6 +155,9 @@ struct StoredSettings {
     /// Check for new releases automatically at startup and every 6 hours.
     #[serde(default = "default_true")]
     auto_check_updates: bool,
+    /// Per-plugin enabled state and settings, keyed by plugin id.
+    #[serde(default)]
+    plugins: BTreeMap<String, crate::plugins::PluginConfig>,
     /// Register the global Ctrl+Alt+Shift+L (Ctrl+Option+Shift+L on macOS)
     /// shortcut that restores a remapped left mouse button.
     #[serde(default = "default_true")]
@@ -233,6 +236,7 @@ impl Default for StoredSettings {
             full_charge_alert: true,
             low_battery_threshold: default_low_battery_threshold(),
             auto_check_updates: true,
+            plugins: BTreeMap::new(),
             rescue_hotkey: true,
             language: default_language(),
         }
@@ -288,6 +292,7 @@ pub struct Settings {
     pub full_charge_alert: bool,
     pub low_battery_threshold: u8,
     pub auto_check_updates: bool,
+    pub plugins: BTreeMap<String, crate::plugins::PluginConfig>,
     pub rescue_hotkey: bool,
     pub language: Language,
 }
@@ -342,10 +347,12 @@ fn settings_path() -> Option<PathBuf> {
 
 impl Settings {
     pub fn load() -> Self {
-        let stored: StoredSettings = settings_path()
+        let mut stored: StoredSettings = settings_path()
             .and_then(|path| read_json(&path))
             .unwrap_or_default();
         crate::i18n::set_language(Language::parse(&stored.language));
+        let mut plugins = std::mem::take(&mut stored.plugins);
+        migrate_legacy_plugins(&mut plugins, &stored);
         Self {
             dynamic_hex: stored.dynamic_hex.map(|[r, g, b]| (r, g, b)),
             launch_on_startup: stored.launch_on_startup,
@@ -385,6 +392,7 @@ impl Settings {
             full_charge_alert: stored.full_charge_alert,
             low_battery_threshold: stored.low_battery_threshold.clamp(5, 50),
             auto_check_updates: stored.auto_check_updates,
+            plugins,
             rescue_hotkey: stored.rescue_hotkey,
             language: Language::parse(&stored.language),
         }
@@ -397,14 +405,16 @@ impl Settings {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
+        let discord_cfg = self.plugin_config(crate::plugins::PLUGIN_ID_DISCORD);
+        let obs_cfg = self.plugin_config(crate::plugins::PLUGIN_ID_OBS);
         let stored = StoredSettings {
             dynamic_hex: self.dynamic_hex.map(|(r, g, b)| [r, g, b]),
             launch_on_startup: self.launch_on_startup,
             show_in_dock: self.show_in_dock,
-            discord_presence: self.discord_presence,
-            discord_show_device: self.discord_show_device,
-            discord_show_game: self.discord_show_game,
-            discord_show_stats: self.discord_show_stats,
+            discord_presence: discord_cfg.enabled,
+            discord_show_device: discord_cfg.get_bool(crate::plugins::discord::SETTING_SHOW_DEVICE, true),
+            discord_show_game: discord_cfg.get_bool(crate::plugins::discord::SETTING_SHOW_GAME, true),
+            discord_show_stats: discord_cfg.get_bool(crate::plugins::discord::SETTING_SHOW_STATS, false),
             instant_apply: self.instant_apply,
             overlay_enabled: self.overlay_enabled,
             overlay_sound: self.overlay_sound,
@@ -422,13 +432,13 @@ impl Settings {
             last_device: self.last_device.clone(),
             known_devices: self.known_devices.clone(),
             device_overrides: self.device_overrides.clone(),
-            obs_overlay: self.obs_overlay,
-            obs_show_art: self.obs_show_art,
-            obs_show_brand: self.obs_show_brand,
-            obs_show_dpi: self.obs_show_dpi,
-            obs_show_polling: self.obs_show_polling,
-            obs_show_battery: self.obs_show_battery,
-            obs_theme: self.obs_theme.clone(),
+            obs_overlay: obs_cfg.enabled,
+            obs_show_art: obs_cfg.get_bool(crate::plugins::obs::SETTING_SHOW_ART, true),
+            obs_show_brand: obs_cfg.get_bool(crate::plugins::obs::SETTING_SHOW_BRAND, true),
+            obs_show_dpi: obs_cfg.get_bool(crate::plugins::obs::SETTING_SHOW_DPI, true),
+            obs_show_polling: obs_cfg.get_bool(crate::plugins::obs::SETTING_SHOW_POLLING, true),
+            obs_show_battery: obs_cfg.get_bool(crate::plugins::obs::SETTING_SHOW_BATTERY, true),
+            obs_theme: obs_cfg.get_str(crate::plugins::obs::SETTING_THEME, "card").to_string(),
             tray_battery_enabled: self.tray_battery_enabled,
             tray_battery_theme: self.tray_battery_theme.as_str().to_string(),
             tray_pinned: self.tray_pinned,
@@ -436,6 +446,7 @@ impl Settings {
             full_charge_alert: self.full_charge_alert,
             low_battery_threshold: self.low_battery_threshold,
             auto_check_updates: self.auto_check_updates,
+            plugins: self.plugins.clone(),
             rescue_hotkey: self.rescue_hotkey,
             language: self.language.as_str().to_string(),
         };
@@ -443,6 +454,52 @@ impl Settings {
             let _ = write_atomic(&path, &text);
         }
     }
+
+    pub fn plugin_config(&self, id: &str) -> crate::plugins::PluginConfig {
+        self.plugins.get(id).cloned().unwrap_or_default()
+    }
+
+    pub fn plugin_config_mut(&mut self, id: &str) -> &mut crate::plugins::PluginConfig {
+        self.plugins.entry(id.to_string()).or_default()
+    }
+
+    pub fn is_plugin_enabled(&self, id: &str) -> bool {
+        self.plugins.get(id).is_some_and(|c| c.enabled)
+    }
+}
+
+fn migrate_legacy_plugins(
+    plugins: &mut BTreeMap<String, crate::plugins::PluginConfig>,
+    stored: &StoredSettings,
+) {
+    plugins
+        .entry(crate::plugins::PLUGIN_ID_DISCORD.to_string())
+        .or_insert_with(|| {
+            let mut cfg = crate::plugins::PluginConfig {
+                enabled: stored.discord_presence,
+                settings: BTreeMap::new(),
+            };
+            cfg.set_bool(crate::plugins::discord::SETTING_SHOW_DEVICE, stored.discord_show_device);
+            cfg.set_bool(crate::plugins::discord::SETTING_SHOW_GAME, stored.discord_show_game);
+            cfg.set_bool(crate::plugins::discord::SETTING_SHOW_STATS, stored.discord_show_stats);
+            cfg
+        });
+
+    plugins
+        .entry(crate::plugins::PLUGIN_ID_OBS.to_string())
+        .or_insert_with(|| {
+            let mut cfg = crate::plugins::PluginConfig {
+                enabled: stored.obs_overlay,
+                settings: BTreeMap::new(),
+            };
+            cfg.set_bool(crate::plugins::obs::SETTING_SHOW_ART, stored.obs_show_art);
+            cfg.set_bool(crate::plugins::obs::SETTING_SHOW_BRAND, stored.obs_show_brand);
+            cfg.set_bool(crate::plugins::obs::SETTING_SHOW_DPI, stored.obs_show_dpi);
+            cfg.set_bool(crate::plugins::obs::SETTING_SHOW_POLLING, stored.obs_show_polling);
+            cfg.set_bool(crate::plugins::obs::SETTING_SHOW_BATTERY, stored.obs_show_battery);
+            cfg.set_str(crate::plugins::obs::SETTING_THEME, stored.obs_theme.clone());
+            cfg
+        });
 }
 
 #[cfg(test)]
@@ -481,5 +538,31 @@ mod device_override_tests {
         let encoded = serde_json::to_string(&settings).expect("serialize settings");
         let decoded: StoredSettings = serde_json::from_str(&encoded).expect("deserialize settings");
         assert!(!decoded.rescue_hotkey);
+    }
+
+    #[test]
+    fn legacy_discord_and_obs_settings_migrate_to_plugin_configs() {
+        let json = r#"{
+            "discord_presence": true,
+            "discord_show_device": false,
+            "discord_show_stats": true,
+            "obs_overlay": true,
+            "obs_theme": "minimal",
+            "obs_show_battery": false
+        }"#;
+        let stored: StoredSettings = serde_json::from_str(json).expect("parse legacy settings");
+        let mut plugins = stored.plugins.clone();
+        super::migrate_legacy_plugins(&mut plugins, &stored);
+
+        let discord = plugins.get(crate::plugins::PLUGIN_ID_DISCORD).expect("discord migrated");
+        assert!(discord.enabled);
+        assert!(!discord.get_bool(crate::plugins::discord::SETTING_SHOW_DEVICE, true));
+        assert!(discord.get_bool(crate::plugins::discord::SETTING_SHOW_GAME, false));
+        assert!(discord.get_bool(crate::plugins::discord::SETTING_SHOW_STATS, false));
+
+        let obs = plugins.get(crate::plugins::PLUGIN_ID_OBS).expect("obs migrated");
+        assert!(obs.enabled);
+        assert_eq!(obs.get_str(crate::plugins::obs::SETTING_THEME, "card"), "minimal");
+        assert!(!obs.get_bool(crate::plugins::obs::SETTING_SHOW_BATTERY, true));
     }
 }

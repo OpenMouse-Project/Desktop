@@ -21,8 +21,10 @@
 // trip is all a write costs.
 
 import { invoke } from "@tauri-apps/api/core";
+import { nearestX11Dpi } from "../../../node_modules/@openmouse/protocol/dist/compx/x11-dpi.js";
 import type { MouseLighting, MouseStatus } from "@openmouse/protocol/drivers/mouse-types";
-import { candidatesForDevice, createCandidateClient, dropRetainedClients, isTransportDisconnectError } from "./brands";
+import { candidatesForDevice, createCandidateClient, dropRetainedClients, isTransportDisconnectError, type SupportedClient } from "./brands";
+import { readsX11Configuration } from "./scan";
 import type { HidInterfaceInfo } from "./tauri-hid-device";
 import { isQueuedNotProcessedError, withHidOpenLockRetrying } from "./hid-open-lock";
 import { forgetRazerWrite, razerSessionScope, rememberRazerWrite } from "../razer-session";
@@ -376,6 +378,111 @@ export const setGamingSurfaceMode = (info: HidInterfaceInfo, mode: GamingSurface
     if (!client.setGamingSurfaceMode) throw new Error("setGamingSurfaceMode not supported");
     return (await client.setGamingSurfaceMode(mode)) as GamingSurfaceMode;
   });
+
+type X11Driver = {
+  editX11?: (apply: (state: X11DpiState) => Promise<void>) => Promise<void>;
+  writeX11Dpi?: () => Promise<void>;
+  lastStatus?: Record<string, unknown> | null;
+};
+
+interface X11DpiState {
+  stages?: number[];
+  activeStage?: number;
+  angleSnap?: boolean;
+  rippleControl?: boolean;
+  motionSync?: boolean;
+  enabledMask?: number;
+  base?: Uint8Array;
+}
+
+/** The DPI-report edits one batched X11 write can carry (see below). */
+export interface X11DpiEdits {
+  /** Per-stage DPI values, keyed by the UI's 0-based stage index. */
+  stageValues?: Record<number, number>;
+  /** 0-based UI index of the stage to activate. */
+  activeStage?: number;
+  angleSnap?: boolean;
+  rippleControl?: boolean;
+  motionSync?: boolean;
+}
+
+/**
+ * Applies several DPI-report edits inside ONE of the X11 driver's own
+ * exclusive edits: one live read, one confirmed write, one receiver-gap
+ * wait - instead of one read+write per field. A profile apply (or restore)
+ * that touches e.g. stages + active stage + snapping otherwise pays that
+ * full cost several times back-to-back, which visibly stalls the input
+ * stream on the receiver. Everything (stage snapping to the sensor's own
+ * table, enabled-stage mapping, ACK confirmation, rollback on failure)
+ * stays inside the driver, exactly as the single-field setters do it;
+ * motion sync's 0x10 bit is flipped on a copy of the base (the driver's own
+ * report builder preserves that nibble, and setMotionSync handles it
+ * natively upstream, but a batched edit must still be able to carry it).
+ *
+ * Resolves to the applied edits (stage values snapped to what the sensor
+ * stores), or null when `info` is not a confirmed X11 - the caller then
+ * falls back to the ordinary per-control writes.
+ */
+export function applyX11DpiEdits(info: HidInterfaceInfo, edits: X11DpiEdits): Promise<X11DpiEdits | null> {
+  return withClient(info, "applyX11DpiEdits", async (client) => {
+    if (!readsX11Configuration(info, client as unknown as SupportedClient)) return null;
+    const x11 = client as unknown as X11Driver;
+    if (typeof x11.editX11 !== "function" || typeof x11.writeX11Dpi !== "function") return null;
+    const writeX11Dpi = x11.writeX11Dpi;
+    const applied: X11DpiEdits = {};
+    await x11.editX11(async (state) => {
+      if (!state.base || !Array.isArray(state.stages) || typeof state.activeStage !== "number" || typeof state.enabledMask !== "number") {
+        throw new Error("The mouse did not return its DPI table.");
+      }
+      const base = Uint8Array.from(state.base);
+      if (edits.stageValues) {
+        // UI stage indices count only enabled stages; the driver stores the
+        // full hardware table, so map through the enabled mask.
+        const hardware = state.stages.map((_, i) => i).filter((i) => (state.enabledMask! >> i) & 1);
+        applied.stageValues = {};
+        for (const [index, value] of Object.entries(edits.stageValues)) {
+          const hw = hardware[Number(index)];
+          if (hw === undefined) throw new Error(`This mouse has no DPI stage ${Number(index) + 1}.`);
+          const snapped = nearestX11Dpi(value);
+          state.stages[hw] = snapped;
+          applied.stageValues[Number(index)] = snapped;
+        }
+      }
+      if (edits.activeStage !== undefined) {
+        const hardware = state.stages.map((_, i) => i).filter((i) => (state.enabledMask! >> i) & 1);
+        const hw = hardware[edits.activeStage];
+        if (hw === undefined) throw new Error(`This mouse has no DPI stage ${edits.activeStage + 1}.`);
+        state.activeStage = hw + 1;
+        applied.activeStage = edits.activeStage;
+      }
+      if (edits.angleSnap !== undefined) { state.angleSnap = edits.angleSnap; applied.angleSnap = edits.angleSnap; }
+      if (edits.rippleControl !== undefined) { state.rippleControl = edits.rippleControl; applied.rippleControl = edits.rippleControl; }
+      if (edits.motionSync !== undefined) {
+        // The report builder takes motionSync from state (config.motionSync)
+        // and rewrites byte 4's 0x10 bit from it, so flipping the base alone
+        // would be overwritten. Set both: state for the builder, base copy
+        // for the rollback-preserving state.base the driver keeps.
+        state.motionSync = edits.motionSync;
+        if (edits.motionSync) base[4] |= 0x10;
+        else base[4] &= ~0x10;
+        applied.motionSync = edits.motionSync;
+      }
+      state.base = base;
+      await writeX11Dpi.call(client);
+      if (x11.lastStatus) {
+        x11.lastStatus = {
+          ...x11.lastStatus,
+          ...(applied.stageValues ? { dpiStages: state.stages.filter((_, i) => (state.enabledMask! >> i) & 1) } : {}),
+          ...(applied.activeStage !== undefined ? { activeDpiStage: applied.activeStage } : {}),
+          ...(applied.angleSnap !== undefined ? { angleSnapping: applied.angleSnap } : {}),
+          ...(applied.rippleControl !== undefined ? { rippleControl: applied.rippleControl } : {}),
+          ...(applied.motionSync !== undefined ? { motionSync: applied.motionSync } : {}),
+        };
+      }
+    });
+    return applied;
+  });
+}
 
 export const setMotionSync = (info: HidInterfaceInfo, enabled: boolean): Promise<boolean> =>
   withClient(info, "setMotionSync", async (client) => {

@@ -37,7 +37,6 @@ mod keyboard_panel;
 mod logitech_stages;
 mod macro_panel;
 mod magnetic_panel;
-mod obs_plugin;
 mod overview;
 mod plugins_page;
 mod profile_ui;
@@ -159,13 +158,16 @@ pub struct AppView {
     hid_blocked: Vec<String>,
     udev_fix: UdevFix,
     hid: Option<crate::hid::HidService>,
-    presence: std::sync::Arc<openmouse_presence::Presence>,
+    plugins: crate::plugins::PluginManager,
     profiles: crate::profiles::Profiles,
     /// Game whose profile is being edited on the Games page.
     profile_editor: Option<String>,
     /// One per (game, device) whose profile is currently in control.
     profile_overrides: Vec<ProfileOverride>,
     focused_game: Option<String>,
+    /// Bumped on every focus change; a debounced focus settle only applies
+    /// while its generation is still current (see `set_focused_game`).
+    focus_gen: u64,
     /// (game, device) pairs with a write in flight, so none is applied twice.
     profile_inflight: Vec<(String, String)>,
     /// The device being edited on the profile screen (None: the first connected).
@@ -191,30 +193,33 @@ pub struct AppView {
     usb_map: usb_map_page::UsbMapState,
     conflicting_apps: Vec<crate::conflict_apps::ConflictingApp>,
     conflict_alert_dismissed: bool,
-    /// The plugin whose page is open on the Marketplace page; the tiles otherwise.
-    plugin_open: Option<plugins_page::Plugin>,
+    /// The plugin id whose detail page is open on the Marketplace page; the tiles otherwise.
+    plugin_open: Option<String>,
     /// Active tab on the Marketplace page (Plugins / Themes).
     marketplace_tab: plugins_page::MarketplaceTab,
+    /// Active filter pill on the Marketplace Themes tab.
+    marketplace_theme_filter: plugins_page::ThemeFilter,
+    /// Search box on the Marketplace Themes tab.
+    marketplace_search: Option<(Entity<InputState>, Subscription)>,
     /// Installed `.css` themes from `<config_dir>/openmouse/themes/`.
     installed_themes: Vec<crate::marketplace::InstalledTheme>,
-    /// Marketplace catalog (bundled starter themes merged with remote index).
+    /// Marketplace catalog (bundled starter themes/plugins merged with remote index).
     marketplace_catalog: crate::marketplace::MarketplaceCatalog,
     marketplace_loading: bool,
     /// Temporary live preview of a Marketplace theme (not persisted).
     marketplace_preview: Option<crate::marketplace::CssTheme>,
-    /// Theme id currently being downloaded/installed.
+    /// Theme or plugin id currently being downloaded/installed/uploaded.
     marketplace_busy_id: Option<String>,
     /// True while waiting for the browser Discord OAuth2 sign-in callback.
     marketplace_signing_in: bool,
-    /// Shows the Discord sign-in disclaimer modal before publishing a theme.
+    /// Shows the Discord sign-in disclaimer modal before publishing.
     marketplace_auth_modal: bool,
     /// Theme queued to upload automatically once Discord sign-in finishes.
     pending_upload_theme: Option<crate::marketplace::InstalledTheme>,
+    /// Local community plugin folder queued to upload once Discord sign-in finishes.
+    pending_upload_plugin: Option<(String, String, std::path::PathBuf)>,
     /// Open visual Theme Studio editor (when creating or editing a CSS theme).
     theme_studio: Option<theme_studio::ThemeStudio>,
-    /// The OBS overlay's local server, and why it last failed to start.
-    obs: crate::obs::ObsServer,
-    obs_error: Option<String>,
     /// The open "add a game or app" panel, and how many have been opened.
     app_picker: Option<AppPicker>,
     picker_round: u64,
@@ -243,11 +248,8 @@ pub struct AppView {
     supported_refreshed: bool,
     /// The on-screen game overlay while one is up.
     overlay: Option<AnyWindowHandle>,
-    /// Newest scheduled presence update wins (Discord rate-limits them).
-    presence_seq: u64,
-    /// Last failure from the Launch-on-startup / Discord switches, shown under them.
+    /// Last failure from the Launch-on-startup switch, shown under it.
     startup_error: Option<String>,
-    discord_error: Option<String>,
     badge_hovered: bool,
     opacity_slider: Option<Entity<SliderState>>,
     vibrancy_slider: Option<Entity<SliderState>>,
@@ -338,11 +340,12 @@ impl AppView {
             hid_blocked: Vec::new(),
             udev_fix: UdevFix::Idle,
             hid: None,
-            presence: Default::default(),
+            plugins: crate::plugins::PluginManager::new(),
             profiles: Default::default(),
             profile_editor: None,
             profile_overrides: Vec::new(),
             focused_game: None,
+            focus_gen: 0,
             profile_inflight: Vec::new(),
             profile_device: None,
             toast: None,
@@ -365,6 +368,8 @@ impl AppView {
             conflict_alert_dismissed: false,
             plugin_open: None,
             marketplace_tab: plugins_page::MarketplaceTab::Plugins,
+            marketplace_theme_filter: plugins_page::ThemeFilter::All,
+            marketplace_search: None,
             installed_themes: crate::marketplace::list_installed_themes(),
             marketplace_catalog: crate::marketplace::bundled_catalog(),
             marketplace_loading: false,
@@ -373,9 +378,8 @@ impl AppView {
             marketplace_signing_in: false,
             marketplace_auth_modal: false,
             pending_upload_theme: None,
+            pending_upload_plugin: None,
             theme_studio: None,
-            obs: Default::default(),
-            obs_error: None,
             app_picker: None,
             picker_round: 0,
             crash_report: crate::logging::unseen_report(),
@@ -399,9 +403,7 @@ impl AppView {
             supported_catalog: crate::supported_catalog::load(),
             supported_refreshed: false,
             overlay: None,
-            presence_seq: 0,
             startup_error: None,
-            discord_error: None,
             badge_hovered: false,
             opacity_slider: Some(opacity_slider),
             vibrancy_slider: Some(vibrancy_slider),
@@ -429,15 +431,11 @@ impl AppView {
         if view.settings.tray_pinned {
             crate::tray::pin(true);
         }
-        if view.settings.discord_presence {
-            view.set_discord(true, cx);
-        }
+        let initial_snapshot = view.plugin_snapshot();
+        view.plugins.start_enabled(&view.settings.plugins, &initial_snapshot);
         view.scan_devices(cx);
         view.watch_devices(cx);
         view.watch_battery(cx);
-        if view.settings.obs_overlay {
-            view.set_obs(true);
-        }
         view.watch_active_mouse(cx);
         view
     }
@@ -476,6 +474,7 @@ impl AppView {
         self.rebind_name_editor(window, cx);
         self.rebind_device_name_editor(window, cx);
         self.rebind_supported_search(window, cx);
+        self.rebind_marketplace_search(window, cx);
         self.rebind_curve_editor(window, cx);
 
         let opacity_slider = self.opacity_slider.as_ref().expect("opacity slider is built").clone();
@@ -561,11 +560,12 @@ impl Default for AppView {
             hid_blocked: Vec::new(),
             udev_fix: UdevFix::Idle,
             hid: None,
-            presence: Default::default(),
+            plugins: crate::plugins::PluginManager::new(),
             profiles: Default::default(),
             profile_editor: None,
             profile_overrides: Vec::new(),
             focused_game: None,
+            focus_gen: 0,
             profile_inflight: Vec::new(),
             profile_device: None,
             toast: None,
@@ -588,6 +588,8 @@ impl Default for AppView {
             conflict_alert_dismissed: false,
             plugin_open: None,
             marketplace_tab: plugins_page::MarketplaceTab::Plugins,
+            marketplace_theme_filter: plugins_page::ThemeFilter::All,
+            marketplace_search: None,
             installed_themes: crate::marketplace::list_installed_themes(),
             marketplace_catalog: crate::marketplace::bundled_catalog(),
             marketplace_loading: false,
@@ -596,9 +598,8 @@ impl Default for AppView {
             marketplace_signing_in: false,
             marketplace_auth_modal: false,
             pending_upload_theme: None,
+            pending_upload_plugin: None,
             theme_studio: None,
-            obs: Default::default(),
-            obs_error: None,
             app_picker: None,
             picker_round: 0,
             crash_report: None,
@@ -622,9 +623,7 @@ impl Default for AppView {
             supported_catalog: crate::supported_catalog::load(),
             supported_refreshed: false,
             overlay: None,
-            presence_seq: 0,
             startup_error: None,
-            discord_error: None,
             badge_hovered: false,
             opacity_slider: None,
             vibrancy_slider: None,
@@ -639,124 +638,123 @@ impl Default for AppView {
     }
 }
 
-/// Picks the connected mouse Discord Rich Presence should show.
-///
-/// When `active_mouse` tracking is supported and has observed a mouse, only
-/// that active mouse is shown (so an idle wired mouse plugged in on the desk
-/// never overrides the mouse actually in use, and an unsupported active mouse
-/// doesn't falsely show an idle one). Before any movement is observed (or on
-/// platforms without raw-input tracking), falls back to the open mouse or the
-/// first connected mouse.
-fn choose_presence_device(
-    tiles: &[(&str, bool)],
-    active: Option<&str>,
-    open: Option<&str>,
-    follows: bool,
-) -> Option<usize> {
-    let ready = |wanted: Option<&str>| tiles.iter().position(|(key, ok)| *ok && Some(*key) == wanted);
-    if follows {
-        if let Some(active_key) = active {
-            return ready(Some(active_key));
-        }
-    }
-    ready(open).or_else(|| tiles.iter().position(|(_, ok)| *ok))
-}
-
 impl AppView {
-    /// What Rich Presence should say right now, from the settings and state:
-    /// the game being played (top line) and the mouse and its stats (second line).
-    fn presence_text(&self) -> (String, String) {
-        self.presence_text_with(None)
-    }
-
-    /// The same, with `sample_game` standing in while no game is running.
-    fn presence_text_with(&self, sample_game: Option<&str>) -> (String, String) {
-        let s = &self.settings;
-        let tiles: Vec<(&str, bool)> = self
+    /// Builds a read-only snapshot of connected devices and running game for
+    /// enabled plugins.
+    pub(super) fn plugin_snapshot(&self) -> crate::plugins::AppSnapshot {
+        let devices = self
             .devices
             .tiles
             .iter()
-            .map(|t| {
-                let ready = !t.keyboard && matches!(&t.status, TileStatus::Connected(r) if r.dpi.is_some());
-                (t.key.as_str(), ready)
+            .filter_map(|t| match &t.status {
+                TileStatus::Connected(r) => Some(crate::plugins::DeviceSnapshot {
+                    key: t.key.clone(),
+                    name: t.name.clone(),
+                    brand: t.display_brand.clone(),
+                    keyboard: t.keyboard,
+                    dpi: r.dpi,
+                    polling_hz: if r.polling_read_only && r.polling_rates.is_empty() {
+                        None
+                    } else {
+                        r.polling_hz
+                    },
+                    battery: r.battery,
+                    charging: r.charging,
+                    connection: r.connection.clone(),
+                    art_path: t.art.as_ref().map(|a| a.path.clone()),
+                }),
+                _ => None,
             })
             .collect();
-        let active = crate::active_mouse::last_key();
-        let chosen = choose_presence_device(
-            &tiles,
-            active.as_deref(),
-            self.devices.open.as_deref(),
-            crate::active_mouse::SUPPORTED,
-        )
-        .and_then(|i| match &self.devices.tiles[i] {
-            Tile { name, status: TileStatus::Connected(r), .. } => Some((name.as_str(), r)),
-            _ => None,
-        });
-        crate::presence_text::compose(
-            crate::presence_text::Share { game: s.discord_show_game, device: s.discord_show_device, stats: s.discord_show_stats },
-            &crate::presence_text::Facts {
-                running_game: self.games.iter().find(|g| g.running).map(|g| g.name.as_str()).or(sample_game),
-                device_name: chosen.map(|(name, _)| name),
-                dpi: chosen.and_then(|(_, r)| r.dpi),
-                polling_hz: chosen.and_then(|(_, r)| if r.polling_read_only && r.polling_rates.is_empty() { None } else { r.polling_hz }),
-            },
-        )
+        crate::plugins::AppSnapshot {
+            devices,
+            active_mouse_key: crate::active_mouse::last_key(),
+            active_mouse_supported: crate::active_mouse::SUPPORTED,
+            open_device_key: self.devices.open.clone(),
+            running_game: self
+                .games
+                .iter()
+                .find(|g| g.running)
+                .map(|g| g.name.clone()),
+        }
     }
 
-    /// Pushes the current presence text to Discord (a moment later, and only the
-    /// newest request, because Discord rate-limits activity updates). A no-op
-    /// while presence is off or not connected.
-    fn refresh_presence(&mut self, cx: &mut Context<Self>) {
-        // Every device or game change lands here, so the OBS overlay and tray follow too.
-        self.refresh_obs();
+    /// Pushes updated desktop state to every enabled plugin (fast no-op when
+    /// no plugins are enabled).
+    pub(super) fn notify_plugins(&mut self) {
+        if self.plugins.any_enabled() {
+            let snapshot = self.plugin_snapshot();
+            self.plugins.notify_state_changed(&snapshot);
+        }
+    }
+
+    /// Pushes updated desktop state to every enabled plugin (fast no-op when
+    /// no plugins are enabled), plus updates the tray battery and low-battery alerts.
+    pub(super) fn refresh_presence(&mut self, cx: &mut Context<Self>) {
         self.refresh_tray_battery();
         self.check_low_battery_alerts(cx);
-        if !self.settings.discord_presence {
-            return;
-        }
-        self.presence_seq += 1;
-        let seq = self.presence_seq;
-        cx.spawn(async move |view, cx| {
-            cx.background_executor().timer(std::time::Duration::from_millis(1500)).await;
-            let Ok(Some((presence, text))) = view.update(cx, |v: &mut Self, _| {
-                (v.presence_seq == seq && v.settings.discord_presence)
-                    .then(|| (v.presence.clone(), v.presence_text()))
-            }) else {
-                return;
-            };
-            let (details, state) = text;
-            let _ = cx.background_executor().spawn(async move { presence.update_activity(details, state) }).await;
-        })
-        .detach();
+        self.notify_plugins();
     }
 
-    /// Connects or disconnects Discord Rich Presence off the UI thread. A
-    /// failure (Discord not running) is shown under the switch; the preference
-    /// stays on, as in the Tauri app, so it connects next time Discord is up.
-    fn set_discord(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        self.discord_error = None;
-        let presence = self.presence.clone();
+    /// Enables or disables a plugin by id and persists its config.
+    pub(super) fn set_plugin_enabled(&mut self, id: &str, enabled: bool, cx: &mut Context<Self>) {
+        self.settings.plugin_config_mut(id).enabled = enabled;
+        self.settings.save();
+        let cfg = self.settings.plugin_config(id);
+        let snapshot = self.plugin_snapshot();
+        if let Err(err) = self.plugins.set_enabled(id, enabled, &cfg, &snapshot) {
+            self.show_toast(err, true, cx);
+        }
+        cx.notify();
+    }
+
+    /// Updates a single plugin setting value, persists it, and notifies the plugin.
+    pub(super) fn set_plugin_setting(
+        &mut self,
+        id: &str,
+        key: &str,
+        value: serde_json::Value,
+        cx: &mut Context<Self>,
+    ) {
+        self.settings
+            .plugin_config_mut(id)
+            .settings
+            .insert(key.to_string(), value);
+        self.settings.save();
+        let cfg = self.settings.plugin_config(id);
+        let snapshot = self.plugin_snapshot();
+        self.plugins.notify_config_changed(id, &cfg, &snapshot);
+        cx.notify();
+    }
+
+    /// Follows the mouse in use: connects it if unread and notifies enabled plugins.
+    /// Event-driven via `active_mouse::subscribe()` (zero idle polling).
+    fn watch_active_mouse(&mut self, cx: &mut Context<Self>) {
+        use futures::StreamExt as _;
+        let mut rx = crate::active_mouse::subscribe();
         cx.spawn(async move |view, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move {
-                    if enabled { presence.enable() } else { presence.disable() }
-                })
-                .await;
-            let _ = view.update(cx, |v: &mut Self, cx| {
-                let connected = enabled && result.is_ok();
-                v.discord_error = result.err().map(|error| {
-                    if enabled {
-                        format!("Discord Rich Presence is on but unavailable: {error}. Is Discord running?")
-                    } else {
-                        format!("Could not disconnect from Discord: {error}")
+            while let Some(active) = rx.next().await {
+                let updated = view.update(cx, |v: &mut Self, cx| {
+                    // Not while a device page is open: connecting moves the selection.
+                    let unread = v.devices.open.is_none()
+                        && v.devices.writing.is_none()
+                        && v.devices.tiles.iter().any(|t| {
+                            Some(&t.key) == active.as_ref()
+                                && !t.keyboard
+                                && matches!(t.status, TileStatus::Idle | TileStatus::Failed(_))
+                        });
+                    if let (true, Some(key)) = (unread, &active) {
+                        v.connect_tile(key, false, cx);
+                    }
+                    v.refresh_presence(cx);
+                    if v.plugins.any_enabled() {
+                        cx.notify();
                     }
                 });
-                if connected {
-                    v.refresh_presence(cx);
+                if updated.is_err() {
+                    return;
                 }
-                cx.notify();
-            });
+            }
         })
         .detach();
     }
@@ -881,7 +879,17 @@ impl AppView {
         }
         if page == Page::Plugins {
             self.installed_themes = crate::marketplace::list_installed_themes();
+            let snapshot = self.plugin_snapshot();
+            self.plugins.reload_community(&self.settings.plugins, &snapshot);
         }
+        cx.notify();
+    }
+
+    /// Opens a specific plugin's configuration page on the Marketplace tab.
+    pub fn open_plugin(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.page = Page::Plugins;
+        self.marketplace_tab = plugins_page::MarketplaceTab::Plugins;
+        self.plugin_open = Some(id.to_string());
         cx.notify();
     }
 
@@ -1137,6 +1145,7 @@ impl Render for AppView {
         self.ensure_text_controls(window, cx);
         self.ensure_macro_recorder(cx);
         self.prepare_supported_page(window, cx);
+        self.prepare_marketplace_page(window, cx);
         self.ensure_name_editor(window, cx);
         self.ensure_device_name_editor(window, cx);
         self.ensure_curve_editor(window, cx);
@@ -1244,24 +1253,5 @@ impl Render for AppView {
         // Last, so a message is never drawn underneath the page.
         .children(toast)
         .children(confirm)
-    }
-}
-
-#[cfg(test)]
-mod presence_device_tests {
-    use super::choose_presence_device;
-
-    #[test]
-    fn discord_presence_follows_active_mouse_and_ignores_idle_wired_mouse() {
-        let tiles = [("wired", true), ("wireless", true)];
-        // Using the wireless mouse ignores the idle wired mouse listed first.
-        assert_eq!(choose_presence_device(&tiles, Some("wireless"), Some("wired"), true), Some(1));
-        // Using an unsupported mouse does not fall back to an idle wired mouse.
-        assert_eq!(choose_presence_device(&tiles, Some("other"), Some("wired"), true), None);
-        // Before any movement is observed, falls back to the open mouse or first mouse.
-        assert_eq!(choose_presence_device(&tiles, None, Some("wireless"), true), Some(1));
-        assert_eq!(choose_presence_device(&tiles, None, None, true), Some(0));
-        // Without raw-input tracking, uses open or first connected mouse.
-        assert_eq!(choose_presence_device(&tiles, Some("wireless"), Some("wired"), false), Some(0));
     }
 }
