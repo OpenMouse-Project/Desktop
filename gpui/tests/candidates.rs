@@ -44,20 +44,20 @@ globalThis.__fakeInterfaces = [
 ];
 "#;
 
-/// Runs `listCandidates` in the bundle against the stub host and returns the
-/// parsed candidate array.
-fn list_candidates() -> serde_json::Value {
+/// Evaluates one `__api` promise expression in the bundle against the stub
+/// host and returns its JSON string result.
+fn evaluate(expression: &str) -> String {
     let runtime = Runtime::new().expect("runtime");
     let context = Context::full(&runtime).expect("context");
     let json = context
         .with(|ctx| -> rquickjs::Result<String> {
             ctx.eval::<(), _>(STUB)?;
             ctx.eval::<(), _>(BUNDLE)?;
-            ctx.eval::<(), _>(
-                "__api.listCandidates().then(s => { globalThis.__done = s; }, \
-                 e => { globalThis.__error = String((e && e.stack) || e); })",
-            )?;
-            // Pump promise continuations until the listing settles: the stub
+            ctx.eval::<(), _>(format!(
+                "{expression}.then(s => {{ globalThis.__done = s; }}, \
+                 e => {{ globalThis.__error = String((e && e.stack) || e); }})"
+            ))?;
+            // Pump promise continuations until the call settles: the stub
             // host answers every invoke immediately, so this terminates.
             for _ in 0..100_000 {
                 if ctx.globals().contains_key("__done")? || ctx.globals().contains_key("__error")? {
@@ -73,7 +73,14 @@ fn list_candidates() -> serde_json::Value {
             Ok(ctx.globals().get::<_, Option<String>>("__done")?.unwrap_or_default())
         })
         .expect("bundle runs");
-    assert!(!json.is_empty() && !json.starts_with("__error__"), "listCandidates settles: {json}");
+    assert!(!json.is_empty() && !json.starts_with("__error__"), "{expression} settles: {json}");
+    json
+}
+
+/// Runs `listCandidates` in the bundle against the stub host and returns the
+/// parsed candidate array.
+fn list_candidates() -> serde_json::Value {
+    let json = evaluate("__api.listCandidates()");
     serde_json::from_str(&json).expect("candidate list parses")
 }
 
@@ -94,4 +101,27 @@ fn atk_a9_plus_2_0_is_listed_without_report_ids_on_its_config_collection() {
     assert!(listed.contains(&"373b:1216"), "ATK A9 Plus 2.0+ receiver (1216) listed, got {listed:?}");
     // An ff05 collection alone never claims an unknown pid.
     assert!(!listed.contains(&"373b:9999"), "unknown pid (9999) not listed, got {listed:?}");
+}
+
+#[test]
+fn atk_a9_plus_2_0_artwork_resolves_by_key_and_by_driver_name() {
+    let art = |args: &str| -> serde_json::Value {
+        let json = evaluate(&format!("__api.deviceImage({args})"));
+        serde_json::from_str(&json).expect("artwork result parses")
+    };
+
+    // By USB key (wired and receiver), served from the bundled local override
+    // until the render is uploaded to img.openmouse.app.
+    for key in ["373b:1263", "373b:1216"] {
+        let result = art(&format!(r#"JSON.stringify(["{key}", "ATK A9 Plus 2.0+"])"#));
+        assert_eq!(result["filename"], "atk-a9-plus-2-0.png", "{key} artwork");
+        assert_eq!(result["url"], "/devices/atk-a9-plus-2-0.png", "{key} artwork url");
+        assert!(result["art"].is_object(), "{key} artwork has placement bounds");
+    }
+    // By driver-reported product string, as a shared receiver is named.
+    let by_name = art(r#"JSON.stringify([null, "ATK A9 PLUS 2.0 NK"])"#);
+    assert_eq!(by_name["filename"], "atk-a9-plus-2-0.png");
+    // The plain A9 Plus is a different revision and keeps the placeholder path.
+    let plain = art(r#"JSON.stringify([null, "ATK A9 Plus"])"#);
+    assert_ne!(plain["filename"], "atk-a9-plus-2-0.png");
 }
