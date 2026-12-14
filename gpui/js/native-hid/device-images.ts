@@ -424,6 +424,7 @@ function resolveDeviceImageFilename(key: string | null | undefined, displayName:
   if (/\bstarlight\s*x\b/i.test(displayName)) return "finalmouse-slx.png";
   if (/\b(finalmouse|starlight|ulx)\b/i.test(displayName)) return "finalmouse-ulx.png";
   if (/\bbeast\s*max\b/i.test(displayName)) return "wlmouse-beast-max.png";
+  if (/\baqirys\s*polaris\b/i.test(displayName)) return "aqirys-polaris.png";
   return "unknown-device.png";
 }
 
