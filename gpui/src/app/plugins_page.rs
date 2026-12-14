@@ -251,7 +251,6 @@ impl AppView {
                                         this.marketplace_auth_modal = false;
                                         this.marketplace_signing_in = false;
                                         this.pending_upload_theme = None;
-                                        this.pending_upload_plugin = None;
                                         cx.notify();
                                     })),
                             )
@@ -287,12 +286,10 @@ impl AppView {
             )
     }
 
-    /// Reloads local `.css` themes and community plugins, and fetches the latest
-    /// remote Marketplace catalog in the background.
+    /// Reloads local `.css` themes and fetches the latest remote Marketplace
+    /// catalog in the background.
     pub(super) fn refresh_marketplace(&mut self, cx: &mut Context<Self>) {
         self.installed_themes = crate::marketplace::list_installed_themes();
-        let snapshot = self.plugin_snapshot();
-        self.plugins.reload_community(&self.settings.plugins, &snapshot);
         if self.marketplace_loading {
             cx.notify();
             return;
@@ -307,110 +304,6 @@ impl AppView {
             let _ = view.update(cx, |this: &mut Self, cx| {
                 this.marketplace_catalog = catalog;
                 this.marketplace_loading = false;
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    fn install_catalog_plugin(
-        &mut self,
-        entry: crate::marketplace::MarketplacePlugin,
-        cx: &mut Context<Self>,
-    ) {
-        if self.marketplace_busy_id.is_some() {
-            return;
-        }
-        let id = entry.id.clone();
-        let name = entry.name.clone();
-        self.marketplace_busy_id = Some(id);
-        cx.notify();
-        cx.spawn(async move |view, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move {
-                    let bundle = crate::marketplace::fetch_plugin_bundle(&entry)?;
-                    crate::marketplace::install_plugin_bundle(&bundle)
-                })
-                .await;
-            let _ = view.update(cx, |this: &mut Self, cx| {
-                this.marketplace_busy_id = None;
-                match result {
-                    Ok(dir) => match this.plugins.register_community_dir(&dir) {
-                        Ok(_) => {
-                            this.show_toast(format!("Installed plugin: {name}"), false, cx);
-                        }
-                        Err(err) => {
-                            this.show_toast(format!("Couldn't load plugin: {err}"), true, cx);
-                        }
-                    },
-                    Err(err) => {
-                        this.show_toast(format!("Couldn't install plugin: {err}"), true, cx);
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    fn uninstall_plugin(&mut self, id: &str, name: &str, cx: &mut Context<Self>) {
-        if let Err(err) = self.plugins.uninstall(id) {
-            self.show_toast(err, true, cx);
-            return;
-        }
-        self.settings.plugins.remove(id);
-        self.settings.save();
-        if self.plugin_open.as_deref() == Some(id) {
-            self.plugin_open = None;
-        }
-        self.show_toast(format!("Removed plugin: {name}"), false, cx);
-        cx.notify();
-    }
-
-    pub(super) fn upload_local_plugin(
-        &mut self,
-        id: String,
-        name: String,
-        dir: std::path::PathBuf,
-        cx: &mut Context<Self>,
-    ) {
-        if self.marketplace_busy_id.is_some() {
-            return;
-        }
-        let Some(session) = self.settings.marketplace_session.clone() else {
-            self.pending_upload_plugin = Some((id, name, dir));
-            self.marketplace_auth_modal = true;
-            cx.notify();
-            return;
-        };
-        self.marketplace_busy_id = Some(id);
-        cx.notify();
-        cx.spawn(async move |view, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move { crate::marketplace::submit_plugin(&dir, &session.token) })
-                .await;
-            let _ = view.update(cx, |this: &mut Self, cx| {
-                this.marketplace_busy_id = None;
-                match result {
-                    Ok(status) => {
-                        let msg = if status == "pending" {
-                            format!("Submitted plugin “{name}” for review!")
-                        } else {
-                            format!("Published plugin “{name}” to Marketplace!")
-                        };
-                        this.show_toast(msg, false, cx);
-                        this.refresh_marketplace(cx);
-                    }
-                    Err(err) => {
-                        if err.contains("Sign in with Discord") {
-                            this.settings.marketplace_session = None;
-                            this.settings.save();
-                        }
-                        this.show_toast(format!("Plugin upload failed: {err}"), true, cx);
-                    }
-                }
                 cx.notify();
             });
         })
@@ -485,9 +378,6 @@ impl AppView {
                         if let Some(pending) = this.pending_upload_theme.take() {
                             this.show_toast(format!("Signed in as {name} - publishing theme…"), false, cx);
                             this.upload_local_theme(pending, cx);
-                        } else if let Some((id, pname, dir)) = this.pending_upload_plugin.take() {
-                            this.show_toast(format!("Signed in as {name} - publishing plugin…"), false, cx);
-                            this.upload_local_plugin(id, pname, dir, cx);
                         } else {
                             this.show_toast(format!("Signed in as {name}"), false, cx);
                         }
@@ -1579,108 +1469,13 @@ impl AppView {
         let muted = cx.theme().muted_foreground;
         let accent = cx.theme().primary;
         let border = cx.theme().border;
-        let danger = cx.theme().danger;
         let style = crate::theme::active_style();
         let surface = style.card_surface(cx);
         let card_radius = style.radius_lg();
         let card_bw = px(style.border_width());
         let card_border = style.border_color(border, 0.55);
 
-        let toolbar = h_flex()
-            .gap_3()
-            .flex_wrap()
-            .items_center()
-            .justify_between()
-            .child(
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .child(
-                        div()
-                            .id("new-plugin-template")
-                            .h(px(32.))
-                            .px_3()
-                            .rounded_lg()
-                            .border_1()
-                            .border_color(Hsla { a: 0.5, ..accent })
-                            .bg(Hsla { a: 0.18, ..accent })
-                            .hover(move |b| b.bg(Hsla { a: 0.28, ..accent }))
-                            .cursor_pointer()
-                            .flex()
-                            .items_center()
-                            .gap_1p5()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(fg)
-                            .child(Icon::new(IconName::Plus).size(px(13.)).text_color(accent))
-                            .child("Create plugin")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                match crate::marketplace::create_starter_plugin() {
-                                    Ok(dir) => {
-                                        match this.plugins.register_community_dir(&dir) {
-                                            Ok(m) => {
-                                                this.show_toast(
-                                                    format!("Created starter plugin “{}”", m.name),
-                                                    false,
-                                                    cx,
-                                                );
-                                            }
-                                            Err(err) => this.show_toast(err, true, cx),
-                                        }
-                                        cx.notify();
-                                    }
-                                    Err(err) => this.show_toast(err, true, cx),
-                                }
-                            })),
-                    )
-                    .child(
-                        Button::new("open-plugins-folder")
-                            .compact()
-                            .icon(IconName::FolderOpen)
-                            .label("Plugins folder")
-                            .on_click(cx.listener(|_, _, _, _| {
-                                crate::marketplace::open_plugins_folder();
-                            })),
-                    )
-                    .child(
-                        Button::new("refresh-plugins-marketplace")
-                            .compact()
-                            .label(if self.marketplace_loading { "Refreshing…" } else { "Refresh" })
-                            .disabled(self.marketplace_loading)
-                            .on_click(cx.listener(|this, _, _, cx| this.refresh_marketplace(cx))),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .when_some(self.settings.marketplace_session.clone(), |row, session| {
-                        row.child(
-                            h_flex()
-                                .gap_2()
-                                .items_center()
-                                .pl_2p5()
-                                .pr_1p5()
-                                .py_1()
-                                .rounded_lg()
-                                .border_1()
-                                .border_color(Hsla { a: 0.45, ..border })
-                                .bg(Hsla { a: 0.05, ..fg })
-                                .child(img(super::chrome::themed_discord(accent)).w(px(14.)).h(px(11.)))
-                                .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(fg).child(session.username))
-                                .child(
-                                    Button::new("discord-sign-out-plugins")
-                                        .compact()
-                                        .ghost()
-                                        .label("Sign out")
-                                        .on_click(cx.listener(|this, _, _, cx| this.sign_out_discord(cx))),
-                                ),
-                        )
-                    }),
-            );
-
-        // Installed plugins (official always-installed built-ins + installed community plugins).
-        let mut installed_grid = h_flex().flex_wrap().gap_4().items_stretch();
+        let mut grid = h_flex().flex_wrap().gap_4().items_stretch();
         for plugin in self.plugins.list() {
             let m = plugin.manifest();
             let id = m.id.clone();
@@ -1688,27 +1483,17 @@ impl AppView {
             let status = plugin.status();
             let active = status.is_running();
             let is_enabled = self.settings.is_plugin_enabled(&id);
-            let is_builtin = m.builtin;
-            let is_busy = self.marketplace_busy_id.as_deref() == Some(id.as_str());
-            let js_dir = plugin
-                .as_any()
-                .downcast_ref::<crate::plugins::js_runtime::JsPlugin>()
-                .map(|j| j.dir().clone());
             let open_id = id.clone();
             let open_id_btn = id.clone();
             let toggle_id = id.clone();
-            let remove_id = id.clone();
-            let remove_name = name.clone();
-            let upload_id = id.clone();
-            let upload_name = name.clone();
 
-            let meta_line = if is_builtin {
+            let meta_line = if m.builtin {
                 format!("by {} · Official", m.author)
             } else {
                 format!("by {} · v{}", m.author, m.version)
             };
 
-            installed_grid = installed_grid.child(
+            grid = grid.child(
                 div()
                     .id(SharedString::from(format!("plugin-tile-{id}")))
                     .w(px(card_w))
@@ -1791,58 +1576,14 @@ impl AppView {
                                         cx.notify();
                                     })),
                             )
-                            .when(is_builtin, |row| {
-                                row.child(
-                                    Button::new(SharedString::from(format!("toggle-plugin-{id}")))
-                                        .compact()
-                                        .label(if is_enabled { "Disable" } else { "Enable" })
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.set_plugin_enabled(&toggle_id, !is_enabled, cx);
-                                        })),
-                                )
-                            })
-                            .when_some(js_dir, |row, dir| {
-                                row.child(
-                                    Button::new(SharedString::from(format!("upload-plugin-{id}")))
-                                        .compact()
-                                        .disabled(is_busy)
-                                        .label(if is_busy { "Uploading…" } else { "Upload" })
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.upload_local_plugin(
-                                                upload_id.clone(),
-                                                upload_name.clone(),
-                                                dir.clone(),
-                                                cx,
-                                            );
-                                        })),
-                                )
-                                .child(
-                                    div()
-                                        .id(SharedString::from(format!("remove-plugin-{id}")))
-                                        .h(px(32.))
-                                        .px_3()
-                                        .rounded_lg()
-                                        .border_1()
-                                        .border_color(Hsla { a: 0.45, ..border })
-                                        .bg(Hsla { a: 0.05, ..fg })
-                                        .hover(move |b| {
-                                            b.border_color(Hsla { a: 0.55, ..danger })
-                                                .bg(Hsla { a: 0.14, ..danger })
-                                                .text_color(danger)
-                                        })
-                                        .cursor_pointer()
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .text_xs()
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(muted)
-                                        .child("Remove")
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.uninstall_plugin(&remove_id, &remove_name, cx);
-                                        })),
-                                )
-                            }),
+                            .child(
+                                Button::new(SharedString::from(format!("toggle-plugin-{id}")))
+                                    .compact()
+                                    .label(if is_enabled { "Disable" } else { "Enable" })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.set_plugin_enabled(&toggle_id, !is_enabled, cx);
+                                    })),
+                            ),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.plugin_open = Some(open_id.clone());
@@ -1851,136 +1592,7 @@ impl AppView {
             );
         }
 
-        let mut col = div()
-            .flex()
-            .flex_col()
-            .gap_6()
-            .child(toolbar)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child("Installed plugins"))
-                    .child(installed_grid),
-            );
-
-        // Remote community plugins from the Marketplace catalog that aren't installed yet.
-        let available_catalog: Vec<&crate::marketplace::MarketplacePlugin> = self
-            .marketplace_catalog
-            .plugins
-            .iter()
-            .filter(|entry| !entry.builtin && !self.plugins.is_installed(&entry.id))
-            .collect();
-
-        if !available_catalog.is_empty() {
-            let mut catalog_grid = h_flex().flex_wrap().gap_4().items_stretch();
-            for entry in available_catalog {
-                let id = entry.id.clone();
-                let is_busy = self.marketplace_busy_id.as_deref() == Some(id.as_str());
-                let install_entry = (*entry).clone();
-                catalog_grid = catalog_grid.child(
-                    div()
-                        .w(px(card_w))
-                        .flex()
-                        .flex_col()
-                        .justify_between()
-                        .gap(style.card_gap())
-                        .p(style.card_padding())
-                        .rounded(card_radius)
-                        .border(card_bw)
-                        .border_color(card_border)
-                        .bg(surface)
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap_3()
-                                .child(self.render_plugin_banner(&id, &entry.icon, &entry.name, cx))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .gap_1()
-                                        .child(
-                                            h_flex()
-                                                .gap_1p5()
-                                                .items_center()
-                                                .child(
-                                                    div()
-                                                        .text_base()
-                                                        .font_weight(FontWeight::SEMIBOLD)
-                                                        .text_color(fg)
-                                                        .truncate()
-                                                        .child(entry.name.clone()),
-                                                )
-                                                .when(entry.verified, |r| {
-                                                    r.child(
-                                                        Icon::new(IconName::BadgeCheck)
-                                                            .size(px(14.))
-                                                            .text_color(accent),
-                                                    )
-                                                }),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(muted)
-                                                .child(format!("by {} · v{}", entry.author, entry.version)),
-                                        )
-                                        .when(!entry.description.is_empty(), |d| {
-                                            d.child(div().text_xs().text_color(muted).child(entry.description.clone()))
-                                        })
-                                        .when(!entry.permissions.is_empty(), |c| {
-                                            c.child(h_flex().gap_1().flex_wrap().pt_1().children(
-                                                entry
-                                                    .permissions
-                                                    .iter()
-                                                    .map(|p| Tag::secondary().small().child(p.label())),
-                                            ))
-                                        }),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("install-plugin-{id}")))
-                                .w_full()
-                                .h(px(32.))
-                                .rounded_lg()
-                                .border_1()
-                                .border_color(Hsla { a: 0.45, ..accent })
-                                .bg(Hsla { a: 0.18, ..accent })
-                                .hover(move |b| b.bg(Hsla { a: 0.28, ..accent }))
-                                .cursor_pointer()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_xs()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(fg)
-                                .child(if is_busy { "Installing…" } else { "Install" })
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.install_catalog_plugin(install_entry.clone(), cx);
-                                })),
-                        ),
-                );
-            }
-            col = col.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child("Community Marketplace"))
-                    .child(catalog_grid),
-            );
-        }
-
-        col.child(
-            div()
-                .text_xs()
-                .text_color(muted)
-                .child("Drop any community plugin folder (plugin.json + main.js) into the plugins folder and click Refresh to load it immediately."),
-        )
+        div().flex().flex_col().gap_4().child(grid)
     }
 
     fn render_plugin_detail(&self, plugin_id: &str, cx: &mut Context<Self>) -> Div {

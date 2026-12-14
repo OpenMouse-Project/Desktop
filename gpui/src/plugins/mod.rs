@@ -1,12 +1,10 @@
-//! OpenMouse Plugin System.
+//! OpenMouse Native Plugin System.
 //!
-//! Official first-party plugins ([`obs::ObsPlugin`] and [`discord::DiscordPlugin`])
-//! run natively in Rust for maximum performance and are always installed.
-//! Community Marketplace plugins run in a sandboxed, event-driven QuickJS
-//! runtime ([`js_runtime::JsPlugin`]) implementing the same [`Plugin`] trait.
+//! Plugins run natively in Rust for maximum performance (direct USB/HID, audio,
+//! local HTTP, Discord IPC, and 60fps GPUI device panels) and share a unified
+//! [`Plugin`] trait, manifest, settings persistence, and Marketplace UI.
 
 pub mod discord;
-pub mod js_runtime;
 pub mod manifest;
 pub mod obs;
 pub mod registry;

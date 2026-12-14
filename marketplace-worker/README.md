@@ -42,16 +42,4 @@ curl -X POST https://marketplace.openmouse.app/api/admin/themes/<id>/approve \
 # Remove a theme
 curl -X DELETE https://marketplace.openmouse.app/api/admin/themes/<id> \
   -H "Authorization: Bearer $ADMIN_TOKEN"
-
-# Approve a pending community plugin
-curl -X POST https://marketplace.openmouse.app/api/admin/plugins/<id>/approve \
-  -H "Authorization: Bearer $ADMIN_TOKEN"
-
-# Toggle "Verified by OpenMouse" on a plugin
-curl -X POST https://marketplace.openmouse.app/api/admin/plugins/<id>/verify \
-  -H "Authorization: Bearer $ADMIN_TOKEN"
-
-# Remove a plugin
-curl -X DELETE https://marketplace.openmouse.app/api/admin/plugins/<id> \
-  -H "Authorization: Bearer $ADMIN_TOKEN"
 ```
