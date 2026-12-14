@@ -33,7 +33,11 @@ impl Kind {
 /// A bare file name with one of `extensions` (exact, as goxlr-utility lists
 /// them), or None for anything that could leave the folder or match others.
 pub fn confined_name<'a>(name: &'a str, extensions: &[&str]) -> Option<&'a str> {
-    let unsafe_char = |c: char| c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '[' | ']' | '"' | '<' | '>' | '|');
+    literal_name(name, extensions).filter(|name| !name.contains(['[', ']']))
+}
+
+fn literal_name<'a>(name: &'a str, extensions: &[&str]) -> Option<&'a str> {
+    let unsafe_char = |c: char| c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|');
     if name.is_empty() || name.len() > 255 || name.starts_with('.') || name.contains(unsafe_char) {
         return None;
     }
@@ -65,7 +69,7 @@ fn add_to(directory: PathBuf, kind: Kind, source: &Path) -> Result<String, Strin
         _ => e.to_string(),
     })?;
     let copied = std::io::copy(&mut std::io::Read::take(&mut input, kind.limit() + 1), &mut out);
-    if !matches!(copied, Ok(n) if n <= kind.limit()) {
+    if !matches!(copied, Ok(n) if n > 0 && n <= kind.limit()) {
         drop(out);
         let _ = std::fs::remove_file(&target);
         return Err(match copied {
@@ -77,7 +81,7 @@ fn add_to(directory: PathBuf, kind: Kind, source: &Path) -> Result<String, Strin
 }
 
 pub fn icon_path(name: &str) -> Option<PathBuf> {
-    let name = confined_name(name, ICON_EXTENSIONS)?;
+    let name = literal_name(name, ICON_EXTENSIONS)?;
     let path = super::paths()?.icons.join(name);
     path.exists().then_some(path)
 }
@@ -98,7 +102,7 @@ fn sample_in(root: PathBuf, name: &str) -> Option<PathBuf> {
 /// `name` as a path under the samples folder, or None if any part could leave it.
 fn relative_sample(name: &str) -> Option<PathBuf> {
     let mut parts: Vec<&str> = name.split(['/', '\\']).collect();
-    let file = confined_name(parts.pop()?, SAMPLE_EXTENSIONS)?;
+    let file = literal_name(parts.pop()?, SAMPLE_EXTENSIONS)?;
     let folder_ok = |part: &&str| !part.is_empty() && !part.starts_with('.') && !part.contains([':', '*', '?', '"', '<', '>', '|', '\0']);
     parts.iter().all(folder_ok).then(|| parts.iter().collect::<PathBuf>().join(file))
 }
@@ -121,6 +125,8 @@ mod tests {
     fn sample_paths_keep_their_folder_but_stay_inside() {
         assert_eq!(relative_sample("Drums/Kick.wav"), Some(PathBuf::from("Drums").join("Kick.wav")));
         assert_eq!(relative_sample("Kick.wav"), Some(PathBuf::from("Kick.wav")));
+        assert_eq!(relative_sample("Drums/Kick [v2].wav"), Some(PathBuf::from("Drums").join("Kick [v2].wav")));
+        assert_eq!(confined_name("Kick [v2].wav", SAMPLE_EXTENSIONS), None);
         for name in ["../Kick.wav", "Drums/../../x.wav", "/Kick.wav", "C:/x.wav", "Drums//Kick.wav", ".git/x.wav"] {
             assert_eq!(relative_sample(name), None, "{name:?}");
         }

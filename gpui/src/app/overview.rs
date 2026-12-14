@@ -396,9 +396,9 @@ impl AppView {
             .iter()
             .map(|(serial, name, mini)| {
                 let open = |serial: String| {
-                    move |this: &mut Self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>| {
+                    move |this: &mut Self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>| {
                         this.goxlr_device = Some(serial.clone());
-                        this.goxlr_panel = None;
+                        this.close_goxlr_panel(window, cx);
                         cx.notify();
                     }
                 };

@@ -241,6 +241,24 @@ fn usb_device(hidraw: &Path) -> Option<PathBuf> {
         .map(Path::to_path_buf)
 }
 
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn goxlr_nodes(usb_devices: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(usb_devices) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| {
+            let dir = entry.path();
+            let read = |name: &str| fs::read_to_string(dir.join(name)).ok().map(|text| text.trim().to_string());
+            let goxlr = read("idVendor")? == "1220" && matches!(read("idProduct")?.as_str(), "8fe0" | "8fe4");
+            let bus: u16 = read("busnum")?.parse().ok()?;
+            let device: u16 = read("devnum")?.parse().ok()?;
+            goxlr.then(|| PathBuf::from(format!("/dev/bus/usb/{bus:03}/{device:03}")))
+        })
+        .collect()
+}
+
 /// Whether the USB device at `usb` (a sysfs directory) has a HID interface
 /// that is a boot-protocol mouse or describes a Generic Desktop Mouse.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -353,11 +371,11 @@ mod imp {
 
     use anyhow::{Context, Result, bail};
 
-    use super::{HELPER, INSTALL_SCRIPT, has_mouse_interface, rule, usb_device};
+    use super::{HELPER, INSTALL_SCRIPT, goxlr_nodes, has_mouse_interface, rule, usb_device};
 
-    /// The `/dev/hidraw*` nodes of USB mice and receivers that OpenMouse Desktop
-    /// cannot open for reading and writing. Empty when all are reachable or none
-    /// are plugged in.
+    /// The `/dev/hidraw*` nodes of USB mice and receivers, and the GoXLR's USB
+    /// node while its plugin is on, that OpenMouse Desktop cannot open for
+    /// reading and writing. Empty when all are reachable or none are plugged in.
     pub fn blocked_devices() -> Vec<String> {
         let Ok(entries) = fs::read_dir("/sys/class/hidraw") else {
             return Vec::new();
@@ -378,6 +396,14 @@ mod imp {
             .collect();
         if crate::macro_runner::plays_macros() && !accessible(Path::new("/dev/uinput")) {
             blocked.push("/dev/uinput".to_string());
+        }
+        if openmouse_goxlr::enabled() {
+            blocked.extend(
+                goxlr_nodes(Path::new("/sys/bus/usb/devices"))
+                    .into_iter()
+                    .filter(|node| !accessible(node))
+                    .map(|node| node.display().to_string()),
+            );
         }
         blocked.sort();
         blocked
@@ -437,6 +463,26 @@ pub use imp::{blocked_devices, install_rule};
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn goxlr_usb_nodes_come_from_the_sysfs_bus_and_device_numbers() {
+        let root = std::env::temp_dir().join(format!("openmouse-goxlr-sysfs-{}", std::process::id()));
+        let device = |name: &str, vendor: &str, product: &str, bus: &str, number: &str| {
+            let dir = root.join(name);
+            fs::create_dir_all(&dir).unwrap();
+            for (file, text) in [("idVendor", vendor), ("idProduct", product), ("busnum", bus), ("devnum", number)] {
+                fs::write(dir.join(file), format!("{text}\n")).unwrap();
+            }
+        };
+        device("1-1", "1220", "8fe4", "1", "7");
+        device("1-2", "046d", "c539", "1", "8");
+        device("2-3", "1220", "8fe0", "2", "12");
+        fs::create_dir_all(root.join("1-1.interface")).unwrap();
+        let mut nodes = goxlr_nodes(&root);
+        nodes.sort();
+        let _ = fs::remove_dir_all(&root);
+        assert_eq!(nodes, [PathBuf::from("/dev/bus/usb/001/007"), PathBuf::from("/dev/bus/usb/002/012")]);
+    }
 
     /// The text between `<<'MARKER'` and `MARKER` in install-linux.sh.
     fn installer_heredoc(marker: &str) -> String {

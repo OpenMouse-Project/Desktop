@@ -737,6 +737,12 @@ impl AppView {
     }
 
     /// Enables or disables a plugin by id and persists its config.
+    fn close_goxlr_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(panel) = self.goxlr_panel.take() {
+            panel.update(cx, |panel, _| panel.release_pictures(window));
+        }
+    }
+
     pub(super) fn set_plugin_enabled(&mut self, id: &str, enabled: bool, cx: &mut Context<Self>) {
         self.settings.plugin_config_mut(id).enabled = enabled;
         self.settings.save();
@@ -744,6 +750,9 @@ impl AppView {
         let snapshot = self.plugin_snapshot();
         if let Err(err) = self.plugins.set_enabled(id, enabled, &cfg, &snapshot) {
             self.show_toast(err, true, cx);
+        }
+        if cfg!(target_os = "linux") && enabled && id == crate::plugins::PLUGIN_ID_GOXLR {
+            self.scan_devices(cx);
         }
         cx.notify();
     }
@@ -1250,7 +1259,7 @@ impl Render for AppView {
         }
         let on_device_page = self.page == Page::Overview && self.goxlr_device.is_some();
         if !goxlr_on || !on_device_page {
-            self.goxlr_panel = None;
+            self.close_goxlr_panel(window, cx);
         } else if self.goxlr_panel.is_none() {
             let serial = self.goxlr_device.clone();
             self.goxlr_panel = Some(cx.new(|cx| {

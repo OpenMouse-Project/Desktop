@@ -472,6 +472,7 @@ impl GoxlrPanel {
 
     pub fn pick_serial(&mut self, serial: String, cx: &mut Context<Self>) {
         self.picked_serial = Some(serial);
+        self.saved = None;
         self.mic_level = None;
         self.mic_target = None;
         self.sliders.clear();
@@ -505,6 +506,7 @@ impl GoxlrPanel {
     }
 
     fn request_then(&mut self, requests: Vec<DaemonRequest>, saved: Option<String>, cx: &mut Context<Self>) {
+        let serial = self.serial();
         cx.spawn(async move |this, cx| {
             let mut failed = None;
             for request in requests {
@@ -523,7 +525,7 @@ impl GoxlrPanel {
                 }
                 if let Some(error) = failed {
                     panel.show_error(trf("The GoXLR did not accept the change: {}", &[&error.to_string()]), cx);
-                } else if let Some(key) = saved {
+                } else if let Some(key) = saved.filter(|_| panel.serial() == serial) {
                     panel.show_saved(key, cx);
                 }
                 cx.notify();
@@ -620,6 +622,12 @@ impl GoxlrPanel {
         .detach();
     }
 
+    pub(in crate::app) fn release_pictures(&mut self, window: &mut Window) {
+        for (_, old) in self.picture.take().into_iter().flat_map(|(_, images)| images) {
+            let _ = window.drop_image(old);
+        }
+    }
+
     fn picture_for(&mut self, ctx: &Ctx, window: &mut Window) -> Option<Arc<RenderImage>> {
         let mut highlights = Vec::new();
         let channel = picture::Highlight::Channel(fader_number(self.fader));
@@ -644,10 +652,7 @@ impl GoxlrPanel {
         let same_size = (self.picture_drawn_h - (self.row_h + PICTURE_OVERHANG)).abs() < 1.0;
         let fresh = self.dragging.is_none() && same_size && self.picture.as_ref().is_some_and(|(shown, _)| *shown == key);
         if !fresh {
-            // Frees the old pictures' textures.
-            for (_, old) in self.picture.take().into_iter().flat_map(|(_, images)| images) {
-                let _ = window.drop_image(old);
-            }
+            self.release_pictures(window);
         }
         if let Some(image) = self.picture.as_ref().and_then(|(_, images)| images.get(&glow)) {
             return Some(image.clone());

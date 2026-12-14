@@ -284,6 +284,10 @@ fn begin_stop() -> Option<mpsc::Sender<EventTriggers>> {
     events
 }
 
+pub fn enabled() -> bool {
+    state().wanted
+}
+
 pub fn disable() {
     if let Some(events) = begin_stop() {
         let _ = events.try_send(EventTriggers::Stop(false));
