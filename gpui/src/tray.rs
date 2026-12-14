@@ -791,6 +791,8 @@ mod imp {
         Show,
         Quit,
         Battery(Option<BatteryStatus>),
+        #[cfg(windows)]
+        Taskbar(bool),
     }
 
     #[cfg(windows)]
@@ -1009,35 +1011,55 @@ mod imp {
             let status_item = status_item;
             let mut last_battery: Option<BatteryStatus> = None;
             while let Some(command) = queue.next().await {
-                match command {
-                    Command::Show => show(cx, window),
+                let status = match command {
+                    Command::Show => {
+                        show(cx, window);
+                        continue;
+                    }
                     Command::Quit => {
                         crate::macro_runner::shutdown();
                         cx.update(|cx| cx.quit());
+                        continue;
                     }
-                    Command::Battery(status) => {
-                        if status == last_battery {
-                            continue;
-                        }
-                        last_battery = status;
-                        let tooltip = format_tooltip(last_battery.as_ref());
-                        let _ = tray.set_tooltip(Some(&tooltip));
-                        status_item.set_text(format_menu_status(last_battery.as_ref()));
-                        match &last_battery {
-                            Some(b) => {
-                                let _ = tray.set_icon(
-                                    battery_icon(b.percent, b.charging, b.theme, b.alert_threshold, b.light_taskbar)
-                                        .or_else(platform::icon),
-                                );
-                                #[cfg(target_os = "macos")]
-                                tray.set_title(Some(format!("{}%", b.percent)));
-                            }
-                            None => {
-                                let _ = tray.set_icon(platform::icon());
-                                #[cfg(target_os = "macos")]
-                                tray.set_title(None::<&str>);
-                            }
-                        }
+                    Command::Battery(status) => status,
+                    #[cfg(windows)]
+                    Command::Taskbar(light) => last_battery.clone().map(|b| BatteryStatus { light_taskbar: light, ..b }),
+                };
+                if status == last_battery {
+                    continue;
+                }
+                last_battery = status;
+                let tooltip = format_tooltip(last_battery.as_ref());
+                let _ = tray.set_tooltip(Some(&tooltip));
+                status_item.set_text(format_menu_status(last_battery.as_ref()));
+                match &last_battery {
+                    Some(b) => {
+                        let _ = tray.set_icon(
+                            battery_icon(b.percent, b.charging, b.theme, b.alert_threshold, b.light_taskbar)
+                                .or_else(platform::icon),
+                        );
+                        #[cfg(target_os = "macos")]
+                        tray.set_title(Some(format!("{}%", b.percent)));
+                    }
+                    None => {
+                        let _ = tray.set_icon(platform::icon());
+                        #[cfg(target_os = "macos")]
+                        tray.set_title(None::<&str>);
+                    }
+                }
+            }
+        })
+        .detach();
+
+        #[cfg(windows)]
+        cx.spawn(async move |cx| {
+            let mut light = super::light_taskbar();
+            loop {
+                cx.background_executor().timer(std::time::Duration::from_secs(2)).await;
+                if super::light_taskbar() != light {
+                    light = !light;
+                    if let Some(commands) = COMMANDS.get() {
+                        let _ = commands.unbounded_send(Command::Taskbar(light));
                     }
                 }
             }
