@@ -2051,6 +2051,17 @@ impl AppView {
                     .child(self.discord_preview(&config, cx))
                     .child(div().pl(px(ROW_INDENT)).child(self.render_plugin_status(&status, cx)));
             } else {
+                let plugin_devs = self
+                    .plugins
+                    .get(plugin_id)
+                    .map(|p| p.devices())
+                    .unwrap_or_default();
+                let custom_ui = self.plugins.get(plugin_id).and_then(|p| p.ui_page(None));
+                let meters = self
+                    .plugins
+                    .get(plugin_id)
+                    .map(|p| p.meters())
+                    .unwrap_or_default();
                 card = card
                     .child(settings_divider(cx))
                     .child(div().pl(px(ROW_INDENT)).child(self.render_plugin_status(&status, cx)))
@@ -2062,7 +2073,30 @@ impl AppView {
                                 .text_color(cx.theme().muted_foreground)
                                 .child(note),
                         )
+                    })
+                    .when(!plugin_devs.is_empty(), |mut c| {
+                        let mut row = h_flex().pl(px(ROW_INDENT)).gap_2().flex_wrap();
+                        for dev in plugin_devs {
+                            let pid = plugin_id.to_string();
+                            let did = dev.id.clone();
+                            row = row.child(
+                                Button::new(SharedString::from(format!("open-cfg-dev-{plugin_id}-{}", dev.id)))
+                                    .compact()
+                                    .primary()
+                                    .label(format!("Open {}", dev.name))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.open_plugin_device(pid.clone(), did.clone(), cx);
+                                    })),
+                            );
+                        }
+                        c = c.child(row);
+                        c
                     });
+                if let Some(ui_page) = custom_ui {
+                    card = card.child(settings_divider(cx)).child(
+                        self.render_declarative_ui_page(plugin_id, None, &ui_page, &meters, cx),
+                    );
+                }
             }
         }
 

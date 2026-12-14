@@ -173,6 +173,78 @@ impl PluginManager {
         }
     }
 
+    /// Every virtual device currently registered by enabled plugins, paired
+    /// with its owning `(plugin_id, device)`.
+    pub fn all_plugin_devices(&self) -> Vec<(String, super::ui_schema::PluginDevice)> {
+        let mut out = Vec::new();
+        for plugin in &self.plugins {
+            let pid = plugin.manifest().id.clone();
+            if self.enabled_ids.get(&pid).copied().unwrap_or(false) {
+                for dev in plugin.devices() {
+                    out.push((pid.clone(), dev));
+                }
+            }
+        }
+        out
+    }
+
+    /// Dispatches a declarative UI control interaction back to its owning plugin.
+    pub fn dispatch_action(
+        &mut self,
+        plugin_id: &str,
+        device_id: Option<&str>,
+        action_id: &str,
+        value: serde_json::Value,
+    ) {
+        if let Some(plugin) = self.get_mut(plugin_id) {
+            plugin.on_action(device_id, action_id, value);
+        }
+    }
+
+    /// Notifies a plugin when one of its virtual device pages opens or closes.
+    pub fn set_device_visibility(&mut self, plugin_id: &str, device_id: Option<&str>) {
+        if let Some(plugin) = self.get_mut(plugin_id) {
+            plugin.on_device_visibility(device_id);
+        }
+    }
+
+    /// Combined revision counter across all enabled plugins (used to trigger UI
+    /// repaints only when a sidecar actually emits an update).
+    pub fn combined_ui_revision(&self) -> u64 {
+        let mut sum = 0u64;
+        for plugin in &self.plugins {
+            let id = plugin.manifest().id.as_str();
+            if self.enabled_ids.get(id).copied().unwrap_or(false) {
+                sum = sum.wrapping_add(plugin.ui_revision());
+            }
+        }
+        sum
+    }
+
+    /// True if at least one non-builtin sidecar plugin is currently enabled.
+    pub fn any_sidecar_enabled(&self) -> bool {
+        self.plugins.iter().any(|p| {
+            !p.manifest().builtin
+                && self
+                    .enabled_ids
+                    .get(p.manifest().id.as_str())
+                    .copied()
+                    .unwrap_or(false)
+        })
+    }
+
+    /// Drains any pending toast messages from all enabled plugins.
+    pub fn drain_toasts(&mut self) -> Vec<(String, bool)> {
+        let mut out = Vec::new();
+        for plugin in &mut self.plugins {
+            let id = plugin.manifest().id.as_str();
+            if self.enabled_ids.get(id).copied().unwrap_or(false) {
+                out.extend(plugin.drain_toasts());
+            }
+        }
+        out
+    }
+
     /// Registers (or hot-replaces on update) a downloaded native sidecar plugin.
     pub fn register_sidecar_dir(&mut self, dir: &Path) -> Result<PluginManifest, String> {
         let plugin = load_sidecar_from_dir(dir).ok_or_else(|| {

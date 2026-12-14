@@ -219,9 +219,35 @@ pub trait Plugin: Send {
     fn disable(&mut self);
     fn on_config_changed(&mut self, config: &PluginConfig, snapshot: &AppSnapshot);
     fn on_state_changed(&mut self, snapshot: &AppSnapshot);
-    /// Optional status summary shown in the plugin's detail page (used by community plugins).
+    /// Optional status summary shown in the plugin's detail page.
     fn detail_note(&self) -> Option<String> {
         None
+    }
+    /// Virtual devices registered by this plugin to appear on Overview.
+    fn devices(&self) -> Vec<super::ui_schema::PluginDevice> {
+        Vec::new()
+    }
+    /// Declarative rich UI page for either the plugin's Configure view (`None`)
+    /// or one of its registered devices (`Some(device_id)`).
+    fn ui_page(&self, _device_id: Option<&str>) -> Option<super::ui_schema::PluginUiPage> {
+        None
+    }
+    /// Latest high-frequency meter values (`meter_id -> 0.0..=1.0`).
+    fn meters(&self) -> super::ui_schema::MeterMap {
+        super::ui_schema::MeterMap::new()
+    }
+    /// Dispatches a user interaction from a declarative UI control back to the plugin.
+    fn on_action(&mut self, _device_id: Option<&str>, _action_id: &str, _value: serde_json::Value) {}
+    /// Tells the plugin which device page is currently visible (so it can stream
+    /// 60fps meters only while open and stay idle otherwise).
+    fn on_device_visibility(&mut self, _device_id: Option<&str>) {}
+    /// Drains any pending toast notifications `(message, is_error)` emitted by the plugin.
+    fn drain_toasts(&mut self) -> Vec<(String, bool)> {
+        Vec::new()
+    }
+    /// Monotonic revision counter bumped whenever devices, UI tree, meters, or status change.
+    fn ui_revision(&self) -> u64 {
+        0
     }
     fn as_any(&self) -> &dyn Any;
     fn as_any_mut(&mut self) -> &mut dyn Any;

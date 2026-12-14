@@ -11,6 +11,9 @@ impl AppView {
     /// Overview: the connected mouse and its artwork, read through the shared
     /// protocol drivers (`crate::hid`).
     pub(super) fn render_overview(&self, view_width: f32, view_height: f32, cx: &mut Context<Self>) -> AnyElement {
+        if let Some((plugin_id, device_id)) = &self.plugin_device_open {
+            return self.render_plugin_device_page(plugin_id, device_id, cx);
+        }
         if let Some(tile) = self
             .devices
             .open
@@ -361,6 +364,7 @@ impl AppView {
             .child(header)
             .when(!self.hid_blocked.is_empty(), |col| col.child(self.render_udev_card(cx)))
             .child(body)
+            .children(self.render_plugin_device_cards(cx))
             .into_any_element()
     }
 
