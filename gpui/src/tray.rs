@@ -18,10 +18,11 @@ pub enum TrayBatteryTheme {
     Pill,
     /// Plain percentage digits with no background or bar.
     Percent,
+    Badge,
 }
 
 impl TrayBatteryTheme {
-    pub const ALL: [Self; 4] = [Self::Classic, Self::Minimal, Self::Pill, Self::Percent];
+    pub const ALL: [Self; 5] = [Self::Classic, Self::Minimal, Self::Pill, Self::Percent, Self::Badge];
 
     pub fn as_str(self) -> &'static str {
         match self {
@@ -29,6 +30,7 @@ impl TrayBatteryTheme {
             Self::Minimal => "minimal",
             Self::Pill => "pill",
             Self::Percent => "percent",
+            Self::Badge => "badge",
         }
     }
 
@@ -37,6 +39,7 @@ impl TrayBatteryTheme {
             "minimal" => Self::Minimal,
             "pill" => Self::Pill,
             "percent" => Self::Percent,
+            "badge" => Self::Badge,
             _ => Self::Classic,
         }
     }
@@ -47,6 +50,7 @@ impl TrayBatteryTheme {
             Self::Minimal => "Minimal",
             Self::Pill => "Pill",
             Self::Percent => "Percent",
+            Self::Badge => "Badge",
         }
     }
 
@@ -56,6 +60,7 @@ impl TrayBatteryTheme {
             Self::Minimal => "Monochrome",
             Self::Pill => "Solid battery",
             Self::Percent => "Plain percentage",
+            Self::Badge => "Number in a pill",
         }
     }
 }
@@ -103,6 +108,7 @@ pub(crate) fn render_battery_rgba(
 ) -> Vec<u8> {
     match theme {
         TrayBatteryTheme::Percent => render_percent_rgba(percent, charging, alert_threshold, light),
+        TrayBatteryTheme::Badge => render_badge_rgba(percent, charging, alert_threshold, light, 2),
         TrayBatteryTheme::Pill => render_pill_battery_rgba(percent, charging, light),
         TrayBatteryTheme::Minimal => render_outline_battery_rgba(percent, charging, true, light),
         TrayBatteryTheme::Classic => render_outline_battery_rgba(percent, charging, false, light),
@@ -360,45 +366,126 @@ fn render_percent_rgba(percent: u8, charging: bool, alert_threshold: u8, light: 
     };
 
     let text_color = percent_text_color(percent, charging, alert_threshold, light);
+    let mut plot = |x: usize, y: usize| set_px(x, y, text_color);
 
-    const DIGITS_5X7: [[u8; 7]; 10] = [
-        [0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110],
-        [0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
-        [0b01110, 0b10001, 0b00001, 0b00110, 0b01000, 0b10000, 0b11111],
-        [0b01110, 0b10001, 0b00001, 0b00110, 0b00001, 0b10001, 0b01110],
-        [0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010],
-        [0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110],
-        [0b00110, 0b01000, 0b10000, 0b11110, 0b10001, 0b10001, 0b01110],
-        [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000],
-        [0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110],
-        [0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00010, 0b01100],
-    ];
-    const NARROW_ONE: [u8; 7] = [0b010, 0b110, 0b010, 0b010, 0b010, 0b010, 0b111];
-    const NARROW_ZERO: [u8; 7] = [0b0110, 0b1001, 0b1001, 0b1001, 0b1001, 0b1001, 0b0110];
+    if percent == 100 {
+        draw_glyph(&mut plot, 3, 5, 3, 2, 3, &NARROW_ONE);
+        draw_glyph(&mut plot, 11, 5, 4, 2, 3, &NARROW_ZERO);
+        draw_glyph(&mut plot, 21, 5, 4, 2, 3, &NARROW_ZERO);
+    } else if percent >= 10 {
+        draw_glyph(&mut plot, 0, 5, 5, 3, 3, &DIGITS_5X7[(percent / 10) as usize]);
+        draw_glyph(&mut plot, 17, 5, 5, 3, 3, &DIGITS_5X7[(percent % 10) as usize]);
+    } else {
+        draw_glyph(&mut plot, 8, 5, 5, 3, 3, &DIGITS_5X7[percent as usize]);
+    }
 
-    let mut draw_glyph = |ox: usize, oy: usize, width: usize, scale_x: usize, scale_y: usize, rows: &[u8; 7]| {
-        for (ry, &bits) in rows.iter().enumerate() {
-            for rx in 0..width {
-                if (bits >> (width - 1 - rx)) & 1 != 0 {
-                    for sy in 0..scale_y {
-                        for sx in 0..scale_x {
-                            set_px(ox + rx * scale_x + sx, oy + ry * scale_y + sy, text_color);
-                        }
+    buf
+}
+
+const DIGITS_5X7: [[u8; 7]; 10] = [
+    [0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110],
+    [0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
+    [0b01110, 0b10001, 0b00001, 0b00110, 0b01000, 0b10000, 0b11111],
+    [0b01110, 0b10001, 0b00001, 0b00110, 0b00001, 0b10001, 0b01110],
+    [0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010],
+    [0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110],
+    [0b00110, 0b01000, 0b10000, 0b11110, 0b10001, 0b10001, 0b01110],
+    [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000],
+    [0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110],
+    [0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00010, 0b01100],
+];
+const NARROW_ONE: [u8; 7] = [0b010, 0b110, 0b010, 0b010, 0b010, 0b010, 0b111];
+const NARROW_ZERO: [u8; 7] = [0b0110, 0b1001, 0b1001, 0b1001, 0b1001, 0b1001, 0b0110];
+
+fn draw_glyph(
+    plot: &mut impl FnMut(usize, usize),
+    ox: usize,
+    oy: usize,
+    width: usize,
+    scale_x: usize,
+    scale_y: usize,
+    rows: &[u8],
+) {
+    for (ry, &bits) in rows.iter().enumerate() {
+        for rx in 0..width {
+            if (bits >> (width - 1 - rx)) & 1 != 0 {
+                for sy in 0..scale_y {
+                    for sx in 0..scale_x {
+                        plot(ox + rx * scale_x + sx, oy + ry * scale_y + sy);
                     }
                 }
             }
         }
+    }
+}
+
+const BADGE_DIGITS: [[u8; 8]; 10] = [
+    [0b01110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110],
+    [0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
+    [0b01110, 0b10001, 0b00001, 0b00010, 0b00100, 0b01000, 0b10000, 0b11111],
+    [0b01110, 0b10001, 0b00001, 0b00110, 0b00001, 0b00001, 0b10001, 0b01110],
+    [0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010, 0b00010],
+    [0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b00001, 0b10001, 0b01110],
+    [0b00110, 0b01000, 0b10000, 0b11110, 0b10001, 0b10001, 0b10001, 0b01110],
+    [0b11111, 0b00001, 0b00010, 0b00010, 0b00100, 0b00100, 0b00100, 0b00100],
+    [0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b10001, 0b01110],
+    [0b01110, 0b10001, 0b10001, 0b10001, 0b01111, 0b00001, 0b00010, 0b01100],
+];
+const BADGE_ONE: [u8; 8] = [0b01, 0b11, 0b01, 0b01, 0b01, 0b01, 0b01, 0b01];
+const BADGE_ZERO: [u8; 8] = [0b0110, 0b1001, 0b1001, 0b1001, 0b1001, 0b1001, 0b1001, 0b0110];
+
+pub(crate) fn render_badge_rgba(percent: u8, charging: bool, alert_threshold: u8, light: bool, scale: usize) -> Vec<u8> {
+    let size = 16 * scale;
+    let percent = percent.min(100);
+    let mut buf = vec![0u8; size * size * 4];
+
+    let mut set_px = |x: usize, y: usize, color: [u8; 4]| {
+        if x < size && y < size {
+            let i = (y * size + x) * 4;
+            buf[i..i + 4].copy_from_slice(&color);
+        }
     };
 
-    if percent == 100 {
-        draw_glyph(3, 5, 3, 2, 3, &NARROW_ONE);
-        draw_glyph(11, 5, 4, 2, 3, &NARROW_ZERO);
-        draw_glyph(21, 5, 4, 2, 3, &NARROW_ZERO);
-    } else if percent >= 10 {
-        draw_glyph(0, 5, 5, 3, 3, &DIGITS_5X7[(percent / 10) as usize]);
-        draw_glyph(17, 5, 5, 3, 3, &DIGITS_5X7[(percent % 10) as usize]);
+    let white = [255, 255, 255, 255];
+    let ink = [24, 24, 28, 255];
+    let gray = if light { [176, 180, 190, 255] } else { [128, 132, 142, 255] };
+    let (fill, empty, on_fill, on_empty) = if !charging && percent <= alert_threshold {
+        ([239, 68, 68, 255], [153, 27, 27, 255], white, white)
+    } else if charging {
+        ([52, 211, 153, 255], gray, ink, ink)
+    } else if light {
+        ([40, 42, 50, 255], gray, white, ink)
     } else {
-        draw_glyph(8, 5, 5, 3, 3, &DIGITS_5X7[percent as usize]);
+        ([244, 244, 248, 255], gray, ink, ink)
+    };
+    let fill_x = (percent as usize * size + 50) / 100;
+    let unit = scale as f32;
+
+    for y in 2 * scale..14 * scale {
+        for x in 0..size {
+            let px = x as f32 + 0.5;
+            let dx = px - px.clamp(6.0 * unit, 10.0 * unit);
+            let dy = y as f32 + 0.5 - 8.0 * unit;
+            let coverage = (6.0 * unit + 0.5 - (dx * dx + dy * dy).sqrt()).clamp(0.0, 1.0);
+            if coverage > 0.0 {
+                let mut color = if x < fill_x { fill } else { empty };
+                color[3] = (color[3] as f32 * coverage).round() as u8;
+                set_px(x, y, color);
+            }
+        }
+    }
+
+    let mut plot = |x: usize, y: usize| set_px(x, y, if x < fill_x { on_fill } else { on_empty });
+    let mut glyph = |ox: usize, width: usize, rows: &[u8]| draw_glyph(&mut plot, ox * scale, 4 * scale, width, scale, scale, rows);
+    if percent == 100 {
+        glyph(2, 2, &BADGE_ONE);
+        glyph(5, 4, &BADGE_ZERO);
+        glyph(10, 4, &BADGE_ZERO);
+    } else if percent >= 10 {
+        glyph(2, 5, &BADGE_DIGITS[(percent / 10) as usize]);
+        glyph(8, 5, &BADGE_DIGITS[(percent % 10) as usize]);
+    } else {
+        glyph(5, 5, &BADGE_DIGITS[percent as usize]);
     }
 
     buf
@@ -717,6 +804,8 @@ mod imp {
             fn IsWindow(hwnd: isize) -> i32;
             fn ShowWindow(hwnd: isize, cmd: i32) -> i32;
             fn IsIconic(hwnd: isize) -> i32;
+            fn GetDpiForSystem() -> u32;
+            fn GetSystemMetricsForDpi(index: i32, dpi: u32) -> i32;
         }
 
         #[link(name = "kernel32")]
@@ -741,6 +830,11 @@ mod imp {
 
         pub fn icon() -> Option<Icon> {
             Icon::from_resource(APP_ICON_RESOURCE, Some((32, 32))).ok()
+        }
+
+        pub fn tray_icon_size() -> u32 {
+            const SM_CXSMICON: i32 = 49;
+            unsafe { GetSystemMetricsForDpi(SM_CXSMICON, GetDpiForSystem()) }.max(0) as u32
         }
 
         /// Hides the window and its taskbar button, then asks Windows to trim
@@ -842,6 +936,14 @@ mod imp {
     }
 
     fn battery_icon(percent: u8, charging: bool, theme: TrayBatteryTheme, alert_threshold: u8, light: bool) -> Option<Icon> {
+        #[cfg(windows)]
+        if theme == TrayBatteryTheme::Badge {
+            let size = platform::tray_icon_size();
+            if size >= 16 && size % 16 == 0 {
+                let rgba = super::render_badge_rgba(percent, charging, alert_threshold, light, size as usize / 16);
+                return Icon::from_rgba(rgba, size, size).ok();
+            }
+        }
         Icon::from_rgba(render_battery_rgba(percent, charging, theme, alert_threshold, light), 32, 32).ok()
     }
 
@@ -1075,5 +1177,35 @@ mod tests {
         assert_eq!(px_at(&render_battery_rgba(71, false, TrayBatteryTheme::Percent, 20, true), 1, 6), [32, 34, 42, 255]);
         assert_eq!(px_at(&render_battery_rgba(35, false, TrayBatteryTheme::Percent, 20, true), 4, 6), [180, 120, 0, 255]);
         assert_eq!(px_at(&render_battery_rgba(85, false, TrayBatteryTheme::Classic, 15, false), 2, 16), [218, 222, 230, 255]);
+    }
+
+    #[test]
+    fn badge_fills_the_pill_up_to_the_level_and_turns_red_when_low() {
+        let px_at = |rgba: &[u8], x: usize, y: usize| -> [u8; 4] {
+            let i = (y * 32 + x) * 4;
+            [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
+        };
+        assert_eq!(TrayBatteryTheme::parse("badge"), TrayBatteryTheme::Badge);
+        let dark = render_battery_rgba(69, false, TrayBatteryTheme::Badge, 15, false);
+        assert_eq!(px_at(&dark, 2, 16), [244, 244, 248, 255]);
+        assert_eq!(px_at(&dark, 30, 16), [128, 132, 142, 255]);
+        assert_eq!(px_at(&dark, 8, 8), [24, 24, 28, 255]);
+        assert_eq!(px_at(&dark, 22, 8), [24, 24, 28, 255]);
+        assert_eq!(px_at(&dark, 0, 6)[3], 0);
+        let light = render_battery_rgba(69, false, TrayBatteryTheme::Badge, 15, true);
+        assert_eq!(px_at(&light, 2, 16), [40, 42, 50, 255]);
+        assert_eq!(px_at(&light, 8, 8), [255, 255, 255, 255]);
+        assert_eq!(px_at(&light, 22, 8), [24, 24, 28, 255]);
+        let low = render_battery_rgba(15, false, TrayBatteryTheme::Badge, 15, false);
+        assert_eq!(px_at(&low, 2, 16), [239, 68, 68, 255]);
+        assert_eq!(px_at(&low, 30, 16), [153, 27, 27, 255]);
+        let charging = render_battery_rgba(15, true, TrayBatteryTheme::Badge, 15, false);
+        assert_eq!(px_at(&charging, 2, 16), [52, 211, 153, 255]);
+        let native = render_badge_rgba(69, false, 15, false, 1);
+        assert_eq!(native.len(), 16 * 16 * 4);
+        let px16 = |x: usize, y: usize| -> [u8; 4] { let i = (y * 16 + x) * 4; [native[i], native[i + 1], native[i + 2], native[i + 3]] };
+        assert_eq!(px16(1, 8), [244, 244, 248, 255]);
+        assert_eq!(px16(14, 8), [128, 132, 142, 255]);
+        assert_eq!(px16(4, 4), [24, 24, 28, 255]);
     }
 }

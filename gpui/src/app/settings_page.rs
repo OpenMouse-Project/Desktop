@@ -353,15 +353,13 @@ impl AppView {
             ));
         }
         let card = settings_card(cx)
-            .child(
-                settings_row(
-                    IconName::Globe,
-                    "Language",
-                    "Interface language. Applies immediately.",
-                    cx,
-                )
-                .child(languages),
-            )
+            .child(settings_row(
+                IconName::Globe,
+                "Language",
+                "Interface language. Applies immediately.",
+                cx,
+            ))
+            .child(languages)
             .child(settings_divider(cx))
             .child(self.render_switch_row(
                 "startup-switch",
