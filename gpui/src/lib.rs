@@ -5,6 +5,7 @@ pub mod audio;
 pub mod changelog;
 pub mod conflict_apps;
 pub mod credits;
+pub mod aj139_battery;
 pub mod autostart;
 mod game_watcher;
 pub mod games;

@@ -82,6 +82,7 @@ impl AppView {
                 let present: std::collections::HashSet<String> = v.devices.tiles.iter().map(|t| t.key.clone()).collect();
                 v.twins.failed.retain(|k, _| present.contains(k));
                 v.follow_wired_twin(cx);
+                v.refresh_aj139_battery(cx);
                 let connected_brands: Vec<String> = v
                     .devices
                     .tiles

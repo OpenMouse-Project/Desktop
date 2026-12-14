@@ -967,6 +967,24 @@ impl AppView {
         }
     }
 
+    /// Puts the AJ139's Bluetooth battery (see `aj139_battery`) on its tile and in
+    /// the history when it arrives or changes.
+    pub(super) fn refresh_aj139_battery(&mut self, cx: &mut Context<Self>) {
+        let key = crate::aj139_battery::KEY;
+        let Some(tile) = self.devices.tiles.iter_mut().find(|t| t.key == key) else { return };
+        let TileStatus::Connected(readout) = &mut tile.status else { return };
+        let level = crate::aj139_battery::level();
+        if level.is_none() || level == readout.battery {
+            return;
+        }
+        readout.battery = level;
+        self.sample_battery(key, false);
+        self.notify_plugins();
+        self.refresh_tray_battery();
+        self.check_low_battery_alerts(cx);
+        cx.notify();
+    }
+
     /// Reads connected mice again from time to time: their level is otherwise
     /// only as new as the last connect or write.
     pub(super) fn watch_battery(&mut self, cx: &mut Context<Self>) {
@@ -994,6 +1012,8 @@ impl AppView {
                     sleeping.retain(|key| mice.iter().any(|(k, _)| k == key));
                     let connected: Vec<String> = mice
                         .into_iter()
+                        // The AJ139's level never comes with its status; see `refresh_aj139_battery`.
+                        .filter(|(key, _)| key != crate::aj139_battery::KEY)
                         .filter(|(key, r)| r.battery.is_some() || sleeping.contains(key))
                         .map(|(key, _)| key)
                         .collect();
