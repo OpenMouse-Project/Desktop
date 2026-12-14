@@ -874,7 +874,7 @@ impl AppView {
             }
         }
         if page == Page::Plugins {
-            self.installed_themes = crate::marketplace::list_installed_themes();
+            self.refresh_marketplace(cx);
         }
         cx.notify();
     }

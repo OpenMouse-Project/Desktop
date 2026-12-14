@@ -1,13 +1,15 @@
 //! OpenMouse Native Plugin System.
 //!
-//! Plugins run natively in Rust for maximum performance (direct USB/HID, audio,
-//! local HTTP, Discord IPC, and 60fps GPUI device panels) and share a unified
-//! [`Plugin`] trait, manifest, settings persistence, and Marketplace UI.
+//! Official built-in plugins ([`obs::ObsPlugin`], [`discord::DiscordPlugin`])
+//! run in-process in Rust, while downloadable Marketplace plugins run as
+//! native out-of-process sidecar executables ([`sidecar::SidecarPlugin`]) so
+//! they can be installed and updated without a new Desktop release.
 
 pub mod discord;
 pub mod manifest;
 pub mod obs;
 pub mod registry;
+pub mod sidecar;
 
 pub use manifest::{
     AppSnapshot, DeviceSnapshot, Plugin, PluginConfig, PluginManifest, PluginPermission,
