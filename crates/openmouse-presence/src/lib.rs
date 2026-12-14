@@ -42,22 +42,29 @@ fn now_millis() -> i64 {
         .unwrap_or(0)
 }
 
-/// Details + state + the session's start time, the logo and the website button.
+/// Details + state + optional session start time, the logo and the website button.
 /// `started` is fixed per connection: restarting it on every update would reset
-/// the "elapsed" counter each time the status changes.
-fn build_activity(details: String, state_text: String, started: i64) -> activity::Activity<'static> {
+/// the "elapsed" counter each time the status changes. When `None`, the elapsed
+/// timestamp is omitted from the Discord activity.
+fn build_activity(
+    details: String,
+    state_text: String,
+    started: Option<i64>,
+) -> activity::Activity<'static> {
     // Discord rejects blank strings, so an empty line is left out entirely.
     let mut activity = activity::Activity::new().details(details);
     if !state_text.is_empty() {
         activity = activity.state(state_text);
     }
+    if let Some(started) = started {
+        activity = activity.timestamps(activity::Timestamps::new().start(started));
+    }
     activity
-        .timestamps(activity::Timestamps::new().start(started))
         .assets(activity::Assets::new().large_image(LOGO_ASSET).large_text("OpenMouse"))
         .buttons(vec![activity::Button::new("OpenMouse Website", WEBSITE)])
 }
 
-fn initial_activity(started: i64) -> activity::Activity<'static> {
+fn initial_activity(started: Option<i64>) -> activity::Activity<'static> {
     // The title above these lines is already the app's name, so they don't repeat it.
     if cfg!(debug_assertions) {
         build_activity(
@@ -145,19 +152,26 @@ impl Presence {
     /// Blocking; fails if Discord is not running. If a client already exists its
     /// socket may be dead (Discord was quit), so it is reconnected rather than
     /// trusted - otherwise the switch would look on while nothing is connected.
-    pub fn enable(&self) -> Result<(), String> {
-        applog!("[discord] enable requested");
+    pub fn enable(&self, show_timestamp: bool) -> Result<(), String> {
+        applog!("[discord] enable requested (show_timestamp={show_timestamp})");
         self.wanted.store(true, Ordering::Relaxed);
         self.with_connection(|guard| {
             connect(guard)?;
             let connection = guard.as_mut().expect("connection just established");
-            let started = connection.started;
+            let started = show_timestamp.then_some(connection.started);
             set_activity_and_confirm(&mut connection.client, initial_activity(started))
         })
     }
 
-    pub fn update_activity(&self, details: String, state_text: String) -> Result<(), String> {
-        applog!("[discord] activity update requested: details={details:?}, state={state_text:?}");
+    pub fn update_activity(
+        &self,
+        details: String,
+        state_text: String,
+        show_timestamp: bool,
+    ) -> Result<(), String> {
+        applog!(
+            "[discord] activity update requested: details={details:?}, state={state_text:?}, show_timestamp={show_timestamp}"
+        );
         self.with_connection(|guard| {
             if guard.is_none() {
                 if !self.wanted.load(Ordering::Relaxed) {
@@ -167,14 +181,22 @@ impl Presence {
                 connect(guard)?;
             }
             let connection = guard.as_mut().expect("connection present");
-            let started = connection.started;
-            if set_activity_and_confirm(&mut connection.client, build_activity(details.clone(), state_text.clone(), started)).is_ok() {
+            let started = show_timestamp.then_some(connection.started);
+            if set_activity_and_confirm(
+                &mut connection.client,
+                build_activity(details.clone(), state_text.clone(), started),
+            )
+            .is_ok()
+            {
                 return Ok(());
             }
             connect(guard)?;
             let connection = guard.as_mut().expect("connection present");
-            let started = connection.started;
-            set_activity_and_confirm(&mut connection.client, build_activity(details, state_text, started))
+            let started = show_timestamp.then_some(connection.started);
+            set_activity_and_confirm(
+                &mut connection.client,
+                build_activity(details, state_text, started),
+            )
         })
     }
 
@@ -220,5 +242,24 @@ mod tests {
         assert!(!presence.is_connected());
         assert!(asked.elapsed() < std::time::Duration::from_millis(100));
         blocked.join().unwrap();
+    }
+
+    #[test]
+    fn build_activity_includes_or_omits_timestamp() {
+        let with_ts = serde_json::to_value(build_activity(
+            "Mouse".to_string(),
+            "800 DPI".to_string(),
+            Some(1_700_000_000_000),
+        ))
+        .expect("serialize activity with timestamp");
+        assert_eq!(with_ts["timestamps"]["start"], 1_700_000_000_000i64);
+
+        let without_ts = serde_json::to_value(build_activity(
+            "Mouse".to_string(),
+            "800 DPI".to_string(),
+            None,
+        ))
+        .expect("serialize activity without timestamp");
+        assert!(without_ts.get("timestamps").is_none());
     }
 }

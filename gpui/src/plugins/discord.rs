@@ -20,12 +20,13 @@ use super::manifest::{
 pub const SETTING_SHOW_DEVICE: &str = "show_device";
 pub const SETTING_SHOW_GAME: &str = "show_game";
 pub const SETTING_SHOW_STATS: &str = "show_stats";
+pub const SETTING_SHOW_TIMESTAMP: &str = "show_timestamp";
 
 const DEBOUNCE: Duration = Duration::from_millis(1500);
 
 enum WorkerCmd {
-    Enable { details: String, state: String },
-    Update { details: String, state: String },
+    Enable { details: String, state: String, show_timestamp: bool },
+    Update { details: String, state: String, show_timestamp: bool },
     Disable,
 }
 
@@ -126,6 +127,13 @@ pub fn discord_manifest() -> PluginManifest {
                 default: false,
                 icon: Some("gauge".to_string()),
             },
+            PluginSettingDef::Toggle {
+                key: SETTING_SHOW_TIMESTAMP.to_string(),
+                title: "Elapsed time".to_string(),
+                description: "Show the elapsed session timestamp in your status.".to_string(),
+                default: true,
+                icon: Some("clock".to_string()),
+            },
         ],
         entry: None,
         homepage: Some("https://openmouse.app".to_string()),
@@ -191,22 +199,22 @@ fn run_worker(
     presence: Arc<Presence>,
     last_error: Arc<Mutex<Option<String>>>,
 ) {
-    let mut pending: Option<(String, String, Instant)> = None;
+    let mut pending: Option<(String, String, bool, Instant)> = None;
 
     loop {
         let cmd = match &pending {
-            Some((_, _, deadline)) => {
+            Some((_, _, _, deadline)) => {
                 let now = Instant::now();
                 if now >= *deadline {
-                    let (details, state, _) = pending.take().unwrap();
-                    let _ = presence.update_activity(details, state);
+                    let (details, state, show_timestamp, _) = pending.take().unwrap();
+                    let _ = presence.update_activity(details, state, show_timestamp);
                     continue;
                 }
                 match rx.recv_timeout(*deadline - now) {
                     Ok(c) => Some(c),
                     Err(mpsc::RecvTimeoutError::Timeout) => {
-                        if let Some((details, state, _)) = pending.take() {
-                            let _ = presence.update_activity(details, state);
+                        if let Some((details, state, show_timestamp, _)) = pending.take() {
+                            let _ = presence.update_activity(details, state, show_timestamp);
                         }
                         continue;
                     }
@@ -217,13 +225,13 @@ fn run_worker(
         };
 
         match cmd {
-            Some(WorkerCmd::Enable { details, state }) => {
-                match presence.enable() {
+            Some(WorkerCmd::Enable { details, state, show_timestamp }) => {
+                match presence.enable(show_timestamp) {
                     Ok(()) => {
                         if let Ok(mut err) = last_error.lock() {
                             *err = None;
                         }
-                        let _ = presence.update_activity(details, state);
+                        let _ = presence.update_activity(details, state, show_timestamp);
                     }
                     Err(error) => {
                         if let Ok(mut err) = last_error.lock() {
@@ -234,8 +242,8 @@ fn run_worker(
                     }
                 }
             }
-            Some(WorkerCmd::Update { details, state }) => {
-                pending = Some((details, state, Instant::now() + DEBOUNCE));
+            Some(WorkerCmd::Update { details, state, show_timestamp }) => {
+                pending = Some((details, state, show_timestamp, Instant::now() + DEBOUNCE));
             }
             Some(WorkerCmd::Disable) | None => {
                 pending = None;
@@ -284,8 +292,9 @@ impl Plugin for DiscordPlugin {
             *err = None;
         }
         let (details, state) = compose_presence_text(&self.config, snapshot, None);
+        let show_timestamp = self.config.get_bool(SETTING_SHOW_TIMESTAMP, true);
         let tx = self.ensure_worker();
-        let _ = tx.send(WorkerCmd::Enable { details, state });
+        let _ = tx.send(WorkerCmd::Enable { details, state, show_timestamp });
         Ok(())
     }
 
@@ -305,8 +314,9 @@ impl Plugin for DiscordPlugin {
             return;
         }
         let (details, state) = compose_presence_text(&self.config, snapshot, None);
+        let show_timestamp = self.config.get_bool(SETTING_SHOW_TIMESTAMP, true);
         if let Some(tx) = &self.tx {
-            let _ = tx.send(WorkerCmd::Update { details, state });
+            let _ = tx.send(WorkerCmd::Update { details, state, show_timestamp });
         }
     }
 
@@ -315,8 +325,9 @@ impl Plugin for DiscordPlugin {
             return;
         }
         let (details, state) = compose_presence_text(&self.config, snapshot, None);
+        let show_timestamp = self.config.get_bool(SETTING_SHOW_TIMESTAMP, true);
         if let Some(tx) = &self.tx {
-            let _ = tx.send(WorkerCmd::Update { details, state });
+            let _ = tx.send(WorkerCmd::Update { details, state, show_timestamp });
         }
     }
 

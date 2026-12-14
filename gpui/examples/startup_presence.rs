@@ -9,7 +9,7 @@ fn main() {
     println!("autostart after disable: {}", autostart::is_enabled());
 
     let presence = openmouse_presence::Presence::default();
-    println!("discord enable -> {:?}", presence.enable());
+    println!("discord enable -> {:?}", presence.enable(true));
     std::thread::sleep(std::time::Duration::from_secs(2));
     println!("discord disable -> {:?}", presence.disable());
 }

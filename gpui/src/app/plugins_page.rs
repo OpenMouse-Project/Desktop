@@ -43,6 +43,7 @@ fn plugin_icon(icon: &str) -> IconName {
         "mouse" => IconName::Mouse,
         "gamepad" => IconName::Gamepad2,
         "gauge" => IconName::Gauge,
+        "clock" => IconName::Clock,
         "zap" => IconName::Zap,
         "battery" => IconName::BatteryMedium,
         "tag" => IconName::Tag,
@@ -2207,6 +2208,7 @@ impl AppView {
         let fg = cx.theme().foreground;
         let muted = cx.theme().muted_foreground;
         let show_game = config.get_bool(crate::plugins::discord::SETTING_SHOW_GAME, true);
+        let show_timestamp = config.get_bool(crate::plugins::discord::SETTING_SHOW_TIMESTAMP, true);
         let sample = show_game && !self.games.iter().any(|g| g.running);
         let app_snap = self.plugin_snapshot();
         let (details, state) = crate::plugins::discord::compose_presence_text(
@@ -2225,6 +2227,7 @@ impl AppView {
             .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child("OpenMouse Desktop"))
             .child(div().text_sm().text_color(fg).child(details))
             .children((!state.is_empty()).then(|| div().text_sm().text_color(fg).child(state)))
+            .children(show_timestamp.then(|| div().text_xs().text_color(muted).child("00:12 elapsed")))
             .children(sample.then(|| {
                 div().pt_1().text_xs().text_color(muted).child("An example game is shown. A running game replaces it.")
             }))

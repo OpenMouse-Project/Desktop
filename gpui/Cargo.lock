@@ -4552,6 +4552,7 @@ version = "0.0.1"
 dependencies = [
  "discord-rich-presence",
  "parking_lot",
+ "serde_json",
 ]
 
 [[package]]
