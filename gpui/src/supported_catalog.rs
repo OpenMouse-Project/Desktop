@@ -48,6 +48,9 @@ pub struct Device {
     pub model: String,
     /// `supported` (confirmed on hardware) or `likely` (driver not yet tried on hardware).
     pub status: String,
+    /// Precomputed lowercase `"{brand} {model}"` for zero-allocation search filtering.
+    #[serde(skip)]
+    pub search_text: String,
 }
 
 impl Device {
@@ -81,13 +84,16 @@ fn checked(mut catalog: Catalog) -> Option<Catalog> {
     }
     // The page groups consecutive rows by brand, so each brand of a type must
     // sit together; types keep their own first-seen brand order.
-    let mut groups: Vec<(String, String)> = Vec::new();
-    for d in &catalog.devices {
-        if !groups.iter().any(|(k, b)| *k == d.kind && *b == d.brand) {
-            groups.push((d.kind.clone(), d.brand.clone()));
-        }
+    let mut group_order: std::collections::HashMap<(String, String), usize> =
+        std::collections::HashMap::new();
+    for d in &mut catalog.devices {
+        d.search_text = format!("{} {}", d.brand, d.model).to_lowercase();
+        let next = group_order.len();
+        group_order.entry((d.kind.clone(), d.brand.clone())).or_insert(next);
     }
-    catalog.devices.sort_by_key(|d| groups.iter().position(|(k, b)| *k == d.kind && *b == d.brand));
+    catalog
+        .devices
+        .sort_by_cached_key(|d| group_order.get(&(d.kind.clone(), d.brand.clone())).copied().unwrap_or(usize::MAX));
     Some(catalog)
 }
 
@@ -137,7 +143,7 @@ fn download(url: &str) -> Option<String> {
 fn landing_catalog(mice: &str, keyboards: &str, via_keyboards: &str) -> Option<Catalog> {
     let kind = |id: &str, label: &str| Kind { id: id.into(), label: label.into() };
     let devices = |kind: &str, rows: Vec<(String, String, String)>| {
-        rows.into_iter().map(|(brand, model, status)| Device { kind: kind.into(), brand, model, status }).collect::<Vec<_>>()
+        rows.into_iter().map(|(brand, model, status)| Device { kind: kind.into(), brand, model, status, search_text: String::new() }).collect::<Vec<_>>()
     };
     let sources =
         [devices("mouse", ts_rows(mice)), devices("keyboard", ts_rows(keyboards)), devices("keyboard", via_rows(via_keyboards))];

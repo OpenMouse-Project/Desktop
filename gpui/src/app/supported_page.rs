@@ -14,13 +14,10 @@ const TOP_BRANDS: usize = 12;
 /// Models drawn at once: every one is redrawn per frame, and thousands make scrolling and typing lag.
 const MAX_MODELS: usize = 300;
 
-/// True when every one of `words` (already lowercase) appears in the brand or
-/// model, so "logi superlight" and "superlight 2" both work.
-fn matches(brand: &str, model: &str, words: &[&str]) -> bool {
-    words.is_empty() || {
-        let haystack = format!("{brand} {model}").to_lowercase();
-        words.iter().all(|word| haystack.contains(word))
-    }
+/// True when every one of `words` (already lowercase) appears in the device's
+/// precomputed lowercase brand+model string.
+fn matches(device: &Device, words: &[&str]) -> bool {
+    words.is_empty() || words.iter().all(|word| device.search_text.contains(word))
 }
 
 /// A filter button: a real `Button` so it takes keyboard focus, styled like the
@@ -141,7 +138,7 @@ impl AppView {
         let words: Vec<&str> = query.split_whitespace().collect();
         let picked = self.supported_brand.as_deref();
         // Search hits across all brands drive the brand counts; `shown` adds the brand filter.
-        let hits: Vec<&Device> = list.iter().copied().filter(|d| matches(&d.brand, &d.model, &words)).collect();
+        let hits: Vec<&Device> = list.iter().copied().filter(|d| matches(d, &words)).collect();
         let shown: Vec<&Device> = hits.iter().copied().filter(|d| picked.is_none_or(|p| p == d.brand)).collect();
         let filtering = picked.is_some() || !words.is_empty();
 
@@ -371,14 +368,20 @@ impl AppView {
 
 #[cfg(test)]
 mod tests {
-    use super::matches;
+    use super::{matches, Device};
 
     #[test]
     fn search_matches_every_word_in_any_order() {
-        let mouse = ("Logitech", "PRO X SUPERLIGHT 2");
-        assert!(matches(mouse.0, mouse.1, &["superlight", "2"]));
-        assert!(matches(mouse.0, mouse.1, &["logi", "superlight"]));
-        assert!(matches(mouse.0, mouse.1, &[]));
-        assert!(!matches(mouse.0, mouse.1, &["razer", "superlight"]));
+        let mouse = Device {
+            kind: "mouse".into(),
+            brand: "Logitech".into(),
+            model: "PRO X SUPERLIGHT 2".into(),
+            status: "supported".into(),
+            search_text: "logitech pro x superlight 2".into(),
+        };
+        assert!(matches(&mouse, &["superlight", "2"]));
+        assert!(matches(&mouse, &["logi", "superlight"]));
+        assert!(matches(&mouse, &[]));
+        assert!(!matches(&mouse, &["razer", "superlight"]));
     }
 }

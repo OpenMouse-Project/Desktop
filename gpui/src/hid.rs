@@ -14,15 +14,16 @@
 //! short-lived thread, so a connected-but-quiet app does no polling beyond the
 //! reader threads `openmouse-hid` already keeps per open interface.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures::channel::{mpsc, oneshot};
 use futures::{FutureExt, StreamExt};
 use openmouse_hid as core;
 use rquickjs::function::Async;
 use rquickjs::promise::Promise;
-use rquickjs::{AsyncContext, AsyncRuntime, Ctx, Exception, Function, Object};
+use rquickjs::{AsyncContext, AsyncRuntime, Ctx, Exception, Function, Object, TypedArray};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -580,7 +581,7 @@ enum Msg {
     Call {
         function: &'static str,
         arg: Option<String>,
-        reply: oneshot::Sender<Result<String, String>>,
+        finish: Box<dyn FnOnce(Result<String, String>) + Send>,
     },
     InputReport(core::HidInputReportPayload),
 }
@@ -682,19 +683,19 @@ impl HidService {
     /// keys, actuation or lighting.
     pub fn keyboard(&self, key: &str, op: &str, args: Value) -> oneshot::Receiver<Result<Value, String>> {
         let args = serde_json::json!({ "key": key, "action": op, "args": args });
-        self.call("keyboard", Some(args.to_string()), |json| serde_json::from_str(&json).map_err(|e| e.to_string()))
+        self.call_with_action("keyboard", Some(op.to_string()), Some(args.to_string()), |json| serde_json::from_str(&json).map_err(|e| e.to_string()))
     }
 
     /// Reads or saves one of a mouse's macros (see `js/macros.ts`).
     pub fn macros(&self, key: &str, op: &str, args: Value) -> oneshot::Receiver<Result<Value, String>> {
         let args = serde_json::json!({ "key": key, "action": op, "args": args });
-        self.call("macros", Some(args.to_string()), |json| serde_json::from_str(&json).map_err(|e| e.to_string()))
+        self.call_with_action("macros", Some(op.to_string()), Some(args.to_string()), |json| serde_json::from_str(&json).map_err(|e| e.to_string()))
     }
 
     /// `useProfile` (value: the profile's sector) or `mode` (value: "Onboard" / "Host").
     pub fn onboard_action(&self, key: &str, action: &str, value: Value) -> oneshot::Receiver<Result<Value, String>> {
         let args = serde_json::json!({ "key": key, "action": action, "value": value });
-        self.call("onboardAction", Some(args.to_string()), |json| {
+        self.call_with_action("onboardAction", Some(action.to_string()), Some(args.to_string()), |json| {
             serde_json::from_str(&json).map_err(|e| e.to_string())
         })
     }
@@ -719,7 +720,7 @@ impl HidService {
         value: Value,
     ) -> oneshot::Receiver<Result<Value, String>> {
         let args = serde_json::json!({ "key": key, "brand": brand, "action": action, "value": value });
-        self.call("write", Some(args.to_string()), |json| {
+        self.call_with_action("write", Some(action.to_string()), Some(args.to_string()), |json| {
             serde_json::from_str(&json).map_err(|e| e.to_string())
         })
     }
@@ -750,19 +751,21 @@ impl HidService {
         arg: Option<String>,
         parse: impl FnOnce(String) -> Result<T, String> + Send + 'static,
     ) -> oneshot::Receiver<Result<T, String>> {
-        let (reply, raw) = oneshot::channel();
+        self.call_with_action(function, None, arg, parse)
+    }
+
+    fn call_with_action<T: Send + 'static>(
+        &self,
+        function: &'static str,
+        action: Option<String>,
+        arg: Option<String>,
+        parse: impl FnOnce(String) -> Result<T, String> + Send + 'static,
+    ) -> oneshot::Receiver<Result<T, String>> {
         let (out_tx, out_rx) = oneshot::channel();
-        // What a write was changing, without the value or the device key.
-        let action = arg
-            .as_deref()
-            .and_then(|a| serde_json::from_str::<Value>(a).ok())
-            .and_then(|a| a.get("action")?.as_str().map(str::to_string));
-        let _ = self.tx.unbounded_send(Msg::Call { function, arg, reply });
-        std::thread::spawn(move || {
-            let result = match futures::executor::block_on(raw) {
-                Ok(Ok(json)) => parse(json),
-                Ok(Err(error)) => Err(error),
-                Err(_) => Err("device runtime stopped".to_string()),
+        let finish = Box::new(move |raw: Result<String, String>| {
+            let result = match raw {
+                Ok(json) => parse(json),
+                Err(error) => Err(error),
             };
             let name = match &action {
                 Some(action) => format!("{function} {action}"),
@@ -777,6 +780,7 @@ impl HidService {
             }
             let _ = out_tx.send(result);
         });
+        let _ = self.tx.unbounded_send(Msg::Call { function, arg, finish });
         out_rx
     }
 }
@@ -802,17 +806,24 @@ async fn run(
     mut rx: mpsc::UnboundedReceiver<Msg>,
     sink_tx: mpsc::UnboundedSender<Msg>,
 ) -> Result<(), String> {
+    const GC_MIN_INTERVAL: Duration = Duration::from_secs(5);
+
     let rt = AsyncRuntime::new().map_err(|e| e.to_string())?;
     let ctx = AsyncContext::full(&rt).await.map_err(|e| e.to_string())?;
 
     let api = Arc::new(core::HidApiHandle::default());
     let registry = Arc::new(core::HidRegistry::default());
+    let input_listeners = Arc::new(AtomicUsize::new(0));
+    let sink_listeners = input_listeners.clone();
     let sink: core::ReportSink = Arc::new(move |payload| {
+        if sink_listeners.load(Ordering::Relaxed) == 0 {
+            return;
+        }
         let _ = sink_tx.unbounded_send(Msg::InputReport(payload));
     });
 
     ctx.with(|ctx| {
-        install_host(&ctx, api, registry, sink)?;
+        install_host(&ctx, api, registry, sink, input_listeners)?;
         // OPENMOUSE_MOCK=slx,x3 adds fake devices (no hardware) for looking at their UI.
         if let Ok(wanted) = std::env::var("OPENMOUSE_MOCK") {
             let wanted: String = wanted.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, ',' | '!')).collect();
@@ -824,19 +835,29 @@ async fn run(
         .map_err(|e| e.to_string())?;
     // Reclaim temporary parse/init objects from evaluating the driver bundle.
     rt.run_gc().await;
+    let mut last_gc = Instant::now();
+    let mut gc_dirty = false;
 
     loop {
         // Drive timers and promise continuations until there is nothing left,
-        // but wake for a message as soon as one arrives. Once idle, run GC to
-        // keep the QuickJS heap lean and block on the channel alone.
+        // but wake for a message as soon as one arrives. Once idle, run GC at
+        // most once per GC_MIN_INTERVAL after real API calls (never per raw
+        // input report), then block on the channel alone.
         let msg = futures::select_biased! {
             msg = rx.next().fuse() => msg,
             () = rt.idle().fuse() => {
-                rt.run_gc().await;
+                if gc_dirty && last_gc.elapsed() >= GC_MIN_INTERVAL {
+                    rt.run_gc().await;
+                    last_gc = Instant::now();
+                    gc_dirty = false;
+                }
                 rx.next().await
             }
         };
         let Some(msg) = msg else { return Ok(()) };
+        if matches!(msg, Msg::Call { .. }) {
+            gc_dirty = true;
+        }
         ctx.with(|ctx| handle(&ctx, msg)).await;
     }
 }
@@ -844,16 +865,16 @@ async fn run(
 fn handle(ctx: &Ctx<'_>, msg: Msg) {
     match msg {
         Msg::InputReport(payload) => {
-            let Ok(json) = serde_json::to_string(&payload) else { return };
             let result: rquickjs::Result<()> = (|| {
-                let dispatch: Function = ctx.globals().get("__dispatch")?;
-                dispatch.call::<_, ()>(("hid-input-report", json))
+                let dispatch: Function = ctx.globals().get("__dispatchInputReport")?;
+                let bytes = TypedArray::new(ctx.clone(), payload.data)?;
+                dispatch.call::<_, ()>((payload.key, payload.report_id, bytes))
             })();
             if let Err(error) = result {
                 crate::logging::log(&format!("[js error] input report dispatch failed: {error}"));
             }
         }
-        Msg::Call { function, arg, reply } => {
+        Msg::Call { function, arg, finish } => {
             let started: rquickjs::Result<Promise> = (|| {
                 let api: Object = ctx.globals().get("__api")?;
                 let function: Function = api.get(function)?;
@@ -869,11 +890,11 @@ fn handle(ctx: &Ctx<'_>, msg: Msg) {
                         let result = promise.into_future::<String>().await;
                         // A rejection leaves the JS error on the context; the
                         // Rust-side error alone is just "Exception generated".
-                        let _ = reply.send(result.map_err(|error| describe(&ctx, error)));
+                        finish(result.map_err(|error| describe(&ctx, error)));
                     })
                 }
                 Err(error) => {
-                    let _ = reply.send(Err(error.to_string()));
+                    finish(Err(error.to_string()));
                 }
             }
         }
@@ -903,6 +924,7 @@ fn install_host<'js>(
     api: Arc<core::HidApiHandle>,
     registry: Arc<core::HidRegistry>,
     sink: core::ReportSink,
+    input_listeners: Arc<AtomicUsize>,
 ) -> rquickjs::Result<()> {
     // Everything that touches `HidApi` (enumerate, open) must stay on ONE
     // long-lived thread: on macOS the IOHID manager is bound to the run loop
@@ -972,6 +994,109 @@ fn install_host<'js>(
             Async(|ms: f64| async move {
                 futures_timer::Delay::new(Duration::from_millis(ms.max(0.0) as u64)).await;
                 rquickjs::Result::Ok(())
+            }),
+        )?,
+    )?;
+    let host_listeners = input_listeners.clone();
+    host.set(
+        "setInputListenerCount",
+        Function::new(ctx.clone(), move |count: usize| {
+            host_listeners.store(count, Ordering::Relaxed);
+        })?,
+    )?;
+    let bin_reg = registry.clone();
+    let bin_io = io_jobs.clone();
+    host.set(
+        "hidSendReport",
+        Function::new(
+            ctx.clone(),
+            Async(move |ctx: Ctx<'js>, vendor_id: u16, product_id: u16, report_id: u8, data: TypedArray<'js, u8>| {
+                // SAFETY: immediately copied into an owned Vec before any JS runs.
+                let bytes = unsafe { data.as_bytes() }.map(|s| s.to_vec()).unwrap_or_default();
+                let registry = bin_reg.clone();
+                let io_jobs = bin_io.clone();
+                async move {
+                    let (done, wait) = oneshot::channel();
+                    let _ = io_jobs.send(Box::new(move || {
+                        let _ = done.send(core::hid_send_report(&registry, vendor_id, product_id, report_id, bytes));
+                    }));
+                    match wait.await {
+                        Ok(Ok(())) => Ok(()),
+                        Ok(Err(message)) => Err(Exception::throw_message(&ctx, &message)),
+                        Err(_) => Err(Exception::throw_message(&ctx, "device call dropped")),
+                    }
+                }
+            }),
+        )?,
+    )?;
+    let bin_reg = registry.clone();
+    let bin_io = io_jobs.clone();
+    host.set(
+        "hidSendFeatureReport",
+        Function::new(
+            ctx.clone(),
+            Async(move |ctx: Ctx<'js>, vendor_id: u16, product_id: u16, report_id: u8, data: TypedArray<'js, u8>| {
+                // SAFETY: immediately copied into an owned Vec before any JS runs.
+                let bytes = unsafe { data.as_bytes() }.map(|s| s.to_vec()).unwrap_or_default();
+                let registry = bin_reg.clone();
+                let io_jobs = bin_io.clone();
+                async move {
+                    let (done, wait) = oneshot::channel();
+                    let _ = io_jobs.send(Box::new(move || {
+                        let _ = done.send(core::hid_send_feature_report(&registry, vendor_id, product_id, report_id, bytes));
+                    }));
+                    match wait.await {
+                        Ok(Ok(())) => Ok(()),
+                        Ok(Err(message)) => Err(Exception::throw_message(&ctx, &message)),
+                        Err(_) => Err(Exception::throw_message(&ctx, "device call dropped")),
+                    }
+                }
+            }),
+        )?,
+    )?;
+    let bin_reg = registry.clone();
+    let bin_io = io_jobs.clone();
+    host.set(
+        "hidGetFeatureReport",
+        Function::new(
+            ctx.clone(),
+            Async(move |ctx: Ctx<'js>, vendor_id: u16, product_id: u16, report_id: u8, length: usize| {
+                let registry = bin_reg.clone();
+                let io_jobs = bin_io.clone();
+                async move {
+                    let (done, wait) = oneshot::channel();
+                    let _ = io_jobs.send(Box::new(move || {
+                        let _ = done.send(core::hid_get_feature_report(&registry, vendor_id, product_id, report_id, length));
+                    }));
+                    match wait.await {
+                        Ok(Ok(bytes)) => TypedArray::new(ctx.clone(), bytes),
+                        Ok(Err(message)) => Err(Exception::throw_message(&ctx, &message)),
+                        Err(_) => Err(Exception::throw_message(&ctx, "device call dropped")),
+                    }
+                }
+            }),
+        )?,
+    )?;
+    let bin_reg = registry.clone();
+    let bin_io = io_jobs.clone();
+    host.set(
+        "hidGetInputReport",
+        Function::new(
+            ctx.clone(),
+            Async(move |ctx: Ctx<'js>, vendor_id: u16, product_id: u16, report_id: u8, length: usize| {
+                let registry = bin_reg.clone();
+                let io_jobs = bin_io.clone();
+                async move {
+                    let (done, wait) = oneshot::channel();
+                    let _ = io_jobs.send(Box::new(move || {
+                        let _ = done.send(core::hid_get_input_report(&registry, vendor_id, product_id, report_id, length));
+                    }));
+                    match wait.await {
+                        Ok(Ok(bytes)) => TypedArray::new(ctx.clone(), bytes),
+                        Ok(Err(message)) => Err(Exception::throw_message(&ctx, &message)),
+                        Err(_) => Err(Exception::throw_message(&ctx, "device call dropped")),
+                    }
+                }
             }),
         )?,
     )?;
@@ -1268,6 +1393,13 @@ fn via_definition(
 fn download_via_definition(vendor_id: u16, product_id: u16) -> Result<Option<String>, String> {
     let id = vendor_id as u32 * 65536 + product_id as u32;
     let cache = dirs::cache_dir().map(|d| via_definition_path(&d, vendor_id, product_id));
+    // Check the disk cache first so already-known keyboards never block on
+    // up to two 8-second network requests.
+    if let Some(text) = cache.as_ref().and_then(|c| std::fs::read_to_string(c).ok()) {
+        if served_via_definition(&text).is_some() {
+            return Ok(Some(text));
+        }
+    }
     let mut reached = false;
     for version in ["v3", "v2"] {
         let output = crate::proc::quiet(
@@ -1297,10 +1429,10 @@ fn download_via_definition(vendor_id: u16, product_id: u16) -> Result<Option<Str
             return Ok(Some(text));
         }
     }
-    match cache.and_then(|c| std::fs::read_to_string(c).ok()) {
-        Some(text) => Ok(Some(text)),
-        None if reached => Ok(None),
-        None => Err("Couldn't download this keyboard's layout from usevia.app.".to_string()),
+    if reached {
+        Ok(None)
+    } else {
+        Err("Couldn't download this keyboard's layout from usevia.app.".to_string())
     }
 }
 

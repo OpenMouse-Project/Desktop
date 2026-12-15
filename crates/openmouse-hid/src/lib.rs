@@ -61,7 +61,7 @@
 //! exclusive mode is off) has no bearing on the freeze either way.
 use std::collections::{HashMap, HashSet};
 use std::ffi::CString;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::LazyLock;
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
@@ -197,11 +197,23 @@ mod windows_hid_enumerate {
         fn SetupDiDestroyDeviceInfoList(DeviceInfoSet: HDEVINFO) -> BOOL;
     }
 
-    /// Enumerate every HID device-interface path for the given `(vid, pid)`,
-    /// including sub-collection paths (`&colNN` in the device-id) that
-    /// hidapi's own enumeration may skip.
-    pub fn enumerate_paths(vid: u16, pid: u16) -> Vec<String> {
-        let mut paths = Vec::new();
+    fn parse_hex4(haystack: &str, prefix: &str) -> Option<u16> {
+        let start = haystack.find(prefix)? + prefix.len();
+        u16::from_str_radix(haystack.get(start..start + 4)?, 16).ok()
+    }
+
+    /// Enumerate every HID device-interface path matching any `(vid, pid)` in
+    /// `targets` in a single `SetupDiGetClassDevsW` pass, including
+    /// sub-collection paths (`&colNN` in the device-id) that hidapi's own
+    /// enumeration may skip.
+    pub fn enumerate_paths_batch(
+        targets: &std::collections::HashSet<(u16, u16)>,
+    ) -> std::collections::HashMap<(u16, u16), Vec<String>> {
+        let mut by_device: std::collections::HashMap<(u16, u16), Vec<String>> =
+            std::collections::HashMap::new();
+        if targets.is_empty() {
+            return by_device;
+        }
         unsafe {
             let dev_info = SetupDiGetClassDevsW(
                 &HID_GUID,
@@ -210,9 +222,10 @@ mod windows_hid_enumerate {
                 DIGCF_PRESENT | DIGCF_DEVICEINTERFACE,
             );
             if dev_info == INVALID_HANDLE_VALUE {
-                return paths;
+                return by_device;
             }
             let mut idx: DWORD = 0;
+            let mut buf: Vec<u8> = Vec::new();
             loop {
                 let mut iface: SP_DEVICE_INTERFACE_DATA = mem::zeroed();
                 iface.cbSize = mem::size_of::<SP_DEVICE_INTERFACE_DATA>() as DWORD;
@@ -239,7 +252,8 @@ mod windows_hid_enumerate {
                 if required == 0 {
                     continue;
                 }
-                let mut buf: Vec<u8> = vec![0u8; required as usize];
+                buf.clear();
+                buf.resize(required as usize, 0);
                 let detail = buf.as_mut_ptr() as *mut SP_DEVICE_INTERFACE_DETAIL_DATA_W;
                 (*detail).cbSize = if cfg!(target_pointer_width = "64") { 8 } else { 6 };
                 if SetupDiGetDeviceInterfaceDetailW(
@@ -259,16 +273,18 @@ mod windows_hid_enumerate {
                     .position(|i| *path_ptr.add(i) == 0)
                     .unwrap_or(max_chars);
                 let path = String::from_utf16_lossy(std::slice::from_raw_parts(path_ptr, len));
-                let lower = path.to_lowercase();
-                if lower.contains(&format!("vid_{vid:04x}"))
-                    && lower.contains(&format!("pid_{pid:04x}"))
+                let lower = path.to_ascii_lowercase();
+                if let (Some(vid), Some(pid)) =
+                    (parse_hex4(&lower, "vid_"), parse_hex4(&lower, "pid_"))
                 {
-                    paths.push(path);
+                    if targets.contains(&(vid, pid)) {
+                        by_device.entry((vid, pid)).or_default().push(path);
+                    }
                 }
             }
             SetupDiDestroyDeviceInfoList(dev_info);
         }
-        paths
+        by_device
     }
 }
 
@@ -329,6 +345,8 @@ fn declaring_only_splits(declares: &[bool]) -> Vec<usize> {
 /// callback, not a spin, so a shorter window only means returning earlier
 /// when there is genuinely nothing queued.
 const READ_POLL_TIMEOUT_MS: i32 = 10;
+/// Shorter read timeout while traffic is active, keeping writer lock wait <= 2 ms.
+const READ_POLL_TIMEOUT_ACTIVE_MS: i32 = 2;
 
 /// Gap between read iterations, held *outside* the device lock so a writer
 /// parked on `try_each`'s blocking `lock()` can take it. Without this the
@@ -450,11 +468,40 @@ pub struct HidInputReportPayload {
 struct OpenSplit {
     device: Mutex<hidapi::HidDevice>,
     stop: Arc<AtomicBool>,
+    /// Number of writers currently waiting to lock `device`, so the reader
+    /// yields promptly instead of re-acquiring the mutex ahead of a writer.
+    writers_waiting: AtomicUsize,
     /// What this interface's report descriptor declares. Knows which report ids
     /// belong here (and how long their reports are) without another descriptor
     /// read; empty when the platform cannot read descriptors, which callers
     /// treat as "unknown", never as "declares nothing".
     layout: ReportLayout,
+}
+
+struct WriterLock<'a> {
+    split: &'a OpenSplit,
+    guard: parking_lot::MutexGuard<'a, hidapi::HidDevice>,
+}
+
+impl<'a> WriterLock<'a> {
+    fn acquire(split: &'a OpenSplit) -> Self {
+        split.writers_waiting.fetch_add(1, Ordering::AcqRel);
+        let guard = split.device.lock();
+        Self { split, guard }
+    }
+}
+
+impl std::ops::Deref for WriterLock<'_> {
+    type Target = hidapi::HidDevice;
+    fn deref(&self) -> &Self::Target {
+        &self.guard
+    }
+}
+
+impl Drop for WriterLock<'_> {
+    fn drop(&mut self) {
+        self.split.writers_waiting.fetch_sub(1, Ordering::Release);
+    }
 }
 
 struct OpenGroup {
@@ -538,6 +585,13 @@ static DESCRIPTORS: LazyLock<Mutex<HashMap<String, Vec<CollectionInfo>>>> =
 static LAYOUTS: LazyLock<Mutex<HashMap<String, ReportLayout>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
+/// Brief negative cache for descriptor paths that failed to open or parse
+/// (e.g. OS-protected keyboard/mouse collections), so repeated scans do not
+/// retry kernel opens and log failures on every enumeration.
+const DESCRIPTOR_FAIL_TTL: Duration = Duration::from_secs(30);
+static FAILED_DESCRIPTORS: LazyLock<Mutex<HashMap<String, Instant>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
 /// The report descriptor of a Linux hidraw node (`/dev/hidrawN`), read from
 /// sysfs without opening the node. `None` on other platforms, for other path
 /// shapes, or when sysfs has nothing; callers then open the device instead.
@@ -567,6 +621,11 @@ fn read_descriptor_for_path(
     let cache_key = descriptor_cache_key(vendor_id, product_id, path);
     if let Some(cached) = DESCRIPTORS.lock().get(&cache_key) {
         return Some(cached.clone());
+    }
+    if let Some(&failed_at) = FAILED_DESCRIPTORS.lock().get(&cache_key) {
+        if failed_at.elapsed() < DESCRIPTOR_FAIL_TTL {
+            return None;
+        }
     }
     // A brief open, closed by the drop below: it is the only way to ask an
     // interface what it declares. This is safe to do during a scan now that
@@ -610,7 +669,11 @@ fn read_descriptor_for_path(
             },
         }
     };
-    let (collections, layout) = parsed?;
+    let Some((collections, layout)) = parsed else {
+        FAILED_DESCRIPTORS.lock().insert(cache_key, Instant::now());
+        return None;
+    };
+    FAILED_DESCRIPTORS.lock().remove(&cache_key);
     LAYOUTS.lock().insert(cache_key.clone(), layout);
     if !collections.is_empty() {
         applog!(
@@ -845,20 +908,8 @@ pub fn hid_list_interfaces(
         // and `hid_open` can see them.
         #[cfg(target_os = "windows")]
         let windows_extra: HashMap<(u16, u16), Vec<String>> = {
-            let mut extra_paths: HashMap<(u16, u16), Vec<String>> = HashMap::new();
-            for &vid in &vendor_ids {
-                let pids: Vec<u16> = groups
-                    .keys()
-                    .filter(|(v, _)| *v == vid)
-                    .map(|(_, p)| *p)
-                    .collect();
-                for &pid in &pids {
-                    for path in windows_hid_enumerate::enumerate_paths(vid, pid) {
-                        applog!("[hid] windows enumerate: vid={vid:04x} pid={pid:04x} path={path}");
-                        extra_paths.entry((vid, pid)).or_default().push(path);
-                    }
-                }
-            }
+            let targets: HashSet<(u16, u16)> = groups.keys().copied().collect();
+            let extra_paths = windows_hid_enumerate::enumerate_paths_batch(&targets);
             // Log paths that Windows found but hidapi missed
             for ((vid, pid), paths) in &extra_paths {
                 let existing: HashSet<String> = groups
@@ -870,6 +921,7 @@ pub fn hid_list_interfaces(
                     })
                     .unwrap_or_default();
                 for path in paths {
+                    applog!("[hid] windows enumerate: vid={vid:04x} pid={pid:04x} path={path}");
                     if !existing.contains(path.as_str()) {
                         applog!(
                             "[hid] windows extra path for {vid:04x}:{pid:04x}: {path}"
@@ -879,12 +931,12 @@ pub fn hid_list_interfaces(
             }
             // Store extra paths in a global so hid_open can retrieve them
             // Another listing's vendors (mice, then keyboards) keep theirs.
-            EXTRA_WINDOWS_PATHS.lock().retain(|(vid, _), _| !vendor_ids.contains(vid));
+            let mut stored = EXTRA_WINDOWS_PATHS.lock();
+            stored.retain(|(vid, _), _| !vendor_ids.contains(vid));
             for ((vid, pid), paths) in &extra_paths {
-                EXTRA_WINDOWS_PATHS
-                    .lock()
-                    .insert((*vid, *pid), paths.clone());
+                stored.insert((*vid, *pid), paths.clone());
             }
+            drop(stored);
             extra_paths
         };
 
@@ -1137,14 +1189,35 @@ pub fn hid_open(
     let mut readers = Vec::new();
     for (index, (path, device)) in devices.into_iter().enumerate() {
         let stop = Arc::new(AtomicBool::new(false));
-        let layout = LAYOUTS
-            .lock()
-            .get(&descriptor_cache_key(vendor_id, product_id, &path))
-            .cloned()
-            .unwrap_or_default();
+        let cache_key = descriptor_cache_key(vendor_id, product_id, &path);
+        let cached_layout = LAYOUTS.lock().get(&cache_key).cloned();
+        let layout = if let Some(cached) = cached_layout {
+            cached
+        } else {
+            // If an earlier scan skipped or failed this descriptor (e.g. inside
+            // the 30s scan negative-cache window), read it now from the open
+            // handle so unnumbered interfaces never snapshot an empty layout.
+            let sysfs = linux_sysfs_descriptor(&path).and_then(|bytes| parse_report_descriptor(&bytes).ok());
+            let parsed = sysfs.or_else(|| {
+                let mut buffer = vec![0u8; MAX_DESCRIPTOR_BYTES];
+                device
+                    .get_report_descriptor(&mut buffer)
+                    .ok()
+                    .and_then(|len| parse_report_descriptor(&buffer[..len]).ok())
+            });
+            if let Some((collections, layout)) = parsed {
+                FAILED_DESCRIPTORS.lock().remove(&cache_key);
+                LAYOUTS.lock().insert(cache_key.clone(), layout.clone());
+                DESCRIPTORS.lock().insert(cache_key, collections);
+                layout
+            } else {
+                ReportLayout::default()
+            }
+        };
         let split = Arc::new(OpenSplit {
             device: Mutex::new(device),
             stop: stop.clone(),
+            writers_waiting: AtomicUsize::new(0),
             layout,
         });
         readers.push(spawn_reader(
@@ -1376,16 +1449,27 @@ fn spawn_reader(
             // READ_POLL_TIMEOUT_MS was the latency of every single request
             // in a walk. That is why it is 10ms now, not 200ms - see its own
             // docs for the measurements.
+            if split.writers_waiting.load(Ordering::Acquire) > 0 {
+                thread::sleep(Duration::from_millis(1));
+                continue;
+            }
+            let poll_ms = if readers_are_idle() {
+                READ_POLL_TIMEOUT_MS
+            } else {
+                READ_POLL_TIMEOUT_ACTIVE_MS
+            };
             let read = match split.device.try_lock() {
-                Some(device) => device.read_timeout(&mut buffer, READ_POLL_TIMEOUT_MS),
+                Some(device) => device.read_timeout(&mut buffer, poll_ms),
                 None => {
-                    thread::sleep(Duration::from_millis(READ_IDLE_GAP_MS));
+                    thread::sleep(Duration::from_millis(1));
                     continue;
                 }
             };
+            let mut got_data = false;
             match read {
                 Ok(0) => {}
                 Ok(length) => {
+                    got_data = true;
                     note_activity();
                     read_errors = 0;
                     let (report_id, data) = split_report(&split.layout, &buffer[..length]);
@@ -1503,13 +1587,17 @@ fn spawn_reader(
                     thread::sleep(Duration::from_millis(backoff));
                 }
             }
-            // Deliberately after the report above has been emitted and with
-            // no lock held - see READ_IDLE_GAP_MS.
-            thread::sleep(Duration::from_millis(READ_IDLE_GAP_MS));
-            // Quiet for a while: wait longer, still with no lock held. A request
-            // unparks this (see `wake_readers`); see `IDLE_BACKOFF`.
-            if readers_are_idle() {
-                thread::park_timeout(IDLE_PARK);
+            // Only sleep between polls when a writer is waiting or no report
+            // arrived; back-to-back replies drain immediately without a 5 ms stall.
+            if split.writers_waiting.load(Ordering::Acquire) > 0 {
+                thread::sleep(Duration::from_millis(1));
+            } else if !got_data {
+                thread::sleep(Duration::from_millis(READ_IDLE_GAP_MS));
+                // Quiet for a while: wait longer, still with no lock held. A request
+                // unparks this (see `wake_readers`); see `IDLE_BACKOFF`.
+                if readers_are_idle() {
+                    thread::park_timeout(IDLE_PARK);
+                }
             }
         }
     })
@@ -1810,7 +1898,7 @@ fn send_each(
     for index in order {
         let split = &splits[index];
         let declares = declares[index];
-        let device = split.device.lock();
+        let device = WriterLock::acquire(split);
         let outcome = if feature {
             device.send_feature_report(frame)
         } else {
@@ -2014,7 +2102,7 @@ fn try_each(
             splits.len()
         );
         let declares = declares[index];
-        let device = split.device.lock();
+        let device = WriterLock::acquire(split);
         applog!("[hid] try_each: split {index} got lock, calling operation…");
         let outcome = operation(&device, &split.layout);
         applog!("[hid] try_each: split {index} operation returned: {outcome:?}");
