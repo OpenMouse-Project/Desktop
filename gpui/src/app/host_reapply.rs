@@ -222,6 +222,9 @@ impl AppView {
                 };
                 crate::logging::log(&format!("[logitech] {key} host settings {}", if ok { "reapplied" } else { "reapply failed" }));
                 end_try(&mut v.host_tries, &key, attempt, Some(if ok { HostTry::Done(Instant::now()) } else { HostTry::Failed(Instant::now()) }));
+                if matches!(&result, Ok(Err(error)) if !super::device_io::is_transport_failure(error)) {
+                    v.read_back(&key, Vec::new(), cx);
+                }
                 v.next_write(cx);
                 v.refresh_presence(cx);
                 cx.notify();

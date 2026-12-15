@@ -1342,7 +1342,7 @@ impl AppView {
 /// disconnect, vanished interface) rather than a device-level rejection.
 /// Following such a failure with a `read_back` `connect()` only stacks
 /// another full open timeout on top of an already-unreachable device (#85).
-fn is_transport_failure(error: &str) -> bool {
+pub(super) fn is_transport_failure(error: &str) -> bool {
     let lower = error.to_ascii_lowercase();
     lower.contains("timed out")
         || lower.contains("disconnected")
