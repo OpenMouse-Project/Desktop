@@ -57,6 +57,7 @@ pub(super) struct Devices {
     pub(super) write_rounds: std::collections::HashMap<String, u64>,
     pub(super) polling_written: std::collections::HashSet<String>,
     pub(super) sync_after_read: std::collections::HashSet<String>,
+    pub(super) sync_on_free: std::collections::HashMap<String, u64>,
     pub(super) write_error: Option<String>,
 }
 

@@ -75,7 +75,18 @@ impl AppView {
 
     /// Writes the oldest waiting edit, once the device is free.
     pub(super) fn next_write(&mut self, cx: &mut Context<Self>) {
-        if self.devices.writing.is_some() || self.devices.queued.is_empty() {
+        if self.devices.writing.is_some() {
+            return;
+        }
+        if self.devices.queued.is_empty() {
+            let d = &mut self.devices;
+            let mut sync = false;
+            for (key, round) in d.sync_on_free.drain() {
+                sync |= d.write_rounds.get(&key) == Some(&round) && d.sync_after_read.remove(&key);
+            }
+            if sync {
+                self.sync_running_profiles(cx);
+            }
             return;
         }
         let edit = self.devices.queued.remove(0);
@@ -210,7 +221,13 @@ impl AppView {
             cx.background_executor().timer(SETTLE).await;
             // A newer write reads back for itself; an unfinished one will too.
             let service = view.update(cx, |v: &mut Self, cx| {
-                if v.devices.write_rounds.get(&key) != Some(&round) || v.devices.writing.is_some() || !v.devices.queued.is_empty() {
+                if v.devices.write_rounds.get(&key) != Some(&round) {
+                    return None;
+                }
+                if v.devices.writing.is_some() || !v.devices.queued.is_empty() {
+                    if v.devices.sync_after_read.contains(&key) {
+                        v.devices.sync_on_free.insert(key.clone(), round);
+                    }
                     return None;
                 }
                 v.devices.writing = Some(CHECKING.into());
