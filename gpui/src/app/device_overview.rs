@@ -96,18 +96,15 @@ impl AppView {
             rows.push(div().child(self.render_control(picker, cx)));
         } else if let (Some(current), Some(c)) = (r.dpi.filter(|d| *d > 0.0), &r.controls) {
             let (min, max, step) = (c.dpi.min, c.dpi.max, c.dpi.step.max(1.0));
-            let bounds = c.dpi.clone();
             let shown = self.devices.dpi_pending.or(staged.dpi).unwrap_or(current);
+            let toward = |by: f64| c.dpi.snap(shown + by, Some(shown)).unwrap_or(shown + by).clamp(min, max);
             let cur_y = r.dpi_y.unwrap_or(current);
             let set = move |this: &mut Self, x: f64, cx: &mut Context<Self>| {
                 let y = this.devices.unlinked_axes.then(|| this.devices.staged.dpi_y.unwrap_or(cur_y));
                 this.edit_dpi(x, y, cx);
             };
-            let nudge = |id: &'static str, label: &'static str, by: f64, cx: &mut Context<Self>| {
-                let bounds = bounds.clone();
+            let nudge = |id: &'static str, label: &'static str, next: f64, cx: &mut Context<Self>| {
                 Button::new(id).compact().label(label).on_click(cx.listener(move |this, _, _, cx| {
-                    let from = this.devices.dpi_pending.or(this.devices.staged.dpi).unwrap_or(current);
-                    let next = bounds.snap(from + by, Some(from)).unwrap_or(from + by).clamp(min, max);
                     if this.settings.instant_apply && this.editing_profile().is_none() && this.locked_game().is_none() {
                         this.devices.dpi_pending = Some(next);
                     }
@@ -117,7 +114,7 @@ impl AppView {
             let stepper = h_flex()
                 .gap_3()
                 .items_center()
-                .child(nudge("overview-dpi-down", "−", -step, cx))
+                .child(nudge("overview-dpi-down", "−", toward(-step), cx))
                 .child(
                     div()
                         .min_w(px(96.))
@@ -127,7 +124,7 @@ impl AppView {
                         .text_color(fg)
                         .child(format!("{shown:.0}")),
                 )
-                .child(nudge("overview-dpi-up", "+", step, cx));
+                .child(nudge("overview-dpi-up", "+", toward(step), cx));
             let mut presets = segmented(cx);
             for preset in c.dpi_presets.iter().copied().filter(|p| *p >= min && *p <= max).take(6) {
                 presets = presets.child(self.chip(
