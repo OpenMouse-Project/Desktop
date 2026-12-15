@@ -825,6 +825,9 @@ impl AppView {
                         ] {
                             if let Some(value) = applied.get(field) {
                                 v.patch_readout(&key, action, value, cx);
+                                if override_.is_none() && !restoring {
+                                    v.remember_host(&key, action, value);
+                                }
                             }
                         }
                         // X11 (wired 0xfa55 / receiver 0xfa60): the apply's
