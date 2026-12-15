@@ -1190,7 +1190,8 @@ pub fn hid_open(
     for (index, (path, device)) in devices.into_iter().enumerate() {
         let stop = Arc::new(AtomicBool::new(false));
         let cache_key = descriptor_cache_key(vendor_id, product_id, &path);
-        let layout = if let Some(cached) = LAYOUTS.lock().get(&cache_key).cloned() {
+        let cached_layout = LAYOUTS.lock().get(&cache_key).cloned();
+        let layout = if let Some(cached) = cached_layout {
             cached
         } else {
             // If an earlier scan skipped or failed this descriptor (e.g. inside

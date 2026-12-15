@@ -63,6 +63,7 @@ fn emit_js_rerun_hints(dir: &Path) {
             continue;
         }
         if path.is_dir() {
+            println!("cargo:rerun-if-changed={}", path.display());
             emit_js_rerun_hints(&path);
         } else {
             println!("cargo:rerun-if-changed={}", path.display());

@@ -228,7 +228,12 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
       const needMacroSupport = status.onboardProfileFormat?.supported === true;
       const needPersistent = status.logitechPersistentButtonsSupported === true;
       await withLogitechClient(candidate.info, "connectExtras", async (client: any) => {
-        const options = await client.getDpiOptions().catch(() => null) as number[] | null;
+        let failed = false;
+        const capture = <T>(p: Promise<T>): Promise<T | null> => p.catch(() => {
+          failed = true;
+          return null;
+        });
+        const options = await capture(client.getDpiOptions()) as number[] | null;
         if (options && options.length > 1) {
           const sorted = [...options].sort((a, b) => a - b);
           status.dpiOptions = sorted;
@@ -236,14 +241,15 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
           Object.assign(bounds, { min: sorted[0], max: sorted[sorted.length - 1], step: Math.min(...gaps), options: sorted });
         }
         if (needButtons) {
-          status.logitechButtons = await client.readButtons().catch(() => null);
+          status.logitechButtons = await capture(client.readButtons());
         }
         if (needMacroSupport) {
-          status.logitechMacroSupport = await client.readOnboardMacroSupport().catch(() => null);
+          status.logitechMacroSupport = await capture(client.readOnboardMacroSupport());
         }
         if (needPersistent) {
-          status.logitechPersistentButtons = await client.readPersistentButtons().catch(() => null);
+          status.logitechPersistentButtons = await capture(client.readPersistentButtons());
         }
+        if (failed) invalidateLogitechIndex(key);
       }).catch(() => null);
       if (status.onboardProfileFormat) status.onboardProfileFormat.factory = factoryDirectoryForFormat(status.onboardProfileFormat.id, 255) !== null;
     }
