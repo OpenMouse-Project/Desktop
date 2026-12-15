@@ -216,6 +216,9 @@ impl AppView {
                                 v.patch_readout(&key, action, value, cx);
                             }
                         }
+                        if let Some(y) = base.dpi_y.filter(|_| applied.get("dpi").is_some()) {
+                            v.patch_dpi_y(&key, y);
+                        }
                         !drifted(&base, applied)
                     }
                     _ => false,
