@@ -212,8 +212,7 @@ impl AppView {
         let (least, most) = (c.min.unwrap_or(0.0), c.max.unwrap_or(f64::MAX));
         let nudge = |sign: f64, text: &'static str, cx: &mut Context<Self>| {
             let (id, key) = (c.id.clone(), self.live_key(&c.id).unwrap_or_default());
-            let to = now + sign * step;
-            let next = self.dpi_bounds().and_then(|d| d.snap(to, Some(now))).unwrap_or(to).clamp(least, most);
+            let next = self.dpi_bounds().map_or(now + sign * step, |d| d.nudge(now, sign * step)).clamp(least, most);
             Button::new(SharedString::from(format!("nudge{text}-{id}")))
                 .compact()
                 .label(text)

@@ -105,7 +105,7 @@ impl AppView {
             let nudge = |id: &'static str, label: &'static str, by: f64, cx: &mut Context<Self>| {
                 Button::new(id).compact().label(label).on_click(cx.listener(move |this, _, _, cx| {
                     let from = this.devices.dpi_pending.or(this.devices.staged.dpi).unwrap_or(current);
-                    let next = this.dpi_bounds().and_then(|b| b.snap(from + by, Some(from))).unwrap_or(from + by).clamp(min, max);
+                    let next = this.dpi_bounds().map_or(from + by, |b| b.nudge(from, by)).clamp(min, max);
                     if this.settings.instant_apply && this.editing_profile().is_none() && this.locked_game().is_none() {
                         this.devices.dpi_pending = Some(next);
                     }

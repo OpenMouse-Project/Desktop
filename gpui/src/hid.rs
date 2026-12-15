@@ -293,12 +293,16 @@ impl DpiBounds {
     pub fn snap(&self, requested: f64, current: Option<f64>) -> Option<f64> {
         let nearest = self.options.iter().copied().min_by(|a, b| (a - requested).abs().total_cmp(&(b - requested).abs()))?;
         let Some(from) = current.filter(|from| requested != *from && (nearest - from) * (requested - from) <= 0.0) else { return Some(nearest) };
-        let next = if requested > from {
+        Some(self.nudge(from, requested - from))
+    }
+
+    pub fn nudge(&self, from: f64, by: f64) -> f64 {
+        let next = if by > 0.0 {
             self.options.iter().copied().find(|o| *o > from)
         } else {
             self.options.iter().rev().copied().find(|o| *o < from)
         };
-        next.or(Some(nearest))
+        next.or_else(|| self.snap(from + by, None)).unwrap_or(from + by)
     }
 }
 
@@ -1347,6 +1351,17 @@ mod tests {
         let sparse = DpiBounds { min: 400.0, max: 1600.0, step: 400.0, options: vec![400.0, 800.0, 1200.0, 1600.0] };
         assert_eq!(sparse.snap(1050.0, Some(1100.0)), Some(800.0));
         assert_eq!(sparse.snap(950.0, Some(900.0)), Some(1200.0));
+    }
+
+    #[test]
+    fn dpi_nudges_to_the_adjacent_option() {
+        let sparse = DpiBounds { min: 400.0, max: 1600.0, step: 400.0, options: vec![400.0, 800.0, 1200.0, 1600.0] };
+        assert_eq!(sparse.nudge(650.0, 400.0), 800.0);
+        assert_eq!(sparse.nudge(650.0, -400.0), 400.0);
+        assert_eq!(sparse.nudge(800.0, 400.0), 1200.0);
+        assert_eq!(sparse.nudge(1600.0, 400.0), 1600.0);
+        assert_eq!(sparse.nudge(400.0, -400.0), 400.0);
+        assert_eq!(DpiBounds { options: Vec::new(), ..sparse }.nudge(650.0, 400.0), 1050.0);
     }
 
     #[test]
