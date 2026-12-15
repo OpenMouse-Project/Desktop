@@ -974,6 +974,8 @@ impl AppView {
             feature_tags: Vec<String>,
         }
 
+        // Tags are translated here where built, except the raw font-family
+        // name, so they render as-is (a font called "System" stays "System").
         let local_feature_tags = |item: &crate::marketplace::InstalledTheme| -> Vec<String> {
             let mut tags = Vec::new();
             if let Some(font) = &item.theme.typography.font_family {
@@ -1427,7 +1429,7 @@ impl AppView {
                                             h_flex()
                                                 .gap_1()
                                                 .flex_wrap()
-                                                .children(card.feature_tags.into_iter().map(|tag| Tag::secondary().small().child(tr(&tag)))),
+                                                .children(card.feature_tags.into_iter().map(|tag| Tag::secondary().small().child(tag))),
                                         )
                                     }),
                             ),

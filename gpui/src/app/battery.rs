@@ -1085,10 +1085,15 @@ impl AppView {
                         if !matches!(tile.status, TileStatus::Connected(_)) {
                             return;
                         }
+                        // Stored in English on purpose: `is_sleep_timeout_error`
+                        // classifies this string to drive the sleeping-mouse
+                        // retry, so it must not depend on the UI language.
+                        // It is translated when displayed (see
+                        // `device_io::display_failed_error`).
                         tile.status = TileStatus::Failed(if super::device_io::is_sleep_timeout_error(&error) {
                             error
                         } else {
-                            crate::i18n::tf("The mouse did not answer: {error}", &[("error", &error)])
+                            format!("The mouse did not answer: {error}")
                         });
                         v.retry_sleeping(key.clone(), cx);
                         v.refresh_presence(cx);
@@ -1530,6 +1535,7 @@ mod tests {
 
     #[test]
     fn tray_estimate_reads_time_left_or_to_full() {
+        let _guard = crate::i18n::language_test_guard(crate::i18n::Language::English);
         let now = 1_700_200_000u64;
         let draining: Vec<BatterySample> =
             (0..=4).map(|i| sample(now - 2 * 3600 + i * 1800, 80.0 - i as f64, false)).collect();
@@ -1628,6 +1634,7 @@ mod tests {
 
     #[test]
     fn computes_active_drain_rate_ignoring_sleep_gaps() {
+        let _guard = crate::i18n::language_test_guard(crate::i18n::Language::English);
         let now = 1_700_050_000u64;
         let samples = vec![
             // Charge event 6 hours ago.
@@ -1714,6 +1721,7 @@ mod tests {
 
     #[test]
     fn formats_axis_ticks_cleanly() {
+        let _guard = crate::i18n::language_test_guard(crate::i18n::Language::English);
         let day_end = format_axis_tick(1_700_000_000, BatteryRange::Day, true);
         assert!(day_end.ends_with(" AM") || day_end.ends_with(" PM"));
         assert_eq!(format_axis_tick(1_700_000_000, BatteryRange::Week, true), "Today");

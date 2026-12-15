@@ -160,7 +160,7 @@ impl AppView {
                     return;
                 }
             }
-            let result = done_rx.await.unwrap_or_else(|_| Err(crate::i18n::t("Download stopped unexpectedly.").into()));
+            let result = done_rx.await.unwrap_or_else(|_| Err("Download stopped unexpectedly.".into()));
             let _ = view.update(cx, |v: &mut Self, cx| match result {
                 Ok(installer_path) => {
                     v.update_state = UpdateState::Installing;

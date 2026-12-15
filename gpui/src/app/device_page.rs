@@ -410,7 +410,7 @@ impl AppView {
             TileStatus::Failed(error) => div()
                 .text_sm()
                 .text_color(cx.theme().danger)
-                .child(crate::i18n::tf("Could not read this device: {error}", &[("error", error)]))
+                .child(crate::i18n::tf("Could not read this device: {error}", &[("error", &super::device_io::display_failed_error(error))]))
                 .into_any_element(),
             _ => div().text_sm().text_color(muted).child(crate::i18n::t("Connecting…")).into_any_element(),
         };

@@ -740,11 +740,11 @@ impl AppView {
                         v.announce(crate::i18n::tf("Couldn't apply {name} profile", &[("name", &name)]), true, true, cx);
                     }
                     Ok(Err(error)) => {
-                        let problem = crate::write_safety::problem(&error);
+                        let problem = { let p = crate::write_safety::problem(&error); crate::i18n::lookup(&p).map(str::to_string).unwrap_or(p) };
                         v.announce(crate::i18n::tf("Couldn't apply \"{name}\" profile. {problem}", &[("name", &name), ("problem", &problem)]), true, overlay, cx);
                     }
                     Err(_) => {
-                        let problem = crate::write_safety::problem("device runtime stopped");
+                        let problem = { let p = crate::write_safety::problem("device runtime stopped"); crate::i18n::lookup(&p).map(str::to_string).unwrap_or(p) };
                         v.announce(crate::i18n::tf("Couldn't apply \"{name}\" profile. {problem}", &[("name", &name), ("problem", &problem)]), true, overlay, cx);
                     }
                 }

@@ -1342,6 +1342,17 @@ fn is_transport_failure(error: &str) -> bool {
         || lower.contains("runtime stopped")
 }
 
+/// Display form of a stored `TileStatus::Failed` error. Stored errors stay
+/// in English so classification (`is_sleep_timeout_error`) is
+/// language-independent; the one wrapper this app adds itself is
+/// translated here, at render time.
+pub(super) fn display_failed_error(error: &str) -> String {
+    match error.strip_prefix("The mouse did not answer: ") {
+        Some(rest) => crate::i18n::tf("The mouse did not answer: {error}", &[("error", rest)]),
+        None => error.to_string(),
+    }
+}
+
 /// True when a connect/read error indicates a wireless mouse is asleep or out
 /// of range rather than physically gone (e.g. Razer receiver `status 0x04`
 /// timeout, Logitech "asleep" / "out of range", or "did not answer").

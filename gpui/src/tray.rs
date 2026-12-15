@@ -1034,6 +1034,7 @@ mod tests {
 
     #[test]
     fn tooltip_and_menu_format_battery_and_charging() {
+        let _guard = crate::i18n::language_test_guard(crate::i18n::Language::English);
         assert_eq!(format_tooltip(None), "OpenMouse Desktop");
         assert_eq!(format_menu_status(None), "OpenMouse Desktop");
 

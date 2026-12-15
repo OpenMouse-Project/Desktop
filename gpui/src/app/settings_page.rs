@@ -347,6 +347,12 @@ impl AppView {
                 move |this, cx| {
                     this.settings.language = language;
                     crate::i18n::set_language(language);
+                    // The tray estimate and cached USB advice carry text
+                    // baked in the previous language; regenerate both.
+                    this.refresh_tray_battery();
+                    if let Some(topo) = &this.usb_map.topology {
+                        this.usb_map.advice = Some(crate::usb_topology::analyze(topo));
+                    }
                     crate::tray::refresh_labels();
                     this.settings.save();
                     cx.notify();

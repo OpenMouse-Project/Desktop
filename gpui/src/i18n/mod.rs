@@ -275,6 +275,31 @@ pub fn language() -> Language {
     }
 }
 
+/// Serialises tests that read or set the process-global language and
+/// restores the previous language on drop, so parallel tests cannot
+/// observe each other's language.
+#[cfg(test)]
+pub(crate) struct LanguageTestGuard {
+    previous: Language,
+    _lock: std::sync::MutexGuard<'static, ()>,
+}
+
+#[cfg(test)]
+impl Drop for LanguageTestGuard {
+    fn drop(&mut self) {
+        set_language(self.previous);
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn language_test_guard(initial: Language) -> LanguageTestGuard {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let lock = LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let previous = language();
+    set_language(initial);
+    LanguageTestGuard { previous, _lock: lock }
+}
+
 /// Translate a UI literal into the active language, falling back to the
 /// English source text when no translation exists.
 pub fn t(english: &'static str) -> &'static str {
@@ -286,10 +311,32 @@ pub fn t(english: &'static str) -> &'static str {
 /// translation is missing) the result is the template with values filled
 /// in, unchanged.
 pub fn tf(template: &'static str, args: &[(&str, &str)]) -> String {
-    let mut out = t(template).to_string();
-    for (name, value) in args {
-        out = out.replace(&format!("{{{name}}}"), value);
+    // Scan the template once and append values literally, so a value that
+    // itself contains "{name}" (e.g. a device name) is never substituted.
+    let template = t(template);
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(open) = rest.find('{') {
+        out.push_str(&rest[..open]);
+        let after = &rest[open + 1..];
+        match after.find('}') {
+            Some(close) => match args.iter().find(|(name, _)| *name == &after[..close]) {
+                Some((_, value)) => {
+                    out.push_str(value);
+                    rest = &after[close + 1..];
+                }
+                None => {
+                    out.push('{');
+                    rest = after;
+                }
+            },
+            None => {
+                out.push_str(&rest[open..]);
+                rest = "";
+            }
+        }
     }
+    out.push_str(rest);
     out
 }
 
@@ -360,7 +407,7 @@ mod tests {
 
     #[test]
     fn english_falls_back_to_source() {
-        set_language(Language::English);
+        let _guard = language_test_guard(Language::English);
         assert_eq!(t("Settings"), "Settings");
         set_language(Language::SimplifiedChinese);
         assert_eq!(t("Settings"), "设置");
@@ -370,7 +417,7 @@ mod tests {
 
     #[test]
     fn templates_substitute_placeholders() {
-        set_language(Language::English);
+        let _guard = language_test_guard(Language::English);
         assert_eq!(
             tf("{n} supported devices found", &[("n", "3")]),
             "3 supported devices found"
@@ -383,6 +430,21 @@ mod tests {
         // Unknown templates fall back to the English text, still substituted.
         assert_eq!(tf("Hello {name}", &[("name", "x")]), "Hello x");
         set_language(Language::English);
+    }
+
+    #[test]
+    fn template_values_are_not_resubstituted() {
+        let _guard = language_test_guard(Language::English);
+        // A device name containing a placeholder stays literal.
+        assert_eq!(
+            tf(
+                "{name} - {percent}% (Charging)",
+                &[("name", "Mouse {percent}"), ("percent", "50")]
+            ),
+            "Mouse {percent} - 50% (Charging)"
+        );
+        // Unknown placeholders are preserved as written.
+        assert_eq!(tf("Hello {name}", &[("other", "x")]), "Hello {name}");
     }
 
     #[test]

@@ -236,6 +236,8 @@ impl AppView {
         }
 
         let prev_sigs = self.usb_map.topology.as_ref().map(port_signature_map);
+        // Advice text is baked in the language active when `analyze` runs.
+        let scan_language = crate::i18n::language();
 
         cx.spawn(async move |view, cx| {
             let (topo, advice) = cx
@@ -258,6 +260,14 @@ impl AppView {
             }
 
             let _ = view.update(cx, |v: &mut Self, cx| {
+                // The language may have switched while scanning; rebuild
+                // the advice from the fresh topology instead of restoring
+                // text baked in the previous language.
+                let advice = if crate::i18n::language() == scan_language {
+                    advice
+                } else {
+                    usb_topology::analyze(&topo)
+                };
                 v.usb_map.topology = Some(topo);
                 v.usb_map.advice = Some(advice);
                 v.usb_map.recently_changed = changed;

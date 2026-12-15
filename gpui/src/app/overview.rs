@@ -147,7 +147,7 @@ impl AppView {
                             div()
                                 .text_sm()
                                 .text_color(cx.theme().danger)
-                                .child(crate::i18n::tf("Could not read this device: {error}", &[("error", error)])),
+                                .child(crate::i18n::tf("Could not read this device: {error}", &[("error", &super::device_io::display_failed_error(error))])),
                         )
                         .child({
                             let key = tile.key.clone();

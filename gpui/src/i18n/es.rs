@@ -1041,7 +1041,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Software mode", "Software mode"),
     ("Solid", "Solid"),
     ("Solid 94%", "Solid 94%"),
-    ("Solid battery", "Batería sólida"),
+    ("Solid battery", "Relleno sólido"),
     ("Sound when a change is saved", "Sonido al guardar un cambio"),
     ("Spacious", "Spacious"),
     ("Spare battery", "Spare battery"),

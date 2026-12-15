@@ -1270,8 +1270,9 @@ impl AppView {
         on_click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> Stateful<Div> {
         let id: SharedString = id.into();
+        // Shown as given: callers translate UI labels, while raw values
+        // such as font-family names must pass through untouched.
         let label: SharedString = label.into();
-        let label: SharedString = crate::i18n::lookup(&label).map(SharedString::from).unwrap_or(label);
         let fg = cx.theme().foreground;
         let muted = cx.theme().muted_foreground;
         let accent = cx.theme().primary;
@@ -1596,7 +1597,7 @@ impl AppView {
                     .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(muted).child(crate::i18n::t("Base UI font size (--font-size)")))
                     .child(h_flex().gap_1p5().flex_wrap().children(ui_sizes.into_iter().map(|(val, label)| {
                         let selected = studio.typography.font_size == val;
-                        self.studio_pill(format!("ui-size-{label}"), label, selected, cx, move |this, window, cx| {
+                        self.studio_pill(format!("ui-size-{label}"), crate::i18n::t(label), selected, cx, move |this, window, cx| {
                             if let Some(s) = &mut this.theme_studio {
                                 s.typography.font_size = val;
                             }
@@ -1659,7 +1660,7 @@ impl AppView {
                     .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(muted).child(crate::i18n::t("Monospace font size (--mono-font-size)")))
                     .child(h_flex().gap_1p5().flex_wrap().children(mono_sizes.into_iter().map(|(val, label)| {
                         let selected = studio.typography.mono_font_size == val;
-                        self.studio_pill(format!("mono-size-{label}"), label, selected, cx, move |this, window, cx| {
+                        self.studio_pill(format!("mono-size-{label}"), crate::i18n::t(label), selected, cx, move |this, window, cx| {
                             if let Some(s) = &mut this.theme_studio {
                                 s.typography.mono_font_size = val;
                             }
@@ -1712,7 +1713,7 @@ impl AppView {
                             )
                             .child(self.studio_pill(
                                 format!("font-mono-{i}"),
-                                "Mono",
+                                crate::i18n::t("Mono"),
                                 is_mono,
                                 cx,
                                 move |this, window, cx| {
@@ -1784,7 +1785,7 @@ impl AppView {
                     .child(h_flex().gap_1p5().flex_wrap().children(AsciiPattern::ALL.into_iter().map(|pat| {
                         self.studio_pill(
                             format!("ascii-pat-{}", pat.as_str()),
-                            pat.label(),
+                            crate::i18n::t(pat.label()),
                             ascii.pattern == pat,
                             cx,
                             move |this, window, cx| {
@@ -1805,7 +1806,7 @@ impl AppView {
                     .child(h_flex().gap_1p5().flex_wrap().children(AsciiOrigin::ALL.into_iter().map(|origin| {
                         self.studio_pill(
                             format!("ascii-origin-{}", origin.as_str()),
-                            origin.label(),
+                            crate::i18n::t(origin.label()),
                             ascii.origin == origin,
                             cx,
                             move |this, window, cx| {
@@ -1870,7 +1871,7 @@ impl AppView {
                                 .gap_1()
                                 .child(self.studio_pill(
                                     "ascii-art-single",
-                                    "Single",
+                                    crate::i18n::t("Single"),
                                     ascii.custom_art_mode == AsciiArtMode::Single,
                                     cx,
                                     |this, window, cx| {
@@ -1882,7 +1883,7 @@ impl AppView {
                                 ))
                                 .child(self.studio_pill(
                                     "ascii-art-tile",
-                                    "Tiled",
+                                    crate::i18n::t("Tiled"),
                                     ascii.custom_art_mode == AsciiArtMode::Tile,
                                     cx,
                                     |this, window, cx| {
@@ -1898,7 +1899,7 @@ impl AppView {
                     CUSTOM_ART_SAMPLES.iter().map(|&(label, art)| {
                         self.studio_pill(
                             format!("ascii-sample-{label}"),
-                            label,
+                            crate::i18n::t(label),
                             false,
                             cx,
                             move |this, window, cx| {
@@ -1948,7 +1949,7 @@ impl AppView {
                             (Some(a), Some(b)) => (a - b).abs() < 0.015,
                             _ => false,
                         };
-                        self.studio_pill(format!("ascii-op-{label}"), label, selected, cx, move |this, window, cx| {
+                        self.studio_pill(format!("ascii-op-{label}"), crate::i18n::t(label), selected, cx, move |this, window, cx| {
                             if let Some(s) = &mut this.theme_studio {
                                 s.ascii.opacity = val;
                             }
@@ -1969,7 +1970,7 @@ impl AppView {
                             .min_w(px(180.))
                             .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(muted).child(crate::i18n::t("Cell size (--ascii-size)")))
                             .child(h_flex().gap_1p5().flex_wrap().children(cell_sizes.into_iter().map(|(val, label)| {
-                                self.studio_pill(format!("ascii-sz-{label}"), label, ascii.font_size == val, cx, move |this, window, cx| {
+                                self.studio_pill(format!("ascii-sz-{label}"), crate::i18n::t(label), ascii.font_size == val, cx, move |this, window, cx| {
                                     if let Some(s) = &mut this.theme_studio {
                                         s.ascii.font_size = val;
                                     }
@@ -1986,7 +1987,7 @@ impl AppView {
                             .min_w(px(180.))
                             .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(muted).child(crate::i18n::t("Pattern scale (--ascii-scale)")))
                             .child(h_flex().gap_1p5().flex_wrap().children(scales.into_iter().map(|(val, label)| {
-                                self.studio_pill(format!("ascii-sc-{label}"), label, (ascii.scale - val).abs() < 0.05, cx, move |this, window, cx| {
+                                self.studio_pill(format!("ascii-sc-{label}"), crate::i18n::t(label), (ascii.scale - val).abs() < 0.05, cx, move |this, window, cx| {
                                     if let Some(s) = &mut this.theme_studio {
                                         s.ascii.scale = val;
                                     }
@@ -2008,7 +2009,7 @@ impl AppView {
                             .min_w(px(180.))
                             .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(muted).child(crate::i18n::t("Fade reach (--ascii-reach)")))
                             .child(h_flex().gap_1p5().flex_wrap().children(reaches.into_iter().map(|(val, label)| {
-                                self.studio_pill(format!("ascii-reach-{label}"), label, (ascii.reach - val).abs() < 0.05, cx, move |this, window, cx| {
+                                self.studio_pill(format!("ascii-reach-{label}"), crate::i18n::t(label), (ascii.reach - val).abs() < 0.05, cx, move |this, window, cx| {
                                     if let Some(s) = &mut this.theme_studio {
                                         s.ascii.reach = val;
                                     }
@@ -2030,7 +2031,7 @@ impl AppView {
                                     .flex_wrap()
                                     .child(self.studio_pill(
                                         "ascii-anim-sweep",
-                                        "Sweep",
+                                        crate::i18n::t("Sweep"),
                                         ascii.animate == AsciiAnimate::Sweep,
                                         cx,
                                         |this, window, cx| {
@@ -2042,7 +2043,7 @@ impl AppView {
                                     ))
                                     .child(self.studio_pill(
                                         "ascii-anim-none",
-                                        "Static",
+                                        crate::i18n::t("Static"),
                                         ascii.animate == AsciiAnimate::None,
                                         cx,
                                         |this, window, cx| {
@@ -2056,7 +2057,7 @@ impl AppView {
                                         "ascii-seed-roll",
                                         match ascii.seed {
                                             Some(n) => crate::i18n::tf("Seed #{n} ↻", &[("n", &n.to_string())]),
-                                            None => "Lock random seed".to_string(),
+                                            None => crate::i18n::t("Lock random seed").to_string(),
                                         },
                                         ascii.seed.is_some(),
                                         cx,
@@ -2073,7 +2074,7 @@ impl AppView {
                                     .when(ascii.seed.is_some(), |r| {
                                         r.child(self.studio_pill(
                                             "ascii-seed-clear",
-                                            "Auto seed",
+                                            crate::i18n::t("Auto seed"),
                                             false,
                                             cx,
                                             |this, window, cx| {
@@ -2193,7 +2194,7 @@ impl AppView {
                     .gap_1p5()
                     .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(muted).child(crate::i18n::t("Corner radius (--radius)")))
                     .child(h_flex().gap_1p5().flex_wrap().children(radii.into_iter().map(|(val, label)| {
-                        self.studio_pill(format!("rad-{label}"), label, layout.radius == val, cx, move |this, window, cx| {
+                        self.studio_pill(format!("rad-{label}"), crate::i18n::t(label), layout.radius == val, cx, move |this, window, cx| {
                             if let Some(s) = &mut this.theme_studio {
                                 s.layout.radius = val;
                                 s.layout.radius_lg = None;
@@ -2215,7 +2216,7 @@ impl AppView {
                             .min_w(px(180.))
                             .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(muted).child(crate::i18n::t("Border width (--border-width)")))
                             .child(h_flex().gap_1p5().flex_wrap().children(border_widths.into_iter().map(|(val, label)| {
-                                self.studio_pill(format!("bw-{label}"), label, (layout.border_width - val).abs() < 0.05, cx, move |this, window, cx| {
+                                self.studio_pill(format!("bw-{label}"), crate::i18n::t(label), (layout.border_width - val).abs() < 0.05, cx, move |this, window, cx| {
                                     if let Some(s) = &mut this.theme_studio {
                                         s.layout.border_width = val;
                                     }
@@ -2237,7 +2238,7 @@ impl AppView {
                                     (Some(a), Some(b)) => (a - b).abs() < 0.02,
                                     _ => false,
                                 };
-                                self.studio_pill(format!("bop-{label}"), label, selected, cx, move |this, window, cx| {
+                                self.studio_pill(format!("bop-{label}"), crate::i18n::t(label), selected, cx, move |this, window, cx| {
                                     if let Some(s) = &mut this.theme_studio {
                                         s.layout.border_opacity = val;
                                     }
@@ -2259,7 +2260,7 @@ impl AppView {
                             .min_w(px(180.))
                             .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(muted).child(crate::i18n::t("Active nav style (--nav-style)")))
                             .child(h_flex().gap_1p5().flex_wrap().children(NavStyle::ALL.into_iter().map(|ns| {
-                                self.studio_pill(format!("nav-{}", ns.as_str()), ns.label(), layout.nav_style == ns, cx, move |this, window, cx| {
+                                self.studio_pill(format!("nav-{}", ns.as_str()), crate::i18n::t(ns.label()), layout.nav_style == ns, cx, move |this, window, cx| {
                                     if let Some(s) = &mut this.theme_studio {
                                         s.layout.nav_style = ns;
                                     }
@@ -2276,7 +2277,7 @@ impl AppView {
                             .min_w(px(180.))
                             .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(muted).child(crate::i18n::t("UI density (--density)")))
                             .child(h_flex().gap_1p5().flex_wrap().children(UiDensity::ALL.into_iter().map(|den| {
-                                self.studio_pill(format!("den-{}", den.as_str()), den.label(), layout.density == den, cx, move |this, window, cx| {
+                                self.studio_pill(format!("den-{}", den.as_str()), crate::i18n::t(den.label()), layout.density == den, cx, move |this, window, cx| {
                                     if let Some(s) = &mut this.theme_studio {
                                         s.layout.density = den;
                                     }
@@ -2325,7 +2326,7 @@ impl AppView {
                             (Some(a), Some(b)) => (a - b).abs() < 0.02,
                             _ => false,
                         };
-                        self.studio_pill(format!("cop-{label}"), label, selected, cx, move |this, window, cx| {
+                        self.studio_pill(format!("cop-{label}"), crate::i18n::t(label), selected, cx, move |this, window, cx| {
                             if let Some(s) = &mut this.theme_studio {
                                 s.layout.card_opacity = val;
                             }
@@ -2345,7 +2346,7 @@ impl AppView {
                             (Some(a), Some(b)) => (a - b).abs() < 0.02,
                             _ => false,
                         };
-                        self.studio_pill(format!("sop-{label}"), label, selected, cx, move |this, window, cx| {
+                        self.studio_pill(format!("sop-{label}"), crate::i18n::t(label), selected, cx, move |this, window, cx| {
                             if let Some(s) = &mut this.theme_studio {
                                 s.layout.sidebar_opacity = val;
                             }
@@ -2360,7 +2361,7 @@ impl AppView {
                     .gap_1p5()
                     .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(muted).child(crate::i18n::t("Sidebar width (--sidebar-width)")))
                     .child(h_flex().gap_1p5().flex_wrap().children(sidebar_widths.into_iter().map(|(val, label)| {
-                        self.studio_pill(format!("sw-{label}"), label, layout.sidebar_width == val, cx, move |this, window, cx| {
+                        self.studio_pill(format!("sw-{label}"), crate::i18n::t(label), layout.sidebar_width == val, cx, move |this, window, cx| {
                             if let Some(s) = &mut this.theme_studio {
                                 s.layout.sidebar_width = val;
                             }
@@ -2478,7 +2479,7 @@ impl AppView {
                                 .min_w(px(180.))
                                 .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(muted).child(crate::i18n::t("Angle")))
                                 .child(h_flex().gap_1p5().flex_wrap().children(grad_angles.into_iter().map(|(val, label)| {
-                                    self.studio_pill(format!("ga-{label}"), label, (backdrop.gradient_angle - val).abs() < 1.0, cx, move |this, window, cx| {
+                                    self.studio_pill(format!("ga-{label}"), crate::i18n::t(label), (backdrop.gradient_angle - val).abs() < 1.0, cx, move |this, window, cx| {
                                         if let Some(s) = &mut this.theme_studio {
                                             s.backdrop.gradient_angle = val;
                                         }
@@ -2495,7 +2496,7 @@ impl AppView {
                                 .min_w(px(180.))
                                 .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(muted).child(crate::i18n::t("Gradient opacity")))
                                 .child(h_flex().gap_1p5().flex_wrap().children(grad_ops.into_iter().map(|(val, label)| {
-                                    self.studio_pill(format!("go-{label}"), label, (backdrop.gradient_opacity - val).abs() < 0.02, cx, move |this, window, cx| {
+                                    self.studio_pill(format!("go-{label}"), crate::i18n::t(label), (backdrop.gradient_opacity - val).abs() < 0.02, cx, move |this, window, cx| {
                                         if let Some(s) = &mut this.theme_studio {
                                             s.backdrop.gradient_opacity = val;
                                         }
@@ -2567,7 +2568,7 @@ impl AppView {
                                 .min_w(px(160.))
                                 .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(muted).child(crate::i18n::t("Image fit")))
                                 .child(h_flex().gap_1p5().flex_wrap().children(BackdropFit::ALL.into_iter().map(|fit| {
-                                    self.studio_pill(format!("bfit-{}", fit.as_str()), fit.label(), backdrop.image_fit == fit, cx, move |this, window, cx| {
+                                    self.studio_pill(format!("bfit-{}", fit.as_str()), crate::i18n::t(fit.label()), backdrop.image_fit == fit, cx, move |this, window, cx| {
                                         if let Some(s) = &mut this.theme_studio {
                                             s.backdrop.image_fit = fit;
                                         }
@@ -2584,7 +2585,7 @@ impl AppView {
                                 .min_w(px(160.))
                                 .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(muted).child(crate::i18n::t("Image opacity")))
                                 .child(h_flex().gap_1p5().flex_wrap().children(img_ops.into_iter().map(|(val, label)| {
-                                    self.studio_pill(format!("bop-img-{label}"), label, (backdrop.image_opacity - val).abs() < 0.02, cx, move |this, window, cx| {
+                                    self.studio_pill(format!("bop-img-{label}"), crate::i18n::t(label), (backdrop.image_opacity - val).abs() < 0.02, cx, move |this, window, cx| {
                                         if let Some(s) = &mut this.theme_studio {
                                             s.backdrop.image_opacity = val;
                                         }
