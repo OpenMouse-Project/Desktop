@@ -64,14 +64,14 @@ fn parse(typed: &[(String, String)], speed: (f64, f64), gain: (f64, f64)) -> Res
                 .parse::<f64>()
                 .ok()
                 .filter(|n| (min..=max).contains(n))
-                .ok_or_else(|| format!("Point {point}: {what} must be between {min} and {max}."))
+                .ok_or_else(|| crate::i18n::tf("Point {point}: {what} must be between {min} and {max}.", &[("point", &point.to_string()), ("what", crate::i18n::lookup(what).unwrap_or(what)), ("min", &min.to_string()), ("max", &max.to_string())]))
         };
         let s = read(s, "speed", speed)?;
         if s.fract() != 0.0 {
-            return Err(format!("Point {point}: speed must be a whole number."));
+            return Err(crate::i18n::tf("Point {point}: speed must be a whole number.", &[("point", &point.to_string())]));
         }
         if out.last().is_some_and(|(before, _)| s <= *before) {
-            return Err(format!("Point {point}: speed must be higher than the point before."));
+            return Err(crate::i18n::tf("Point {point}: speed must be higher than the point before.", &[("point", &point.to_string())]));
         }
         out.push((s, read(g, "gain", gain)?));
     }
@@ -149,7 +149,7 @@ impl AppView {
         // Keychron's presets fix the points; only its custom curve is editable.
         let editable = mode.is_none_or(|c| c.current.as_i64() == Some(0));
 
-        let mut card = panel(cx).child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(section.title.clone()));
+        let mut card = panel(cx).child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(crate::i18n::lookup(&section.title).map(str::to_string).unwrap_or_else(|| section.title.clone())));
         if let Some(c) = enabled {
             card = card.child(self.render_control(c, cx));
         }
@@ -189,7 +189,7 @@ impl AppView {
             pairs.iter().map(|(s, g)| (s.current.as_f64().unwrap_or(0.0), g.current.as_f64().unwrap_or(0.0))).collect()
         });
 
-        let heading = |text: &'static str| div().flex_1().text_xs().text_color(muted).child(text);
+        let heading = |text: &'static str| div().flex_1().text_xs().text_color(muted).child(crate::i18n::t(text));
         let mut table = div()
             .flex()
             .flex_col()
@@ -215,7 +215,7 @@ impl AppView {
         }
         let changed = typed != editor.source.2;
         if let Err(problem) = &curve {
-            card = card.child(div().text_xs().text_color(cx.theme().danger).child(problem.clone()));
+            card = card.child(div().text_xs().text_color(cx.theme().danger).child(crate::i18n::lookup(problem).map(str::to_string).unwrap_or_else(|| problem.clone())));
         }
         let ready = curve.ok().filter(|_| changed);
         card.child(

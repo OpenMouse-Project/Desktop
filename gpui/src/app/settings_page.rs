@@ -148,7 +148,7 @@ impl AppView {
                 } else if switch_id == "overlay-switch" {
                     this.settings.overlay_enabled = *enabled;
                     if *enabled {
-                        this.announce("Game notifications are on.".into(), false, true, cx);
+                        this.announce(crate::i18n::t("Game notifications are on.").into(), false, true, cx);
                     } else if let Some(open) = this.overlay.take() {
                         let _ = open.update(cx, |_, window, _| window.remove_window());
                     }
@@ -216,7 +216,7 @@ impl AppView {
                     ThemeChoice::Dynamic => "From wallpaper",
                 };
                 Radio::new(choice.label())
-                    .label(choice.label())
+                    .label(crate::i18n::t(choice.label()))
                     .flex_1()
                     .min_w(rems(7.5))
                     .p_3()
@@ -234,7 +234,7 @@ impl AppView {
                         div()
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
-                            .child(description),
+                            .child(crate::i18n::t(description)),
                     )
             }))
             .selected_index(selected)
@@ -269,9 +269,9 @@ impl AppView {
                     .find(|t| t.theme.id == id)
                     .map(|t| t.theme.name.clone())
                     .unwrap_or_else(|| id.to_string());
-                format!("Active CSS theme: {name}")
+                crate::i18n::tf("Active CSS theme: {name}", &[("name", &name)])
             }
-            None => "Install community CSS themes or drop your own .css files in the themes folder.".to_string(),
+            None => crate::i18n::t("Install community CSS themes or drop your own .css files in the themes folder.").to_string(),
         };
         settings_card(cx)
             .child(settings_row(IconName::SunMoon, "Theme", "How the app looks.", cx))
@@ -350,6 +350,13 @@ impl AppView {
                 move |this, cx| {
                     this.settings.language = language;
                     crate::i18n::set_language(language);
+                    // The tray estimate and cached USB advice carry text
+                    // baked in the previous language; regenerate both.
+                    this.refresh_tray_battery();
+                    if let Some(topo) = &this.usb_map.topology {
+                        this.usb_map.advice = Some(crate::usb_topology::analyze(topo));
+                    }
+                    crate::tray::refresh_labels();
                     this.settings.save();
                     cx.notify();
                 },
@@ -468,7 +475,7 @@ impl AppView {
                 .children(crate::tray::TrayBatteryTheme::ALL.into_iter().map(|theme| {
                     let active = theme == self.settings.tray_battery_theme;
                     Radio::new(theme.as_str())
-                        .label(theme.label())
+                        .label(crate::i18n::t(theme.label()))
                         .flex_1()
                         .min_w(rems(7.))
                         .p_3()
@@ -480,7 +487,7 @@ impl AppView {
                             div()
                                 .text_xs()
                                 .text_color(cx.theme().muted_foreground)
-                                .child(theme.description()),
+                                .child(crate::i18n::t(theme.description())),
                         )
                 }))
                 .selected_index(selected)
@@ -545,7 +552,7 @@ impl AppView {
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let name = this
                         .active_battery_mouse_name()
-                        .unwrap_or_else(|| "Wireless Mouse".to_string());
+                        .unwrap_or_else(|| crate::i18n::t("Wireless Mouse").to_string());
                     this.notify_low_battery(&name, threshold, cx);
                 }));
             card = card
@@ -586,7 +593,7 @@ impl AppView {
                         this.overlay = crate::overlay::show(
                             cx,
                             this.overlay.take(),
-                            "Notifications will appear here.".into(),
+                            crate::i18n::t("Notifications will appear here.").into(),
                             false,
                             corner,
                         );
@@ -624,7 +631,7 @@ impl AppView {
         let open = Button::new("open-logs").compact().label(crate::i18n::t("Open folder")).on_click(cx.listener(
             |this, _, _, cx| match crate::logging::dir().filter(|dir| std::fs::create_dir_all(dir).is_ok()) {
                 Some(dir) => cx.open_with_system(&dir),
-                None => this.show_toast("Couldn't open the logs folder.", true, cx),
+                None => this.show_toast(crate::i18n::t("Couldn't open the logs folder."), true, cx),
             },
         ));
         settings_card(cx).child(

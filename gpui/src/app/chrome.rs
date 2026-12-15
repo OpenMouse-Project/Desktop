@@ -125,6 +125,8 @@ impl AppView {
         let fg = cx.theme().foreground;
         let muted = cx.theme().muted_foreground;
         let accent = cx.theme().primary;
+        let title = crate::i18n::lookup(title).unwrap_or(title);
+        let subtitle = subtitle.map(|s| crate::i18n::lookup(s).unwrap_or(s));
         div()
             .id(id)
             .cursor_pointer()
@@ -231,8 +233,14 @@ impl AppView {
             updates_glyph.into_any_element()
         };
         let updates_subtitle = match &self.update_available {
-            Some(info) => format!("Update available · v{}", info.version),
-            None => format!("v{APP_VERSION} · Release notes"),
+            Some(info) => crate::i18n::tf(
+                "Update available · v{version}",
+                &[("version", &info.version)],
+            ),
+            None => crate::i18n::tf(
+                "v{version} · Release notes",
+                &[("version", APP_VERSION)],
+            ),
         };
         let about_icon = Icon::new(Page::About.icon()).size(px(18.)).text_color(tone(on_about)).into_any_element();
         let gear = Icon::new(Page::Settings.icon()).size(px(18.)).text_color(tone(on_settings)).into_any_element();
@@ -304,15 +312,15 @@ impl AppView {
             .ghost()
             .compact()
             .icon(IconName::Menu)
-            .accessibility_label(if collapsed { "Expand sidebar" } else { "Collapse sidebar" })
-            .tooltip(if collapsed { "Expand sidebar" } else { "Collapse sidebar" })
+            .accessibility_label(crate::i18n::t(if collapsed { "Expand sidebar" } else { "Collapse sidebar" }))
+            .tooltip(crate::i18n::t(if collapsed { "Expand sidebar" } else { "Collapse sidebar" }))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.sidebar_collapsed = !this.sidebar_collapsed;
                 cx.notify();
             }));
         let badge_label = match release_stage(APP_VERSION) {
             "Public" => format!("v{APP_VERSION}"),
-            stage => format!("v{APP_VERSION} · {stage}"),
+            stage => crate::i18n::tf("v{version} · {stage}", &[("version", APP_VERSION), ("stage", crate::i18n::t(stage))]),
         };
         let fg = cx.theme().foreground;
         let border = cx.theme().border;

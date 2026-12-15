@@ -162,7 +162,7 @@ impl AppView {
             );
         }
         if let Some(error) = &self.devices.write_error {
-            col = col.child(div().text_sm().text_color(cx.theme().danger).child(format!("Could not apply: {error}")));
+            col = col.child(div().text_sm().text_color(cx.theme().danger).child(crate::i18n::tf("Could not apply: {error}", &[("error", crate::i18n::lookup(error).unwrap_or(error))])));
         }
         col.into_any_element()
     }
@@ -207,8 +207,8 @@ impl AppView {
                     this.receiver.heard = None;
                     cx.notify();
                 }))
-                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(button.label.clone()))
-                .child(div().text_xs().text_color(muted).truncate().child(action.trim_start_matches(KEY_PREFIX).to_string()));
+                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(crate::i18n::lookup(&button.label).map(str::to_string).unwrap_or_else(|| button.label.clone())))
+                .child(div().text_xs().text_color(muted).truncate().child({ let a = action.trim_start_matches(KEY_PREFIX); crate::i18n::lookup(a).map(str::to_string).unwrap_or_else(|| a.to_string()) }));
             let side = &mut sides[i % 2];
             *side = std::mem::replace(side, div()).child(tile);
         }
@@ -255,7 +255,7 @@ impl AppView {
         }
         card = card
             .child(super::device_page::divider(cx))
-            .child(div().text_sm().text_color(fg).child(format!("Assign an action to {}", button.label)))
+            .child(div().text_sm().text_color(fg).child(crate::i18n::tf("Assign an action to {button}", &[("button", crate::i18n::lookup(&button.label).unwrap_or(&button.label))])))
             .child(groups);
 
         let keys = self.receiver.group == Group::Keys;
@@ -305,7 +305,7 @@ impl AppView {
             ));
         }
         if keys && current.starts_with(KEY_PREFIX) {
-            card = card.child(div().text_xs().text_color(muted).child(format!("Now: {}", &current[KEY_PREFIX.len()..])));
+            card = card.child(div().text_xs().text_color(muted).child(crate::i18n::tf("Now: {action}", &[("action", &current[KEY_PREFIX.len()..])])));
         }
         card.child(actions)
     }
@@ -401,7 +401,7 @@ impl AppView {
             .cursor_pointer()
             .text_sm()
             .text_color(if shown.is_some() { fg } else { muted })
-            .child(shown.unwrap_or_else(|| "Click here, then press a key or combination".to_string()))
+            .child(shown.unwrap_or_else(|| crate::i18n::t("Click here, then press a key or combination").to_string()))
             .on_click(cx.listener(move |_, _, window, cx| window.focus(&focus, cx)))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 // The press is the value, not a shortcut for the app.

@@ -128,7 +128,7 @@ impl AppView {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Choose image".into()),
+            prompt: Some(crate::i18n::t("Choose image").into()),
         });
         cx.spawn(async move |view, cx| {
             let Ok(Ok(Some(paths))) = picked.await else {
@@ -257,7 +257,7 @@ impl AppView {
                     .text_xl()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(cx.theme().foreground)
-                    .child(if tile.name.is_empty() { "Unknown device".to_string() } else { tile.name.clone() }),
+                    .child(if tile.name.is_empty() { crate::i18n::t("Unknown device").to_string() } else { tile.name.clone() }),
             )
             .child(
                 h_flex()
@@ -269,7 +269,7 @@ impl AppView {
                             .compact()
                             .icon(IconName::Pencil)
                             .tooltip(crate::i18n::t("Rename"))
-                            .accessibility_label("Rename device")
+                            .accessibility_label(crate::i18n::t("Rename device"))
                             .on_click(cx.listener(|this, _, window, cx| this.start_device_name_edit(window, cx))),
                     )
                     .when(has_name, |row| {
@@ -279,7 +279,7 @@ impl AppView {
                                 .compact()
                                 .icon(IconName::RotateCcw)
                                 .tooltip(crate::i18n::t("Reset name"))
-                                .accessibility_label("Reset name")
+                                .accessibility_label(crate::i18n::t("Reset name"))
                                 .on_click(cx.listener(move |this, _, _, cx| this.reset_device_name(&reset_key, cx))),
                         )
                     }),
@@ -329,7 +329,7 @@ impl AppView {
                                 .compact()
                                 .icon(IconName::RotateCcw)
                                 .tooltip(crate::i18n::t("Reset picture"))
-                                .accessibility_label("Reset picture")
+                                .accessibility_label(crate::i18n::t("Reset picture"))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
                                     this.reset_device_image(&reset_key, cx);

@@ -67,6 +67,7 @@ impl BatteryRange {
     }
 
     fn empty_label(self) -> &'static str {
+        // Translated at the call site via `t`.
         match self {
             Self::Day => "No readings in this 24-hour window.",
             Self::Week => "No readings in this 7-day window.",
@@ -489,37 +490,37 @@ fn short_month(month: u8) -> &'static str {
     const MONTHS: [&str; 12] = [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     ];
-    MONTHS.get(month.saturating_sub(1) as usize).copied().unwrap_or("")
+    crate::i18n::t(MONTHS.get(month.saturating_sub(1) as usize).copied().unwrap_or(""))
 }
 
 fn short_weekday(weekday: u8) -> &'static str {
     const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-    DAYS.get(weekday as usize).copied().unwrap_or("")
+    crate::i18n::t(DAYS.get(weekday as usize).copied().unwrap_or(""))
 }
 
 fn format_hour_12h(hour: u8) -> String {
-    let (h, suffix) = match hour {
-        0 => (12, "AM"),
-        1..=11 => (hour, "AM"),
-        12 => (12, "PM"),
-        _ => (hour - 12, "PM"),
+    let (h, template) = match hour {
+        0 => (12, "{h} AM"),
+        1..=11 => (hour, "{h} AM"),
+        12 => (12, "{h} PM"),
+        _ => (hour - 12, "{h} PM"),
     };
-    format!("{h} {suffix}")
+    crate::i18n::tf(template, &[("h", &h.to_string())])
 }
 
 fn format_clock_12h(hour: u8, minute: u8) -> String {
-    let (h, suffix) = match hour {
-        0 => (12, "AM"),
-        1..=11 => (hour, "AM"),
-        12 => (12, "PM"),
-        _ => (hour - 12, "PM"),
+    let (h, template) = match hour {
+        0 => (12, "{h}:{minute} AM"),
+        1..=11 => (hour, "{h}:{minute} AM"),
+        12 => (12, "{h}:{minute} PM"),
+        _ => (hour - 12, "{h}:{minute} PM"),
     };
-    format!("{h}:{minute:02} {suffix}")
+    crate::i18n::tf(template, &[("h", &h.to_string()), ("minute", &format!("{minute:02}"))])
 }
 
 fn format_axis_tick(unix: u64, range: BatteryRange, is_end: bool) -> String {
     if is_end && matches!(range, BatteryRange::Week | BatteryRange::Month) {
-        return "Today".to_string();
+        return crate::i18n::t("Today").to_string();
     }
     let cal = local_calendar(unix);
     match range {
@@ -530,27 +531,36 @@ fn format_axis_tick(unix: u64, range: BatteryRange, is_end: bool) -> String {
                 format_clock_12h(cal.hour, cal.minute)
             }
         }
-        BatteryRange::Week => format!("{} {}", short_weekday(cal.weekday), cal.day),
-        BatteryRange::Month => format!("{} {}", short_month(cal.month), cal.day),
+        BatteryRange::Week => crate::i18n::tf(
+            "{weekday} {day}",
+            &[("weekday", short_weekday(cal.weekday)), ("day", &cal.day.to_string())],
+        ),
+        BatteryRange::Month => crate::i18n::tf(
+            "{month} {day}",
+            &[("month", short_month(cal.month)), ("day", &cal.day.to_string())],
+        ),
     }
 }
 
 fn format_sample_time(at: u64, now: u64) -> String {
     let diff = now.saturating_sub(at);
     if diff < 60 {
-        return "just now".to_string();
+        return crate::i18n::t("just now").to_string();
     }
     let cal = local_calendar(at);
     let clock = format_clock_12h(cal.hour, cal.minute);
     let today = local_calendar(now);
     if cal.year == today.year && cal.month == today.month && cal.day == today.day {
-        return format!("Today {clock}");
+        return crate::i18n::tf("Today {clock}", &[("clock", &clock)]);
     }
     let yesterday = add_calendar_days(today.year, today.month, today.day, -1);
     if (cal.year, cal.month, cal.day) == yesterday {
-        return format!("Yesterday {clock}");
+        return crate::i18n::tf("Yesterday {clock}", &[("clock", &clock)]);
     }
-    format!("{} {}, {clock}", short_month(cal.month), cal.day)
+    crate::i18n::tf(
+        "{month} {day}, {clock}",
+        &[("month", short_month(cal.month)), ("day", &cal.day.to_string()), ("clock", &clock)],
+    )
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -613,33 +623,41 @@ fn format_bucket_label(bucket: &BatteryBucket, range: BatteryRange, now: u64) ->
     let yesterday = add_calendar_days(today.year, today.month, today.day, -1);
     let day_prefix = |c: CalendarTime| -> String {
         if c.year == today.year && c.month == today.month && c.day == today.day {
-            "Today".to_string()
+            crate::i18n::t("Today").to_string()
         } else if (c.year, c.month, c.day) == yesterday {
-            "Yesterday".to_string()
+            crate::i18n::t("Yesterday").to_string()
         } else {
-            format!("{} {}", short_month(c.month), c.day)
+            crate::i18n::tf("{month} {day}", &[("month", short_month(c.month)), ("day", &c.day.to_string())])
         }
     };
 
     match range {
         BatteryRange::Day => {
-            format!(
-                "{} {}–{}",
-                day_prefix(s_cal),
-                format_hour_12h(s_cal.hour),
-                format_hour_12h(e_cal.hour)
+            crate::i18n::tf(
+                "{day} {from}–{to}",
+                &[
+                    ("day", &day_prefix(s_cal)),
+                    ("from", &format_hour_12h(s_cal.hour)),
+                    ("to", &format_hour_12h(e_cal.hour)),
+                ],
             )
         }
         BatteryRange::Week => {
             let prefix = if s_cal.year == today.year && s_cal.month == today.month && s_cal.day == today.day {
-                "Today".to_string()
+                crate::i18n::t("Today").to_string()
             } else {
-                format!("{} {}", short_weekday(s_cal.weekday), s_cal.day)
+                crate::i18n::tf(
+                    "{weekday} {day}",
+                    &[("weekday", short_weekday(s_cal.weekday)), ("day", &s_cal.day.to_string())],
+                )
             };
-            format!(
-                "{prefix} {}–{}",
-                format_hour_12h(s_cal.hour),
-                format_hour_12h(e_cal.hour)
+            crate::i18n::tf(
+                "{day} {from}–{to}",
+                &[
+                    ("day", &prefix),
+                    ("from", &format_hour_12h(s_cal.hour)),
+                    ("to", &format_hour_12h(e_cal.hour)),
+                ],
             )
         }
         BatteryRange::Month => day_prefix(s_cal),
@@ -829,39 +847,54 @@ fn format_duration_short(secs: u64) -> String {
     let mins = ((secs + step / 2) / step).max(1) * step / 60;
     let hours = mins / 60;
     let rem_mins = mins % 60;
-    if hours >= 1 {
-        if rem_mins == 0 {
-            format!("{hours}h")
+    if hours >= 48 {
+        crate::i18n::tf("{n}d", &[("n", &(hours / 24).to_string())])
+    } else if hours >= 24 {
+        let days = hours / 24;
+        let rem_hours = hours % 24;
+        if rem_hours == 0 {
+            crate::i18n::tf("{n}d", &[("n", &days.to_string())])
         } else {
-            format!("{hours}h {rem_mins}m")
+            crate::i18n::tf("{n}d {h}h", &[("n", &days.to_string()), ("h", &rem_hours.to_string())])
+        }
+    } else if hours >= 1 {
+        if rem_mins == 0 {
+            crate::i18n::tf("{n}h", &[("n", &hours.to_string())])
+        } else {
+            crate::i18n::tf("{n}h {m}m", &[("n", &hours.to_string()), ("m", &rem_mins.to_string())])
         }
     } else {
-        format!("{mins}m")
+        crate::i18n::tf("{n}m", &[("n", &mins.to_string())])
     }
 }
 
-fn format_use_hours(secs: u64, about: &str) -> String {
+const USE_SHORT: [&str; 3] = ["less than 1h", "~{n}h", "500h+"];
+const USE_LEFT: [&str; 3] = ["less than 1h of use left", "about {n}h of use left", "500h+ of use left"];
+
+fn format_use_hours(secs: u64, [under, about, over]: [&'static str; 3]) -> String {
     const HOURS: [u32; 29] = [
         1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 15, 20, 25, 30, 40, 50, 60, 70, 80, 90, 100, 120, 150, 200, 250, 300, 400, 500,
     ];
     let hours = secs as f64 / 3600.0;
     if hours < 1.0 {
-        return "less than 1h".to_string();
+        return crate::i18n::t(under).to_string();
     }
     if hours > 500.0 {
-        return "500h+".to_string();
+        return crate::i18n::t(over).to_string();
     }
     let off = |h: u32| (hours / f64::from(h)).ln().abs();
     let nearest = HOURS.into_iter().min_by(|a, b| off(*a).total_cmp(&off(*b))).unwrap_or(1);
-    format!("{about}{nearest}h")
+    crate::i18n::tf(about, &[("n", &nearest.to_string())])
 }
 
 fn tray_estimate(samples: &[BatterySample], now: u64, percent: f64, charging: bool) -> Option<String> {
     let insights = compute_battery_insights(samples, now, Some(percent), charging);
     if charging {
-        insights.est_to_full_secs.map(|secs| format!("full in about {}", format_duration_short(secs)))
+        insights.est_to_full_secs.map(|secs| {
+            crate::i18n::tf("full in about {duration}", &[("duration", &format_duration_short(secs))])
+        })
     } else {
-        insights.est_remaining_secs.map(|secs| format!("{} of use left", format_use_hours(secs, "about ")))
+        insights.est_remaining_secs.map(|secs| format_use_hours(secs, USE_LEFT))
     }
 }
 
@@ -1150,6 +1183,11 @@ impl AppView {
                         if !matches!(tile.status, TileStatus::Connected(_)) {
                             return;
                         }
+                        // Stored in English on purpose: `is_sleep_timeout_error`
+                        // classifies this string to drive the sleeping-mouse
+                        // retry, so it must not depend on the UI language.
+                        // It is translated when displayed (see
+                        // `device_io::display_failed_error`).
                         tile.status = TileStatus::Failed(if super::device_io::is_sleep_timeout_error(&error) {
                             error
                         } else {
@@ -1214,7 +1252,7 @@ impl AppView {
                             .font_weight(FontWeight::SEMIBOLD)
                     })
                     .when(!active, |d| d.text_color(muted))
-                    .child(r.label())
+                    .child(crate::i18n::t(r.label()))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if this.battery.range != r {
                             this.battery.range = r;
@@ -1241,14 +1279,23 @@ impl AppView {
                 } else {
                     format!("{:.0}%", b.last)
                 };
-                format!(
-                    "{level_str}{} · {}",
-                    if b.charging { " · charging" } else { "" },
-                    format_bucket_label(&b, range, now)
+                crate::i18n::tf(
+                    "{level}{charging} · {when}",
+                    &[
+                        ("level", &level_str),
+                        ("charging", if b.charging { crate::i18n::t(" · charging") } else { "" }),
+                        ("when", &format_bucket_label(&b, range, now)),
+                    ],
                 )
             }
-            (Some(b), _) => format!("No readings · {}", format_bucket_label(&b, range, now)),
-            (None, Some(level)) => format!("{level:.0}%{}", if charging { " · charging" } else { "" }),
+            (Some(b), _) => crate::i18n::tf("No readings · {when}", &[("when", &format_bucket_label(&b, range, now))]),
+            (None, Some(level)) => crate::i18n::tf(
+                "{level}%{charging}",
+                &[
+                    ("level", &format!("{level:.0}")),
+                    ("charging", if charging { crate::i18n::t(" · charging") } else { "" }),
+                ],
+            ),
             (None, None) => String::new(),
         };
 
@@ -1326,7 +1373,7 @@ impl AppView {
                                     .text_lg()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(if is_low { danger } else { fg })
-                                    .child(format_use_hours(rem, "~")),
+                                    .child(format_use_hours(rem, USE_SHORT)),
                             )
                             .child(div().text_xs().text_color(muted).child(crate::i18n::t("of use"))),
                     )
@@ -1337,9 +1384,9 @@ impl AppView {
         if charging && !is_full {
             if let Some(rate) = insights.charge_per_hour {
                 let label = if rate >= 10.0 {
-                    format!("~{rate:.0}% / hr")
+                    crate::i18n::tf("~{rate}% / hr", &[("rate", &format!("{rate:.0}"))])
                 } else {
-                    format!("~{rate:.1}% / hr")
+                    crate::i18n::tf("~{rate}% / hr", &[("rate", &format!("{rate:.1}"))])
                 };
                 secondary_stats.push(
                     div().flex().flex_col()
@@ -1365,7 +1412,7 @@ impl AppView {
                             .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(fg)
-                            .child(format!("~{rate:.1}% / hr")),
+                            .child(crate::i18n::tf("~{rate}% / hr", &[("rate", &format!("{rate:.1}"))])),
                     ),
             );
         }
@@ -1421,9 +1468,9 @@ impl AppView {
 
         if !has_visible {
             let msg = if full_samples.is_empty() {
-                "No readings yet."
+                crate::i18n::t("No readings yet.")
             } else {
-                range.empty_label()
+                crate::i18n::t(range.empty_label())
             };
             return card.child(div().text_xs().text_color(muted).child(msg));
         }
@@ -1578,7 +1625,7 @@ mod tests {
     use super::{
         add_calendar_days, build_buckets, choose_tray_battery, compute_battery_insights, format_axis_tick,
         format_clock_12h, format_duration_short, format_hour_12h, format_use_hours, tray_estimate, BatteryLog, BatteryRange,
-        BatterySample, MAX_SAMPLES, REFRESH, RETENTION_SECS,
+        BatterySample, MAX_SAMPLES, REFRESH, RETENTION_SECS, USE_LEFT, USE_SHORT,
     };
     use self::Seg::*;
 
@@ -1633,6 +1680,7 @@ mod tests {
 
     #[test]
     fn tray_estimate_reads_time_left_or_to_full() {
+        let _guard = crate::i18n::language_test_guard(crate::i18n::Language::English);
         let mut samples: Vec<BatterySample> =
             (0..=12).map(|i| used_sample(T0 + i * 1800, 90.0 - i as f64, 1800)).collect();
         samples[0].used = None;
@@ -1759,12 +1807,14 @@ mod tests {
 
     #[test]
     fn formats_coarse_hours() {
+        let _guard = crate::i18n::language_test_guard(crate::i18n::Language::English);
         let secs = |hours: f64| (hours * 3600.0) as u64;
-        assert_eq!(format_use_hours(secs(15.4), ""), "15h");
-        assert_eq!(format_use_hours(secs(71.0), ""), "70h");
-        assert_eq!(format_use_hours(secs(0.6), ""), "less than 1h");
-        assert_eq!(format_use_hours(secs(600.0), ""), "500h+");
-        assert_eq!(format_use_hours(secs(15.4), "about "), "about 15h");
+        assert_eq!(format_use_hours(secs(15.4), USE_SHORT), "~15h");
+        assert_eq!(format_use_hours(secs(71.0), USE_SHORT), "~70h");
+        assert_eq!(format_use_hours(secs(0.6), USE_SHORT), "less than 1h");
+        assert_eq!(format_use_hours(secs(600.0), USE_SHORT), "500h+");
+        assert_eq!(format_use_hours(secs(15.4), USE_LEFT), "about 15h of use left");
+        assert_eq!(format_use_hours(secs(600.0), USE_LEFT), "500h+ of use left");
         assert_eq!(format_duration_short(secs(0.67)), "40m");
         assert_eq!(format_duration_short(secs(1.2)), "1h 15m");
         assert_eq!(format_duration_short(secs(4.4)), "4h");
@@ -1909,6 +1959,7 @@ mod tests {
 
     #[test]
     fn awake_fallback_without_use_counter() {
+        let _guard = crate::i18n::language_test_guard(crate::i18n::Language::English);
         let now = 1_700_050_000u64;
         let mut samples = vec![sample(now - 8 * 3600, 80.0, true)];
         samples.extend((0..=10).map(|i| sample(now - 7 * 3600 - 1800 + i * 1800, 80.0 - i as f64, false)));
@@ -1984,6 +2035,7 @@ mod tests {
 
     #[test]
     fn formats_axis_ticks_cleanly() {
+        let _guard = crate::i18n::language_test_guard(crate::i18n::Language::English);
         let day_end = format_axis_tick(1_700_000_000, BatteryRange::Day, true);
         assert!(day_end.ends_with(" AM") || day_end.ends_with(" PM"));
         assert_eq!(format_axis_tick(1_700_000_000, BatteryRange::Week, true), "Today");

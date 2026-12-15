@@ -241,7 +241,7 @@ impl AppView {
                 .child(
                     h_flex()
                         .justify_between()
-                        .child(div().text_xs().text_color(muted).child(title))
+                        .child(div().text_xs().text_color(muted).child(crate::i18n::t(title)))
                         .child(
                             div()
                                 .text_sm()
@@ -266,10 +266,10 @@ impl AppView {
             .child(h_flex().gap_4().child(graph(0, "Left button")).child(graph(1, "Right button")));
         let note = match (&self.travel.failed, self.travel.samples.is_empty()) {
             (Some(problem), _) => Some(problem.clone()),
-            (None, true) => Some("Press a button to see its travel.".to_string()),
+            (None, true) => Some(crate::i18n::t("Press a button to see its travel.").to_string()),
             _ => None,
         };
-        card = card.children(note.map(|text| div().text_xs().text_color(muted).child(text)));
+        card = card.children(note.map(|text| div().text_xs().text_color(muted).child(crate::i18n::lookup(&text).map(str::to_string).unwrap_or(text))));
         card.into_any_element()
     }
 }
