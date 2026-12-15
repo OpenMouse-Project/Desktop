@@ -188,6 +188,7 @@
     {"type":"mouse","brand":"ATK","model":"F1 Ultimate 2.0","status":"likely"},
     {"type":"mouse","brand":"ATK","model":"A9 Mini +","status":"likely"},
     {"type":"mouse","brand":"ATK","model":"A9 Plus","status":"supported"},
+    {"type":"mouse","brand":"ATK","model":"A9 Plus 2.0+","status":"supported"},
     {"type":"mouse","brand":"ATK","model":"VXE Mad R Major","status":"likely"},
     {"type":"mouse","brand":"ATK","model":"ZERO","status":"supported"},
     {"type":"mouse","brand":"ATK","model":"VXE Zero Normal","status":"likely"},

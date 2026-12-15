@@ -183,7 +183,7 @@ impl AppView {
     }
 
     /// Drops a device's cached sliders so they are rebuilt from its values.
-    fn reset_sliders(&mut self, key: &str) {
+    pub(super) fn reset_sliders(&mut self, key: &str) {
         let prefix = format!("{key}/");
         self.control_sliders.retain(|id, _| !id.starts_with(&prefix));
         self.slider_live.retain(|id, _| !id.starts_with(&prefix));

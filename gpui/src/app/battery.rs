@@ -1016,8 +1016,15 @@ impl AppView {
                 }
                 let full_due = last_full.elapsed() >= REFRESH;
                 // Not while the app is writing, or streaming a mouse's travel.
-                let Ok(Some((service, keys))) = view.update(cx, |v: &mut Self, _| {
+                // Also not while a game profile is in force: even a battery
+                // re-read opens the receiver and waits on it, and on the X11
+                // a full connect used to run its whole configuration scan —
+                // seconds of feature exchanges that stalled movement and
+                // clicks mid-game every REFRESH. The poll stays due and
+                // catches up as soon as the profile is restored.
+                let Ok(Some((service, keys, defer))) = view.update(cx, |v: &mut Self, _| {
                     let busy = v.devices.writing.is_some() || v.devices.tab == DeviceTab::Buttons && v.devices.open.is_some();
+                    let in_game = v.focused_game.is_some() || !v.profile_overrides.is_empty();
                     let mice = v.connected_devices();
                     sleeping.retain(|key| mice.iter().any(|(k, _)| k == key));
                     let connected: Vec<String> = mice
@@ -1025,7 +1032,7 @@ impl AppView {
                         .filter(|(key, r)| r.battery.is_some() || sleeping.contains(key))
                         .map(|(key, _)| key)
                         .collect();
-                    let keys: Vec<String> = if busy {
+                    let keys: Vec<String> = if busy || in_game {
                         Vec::new()
                     } else if full_due {
                         connected
@@ -1033,15 +1040,51 @@ impl AppView {
                         connected.into_iter().filter(|k| sleeping.contains(k)).collect()
                     };
                     let service = v.hid_service();
-                    Some((service, keys))
+                    Some((service, keys, in_game && !busy))
                 }) else {
                     return;
                 };
+                if defer {
+                    crate::activity::ACTIVITY
+                        .sleep(&executor, Duration::from_secs(15), Duration::from_secs(60))
+                        .await;
+                    continue;
+                }
                 if full_due {
                     last_full = Instant::now();
                 }
+                if !keys.is_empty() {
+                    // Opening the receiver at all can stall it briefly;
+                    // land the poll between slides, not mid-slide. Capped
+                    // so a constantly-moving mouse cannot starve the poll.
+                    let started = Instant::now();
+                    while started.elapsed() < Duration::from_secs(2)
+                        && !crate::active_mouse::quiet_for(Duration::from_millis(600))
+                    {
+                        executor.timer(Duration::from_millis(100)).await;
+                    }
+                }
                 for key in keys {
-                    let error = match service.connect(&key).await {
+                    // The idle wait (and any earlier key's read) takes
+                    // seconds, so the conditions sampled above may be
+                    // stale by now: a game may have come to the front or
+                    // a write may have started. Recheck before each
+                    // connection, and keep the refresh due when deferring.
+                    let blocked = view.update(cx, |v: &mut Self, _| {
+                        v.devices.writing.is_some()
+                            || v.devices.tab == DeviceTab::Buttons && v.devices.open.is_some()
+                            || v.focused_game.is_some()
+                            || !v.profile_overrides.is_empty()
+                    });
+                    if !matches!(blocked, Ok(false)) {
+                        if full_due {
+                            if let Some(t) = last_full.checked_sub(REFRESH) {
+                                last_full = t;
+                            }
+                        }
+                        break;
+                    }
+                    let error = match service.connect_battery(&key).await {
                         Ok(Ok(device)) => {
                             let readout = DeviceReadout::from_status(&device.status, None, Default::default());
                             let woke = readout.battery.is_some() && sleeping.remove(&key);
