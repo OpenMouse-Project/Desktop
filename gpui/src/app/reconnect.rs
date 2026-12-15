@@ -17,7 +17,7 @@ fn order(devices: &[(&str, bool)], last: Option<&str>) -> Vec<String> {
 fn eligible(keyboard: bool, status: &TileStatus) -> bool {
     match status {
         TileStatus::Connecting => false,
-        TileStatus::Failed(_) => !keyboard,
+        TileStatus::Failed(error) => !(keyboard && super::device_io::is_via_error(error)),
         TileStatus::Idle | TileStatus::Connected(_) => true,
     }
 }
@@ -132,9 +132,10 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_keyboard_waits_for_a_click() {
+    fn a_keyboard_that_failed_over_via_waits_for_a_click() {
         let failed = || TileStatus::Failed("Keyboard did not answer VIA command 0x2.".into());
         assert!(!eligible(true, &failed()));
+        assert!(eligible(true, &TileStatus::Failed("The Logitech keyboard is switched off or out of range.".into())));
         assert!(eligible(true, &TileStatus::Idle));
         assert!(eligible(false, &failed()));
         assert!(eligible(false, &TileStatus::Idle));

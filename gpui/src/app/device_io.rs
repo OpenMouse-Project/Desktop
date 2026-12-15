@@ -1354,8 +1354,20 @@ pub(super) fn is_sleep_timeout_error(error: &str) -> bool {
         || lower.contains("did not answer")
 }
 
+pub(super) fn is_via_error(error: &str) -> bool {
+    [
+        "Keyboard did not answer VIA command 0x",
+        "The keyboard does not implement VIA command 0x",
+        "Reconnect the keyboard after a failed transaction.",
+        "Keyboard disconnected.",
+        "Not a VIA raw HID interface.",
+    ]
+    .iter()
+    .any(|text| error.contains(text))
+}
+
 pub(super) fn asleep(keyboard: bool, error: &str) -> bool {
-    !keyboard && is_sleep_timeout_error(error)
+    is_sleep_timeout_error(error) && !(keyboard && is_via_error(error))
 }
 
 /// What a live setting is called in a "saved" message.
@@ -1383,9 +1395,11 @@ mod tests {
     }
 
     #[test]
-    fn a_keyboard_that_does_not_answer_is_not_asleep() {
+    fn only_a_via_keyboard_that_does_not_answer_is_not_asleep() {
         assert!(!asleep(true, "Keyboard did not answer VIA command 0x2."));
-        assert!(!asleep(true, "Class 0x00 command 0x81 returned status 0x04"));
+        assert!(asleep(true, "The Logitech keyboard is switched off or out of range."));
+        assert!(asleep(true, "The Logitech keyboard did not answer feature 0x5 function 0x1."));
+        assert!(asleep(true, "Class 0x00 command 0x81 returned status 0x04"));
         assert!(asleep(false, "The mouse did not answer. Move it or click a button."));
         assert!(asleep(false, "Class 0x00 command 0x81 returned status 0x04"));
     }
