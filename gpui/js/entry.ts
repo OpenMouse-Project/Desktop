@@ -219,7 +219,7 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
     const attackShark = device.brand === "Attack Shark";
     const listed: number[] = Array.isArray((device.status as any).dpiOptions) ? [...(device.status as any).dpiOptions].sort((a, b) => a - b) : [];
     const bounds = dpiBounds(device.status, caps, {
-      min: listed[0] ?? (attackShark ? 50 : razer ? 100 : DPI_MIN),
+      min: Math.max(listed[0] ?? 0, attackShark ? 50 : razer ? 100 : DPI_MIN),
       max: listed[listed.length - 1] ?? (attackShark ? 22000 : razer ? 8500 : DPI_MAX),
       step: attackShark ? 50 : razer ? 100 : DPI_STEP,
     });
