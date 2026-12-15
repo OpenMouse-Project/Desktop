@@ -110,12 +110,14 @@ fn atk_a9_plus_2_0_artwork_resolves_by_key_and_by_driver_name() {
         serde_json::from_str(&json).expect("artwork result parses")
     };
 
-    // By USB key (wired and receiver), served from the bundled local override
-    // until the render is uploaded to img.openmouse.app.
+    // By USB key (wired and receiver). Like the web app as merged in
+    // openmouse#2066, the render is CDN-resident, not committed to the repo:
+    // the mapping resolves to img.openmouse.app, and the bounds below apply
+    // as soon as the upload lands there.
     for key in ["373b:1263", "373b:1216"] {
         let result = art(&format!(r#"JSON.stringify(["{key}", "ATK A9 Plus 2.0+"])"#));
         assert_eq!(result["filename"], "atk-a9-plus-2-0.png", "{key} artwork");
-        assert_eq!(result["url"], "/devices/atk-a9-plus-2-0.png", "{key} artwork url");
+        assert_eq!(result["url"], "https://img.openmouse.app/atk-a9-plus-2-0.png", "{key} artwork url");
         assert!(result["art"].is_object(), "{key} artwork has placement bounds");
     }
     // By driver-reported product string, as a shared receiver is named.
