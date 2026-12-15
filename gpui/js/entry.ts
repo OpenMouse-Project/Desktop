@@ -492,6 +492,17 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
       const pending = Object.entries(profile.controls as Record<string, unknown>)
         .filter(([id, value]) => !(currents.has(id) && same(currents.get(id) as { current: unknown; step?: unknown }, value)
           && (batchableControl(id) || maintainedStatusField(id) !== undefined)));
+      // Controls just skipped were proven already at their target value:
+      // record the descriptor's current value as confirmed too. Without
+      // this, any already-matching control (e.g. an unchanged active
+      // stage) defeats the caller's all-recorded check and forces the
+      // post-apply read-back scan this return exists to replace.
+      const pendingIds = new Set(pending.map(([id]) => id));
+      for (const [id, value] of Object.entries(profile.controls as Record<string, unknown>)) {
+        if (pendingIds.has(id)) continue;
+        const meta = currents.get(id) as { current: unknown } | undefined;
+        if (meta) recordConfirmed(id, meta.current, value);
+      }
       const edits: X11DpiEdits = {};
       const preStageRest: [string, unknown][] = [];
       const rest: [string, unknown][] = [];
