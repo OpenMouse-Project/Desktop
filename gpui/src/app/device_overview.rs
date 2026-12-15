@@ -54,7 +54,6 @@ impl AppView {
     }
 
     pub(super) fn render_device_overview(&self, key: &str, r: &DeviceReadout, cx: &mut Context<Self>) -> AnyElement {
-        let fg = cx.theme().foreground;
         let muted = cx.theme().muted_foreground;
         let mut col = div().flex().flex_col().gap_3().flex_1().min_w_0();
         if let Some(banner) = self.render_status_banner(key, r, cx) {
@@ -68,44 +67,6 @@ impl AppView {
         }
         if let Some(quick) = self.render_quick_settings(r, cx) {
             col = col.child(quick);
-        }
-
-        let mut facts: Vec<(&str, String)> = Vec::new();
-        if let Some(connection) = &r.connection {
-            facts.push(("Connection", crate::i18n::lookup(connection).map(str::to_string).unwrap_or_else(|| connection.clone())));
-        }
-        if let Some(battery) = r.battery {
-            let charging = if r.charging { crate::i18n::t(" · charging") } else { "" };
-            facts.push(("Battery", format!("{battery:.0}%{charging}")));
-        }
-        if let Some(mode) = &r.mode {
-            facts.push(("Memory mode", crate::i18n::lookup(mode).map(str::to_string).unwrap_or_else(|| mode.clone())));
-        }
-        for version in &r.firmware {
-            facts.push((
-                "Firmware",
-                version
-                    .strip_prefix("Firmware ")
-                    .map(|rest| crate::i18n::tf("Firmware {version}", &[("version", rest)]))
-                    .unwrap_or_else(|| version.clone()),
-            ));
-        }
-        if !facts.is_empty() {
-            let mut card = panel(cx).child(card_title("Device", cx));
-            for (i, (name, value)) in facts.into_iter().enumerate() {
-                if i > 0 {
-                    card = card.child(super::device_page::divider(cx));
-                }
-                card = card.child(
-                    h_flex()
-                        .justify_between()
-                        .gap_4()
-                        .text_sm()
-                        .child(div().text_color(muted).child(crate::i18n::lookup(name).unwrap_or(name)))
-                        .child(div().text_color(fg).child(value)),
-                );
-            }
-            col = col.child(card);
         }
 
         if r.battery.is_some() {
@@ -258,6 +219,39 @@ impl AppView {
         }
         Some(card)
     }
+}
+
+pub(super) fn device_facts(r: &DeviceReadout, cx: &App) -> Option<Div> {
+    let fg = cx.theme().foreground;
+    let muted = cx.theme().muted_foreground;
+    let mut facts: Vec<(&'static str, String)> = Vec::new();
+    if let Some(mode) = &r.mode {
+        facts.push(("Memory mode", mode.clone()));
+    }
+    if let Some(version) = r.firmware.first() {
+        facts.push(("Firmware", version.clone()));
+    }
+    if let Some(serial) = &r.unit_id {
+        facts.push(("Serial number", serial.clone()));
+    }
+    if facts.is_empty() {
+        return None;
+    }
+    let mut card = panel(cx).child(card_title("Device", cx));
+    for (i, (name, value)) in facts.into_iter().enumerate() {
+        if i > 0 {
+            card = card.child(super::device_page::divider(cx));
+        }
+        card = card.child(
+            h_flex()
+                .justify_between()
+                .gap_4()
+                .text_sm()
+                .child(div().text_color(muted).child(crate::i18n::t(name)))
+                .child(div().text_color(fg).child(value)),
+        );
+    }
+    Some(card)
 }
 
 pub(super) fn card_title(title: &'static str, cx: &App) -> Div {

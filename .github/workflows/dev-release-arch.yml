@@ -51,6 +51,7 @@ jobs:
             freetype2 \
             openssl \
             alsa-lib \
+            libpulse \
             zstd \
             zlib \
             tar \

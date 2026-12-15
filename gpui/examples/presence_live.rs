@@ -1,11 +1,11 @@
 //! Pushes a few realistic statuses to the running Discord, then clears it, and
 //! prints what Discord says it will display.
-use openmouse_gpui::presence_text::{compose, Facts, Share};
+use openmouse_gpui::presence_text::{compose, Facts, Share, Topic};
 
 fn main() {
     let presence = openmouse_presence::Presence::default();
     println!("enable -> {:?}", presence.enable(true));
-    let mouse = Facts { running_game: None, device_name: Some("PRO X SUPERLIGHT 2c"), dpi: Some(800.0), polling_hz: Some(1000.0) };
+    let mouse = Facts { topic: Topic::Mouse, running_game: None, device_name: Some("PRO X SUPERLIGHT 2c"), dpi: Some(800.0), polling_hz: Some(1000.0) };
     let cases = [
         ("no game, everything shared", Share { game: true, device: true, stats: true }, mouse.clone()),
         ("mouse only (one line)", Share { game: false, device: true, stats: false }, mouse.clone()),

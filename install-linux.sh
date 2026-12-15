@@ -269,10 +269,10 @@ detect_pm() {
 
 pm_packages() {
     case "$1" in
-        pacman) echo "systemd-libs libxkbcommon libxkbcommon-x11 libxcb wayland vulkan-icd-loader polkit curl tar ca-certificates" ;;
-        apt) echo "libudev1 libxkbcommon0 libxkbcommon-x11-0 libxcb1 libxcb-xkb1 libwayland-client0 libvulkan1 policykit-1 curl tar ca-certificates" ;;
-        dnf) echo "systemd-libs libxkbcommon libxkbcommon-x11 libxcb libwayland-client vulkan-loader polkit curl tar ca-certificates" ;;
-        zypper) echo "libudev1 libxkbcommon0 libxkbcommon-x11-0 libxcb1 libxcb-xkb1 libwayland-client0 libvulkan1 polkit curl tar ca-certificates" ;;
+        pacman) echo "systemd-libs libxkbcommon libxkbcommon-x11 libxcb wayland vulkan-icd-loader polkit libpulse curl tar ca-certificates" ;;
+        apt) echo "libudev1 libxkbcommon0 libxkbcommon-x11-0 libxcb1 libxcb-xkb1 libwayland-client0 libvulkan1 policykit-1 libpulse0 curl tar ca-certificates" ;;
+        dnf) echo "systemd-libs libxkbcommon libxkbcommon-x11 libxcb libwayland-client vulkan-loader polkit pulseaudio-libs curl tar ca-certificates" ;;
+        zypper) echo "libudev1 libxkbcommon0 libxkbcommon-x11-0 libxcb1 libxcb-xkb1 libwayland-client0 libvulkan1 polkit libpulse0 curl tar ca-certificates" ;;
         *) return 1 ;;
     esac
 }
@@ -387,6 +387,8 @@ SUBSYSTEM=="hidraw", SUBSYSTEMS=="usb", PROGRAM="/bin/sh /etc/udev/openmouse-des
 # Logitech mouse, whose spare keys start and stop Toggle macros.
 KERNEL=="uinput", SUBSYSTEM=="misc", OPTIONS+="static_node=uinput", @ACCESS@
 SUBSYSTEM=="input", KERNEL=="event*", ATTRS{idVendor}=="046d", PROGRAM="/bin/sh /etc/udev/openmouse-desktop-is-mouse %S%p", @ACCESS@
+SUBSYSTEM=="usb", ATTR{idVendor}=="1220", ATTR{idProduct}=="8fe0", @ACCESS@
+SUBSYSTEM=="usb", ATTR{idVendor}=="1220", ATTR{idProduct}=="8fe4", @ACCESS@
 OPENMOUSE_UDEV_RULE
 }
 
@@ -762,7 +764,7 @@ main() {
             install_root_file "$tmp/openmouse-desktop-is-mouse" "$UDEV_HELPER" "$sudo" || die "could not install $UDEV_HELPER"
             install_root_file "$tmp/69-openmouse-desktop.rules" "$UDEV_RULE" "$sudo" || die "could not install $UDEV_RULE"
             $sudo udevadm control --reload-rules 2>/dev/null || true
-            $sudo udevadm trigger --subsystem-match=hidraw --subsystem-match=input --subsystem-match=misc --action=change 2>/dev/null || true
+            $sudo udevadm trigger --subsystem-match=hidraw --subsystem-match=input --subsystem-match=misc --subsystem-match=usb --action=change 2>/dev/null || true
             $sudo udevadm settle --timeout=5 2>/dev/null || true
             udev_status="udev rule active (no root required)"
             ok "Installed $UDEV_RULE"

@@ -700,7 +700,7 @@ pub fn install_or_update_plugin(entry: &MarketplacePlugin) -> Result<PathBuf, St
     if id.is_empty() {
         return Err("Invalid plugin id.".to_string());
     }
-    if id == crate::plugins::PLUGIN_ID_OBS || id == crate::plugins::PLUGIN_ID_DISCORD {
+    if id == crate::plugins::PLUGIN_ID_OBS || id == crate::plugins::PLUGIN_ID_DISCORD || id == crate::plugins::PLUGIN_ID_GOXLR {
         return Err(format!("Cannot overwrite built-in plugin \"{id}\"."));
     }
     let asset = entry.current_platform_binary().ok_or_else(|| {
@@ -805,7 +805,7 @@ pub fn install_or_update_plugin(entry: &MarketplacePlugin) -> Result<PathBuf, St
 /// Removes an installed downloaded sidecar plugin folder.
 pub fn remove_plugin(id: &str) -> Result<(), String> {
     let clean = sanitize_id(id);
-    if clean == crate::plugins::PLUGIN_ID_OBS || clean == crate::plugins::PLUGIN_ID_DISCORD {
+    if clean == crate::plugins::PLUGIN_ID_OBS || clean == crate::plugins::PLUGIN_ID_DISCORD || clean == crate::plugins::PLUGIN_ID_GOXLR {
         return Err("Built-in official plugins cannot be uninstalled.".to_string());
     }
     let Some(dir) = plugins_dir() else {

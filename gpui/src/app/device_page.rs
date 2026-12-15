@@ -114,7 +114,7 @@ impl AppView {
             .into_any_element()
     }
 
-    /// The device's two-column body (artwork + firmware on the left, tab strip
+    /// The device's two-column body (artwork and the Device card on the left, tab strip
     /// and settings panels on the right). Shared 1:1 between the Devices page
     /// and the Games profile editor (`profile_mode = true`).
     pub(super) fn render_device_body(
@@ -125,7 +125,6 @@ impl AppView {
         profile_mode: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let _ = view_height;
         let fg = cx.theme().foreground;
         let muted = cx.theme().muted_foreground;
         let busy = !profile_mode && self.devices.writing.is_some();
@@ -407,6 +406,11 @@ impl AppView {
                 }
                 col.into_any_element()
             }
+            TileStatus::Failed(error) if super::device_io::asleep(tile.keyboard, error) => div()
+                .text_sm()
+                .text_color(muted)
+                .child(crate::i18n::t("Asleep or out of range - wake to retry"))
+                .into_any_element(),
             TileStatus::Failed(error) => div()
                 .text_sm()
                 .text_color(cx.theme().danger)
@@ -415,14 +419,13 @@ impl AppView {
             _ => div().text_sm().text_color(muted).child(crate::i18n::t("Connecting…")).into_any_element(),
         };
 
-        let firmware = match &tile.status {
-            TileStatus::Connected(r) if !r.firmware.is_empty() => {
-                Some(crate::i18n::tf("Firmware {version}", &[("version", &r.firmware.join(" · "))]))
-            }
+        let facts = match &tile.status {
+            TileStatus::Connected(r) if !profile_mode => super::device_overview::device_facts(r, cx),
             _ => None,
         };
         let sidebar = self.sidebar_width();
-        let art_side = ((view_width - sidebar - 2.0 * PAGE_PAD) * 0.36).clamp(260.0, 520.0);
+        let column = ((view_width - sidebar - 2.0 * PAGE_PAD) * 0.36).clamp(260.0, 520.0);
+        let art_side = if facts.is_some() { column.min(view_height - 360.0).max(200.0) } else { column };
 
         let mut tab_bar = segmented(cx);
         // Only tabs this device has something for: Buttons if its driver (or a
@@ -504,9 +507,7 @@ impl AppView {
                     .gap_2()
                     .flex_none()
                     .child(self.render_device_art_editable(tile, art_side, 1.4, cx))
-                    .when_some(firmware, |this, fw| {
-                        this.child(div().text_xs().text_color(muted).child(fw))
-                    }),
+                    .when_some(facts, |this, card| this.child(card.w(px(column)))),
             )
             // Tabs stay pinned above the scrollable controls column.
             .child(

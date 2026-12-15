@@ -33,6 +33,7 @@ mod device_overview;
 mod device_page;
 mod device_state;
 mod games_page;
+mod goxlr;
 mod keyboard_panel;
 mod logitech_stages;
 mod macro_panel;
@@ -155,6 +156,7 @@ pub struct AppView {
     /// Bounded retry state for discovered game artwork downloads.
     art_retries: ArtRetryTracker,
     devices: Devices,
+    presence_open: (Option<String>, Option<&'static str>),
     /// Linux `/dev/hidraw*` mouse nodes blocked by permissions (always empty off Linux).
     hid_blocked: Vec<String>,
     udev_fix: UdevFix,
@@ -227,6 +229,9 @@ pub struct AppView {
     pending_upload_theme: Option<crate::marketplace::InstalledTheme>,
     /// Open visual Theme Studio editor (when creating or editing a CSS theme).
     theme_studio: Option<theme_studio::ThemeStudio>,
+    goxlr_panel: Option<Entity<goxlr::GoxlrPanel>>,
+    goxlr_device: Option<String>,
+    goxlr_seen: u64,
     /// The open "add a game or app" panel, and how many have been opened.
     app_picker: Option<AppPicker>,
     picker_round: u64,
@@ -344,6 +349,7 @@ impl AppView {
             last_install_scan_seq: 0,
             art_retries: ArtRetryTracker::default(),
             devices: Devices::default(),
+            presence_open: (None, None),
             hid_blocked: Vec::new(),
             udev_fix: UdevFix::Idle,
             hid: None,
@@ -390,6 +396,9 @@ impl AppView {
             marketplace_auth_modal: false,
             pending_upload_theme: None,
             theme_studio: None,
+            goxlr_panel: None,
+            goxlr_device: None,
+            goxlr_seen: 0,
             app_picker: None,
             picker_round: 0,
             crash_report: crate::logging::unseen_report(),
@@ -447,6 +456,20 @@ impl AppView {
         view.scan_devices(cx);
         view.watch_devices(cx);
         view.watch_battery(cx);
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
+            let Ok(()) = this.update(cx, |v: &mut Self, cx| {
+                let revision = openmouse_goxlr::revision();
+                if v.settings.is_plugin_enabled(crate::plugins::PLUGIN_ID_GOXLR) && revision != v.goxlr_seen {
+                    v.goxlr_seen = revision;
+                    cx.notify();
+                }
+            }) else {
+                break;
+            };
+        })
+        .detach();
+        cx.on_app_quit(|_: &mut Self, _| async move { openmouse_goxlr::shutdown() }).detach();
         view.watch_active_mouse(cx);
         view
     }
@@ -473,6 +496,12 @@ impl AppView {
         // paints the saved theme, so drop the editor and any unsaved preview.
         self.theme_studio = None;
         self.marketplace_preview = None;
+        if self.goxlr_device.is_some() {
+            if let Some(serial) = self.goxlr_panel.as_ref().and_then(|panel| panel.read(cx).serial()) {
+                self.goxlr_device = Some(serial);
+            }
+        }
+        self.goxlr_panel = None;
 
         // Text input state owns a focus handle from its original window. Rebuild
         // those inputs while preserving any text the user had not saved yet.
@@ -568,6 +597,7 @@ impl Default for AppView {
             last_install_scan_seq: 0,
             art_retries: ArtRetryTracker::default(),
             devices: Devices::default(),
+            presence_open: (None, None),
             hid_blocked: Vec::new(),
             udev_fix: UdevFix::Idle,
             hid: None,
@@ -614,6 +644,9 @@ impl Default for AppView {
             marketplace_auth_modal: false,
             pending_upload_theme: None,
             theme_studio: None,
+            goxlr_panel: None,
+            goxlr_device: None,
+            goxlr_seen: 0,
             app_picker: None,
             picker_round: 0,
             crash_report: None,
@@ -684,7 +717,8 @@ impl AppView {
             devices,
             active_mouse_key: crate::active_mouse::last_key(),
             active_mouse_supported: crate::active_mouse::SUPPORTED,
-            open_device_key: self.devices.open.clone(),
+            open_device_key: self.devices.open.clone().filter(|_| self.page == Page::Overview),
+            open_goxlr: self.open_goxlr().map(str::to_string),
             running_game: self
                 .games
                 .iter()
@@ -711,6 +745,17 @@ impl AppView {
     }
 
     /// Enables or disables a plugin by id and persists its config.
+    fn open_goxlr(&self) -> Option<&'static str> {
+        let serial = self.goxlr_device.as_ref().filter(|_| self.page == Page::Overview)?;
+        goxlr::connected().into_iter().find(|(s, ..)| s == serial).map(|(_, name, _)| name)
+    }
+
+    fn close_goxlr_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(panel) = self.goxlr_panel.take() {
+            panel.update(cx, |panel, _| panel.release_pictures(window));
+        }
+    }
+
     pub(super) fn set_plugin_enabled(&mut self, id: &str, enabled: bool, cx: &mut Context<Self>) {
         self.settings.plugin_config_mut(id).enabled = enabled;
         self.settings.save();
@@ -718,6 +763,9 @@ impl AppView {
         let snapshot = self.plugin_snapshot();
         if let Err(err) = self.plugins.set_enabled(id, enabled, &cfg, &snapshot) {
             self.show_toast(err, true, cx);
+        }
+        if cfg!(target_os = "linux") && enabled && id == crate::plugins::PLUGIN_ID_GOXLR {
+            self.scan_devices(cx);
         }
         cx.notify();
     }
@@ -919,6 +967,7 @@ impl AppView {
         }
         self.page = Page::Overview;
         self.devices.open = None;
+        self.goxlr_device = None;
         self.plugins.set_device_visibility(&plugin_id, Some(&device_id));
         self.plugin_device_open = Some((plugin_id, device_id));
         cx.notify();
@@ -1226,6 +1275,31 @@ impl Render for AppView {
             if matches!(self.devices.tab, DeviceTab::Overview | DeviceTab::Profiles) {
                 self.devices.tab = DeviceTab::Performance;
             }
+        }
+        let goxlr_on = self.settings.is_plugin_enabled(crate::plugins::PLUGIN_ID_GOXLR);
+        if !goxlr_on {
+            self.goxlr_device = None;
+        }
+        let on_device_page = self.page == Page::Overview && self.goxlr_device.is_some();
+        if !goxlr_on || !on_device_page {
+            self.close_goxlr_panel(window, cx);
+        } else if self.goxlr_panel.is_none() {
+            let serial = self.goxlr_device.clone();
+            self.goxlr_panel = Some(cx.new(|cx| {
+                let mut panel = goxlr::GoxlrPanel::new(cx);
+                if let Some(serial) = serial {
+                    panel.pick_serial(serial, cx);
+                }
+                panel
+            }));
+        }
+        if let Some(serial) = self.goxlr_panel.as_ref().and_then(|panel| panel.read(cx).serial()) {
+            self.goxlr_device = Some(serial);
+        }
+        let presence_open = (self.devices.open.clone().filter(|_| self.page == Page::Overview), self.open_goxlr());
+        if self.presence_open != presence_open {
+            self.presence_open = presence_open;
+            self.notify_plugins();
         }
         self.ensure_control_sliders(window, cx);
         self.ensure_stage_sliders(window, cx);

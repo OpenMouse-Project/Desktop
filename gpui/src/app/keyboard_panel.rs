@@ -192,6 +192,7 @@ pub(super) struct KeyboardPanel {
     paint: Option<[u8; 3]>,
     paint_picker: Option<(Entity<ColorPickerState>, Subscription)>,
     pending_rgb: Option<[u8; 3]>,
+    via_definition: bool,
 }
 
 impl KeyboardPanel {
@@ -384,8 +385,61 @@ impl AppView {
     }
 
     fn load_layer(&mut self, layer: u8, cx: &mut Context<Self>) {
+        self.keyboard.via_definition = self.devices.open.as_deref().is_some_and(crate::hid::has_saved_via_definition);
         self.keyboard_run("keys", json!({ "layer": layer }), cx, |v, value, _| {
             v.keyboard.board = Some(serde_json::from_value(value).map_err(|e| e.to_string())?);
+            Ok(())
+        });
+    }
+
+    fn load_via_definition(&mut self, cx: &mut Context<Self>) {
+        let Some(key) = self.devices.open.clone() else { return };
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(crate::i18n::t("Load definition").into()),
+        });
+        cx.spawn(async move |view, cx| {
+            let Ok(Ok(Some(paths))) = picked.await else { return };
+            let Some(path) = paths.into_iter().next() else { return };
+            let text = cx.background_executor().spawn(async move { crate::hid::read_via_definition_file(&path) }).await;
+            let _ = view.update(cx, |v: &mut Self, cx| {
+                if v.devices.open.as_deref() != Some(key.as_str()) {
+                    return;
+                }
+                match text {
+                    Ok(text) => v.use_via_definition(Some(text), cx),
+                    Err(error) => {
+                        v.keyboard.error = Some(error);
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn use_via_definition(&mut self, text: Option<String>, cx: &mut Context<Self>) {
+        let saved = text.is_some();
+        self.keyboard_run("useDefinition", json!({ "text": text }), cx, move |v, _, cx| {
+            v.keyboard.via_definition = saved;
+            v.keyboard.clear_selection();
+            let refresh = v.devices.open.clone().and_then(|key| v.connect_task(&key, true, cx));
+            v.keyboard.busy = true;
+            let round = v.keyboard.round;
+            cx.spawn(async move |view, cx| {
+                if let Some(refresh) = refresh {
+                    refresh.await;
+                }
+                let _ = view.update(cx, |v: &mut Self, cx| {
+                    if v.keyboard.round == round {
+                        v.keyboard.drop_board();
+                        v.load_layer(0, cx);
+                    }
+                });
+            })
+            .detach();
             Ok(())
         });
     }
@@ -585,7 +639,37 @@ impl AppView {
             col = col.child(div().text_sm().text_color(muted).child(crate::i18n::t("Working…")));
         }
         if let Some(error) = &self.keyboard.error {
-            col = col.child(div().text_sm().text_color(cx.theme().danger).child(crate::i18n::lookup(error).map(str::to_string).unwrap_or_else(|| error.clone())));
+            let error = crate::i18n::lookup(error).map(str::to_string).unwrap_or_else(|| error.clone());
+            col = col.child(div().text_sm().text_color(cx.theme().danger).child(error));
+        }
+        let via = self.devices.tiles.get(self.devices.selected).is_some_and(|t| self.devices.tab == DeviceTab::Keys && t.brand == "VIA");
+        if via {
+            let saved = self.keyboard.via_definition;
+            let busy = self.keyboard.busy;
+            col = col.child(
+                h_flex()
+                    .gap_3()
+                    .items_center()
+                    .child(
+                        Button::new("kb-via-definition-load")
+                            .compact()
+                            .label(crate::i18n::t("Load definition"))
+                            .disabled(busy)
+                            .on_click(cx.listener(|this, _, _, cx| this.load_via_definition(cx))),
+                    )
+                    .when(saved, |row| {
+                        row.child(
+                            Button::new("kb-via-definition-reset")
+                                .compact()
+                                .label(crate::i18n::t("Use VIA definition"))
+                                .disabled(busy)
+                                .on_click(cx.listener(|this, _, _, cx| this.use_via_definition(None, cx))),
+                        )
+                    })
+                    .child(div().text_xs().text_color(muted).child(crate::i18n::t(
+                        "Load a VIA definition file when VIA has no layout for this keyboard, or to replace the one it serves.",
+                    ))),
+            );
         }
         col.into_any_element()
     }

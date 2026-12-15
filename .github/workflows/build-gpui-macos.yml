@@ -16,6 +16,8 @@ concurrency:
 jobs:
   build:
     runs-on: macos-latest
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@v4
 

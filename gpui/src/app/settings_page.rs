@@ -366,7 +366,7 @@ impl AppView {
                 "Interface language. Applies immediately.",
                 cx,
             ))
-            .child(h_flex().pl(px(ROW_INDENT)).child(languages))
+            .child(languages)
             .child(settings_divider(cx))
             .child(self.render_switch_row(
                 "startup-switch",
