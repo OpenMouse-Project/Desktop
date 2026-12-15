@@ -80,7 +80,7 @@ fn remember(p: &mut GameProfile, action: &str, applied: &Value, zones: usize) ->
                 .collect();
             p.lighting = Some(Value::Object(light));
         }
-        "lighting" => p.lighting = None,
+        "lighting" => return p.lighting.take().is_some(),
         _ => return false,
     }
     true
@@ -316,6 +316,8 @@ mod tests {
         let profile_light = json!({ "mode": "static", "color": "#0000ff" });
         assert!(remember(&mut p, "lighting", &json!({ "zone": "*", "mode": "off" }), 2));
         assert!(remember(&mut p, "lighting", &profile_light, 2));
+        assert_eq!(p.lighting, None);
+        assert!(!remember(&mut p, "lighting", &profile_light, 2));
         assert_eq!(p.lighting, None);
         assert!(remember(&mut p, "lighting", &profile_light, 1));
         assert_eq!(p.lighting, Some(profile_light));
