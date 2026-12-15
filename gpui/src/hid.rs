@@ -304,7 +304,7 @@ impl DpiBounds {
         } else {
             self.options.iter().copied().find(|o| *o < from && *o >= to).or_else(|| self.options.iter().rev().copied().find(|o| *o < from))
         };
-        next.or_else(|| self.snap(to, None)).unwrap_or(to)
+        next.unwrap_or(if self.options.is_empty() { to } else { from })
     }
 }
 
@@ -1494,6 +1494,10 @@ mod tests {
         assert_eq!(sparse.nudge(800.0, 400.0), 1200.0);
         assert_eq!(sparse.nudge(1600.0, 400.0), 1600.0);
         assert_eq!(sparse.nudge(400.0, -400.0), 400.0);
+        assert_eq!(sparse.nudge(100.0, -50.0), 100.0);
+        assert_eq!(sparse.nudge(2000.0, 400.0), 2000.0);
+        assert_eq!(sparse.nudge(100.0, 50.0), 400.0);
+        assert_eq!(sparse.nudge(2000.0, -400.0), 1600.0);
         assert_eq!(DpiBounds { options: Vec::new(), ..sparse }.nudge(650.0, 400.0), 1050.0);
         let dense = DpiBounds { min: 100.0, max: 30_000.0, step: 50.0, options: (100..=30_000).map(f64::from).collect() };
         assert_eq!(dense.nudge(800.0, 50.0), 850.0);
