@@ -326,6 +326,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Marketplace", "Mağaza"),
     ("Medium", "Orta"),
     ("Megaphone", "Megafon"),
+    ("Memory mode", "Bellek modu"),
     ("Meter", "Seviye göstergesi"),
     ("Mic", "Mikrofon"),
     ("Mic monitor", "Mikrofon monitörü"),
