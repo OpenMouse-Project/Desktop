@@ -192,6 +192,7 @@ pub(super) struct KeyboardPanel {
     paint: Option<[u8; 3]>,
     paint_picker: Option<(Entity<ColorPickerState>, Subscription)>,
     pending_rgb: Option<[u8; 3]>,
+    via_definition: bool,
 }
 
 impl KeyboardPanel {
@@ -384,6 +385,7 @@ impl AppView {
     }
 
     fn load_layer(&mut self, layer: u8, cx: &mut Context<Self>) {
+        self.keyboard.via_definition = self.devices.open.as_deref().is_some_and(crate::hid::has_saved_via_definition);
         self.keyboard_run("keys", json!({ "layer": layer }), cx, |v, value, _| {
             v.keyboard.board = Some(serde_json::from_value(value).map_err(|e| e.to_string())?);
             Ok(())
@@ -419,13 +421,25 @@ impl AppView {
     }
 
     fn use_via_definition(&mut self, text: Option<String>, cx: &mut Context<Self>) {
-        self.keyboard_run("useDefinition", json!({ "text": text }), cx, |v, _, cx| {
-            v.keyboard.drop_board();
+        let saved = text.is_some();
+        self.keyboard_run("useDefinition", json!({ "text": text }), cx, move |v, _, cx| {
+            v.keyboard.via_definition = saved;
             v.keyboard.clear_selection();
-            v.load_layer(0, cx);
-            if let Some(key) = v.devices.open.clone() {
-                v.connect_tile(&key, true, cx);
-            }
+            let refresh = v.devices.open.clone().and_then(|key| v.connect_task(&key, true, cx));
+            v.keyboard.busy = true;
+            let round = v.keyboard.round;
+            cx.spawn(async move |view, cx| {
+                if let Some(refresh) = refresh {
+                    refresh.await;
+                }
+                let _ = view.update(cx, |v: &mut Self, cx| {
+                    if v.keyboard.round == round {
+                        v.keyboard.drop_board();
+                        v.load_layer(0, cx);
+                    }
+                });
+            })
+            .detach();
             Ok(())
         });
     }
@@ -628,9 +642,9 @@ impl AppView {
             let error = crate::i18n::lookup(error).map(str::to_string).unwrap_or_else(|| error.clone());
             col = col.child(div().text_sm().text_color(cx.theme().danger).child(error));
         }
-        let via = self.devices.tiles.get(self.devices.selected).filter(|t| self.devices.tab == DeviceTab::Keys && t.brand == "VIA");
-        if let Some(tile) = via {
-            let saved = crate::hid::has_saved_via_definition(&tile.key);
+        let via = self.devices.tiles.get(self.devices.selected).is_some_and(|t| self.devices.tab == DeviceTab::Keys && t.brand == "VIA");
+        if via {
+            let saved = self.keyboard.via_definition;
             let busy = self.keyboard.busy;
             col = col.child(
                 h_flex()
