@@ -37,7 +37,8 @@ pub(super) struct BatterySample {
     #[serde(default)]
     pub(super) charging: bool,
     /// True when this reading was taken right after the mouse woke from a
-    /// detected sleep timeout, so drain estimation excludes the sleep interval.
+    /// detected sleep timeout, so awake-mode drain estimation excludes the
+    /// sleep interval.
     #[serde(default, skip_serializing_if = "is_false")]
     pub(super) after_sleep: bool,
     #[serde(default, skip_serializing_if = "is_false")]
