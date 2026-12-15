@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use sysinfo::{ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System, UpdateKind};
 
 const PROCESS_INTERVAL: Duration = Duration::from_secs(2);
-const INSTALL_INTERVAL: Duration = Duration::from_secs(10);
+const INSTALL_INTERVAL: Duration = Duration::from_secs(60);
 const PROCESS_INTERVAL_INACTIVE: Duration = Duration::from_secs(2);
 
 /// Serializes periodic and manual install scans so an earlier scan can never

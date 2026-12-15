@@ -73,44 +73,49 @@ export interface WritableLogitechClient {
 
 const Client = LogitechHidppClient as unknown as new (device: HIDDevice) => WritableLogitechClient;
 
+/**
+ * Last resolved HID++ deviceIndex per `(key, connectionToken)` so consecutive
+ * Logitech writes do not re-probe all receiver pairing slots from scratch.
+ * Cleared automatically if any call using the cached index fails.
+ */
+const resolvedDeviceIndexCache = new Map<string, { token: string; index: number }>();
+
+function cacheKeyFor(info: HidInterfaceInfo): string {
+  return info.key;
+}
+
+export function invalidateLogitechIndex(key: string): void {
+  resolvedDeviceIndexCache.delete(key);
+}
+
 async function withClient<T>(
   info: HidInterfaceInfo,
   label: string,
   action: (client: WritableLogitechClient) => Promise<T>,
 ): Promise<T> {
-  // Shared with scan.ts's connectToInterface() - see hid-open-lock.ts. A
-  // write racing a concurrent status read (or another write) on the same
-  // device would otherwise share hid_open's idempotent-per-device group and
-  // get its reply cross-matched with the other call's.
-  //
-  // Retrying (not just a single attempt) - CONFIRMED necessary: a write
-  // landing in the same window as use-mouse-connection.ts's 5s background
-  // status refresh got rejected outright as "busy" instead of just waiting
-  // its turn. A manual click can be retried by the user; an automatic
-  // game-launch write can't, so this covers both rather than special-casing
-  // just the automatic path.
   return withHidOpenLockRetrying(info.key, () => withClientLocked(info, label, action));
 }
 
-/**
- * Public version of `withClient`, for a caller that needs to run more than
- * one action against a single open()+resolveDeviceIndex() session - e.g.
- * lib/game-profiles.ts applying a profile's DPI and polling rate together.
- * Calling `setDpi()` then `setPollingRate()` back-to-back would pay that
- * open/resolve cost (up to RESOLVE_INDEX_TIMEOUT_MS for a receiver's own
- * pairing-slot probe) twice and double the window for colliding with the
- * background status auto-refresh's own hid-open-lock - noticeably worse
- * for something meant to happen instantly the moment a game launches.
- */
 export const withLogitechClient = withClient;
 
 export async function openLogitechClient(info: HidInterfaceInfo): Promise<WritableLogitechClient> {
   const client = new Client(new TauriHidDevice(info));
+  const cacheKey = cacheKeyFor(info);
+  const token = info.connectionToken ?? "";
+  const cached = resolvedDeviceIndexCache.get(cacheKey);
+  if (cached && cached.token === token) {
+    (client as unknown as { resolvedDeviceIndex: number | null }).resolvedDeviceIndex = cached.index;
+  }
   try {
     await withTimeout(client.open(), OPEN_TIMEOUT_MS, "LogitechHidppClient.open()");
     await withTimeout(client.resolveDeviceIndex(), RESOLVE_INDEX_TIMEOUT_MS, "LogitechHidppClient.resolveDeviceIndex()");
+    const index = (client as unknown as { resolvedDeviceIndex: number | null }).resolvedDeviceIndex;
+    if (typeof index === "number") {
+      resolvedDeviceIndexCache.set(cacheKey, { token, index });
+    }
     return client;
   } catch (error) {
+    resolvedDeviceIndexCache.delete(cacheKey);
     await client.close().catch(() => undefined);
     throw error;
   }
@@ -124,6 +129,11 @@ async function withClientLocked<T>(
   const client = await openLogitechClient(info);
   try {
     return await action(client);
+  } catch (error) {
+    // If the cached deviceIndex went stale (e.g., mouse switched receiver slots),
+    // drop it so the next call re-probes cleanly.
+    resolvedDeviceIndexCache.delete(cacheKeyFor(info));
+    throw error;
   } finally {
     await client.close().catch(() => undefined);
   }

@@ -285,6 +285,18 @@ fn fmt_css_num(v: f32) -> String {
 }
 
 /// Live state for the open Theme Studio editor.
+#[derive(Default)]
+struct StudioPreviewCache {
+    draft_id: String,
+    draft_css: String,
+    draft_theme: Option<CssTheme>,
+    ascii_fingerprint: u64,
+    ascii_enabled: bool,
+    ascii_lines: Vec<String>,
+    backdrop_image_key: Option<String>,
+    backdrop_image_path: Option<std::path::PathBuf>,
+}
+
 pub(super) struct ThemeStudio {
     session_id: u64,
     backdrop_image_req_id: u64,
@@ -322,6 +334,7 @@ pub(super) struct ThemeStudio {
     /// Raw CSS code editor synced bidirectionally with every visual control.
     css_editor: Entity<EditorState>,
     syncing: bool,
+    preview_cache: std::cell::RefCell<StudioPreviewCache>,
     _subs: Vec<Subscription>,
 }
 
@@ -596,6 +609,7 @@ impl ThemeStudio {
             grad_to_picker,
             css_editor,
             syncing: false,
+            preview_cache: std::cell::RefCell::new(StudioPreviewCache::default()),
             session_id: STUDIO_SESSION_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1,
             backdrop_image_req_id: 0,
             _subs: subs,
@@ -785,7 +799,39 @@ impl ThemeStudio {
 
     fn draft_theme(&self, cx: &App) -> Option<CssTheme> {
         let (id, css) = self.current_css(cx);
-        parse_css_theme(&id, &css).ok()
+        let mut cache = self.preview_cache.borrow_mut();
+        if cache.draft_id == id && cache.draft_css == css {
+            return cache.draft_theme.clone();
+        }
+        let parsed = parse_css_theme(&id, &css).ok();
+        cache.draft_id = id;
+        cache.draft_css = css;
+        cache.draft_theme = parsed.clone();
+        parsed
+    }
+
+    fn cached_ascii_preview(&self, config: &AsciiThemeConfig) -> Vec<String> {
+        let fp = config.grid_fingerprint();
+        let mut cache = self.preview_cache.borrow_mut();
+        if cache.ascii_enabled == config.enabled && cache.ascii_fingerprint == fp && (!config.enabled || !cache.ascii_lines.is_empty()) {
+            return cache.ascii_lines.clone();
+        }
+        let lines = super::ascii::ascii_preview_lines(config, 36, 13);
+        cache.ascii_enabled = config.enabled;
+        cache.ascii_fingerprint = fp;
+        cache.ascii_lines = lines.clone();
+        lines
+    }
+
+    fn cached_backdrop_image(&self, key: Option<&str>) -> Option<std::path::PathBuf> {
+        let mut cache = self.preview_cache.borrow_mut();
+        if cache.backdrop_image_key.as_deref() == key {
+            return cache.backdrop_image_path.clone();
+        }
+        let resolved = key.and_then(crate::marketplace::resolve_theme_asset);
+        cache.backdrop_image_key = key.map(str::to_string);
+        cache.backdrop_image_path = resolved.clone();
+        resolved
     }
 }
 
@@ -1206,6 +1252,9 @@ impl AppView {
                             Ok(asset_rel) => {
                                 if let Some(studio) = &mut this.theme_studio {
                                     studio.backdrop.image = Some(asset_rel.clone());
+                                    let mut cache = studio.preview_cache.borrow_mut();
+                                    cache.backdrop_image_key = None;
+                                    cache.backdrop_image_path = None;
                                 }
                                 this.sync_studio_visual_to_css(window, cx);
                                 this.show_toast(crate::i18n::tf("Added backdrop image ({path})", &[("path", &asset_rel)]), false, cx);
@@ -2796,7 +2845,7 @@ impl AppView {
         let p_ascii_px = (p_ascii.font_size.unwrap_or(12.0) * 0.85).clamp(7.0, 20.0);
         let p_ascii_lh = (p_ascii_px * 1.35).max(9.0);
 
-        let mini_ascii_lines = super::ascii::ascii_preview_lines(&p_ascii, 36, 13);
+        let mini_ascii_lines = studio.cached_ascii_preview(&p_ascii);
         let mini_ascii_alpha = match p_ascii.opacity {
             Some(op) if op <= 0.0 => 0.0,
             Some(op) => (op * 2.2).clamp(0.08, 0.7),
@@ -2807,10 +2856,7 @@ impl AppView {
             ..p_ascii.color.unwrap_or(p_accent)
         };
         let has_preview_grad = p_backdrop.gradient_from.is_some() || p_backdrop.gradient_to.is_some();
-        let preview_image = p_backdrop
-            .image
-            .as_deref()
-            .and_then(crate::marketplace::resolve_theme_asset);
+        let preview_image = studio.cached_backdrop_image(p_backdrop.image.as_deref());
 
         let active_nav = {
             let is_solid = p_layout.nav_style == NavStyle::Solid;

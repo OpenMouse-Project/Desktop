@@ -17,7 +17,7 @@ import * as logitechWrite from "./native-hid/logitech-actions";
 import * as genericWrite from "./native-hid/write";
 import { deviceCapabilities, dpiBounds } from "./native-hid/write";
 import { DPI_MAX, DPI_MIN, DPI_PRESETS, DPI_STEP, GAMING_SURFACE_MODES, presetsOnGrid } from "./lib/logitech-controls";
-import { openLogitechClient, withLogitechClient } from "./native-hid/logitech-actions";
+import { invalidateLogitechIndex, openLogitechClient, withLogitechClient } from "./native-hid/logitech-actions";
 import { Takeover, type TakeoverClient } from "./logitech-takeover";
 import { LOGITECH_BUTTON_ACTIONS, factoryDirectoryForFormat } from "@openmouse/protocol/drivers/logitech/onboard-profiles";
 import { LOGITECH_COMMANDS, commandFor } from "./lib/logitech-commands";
@@ -74,6 +74,9 @@ const takeover = new Takeover(async (key) => {
   modeChanged: (key, mode) => {
     const status = lastStatus.get(key);
     if (status) status.deviceMode = mode;
+  },
+  onError: (key) => {
+    invalidateLogitechIndex(key);
   },
 });
 async function quiet(key: string): Promise<void> {
@@ -221,18 +224,35 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
     });
     if (!light && !mock && device.brand === "Logitech") {
       const status = device.status as any;
-      const options = await withLogitechClient(candidate.info, "getDpiOptions", async (client: any) => {
-        const options = await client.getDpiOptions();
+      const needButtons = status.onboardProfileFormat?.supported !== true;
+      const needMacroSupport = status.onboardProfileFormat?.supported === true;
+      const needPersistent = status.logitechPersistentButtonsSupported === true;
+      await withLogitechClient(candidate.info, "connectExtras", async (client: any) => {
+        let failed = false;
+        const capture = <T>(p: Promise<T>): Promise<T | null> => p.catch(() => {
+          failed = true;
+          return null;
+        });
+        const options = await capture(client.getDpiOptions()) as number[] | null;
         status.hidppIndex = client.deviceIndex;
-        status.wirelessStatusIndex = (await client.getFeature(0x1d4b).catch(() => null))?.index ?? 0;
-        return options;
-      }).catch(() => null) as number[] | null;
-      if (options && options.length > 1) {
-        const sorted = [...options].sort((a, b) => a - b);
-        status.dpiOptions = sorted;
-        const gaps = sorted.slice(1).map((v, i) => v - sorted[i]).filter((gap) => gap > 0);
-        Object.assign(bounds, { min: sorted[0], max: sorted[sorted.length - 1], step: Math.min(...gaps), options: sorted });
-      }
+        if (!failed) status.wirelessStatusIndex = (await client.getFeature(0x1d4b).catch(() => null))?.index ?? 0;
+        if (options && options.length > 1) {
+          const sorted = [...options].sort((a, b) => a - b);
+          status.dpiOptions = sorted;
+          const gaps = sorted.slice(1).map((v, i) => v - sorted[i]).filter((gap) => gap > 0);
+          Object.assign(bounds, { min: sorted[0], max: sorted[sorted.length - 1], step: Math.min(...gaps), options: sorted });
+        }
+        if (needButtons) {
+          status.logitechButtons = await capture(client.readButtons());
+        }
+        if (needMacroSupport) {
+          status.logitechMacroSupport = await capture(client.readOnboardMacroSupport());
+        }
+        if (needPersistent) {
+          status.logitechPersistentButtons = await capture(client.readPersistentButtons());
+        }
+        if (failed) invalidateLogitechIndex(key);
+      }).catch(() => null);
       if (status.onboardProfileFormat) status.onboardProfileFormat.factory = factoryDirectoryForFormat(status.onboardProfileFormat.id, 255) !== null;
     } else if (Array.isArray((device.status as any).dpiOptions)) {
       const status = device.status as any;
@@ -254,27 +274,6 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
       const layer = napeEditedLayer(device.status, writtenTo(key));
       (device.status as any).napeKeymap = await readNapeLayer(candidate.info, layer).catch(() => null);
     }
-    // A Logitech mouse without onboard profiles (MX, office) remaps its buttons
-    // over 0x1B04 instead; reading what each one does is not part of the status.
-    if (!light && !mock && device.brand === "Logitech" && (device.status as any).onboardProfileFormat?.supported !== true) {
-      (device.status as any).logitechButtons = await withLogitechClient(candidate.info, "readButtons", (client: any) => client.readButtons())
-        .catch(() => null);
-    }
-    if (!light && !mock && device.brand === "Logitech" && (device.status as any).onboardProfileFormat?.supported === true) {
-      (device.status as any).logitechMacroSupport = await withLogitechClient(
-        candidate.info,
-        "readOnboardMacroSupport",
-        (client: any) => client.readOnboardMacroSupport(),
-      ).catch(() => null);
-    }
-    // Logitech Options+ mice with 0x1C00 store persistent onboard remaps separately.
-    if (!light && !mock && device.brand === "Logitech" && (device.status as any).logitechPersistentButtonsSupported === true) {
-      (device.status as any).logitechPersistentButtons = await withLogitechClient(
-        candidate.info,
-        "readPersistentButtons",
-        (client: any) => client.readPersistentButtons(),
-      ).catch(() => null);
-    }
     // Razer mice with a structured class 0x02 button layout (Basilisk, Naga,
     // DeathAdder, Viper, Cobra, Orochi) read their live assignments on connect
     // when they are not already using the legacy `razerButtonMappings` picker.
@@ -290,6 +289,7 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
     if (light) {
       const prior = lastStatus.get(key) as any;
       for (const field of [
+        "dpiOptions",
         "napeKeymap",
         "logitechButtons",
         "logitechMacroSupport",
@@ -745,6 +745,7 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
           const stages = profile.dpiStages.map((stage: any) => ({ ...stage, lod }));
           await client.writeActiveProfile({ sector: profile.sector, dpiStages: { stages, defaultIndex: Math.min(profile.defaultDpiIndex ?? 0, stages.length - 1) } });
           await client.setCurrentProfile(profile.sector);
+          profile.dpiStages = stages;
           return value;
         }
         if (action === "pollingRate") {
@@ -756,6 +757,7 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
           if (index < 0) throw new Error("This profile has no DPI stages.");
           const stages = profile.dpiStages.map((stage: any, i: number) => (i === index ? { ...stage, x: Math.round(x), y: Math.round(y) } : stage));
           await client.writeActiveProfile({ sector: profile.sector, dpiStages: { stages, defaultIndex: index } });
+          profile.dpiStages = stages;
         }
         await client.setCurrentProfile(profile.sector);
         return typeof value === "number" ? value : { x: Math.round(value.x), y: Math.round(value.y) };

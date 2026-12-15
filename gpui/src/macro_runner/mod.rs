@@ -184,6 +184,7 @@ enum Msg {
 
 pub struct MacroRunner {
     shared: Arc<Mutex<Shared>>,
+    wake: Arc<std::sync::Condvar>,
     tx: Mutex<mpsc::Sender<Msg>>,
     threads: Mutex<Vec<JoinHandle<()>>>,
 }
@@ -220,23 +221,24 @@ fn plan_for(macros: &Macros) -> Plan {
 impl MacroRunner {
     pub fn start(link: Arc<dyn Link>, store: MacroStore) -> Self {
         let shared = Arc::new(Mutex::new(Shared { store, game: BTreeMap::new(), active: Vec::new(), quit: false }));
+        let wake = Arc::new(std::sync::Condvar::new());
         let (tx, rx) = mpsc::channel();
         let player = {
-            let (link, shared) = (link.clone(), shared.clone());
+            let (link, shared, wake) = (link.clone(), shared.clone(), wake.clone());
             std::thread::Builder::new()
                 .name("openmouse-macros".into())
-                .spawn(move || play(link, shared, rx))
+                .spawn(move || play(link, shared, wake, rx))
                 .expect("spawn macro thread")
         };
         let drainer = {
-            let (shared, tx) = (shared.clone(), tx.clone());
+            let (shared, wake, tx) = (shared.clone(), wake.clone(), tx.clone());
             std::thread::Builder::new()
                 .name("openmouse-macro-buttons".into())
-                .spawn(move || drain(link, shared, tx))
+                .spawn(move || drain(link, shared, wake, tx))
                 .expect("spawn macro button thread")
         };
         let _ = tx.send(Msg::Changed);
-        MacroRunner { shared, tx: Mutex::new(tx), threads: Mutex::new(vec![player, drainer]) }
+        MacroRunner { shared, wake, tx: Mutex::new(tx), threads: Mutex::new(vec![player, drainer]) }
     }
 
     pub fn set_device_macro(&self, device: &str, control: u16, m: Option<TakeoverMacro>) {
@@ -266,6 +268,7 @@ impl MacroRunner {
 
     pub fn shutdown(&self) {
         lock(&self.shared).quit = true;
+        self.wake.notify_all();
         let _ = lock(&self.tx).send(Msg::Quit);
         for thread in lock(&self.threads).drain(..) {
             let _ = thread.join();
@@ -273,16 +276,24 @@ impl MacroRunner {
     }
 }
 
-fn drain(link: Arc<dyn Link>, shared: Arc<Mutex<Shared>>, tx: mpsc::Sender<Msg>) {
+fn drain(
+    link: Arc<dyn Link>,
+    shared: Arc<Mutex<Shared>>,
+    wake: Arc<std::sync::Condvar>,
+    tx: mpsc::Sender<Msg>,
+) {
     let mut backoff: BTreeMap<String, (Instant, u32)> = BTreeMap::new();
     let mut seen = Seen::default();
     loop {
         let devices = {
-            let shared = lock(&shared);
-            if shared.quit {
+            let mut guard = lock(&shared);
+            while guard.active.is_empty() && !guard.quit {
+                guard = wake.wait(guard).unwrap_or_else(PoisonError::into_inner);
+            }
+            if guard.quit {
                 return;
             }
-            shared.active.clone()
+            guard.active.clone()
         };
         let mut drained = false;
         for device in devices {
@@ -314,7 +325,12 @@ fn drain(link: Arc<dyn Link>, shared: Arc<Mutex<Shared>>, tx: mpsc::Sender<Msg>)
     }
 }
 
-fn play(link: Arc<dyn Link>, shared: Arc<Mutex<Shared>>, rx: mpsc::Receiver<Msg>) {
+fn play(
+    link: Arc<dyn Link>,
+    shared: Arc<Mutex<Shared>>,
+    wake: Arc<std::sync::Condvar>,
+    rx: mpsc::Receiver<Msg>,
+) {
     let mut applied: BTreeMap<String, Macros> = BTreeMap::new();
     let mut players: BTreeMap<String, BTreeMap<u16, Player>> = BTreeMap::new();
     let release = |players: &mut BTreeMap<u16, Player>| {
@@ -326,13 +342,16 @@ fn play(link: Arc<dyn Link>, shared: Arc<Mutex<Shared>>, rx: mpsc::Receiver<Msg>
     };
     loop {
         let now = Instant::now();
-        let wait = players
+        let next = players
             .values()
             .flat_map(|m| m.values())
             .filter_map(Player::next_deadline)
-            .min()
-            .map_or(Duration::from_secs(1), |at| at.saturating_duration_since(now));
-        match rx.recv_timeout(wait) {
+            .min();
+        let received = match next {
+            Some(at) => rx.recv_timeout(at.saturating_duration_since(now)),
+            None => rx.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected),
+        };
+        match received {
             Ok(Msg::Changed) => {
                 let mut wanted: BTreeMap<String, Macros> = BTreeMap::new();
                 {
@@ -364,6 +383,7 @@ fn play(link: Arc<dyn Link>, shared: Arc<Mutex<Shared>>, rx: mpsc::Receiver<Msg>
                     applied.insert(device, macros);
                 }
                 lock(&shared).active = applied.keys().cloned().collect();
+                wake.notify_all();
             }
             Ok(Msg::Event(device, event)) => {
                 if let Some(player) = players.get_mut(&device).and_then(|m| m.get_mut(&event.control)) {

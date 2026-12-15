@@ -155,6 +155,9 @@ impl AppView {
                 } else if switch_id == "tray-battery-switch" {
                     this.settings.tray_battery_enabled = *enabled;
                     this.refresh_tray_battery();
+                } else if switch_id == "tray-estimate-switch" {
+                    this.settings.tray_battery_estimate = *enabled;
+                    this.refresh_tray_battery();
                 } else if switch_id == "tray-pin-switch" {
                     this.settings.tray_pinned = *enabled;
                     crate::tray::pin(*enabled);
@@ -457,6 +460,14 @@ impl AppView {
             ));
         }
         if self.settings.tray_battery_enabled {
+            card = card.child(settings_divider(cx)).child(self.render_switch_row(
+                "tray-estimate-switch",
+                IconName::Clock,
+                "Show time left in the battery tooltip",
+                "Add the hours of use left, or the time until full, to the tray icon's tooltip.",
+                self.settings.tray_battery_estimate,
+                cx,
+            ));
             let selected = crate::tray::TrayBatteryTheme::ALL
                 .iter()
                 .position(|t| *t == self.settings.tray_battery_theme);

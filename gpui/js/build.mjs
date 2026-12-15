@@ -9,10 +9,21 @@ import path from "node:path";
 import { redragonSpeedup } from "./redragon-speedup.mjs";
 import { travelRate } from "./travel-rate.mjs";
 
+function writeIfChanged(filePath, nextContent) {
+  const buf = Buffer.isBuffer(nextContent) ? nextContent : Buffer.from(nextContent, "utf8");
+  try {
+    const prev = fs.readFileSync(filePath);
+    if (prev.equals(buf)) return;
+  } catch {}
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  fs.writeFileSync(filePath, buf);
+}
+
 const here = path.dirname(fileURLToPath(import.meta.url));
-await build({
+const bundleResult = await build({
   entryPoints: [path.join(here, "entry.ts")],
   outfile: path.join(here, "dist/bundle.js"),
+  write: false,
   bundle: true,
   format: "iife",
   target: "es2020",
@@ -35,6 +46,7 @@ await build({
   },
   logLevel: "warning",
 });
+writeIfChanged(path.join(here, "dist/bundle.js"), bundleResult.outputFiles[0].contents);
 
 // Auto-generate the changelog from git tags and Conventional Commits, with
 // optional manual overrides in js/lib/changelog.ts. Both the in-app Updates
@@ -203,4 +215,4 @@ function generateChangelogFromGit(overrides) {
 const overrides = await readManualOverrides();
 const generated = generateChangelogFromGit(overrides);
 const finalEntries = generated ?? [...overrides.values()];
-fs.writeFileSync(path.join(here, "dist/changelog.json"), JSON.stringify(finalEntries, null, 2));
+writeIfChanged(path.join(here, "dist/changelog.json"), JSON.stringify(finalEntries, null, 2));
