@@ -207,14 +207,14 @@ impl AppView {
                 let key = t.key.clone();
                 let active = i == devices.selected;
                 let (status_line, status_color) = match &t.status {
-                    TileStatus::Idle => ("Click to connect".to_string(), muted),
-                    TileStatus::Connecting => ("Connecting…".to_string(), muted),
+                    TileStatus::Idle => (crate::i18n::t("Click to connect").to_string(), muted),
+                    TileStatus::Connecting => (crate::i18n::t("Connecting…").to_string(), muted),
                     // A wireless mouse that is off or asleep answers nothing; say what to do.
                     TileStatus::Failed(error) if super::device_io::is_sleep_timeout_error(error) => {
-                        ("Asleep or out of range - wake to retry".to_string(), cx.theme().danger)
+                        (crate::i18n::t("Asleep or out of range - wake to retry").to_string(), cx.theme().danger)
                     }
-                    TileStatus::Failed(_) => ("Couldn't connect - click to retry".to_string(), cx.theme().danger),
-                    TileStatus::Connected(_) => ("Connected".to_string(), muted),
+                    TileStatus::Failed(_) => (crate::i18n::t("Couldn't connect - click to retry").to_string(), cx.theme().danger),
+                    TileStatus::Connected(_) => (crate::i18n::t("Connected").to_string(), muted),
                 };
                 let kind_label = if t.keyboard { "Keyboard" } else { "Mouse" };
                 let subtitle = if t.display_brand.trim().is_empty() {
