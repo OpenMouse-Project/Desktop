@@ -15,6 +15,13 @@ impl AppView {
         self.devices.tiles.get(self.devices.selected).map(|t| format!("{}/{id}", t.key))
     }
 
+    pub(super) fn dpi_bounds(&self) -> Option<&crate::hid::DpiBounds> {
+        match &self.devices.tiles.get(self.devices.selected)?.status {
+            TileStatus::Connected(r) => r.controls.as_ref().map(|c| &c.dpi),
+            _ => None,
+        }
+    }
+
     /// A slider control's value as shown: where the thumb is, if it has moved.
     fn live_value(&self, c: &ControlSpec) -> f64 {
         self.live_key(&c.id)
@@ -205,7 +212,8 @@ impl AppView {
         let (least, most) = (c.min.unwrap_or(0.0), c.max.unwrap_or(f64::MAX));
         let nudge = |sign: f64, text: &'static str, cx: &mut Context<Self>| {
             let (id, key) = (c.id.clone(), self.live_key(&c.id).unwrap_or_default());
-            let next = (now + sign * step).clamp(least, most);
+            let to = now + sign * step;
+            let next = self.dpi_bounds().and_then(|d| d.snap(to, Some(now))).unwrap_or(to).clamp(least, most);
             Button::new(SharedString::from(format!("nudge{text}-{id}")))
                 .compact()
                 .label(text)

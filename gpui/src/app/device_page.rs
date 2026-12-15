@@ -234,6 +234,8 @@ impl AppView {
                     // One stepper per axis: `axis_row(label, value, is_y)`.
                     let axis_row = |label: Option<&str>, value: f64, is_y: bool, cx: &mut Context<Self>| {
                         let (down_id, up_id) = (format!("dpi-down-{is_y}"), format!("dpi-up-{is_y}"));
+                        let toward = |by: f64| c.dpi.snap(value + by, Some(value)).map_or(by, |to| to - value);
+                        let (down, up) = (toward(-step), toward(step));
                         let apply = move |this: &mut Self, delta: f64, cx: &mut Context<Self>| {
                             let x_cur = this.devices.dpi_pending.or(this.devices.staged.dpi).unwrap_or(current);
                             let y_cur = this.devices.dpi_pending_y.or(this.devices.staged.dpi_y).unwrap_or(cur_y);
@@ -249,7 +251,7 @@ impl AppView {
                             .items_center()
                             .children(label.map(|l| div().w(px(14.)).text_sm().text_color(muted).child(l.to_string())))
                             .child(Button::new(SharedString::from(down_id)).compact().label("−").on_click(
-                                cx.listener(move |this, _, _, cx| apply(this, -step, cx)),
+                                cx.listener(move |this, _, _, cx| apply(this, down, cx)),
                             ))
                             .child(
                                 div()
@@ -261,7 +263,7 @@ impl AppView {
                                     .child(format!("{value:.0}")),
                             )
                             .child(Button::new(SharedString::from(up_id)).compact().label("+").on_click(
-                                cx.listener(move |this, _, _, cx| apply(this, step, cx)),
+                                cx.listener(move |this, _, _, cx| apply(this, up, cx)),
                             ))
                     };
                     let mut card = section("Sensitivity (DPI)", cx).child(axis_row(unlinked.then_some("X"), x_now, false, cx));

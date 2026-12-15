@@ -197,7 +197,7 @@ impl AppView {
                 let scale = 10f64.powi(places as i32);
                 let mut v = ((value.end() as f64 + offset) * scale).round() / scale;
                 if log {
-                    v = ((v / step).round() * step).clamp(min, max);
+                    v = this.dpi_bounds().and_then(|d| d.snap(v, None)).unwrap_or((v / step).round() * step).clamp(min, max);
                 }
                 let sent = match &stepped {
                     Some(values) => values.get(v as usize).cloned().unwrap_or(serde_json::Value::Null),

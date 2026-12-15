@@ -289,6 +289,19 @@ pub struct DpiBounds {
     pub options: Vec<f64>,
 }
 
+impl DpiBounds {
+    pub fn snap(&self, requested: f64, current: Option<f64>) -> Option<f64> {
+        let nearest = self.options.iter().copied().min_by(|a, b| (a - requested).abs().total_cmp(&(b - requested).abs()))?;
+        let Some(from) = current.filter(|from| nearest == *from && requested != *from) else { return Some(nearest) };
+        let next = if requested > from {
+            self.options.iter().copied().find(|o| *o > from)
+        } else {
+            self.options.iter().rev().copied().find(|o| *o < from)
+        };
+        next.or(Some(nearest))
+    }
+}
+
 /// What the device page may offer, resolved by the shared JS (per-product DPI
 /// limits, the preset list, valid surface modes).
 #[derive(Debug, Clone, Deserialize)]
@@ -1318,6 +1331,19 @@ mod erased {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dpi_snaps_onto_a_segmented_grid() {
+        let options: Vec<f64> = (1..1000).map(|n| f64::from(n) * 10.0).chain((0..400).map(|n| 10_000.0 + f64::from(n) * 50.0)).collect();
+        let bounds = DpiBounds { min: 10.0, max: 29_950.0, step: 10.0, options };
+        assert_eq!(bounds.snap(10_010.0, None), Some(10_000.0));
+        assert_eq!(bounds.snap(10_030.0, None), Some(10_050.0));
+        assert_eq!(bounds.snap(10_010.0, Some(10_000.0)), Some(10_050.0));
+        assert_eq!(bounds.snap(10_040.0, Some(10_050.0)), Some(10_000.0));
+        assert_eq!(bounds.snap(9_990.0, Some(9_980.0)), Some(9_990.0));
+        assert_eq!(bounds.snap(29_960.0, Some(29_950.0)), Some(29_950.0));
+        assert_eq!(DpiBounds { options: Vec::new(), ..bounds }.snap(800.0, None), None);
+    }
 
     #[test]
     fn validates_downloaded_images_with_part_extension() {
