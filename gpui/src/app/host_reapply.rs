@@ -80,6 +80,7 @@ fn remember(p: &mut GameProfile, action: &str, applied: &Value, zones: usize) ->
                 .collect();
             p.lighting = Some(Value::Object(light));
         }
+        "lighting" => p.lighting = None,
         _ => return false,
     }
     true
@@ -306,13 +307,16 @@ mod tests {
         assert!(!remember(&mut p, "control:x.lg.name", &json!("x"), 1));
         assert!(p.surface.is_none() && p.controls.len() == 1);
         let light = json!({ "zone": "logo", "mode": "static", "color": "#ff0000", "color2": null, "modes": ["static"] });
-        assert!(!remember(&mut p, "lighting", &light, 2));
         assert!(remember(&mut p, "lighting", &light, 1));
         assert_eq!(p.lighting, Some(json!({ "zone": "logo", "mode": "static", "color": "#ff0000" })));
         assert!(remember(&mut p, "lighting", &json!({ "zone": "*", "mode": "off" }), 3));
         assert_eq!(p.lighting, Some(json!({ "zone": "*", "mode": "off" })));
+        assert!(remember(&mut p, "lighting", &light, 2));
+        assert_eq!(p.lighting, None);
         let profile_light = json!({ "mode": "static", "color": "#0000ff" });
-        assert!(!remember(&mut p, "lighting", &profile_light, 2));
+        assert!(remember(&mut p, "lighting", &json!({ "zone": "*", "mode": "off" }), 2));
+        assert!(remember(&mut p, "lighting", &profile_light, 2));
+        assert_eq!(p.lighting, None);
         assert!(remember(&mut p, "lighting", &profile_light, 1));
         assert_eq!(p.lighting, Some(profile_light));
     }
