@@ -16,7 +16,7 @@ import { artBounds, deviceImageCandidates } from "./native-hid/device-images";
 import * as logitechWrite from "./native-hid/logitech-actions";
 import * as genericWrite from "./native-hid/write";
 import { deviceCapabilities, dpiBounds } from "./native-hid/write";
-import { DPI_MAX, DPI_MIN, DPI_PRESETS, DPI_STEP, GAMING_SURFACE_MODES } from "./lib/logitech-controls";
+import { DPI_MAX, DPI_MIN, DPI_PRESETS, DPI_STEP, GAMING_SURFACE_MODES, presetsOnGrid } from "./lib/logitech-controls";
 import { openLogitechClient, withLogitechClient } from "./native-hid/logitech-actions";
 import { Takeover, type TakeoverClient } from "./logitech-takeover";
 import { LOGITECH_BUTTON_ACTIONS, factoryDirectoryForFormat } from "@openmouse/protocol/drivers/logitech/onboard-profiles";
@@ -234,7 +234,7 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
       status.dpiOptions = status.dpiOptions.filter((dpi: number) => dpi >= bounds.min && dpi <= bounds.max).sort((a: number, b: number) => a - b);
       Object.assign(bounds, { options: status.dpiOptions });
     }
-    const presets = attackShark ? [400, 800, 1600, 3200, 6400, 12800, 22000] : razer ? [400, 800, 1600, 3200, 6400, 8000] : DPI_PRESETS;
+    const presets = presetsOnGrid(attackShark ? [400, 800, 1600, 3200, 6400, 12800, 22000] : razer ? [400, 800, 1600, 3200, 6400, 8000] : DPI_PRESETS, (device.status as any).dpiOptions ?? []);
     // What the stage editor needs to know about this device (see dpi-stages.ts).
     Object.assign(device.status, {
       stageSupport: mock ? ALL_STAGE_SUPPORT : stageSupport(candidate.info, device.driver),
