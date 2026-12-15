@@ -2,13 +2,16 @@ use super::*;
 use crate::profiles::GameProfile;
 use futures::StreamExt as _;
 use serde_json::Value;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 const GAP: Duration = Duration::from_secs(10);
+static ATTEMPTS: AtomicU64 = AtomicU64::new(0);
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum HostTry {
-    Running,
+    Running(u64),
     Done(Instant),
     Failed(Instant),
 }
@@ -19,10 +22,20 @@ fn may_try(entry: bool, writing: bool, game: bool, last: Option<HostTry>, now: I
         && !game
         && match last {
             None => true,
-            Some(HostTry::Running) => false,
+            Some(HostTry::Running(_)) => false,
             Some(HostTry::Done(at)) => now.saturating_duration_since(at) >= GAP,
             Some(HostTry::Failed(at)) => event && now.saturating_duration_since(at) >= GAP,
         }
+}
+
+fn end_try(tries: &mut HashMap<String, HostTry>, key: &str, attempt: HostTry, next: Option<HostTry>) {
+    if tries.get(key) != Some(&attempt) {
+        return;
+    }
+    match next {
+        Some(next) => tries.insert(key.to_string(), next),
+        None => tries.remove(key),
+    };
 }
 
 fn drifted(base: &GameProfile, status: &Value) -> bool {
@@ -134,7 +147,8 @@ impl AppView {
         if fresh.is_some_and(|status| !drifted(&base, status)) {
             return;
         }
-        self.host_tries.insert(key.to_string(), HostTry::Running);
+        let attempt = HostTry::Running(ATTEMPTS.fetch_add(1, Ordering::Relaxed));
+        self.host_tries.insert(key.to_string(), attempt);
         let service = self.hid_service();
         let key = key.to_string();
         let fresh = fresh.cloned();
@@ -155,7 +169,7 @@ impl AppView {
                 }
             };
             let Some(status) = status.filter(|s| drifted(&base, s)) else {
-                let _ = view.update(cx, |v: &mut Self, _| v.host_tries.remove(&key));
+                let _ = view.update(cx, |v: &mut Self, _| end_try(&mut v.host_tries, &key, attempt, None));
                 return;
             };
             let show = |k: &str| status.get(k).map_or("?".to_string(), |v| v.as_str().map_or_else(|| v.to_string(), str::to_string));
@@ -168,7 +182,7 @@ impl AppView {
             ));
             settle().await;
             let still = view.update(cx, |v: &mut Self, cx| {
-                let ok = v.host_base(&key, None, event).as_ref() == Some(&base);
+                let ok = v.host_tries.get(&key) == Some(&attempt) && v.host_base(&key, None, event).as_ref() == Some(&base);
                 if ok {
                     v.devices.writing = Some("host".into());
                     cx.notify();
@@ -177,7 +191,7 @@ impl AppView {
             });
             if !matches!(still, Ok(true)) {
                 crate::logging::log(&format!("[logitech] {key} host reapply skipped"));
-                let _ = view.update(cx, |v: &mut Self, _| v.host_tries.remove(&key));
+                let _ = view.update(cx, |v: &mut Self, _| end_try(&mut v.host_tries, &key, attempt, None));
                 return;
             }
             let mut profile = base.to_js();
@@ -207,7 +221,7 @@ impl AppView {
                     _ => false,
                 };
                 crate::logging::log(&format!("[logitech] {key} host settings {}", if ok { "reapplied" } else { "reapply failed" }));
-                v.host_tries.insert(key.clone(), if ok { HostTry::Done(Instant::now()) } else { HostTry::Failed(Instant::now()) });
+                end_try(&mut v.host_tries, &key, attempt, Some(if ok { HostTry::Done(Instant::now()) } else { HostTry::Failed(Instant::now()) }));
                 v.next_write(cx);
                 v.refresh_presence(cx);
                 cx.notify();
@@ -231,7 +245,7 @@ impl AppView {
 
 #[cfg(test)]
 mod tests {
-    use super::{drifted, host_key, may_try, remember, GameProfile, HostTry};
+    use super::{drifted, end_try, host_key, may_try, remember, GameProfile, HostTry};
     use serde_json::json;
     use std::time::{Duration, Instant};
 
@@ -302,11 +316,28 @@ mod tests {
         assert!(!may_try(false, false, false, None, now, true));
         assert!(!may_try(true, true, false, None, now, true));
         assert!(!may_try(true, false, true, None, now, true));
-        assert!(!may_try(true, false, false, Some(HostTry::Running), now, true));
+        assert!(!may_try(true, false, false, Some(HostTry::Running(0)), now, true));
         assert!(!may_try(true, false, false, Some(HostTry::Done(recent)), now, true));
         assert!(may_try(true, false, false, Some(HostTry::Done(old)), now, false));
         assert!(!may_try(true, false, false, Some(HostTry::Failed(recent)), now, true));
         assert!(!may_try(true, false, false, Some(HostTry::Failed(old)), now, false));
         assert!(may_try(true, false, false, Some(HostTry::Failed(old)), now, true));
+    }
+
+    #[test]
+    fn only_the_attempt_that_owns_the_key_moves_its_state() {
+        let (old, new) = (HostTry::Running(1), HostTry::Running(2));
+        let done = HostTry::Done(Instant::now());
+        let mut tries = std::collections::HashMap::from([("k".to_string(), new)]);
+        end_try(&mut tries, "k", old, Some(HostTry::Failed(Instant::now())));
+        end_try(&mut tries, "k", old, None);
+        assert_eq!(tries.get("k"), Some(&new));
+        end_try(&mut tries, "k", new, Some(done));
+        assert_eq!(tries.get("k"), Some(&done));
+        end_try(&mut tries, "k", new, None);
+        assert_eq!(tries.get("k"), Some(&done));
+        tries.clear();
+        end_try(&mut tries, "k", new, Some(done));
+        assert!(tries.is_empty());
     }
 }
