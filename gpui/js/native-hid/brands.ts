@@ -183,7 +183,9 @@ export function candidatesForDevice(info: HidInterfaceInfo): BrandedCandidate[] 
       }),
     );
   };
-  return eligible.slice().sort((a, b) => bestScore(b) - bestScore(a));
+  const scored = eligible.map((candidate) => ({ candidate, score: bestScore(candidate) }));
+  scored.sort((a, b) => b.score - a.score);
+  return scored.map((entry) => entry.candidate);
 }
 
 /** Registry brand name → the vendor ids `VENDOR_ID` lists for that brand. */

@@ -72,19 +72,46 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
-# GPUI's layout and text work is very slow unoptimized (a plain scrolling page
-# pinned a CPU core in a debug build), so optimize every dependency even in dev
-# builds. The app's own crate stays unoptimized and quick to rebuild.
-[profile.dev.package."*"]
-opt-level = 3
+# Keep dev builds fast to compile and link: line-tables-only debuginfo on our
+# own crate and debug-free, lightly optimized dependencies (`opt-level = 1`
+# avoids debug-build layout/text jank without paying full -O3 compile times on
+# 400+ crates). Only the hottest layout/text/raster crates use `opt-level = 2`.
+[profile.dev]
+debug = "line-tables-only"
 
-# Cross-crate inlining and a single codegen unit measurably speed up GPUI's
-# layout/text/compositing work at runtime, at the cost of a slower release
-# build. Worth it since this ships as the end-user binary.
+[profile.dev.package."*"]
+opt-level = 1
+debug = false
+
+[profile.dev.package.taffy]
+opt-level = 2
+
+[profile.dev.package.gpui-pre]
+opt-level = 2
+
+[profile.dev.package.rustybuzz]
+opt-level = 2
+
+[profile.dev.package.tiny-skia]
+opt-level = 2
+
+[profile.dev.package.image]
+opt-level = 2
+
+# Tests do not render a live UI, so skip optimizing dependencies completely.
+[profile.test]
+debug = "line-tables-only"
+
+[profile.test.package."*"]
+opt-level = 0
+debug = false
+
+# Thin LTO gives nearly identical runtime performance to fat LTO while linking
+# several times faster with much lower peak memory usage.
 # Keep line-table debug info and symbols so release crash reports have real
 # function names and file/line locations instead of `<unknown>`.
 [profile.release]
-lto = true
+lto = "thin"
 codegen-units = 1
 debug = "line-tables-only"
 strip = "none"

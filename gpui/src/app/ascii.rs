@@ -247,11 +247,19 @@ fn sample_pattern(
 pub(super) struct AsciiBand {
     pub text: SharedString,
     pub base_alpha: f32,
+    pub start_col: usize,
 }
 
 pub(super) struct AsciiRow {
     pub position: f32,
     pub bands: Vec<AsciiBand>,
+}
+
+pub(super) struct ShapedAsciiRow {
+    pub row_index: usize,
+    pub position: f32,
+    pub x_offset: f32,
+    pub line: ShapedLine,
 }
 
 /// Builds a character grid for `AsciiPattern::Custom` from user-supplied multi-line ASCII art.
@@ -388,16 +396,14 @@ pub(super) fn ascii_background_rows(
                 ascii_cell_alpha_for(u, position, config)
             };
             let slice_text: String = line_chars[start..end].iter().collect();
+            if base_alpha <= 0.001 || slice_text.chars().all(|c| c == ' ') {
+                continue;
+            }
             bands.push(AsciiBand {
                 text: SharedString::from(slice_text),
                 base_alpha,
+                start_col: start,
             });
-        }
-        while bands
-            .last()
-            .is_some_and(|b| b.base_alpha <= 0.001 || b.text.chars().all(|c| c == ' '))
-        {
-            bands.pop();
         }
         out.push(AsciiRow { position, bands });
     }
@@ -473,8 +479,111 @@ impl AppView {
         } else {
             1.0
         };
-        let rows = std::sync::Arc::clone(&self.ascii_rows);
+
+        // Re-shape lines only when grid content, font, size, or colour changes.
+        let shape_key = {
+            use std::hash::{Hash, Hasher};
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            cols.hash(&mut hasher);
+            grid_rows.hash(&mut hasher);
+            fingerprint.hash(&mut hasher);
+            font_family.hash(&mut hasher);
+            font_size.as_f32().to_bits().hash(&mut hasher);
+            cell_width.to_bits().hash(&mut hasher);
+            color.h.to_bits().hash(&mut hasher);
+            color.s.to_bits().hash(&mut hasher);
+            color.l.to_bits().hash(&mut hasher);
+            color.a.to_bits().hash(&mut hasher);
+            gain.to_bits().hash(&mut hasher);
+            hasher.finish()
+        };
+        if self.ascii_shape_key != shape_key {
+            let font = gpui::font(font_family.clone());
+            let mut shaped = Vec::new();
+            for (row_index, row) in self.ascii_rows.iter().enumerate() {
+                if row.bands.is_empty() {
+                    continue;
+                }
+                let first_col = row.bands[0].start_col;
+                let mut text = String::new();
+                let mut runs = Vec::with_capacity(row.bands.len() * 2);
+                let mut col_cursor = first_col;
+                for band in &row.bands {
+                    if band.start_col > col_cursor {
+                        let gap = band.start_col - col_cursor;
+                        for _ in 0..gap {
+                            text.push(' ');
+                        }
+                        runs.push(TextRun {
+                            len: gap,
+                            font: font.clone(),
+                            color: Hsla { a: 0.0, ..color },
+                            background_color: None,
+                            underline: None,
+                            strikethrough: None,
+                        });
+                        col_cursor = band.start_col;
+                    }
+                    let slice = band.text.as_ref();
+                    text.push_str(slice);
+                    runs.push(TextRun {
+                        len: slice.len(),
+                        font: font.clone(),
+                        color: Hsla {
+                            a: (band.base_alpha * gain).min(1.0),
+                            ..color
+                        },
+                        background_color: None,
+                        underline: None,
+                        strikethrough: None,
+                    });
+                    col_cursor += slice.chars().count();
+                }
+                let line = window
+                    .text_system()
+                    .shape_line(SharedString::from(text), font_size, &runs, None);
+                shaped.push(ShapedAsciiRow {
+                    row_index,
+                    position: row.position,
+                    x_offset: first_col as f32 * cell_width,
+                    line,
+                });
+            }
+            self.ascii_shaped = std::sync::Arc::new(shaped);
+            self.ascii_shape_key = shape_key;
+        }
+
+        let shaped = std::sync::Arc::clone(&self.ascii_shaped);
         let animate = config.animate == AsciiAnimate::Sweep && !cx.reduce_motion();
+        let paint_rows = move |delta: Option<f32>| {
+            let shaped = std::sync::Arc::clone(&shaped);
+            canvas(
+                |_, _, _| {},
+                move |bounds, _, window, cx| {
+                    let lh = px(line_height);
+                    for row in shaped.iter() {
+                        let sweep_dx = match delta {
+                            Some(d) => {
+                                let local = ((d - row.position * ASCII_SWEEP_STAGGER)
+                                    / (1.0 - ASCII_SWEEP_STAGGER))
+                                    .clamp(0.0, 1.0);
+                                let eased = 1.0 - (1.0 - local).powi(3);
+                                (1.0 - eased) * ASCII_SWEEP_OFFSET
+                            }
+                            None => 0.0,
+                        };
+                        let origin = point(
+                            bounds.origin.x + px(row.x_offset + sweep_dx),
+                            bounds.origin.y + px(row.row_index as f32 * line_height),
+                        );
+                        let _ = row
+                            .line
+                            .paint(origin, lh, TextAlign::Left, None, window, cx);
+                    }
+                },
+            )
+            .size_full()
+        };
 
         let container = div()
             .absolute()
@@ -482,68 +591,17 @@ impl AppView {
             .left(px(0.))
             .w_full()
             .h_full()
-            .overflow_hidden()
-            .flex()
-            .flex_col();
+            .overflow_hidden();
 
         if !animate {
-            return container
-                .children(rows.iter().map(|row| {
-                    if row.bands.is_empty() {
-                        return div().h(px(line_height)).flex_none();
-                    }
-                    div()
-                        .h(px(line_height))
-                        .flex_none()
-                        .font_family(font_family.clone())
-                        .text_size(font_size)
-                        .line_height(px(line_height))
-                        .whitespace_nowrap()
-                        .child(div().flex().flex_none().children(row.bands.iter().map(|band| {
-                            div()
-                                .flex_none()
-                                .text_color(Hsla {
-                                    a: (band.base_alpha * gain).min(1.0),
-                                    ..color
-                                })
-                                .child(band.text.clone())
-                        })))
-                }))
-                .into_any_element();
+            return container.child(paint_rows(None)).into_any_element();
         }
 
         container
             .with_animation(
                 format!("ascii-field-{}", self.theme_seq),
                 Animation::new(Duration::from_millis(ASCII_SWEEP_MS)),
-                move |field, delta| {
-                    field.children(rows.iter().map(|row| {
-                        if row.bands.is_empty() {
-                            return div().h(px(line_height)).flex_none();
-                        }
-                        let local = ((delta - row.position * ASCII_SWEEP_STAGGER)
-                            / (1.0 - ASCII_SWEEP_STAGGER))
-                            .clamp(0.0, 1.0);
-                        let eased = 1.0 - (1.0 - local).powi(3);
-                        div()
-                            .h(px(line_height))
-                            .flex_none()
-                            .left(px((1.0 - eased) * ASCII_SWEEP_OFFSET))
-                            .font_family(font_family.clone())
-                            .text_size(font_size)
-                            .line_height(px(line_height))
-                            .whitespace_nowrap()
-                            .child(div().flex().flex_none().children(row.bands.iter().map(|band| {
-                                div()
-                                    .flex_none()
-                                    .text_color(Hsla {
-                                        a: (band.base_alpha * gain).min(1.0),
-                                        ..color
-                                    })
-                                    .child(band.text.clone())
-                            })))
-                    }))
-                },
+                move |field, delta| field.child(paint_rows(Some(delta))),
             )
             .into_any_element()
     }

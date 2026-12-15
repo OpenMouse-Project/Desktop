@@ -17,10 +17,11 @@ fn main() {
         };
         println!("cargo:rustc-link-arg-bins=/STACK:{stack}");
     }
-    println!("cargo:rerun-if-changed=js");
-    println!("cargo:rerun-if-changed=js/build.mjs");
-    println!("cargo:rerun-if-changed=js/shims");
-    println!("cargo:rerun-if-changed=js/lib");
+    // Watch JS sources (never `js/dist`, which this script itself writes —
+    // watching the whole `js` directory caused `build.rs` and `openmouse-gpui`
+    // to rebuild on every `cargo build` / `cargo test`).
+    emit_js_rerun_hints(Path::new("js"));
+    println!("cargo:rerun-if-changed=assets/icon.ico");
     println!("cargo:rerun-if-changed=../node_modules/@openmouse/protocol/dist");
     println!("cargo:rerun-if-changed=../node_modules/@openmouse/keyboard-protocol/dist");
 
@@ -44,6 +45,24 @@ fn main() {
         res.set("CompanyName", "OpenMouse Project");
         if let Err(error) = res.compile() {
             println!("cargo:warning=could not embed the app icon: {error}");
+        }
+    }
+}
+
+/// Emits `cargo:rerun-if-changed` for every JS/TS source file under `dir`,
+/// skipping `dist/` so writing `js/dist/{bundle.js,changelog.json}` never
+/// triggers a spurious rebuild on the next `cargo` invocation.
+fn emit_js_rerun_hints(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.file_name().and_then(|n| n.to_str()) == Some("dist") {
+            continue;
+        }
+        if path.is_dir() {
+            emit_js_rerun_hints(&path);
+        } else {
+            println!("cargo:rerun-if-changed={}", path.display());
         }
     }
 }

@@ -282,6 +282,9 @@ pub struct AppView {
     ascii_rows: std::sync::Arc<Vec<ascii::AsciiRow>>,
     ascii_dims: (usize, usize),
     ascii_fingerprint: u64,
+    /// Cached shaped ASCII lines, keyed by visual parameters (dims, fingerprint, font, color, gain).
+    ascii_shaped: std::sync::Arc<Vec<ascii::ShapedAsciiRow>>,
+    ascii_shape_key: u64,
     /// Bumped on every theme change; the ASCII field's animation id carries
     /// it, so each switch replays the entrance.
     theme_seq: u64,
@@ -438,6 +441,8 @@ impl AppView {
             ascii_rows: std::sync::Arc::new(Vec::new()),
             ascii_dims: (0, 0),
             ascii_fingerprint: 0,
+            ascii_shaped: std::sync::Arc::new(Vec::new()),
+            ascii_shape_key: 0,
             theme_seq: 0,
         };
         // The OS entry is the truth for launch-on-startup, not the saved flag.
@@ -676,6 +681,8 @@ impl Default for AppView {
             ascii_rows: std::sync::Arc::new(Vec::new()),
             ascii_dims: (0, 0),
             ascii_fingerprint: 0,
+            ascii_shaped: std::sync::Arc::new(Vec::new()),
+            ascii_shape_key: 0,
             theme_seq: 0,
         }
     }
@@ -1159,10 +1166,7 @@ impl AppView {
     fn render_theme_backdrop(&self, style: &crate::theme::ThemeStyle) -> Option<AnyElement> {
         let backdrop = &style.backdrop;
         let has_gradient = backdrop.gradient_from.is_some() || backdrop.gradient_to.is_some();
-        let image_path = backdrop
-            .image
-            .as_deref()
-            .and_then(crate::marketplace::resolve_theme_asset);
+        let image_path = style.backdrop_image_path.clone();
         if !has_gradient && image_path.is_none() {
             return None;
         }

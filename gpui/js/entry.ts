@@ -57,6 +57,8 @@ import { connectToInterface, listCandidateInterfaces, type CandidateInterface } 
 let lastList = new Map<string, CandidateInterface>();
 const lastStatus = new Map<string, any>();
 const lastCaps = new Map<string, any>();
+/** Cached Logitech active onboard profile per `(key, connectionToken)` so consecutive onboard writes skip an 80-round-trip full profile read. */
+const lastOnboardProfile = new Map<string, { token: string; profile: any }>();
 /** What this app has set on each device, for settings a mouse cannot report. */
 const written = new Map<string, Record<string, unknown>>();
 const writtenTo = (key: string) => written.get(key) ?? written.set(key, {}).get(key)!;
@@ -221,13 +223,27 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
     });
     if (!mock && device.brand === "Logitech") {
       const status = device.status as any;
-      const options = await withLogitechClient(candidate.info, "getDpiOptions", (client: any) => client.getDpiOptions()).catch(() => null) as number[] | null;
-      if (options && options.length > 1) {
-        const sorted = [...options].sort((a, b) => a - b);
-        status.dpiOptions = sorted;
-        const gaps = sorted.slice(1).map((v, i) => v - sorted[i]).filter((gap) => gap > 0);
-        Object.assign(bounds, { min: sorted[0], max: sorted[sorted.length - 1], step: Math.min(...gaps), options: sorted });
-      }
+      const needButtons = status.onboardProfileFormat?.supported !== true;
+      const needMacroSupport = status.onboardProfileFormat?.supported === true;
+      const needPersistent = status.logitechPersistentButtonsSupported === true;
+      await withLogitechClient(candidate.info, "connectExtras", async (client: any) => {
+        const options = await client.getDpiOptions().catch(() => null) as number[] | null;
+        if (options && options.length > 1) {
+          const sorted = [...options].sort((a, b) => a - b);
+          status.dpiOptions = sorted;
+          const gaps = sorted.slice(1).map((v, i) => v - sorted[i]).filter((gap) => gap > 0);
+          Object.assign(bounds, { min: sorted[0], max: sorted[sorted.length - 1], step: Math.min(...gaps), options: sorted });
+        }
+        if (needButtons) {
+          status.logitechButtons = await client.readButtons().catch(() => null);
+        }
+        if (needMacroSupport) {
+          status.logitechMacroSupport = await client.readOnboardMacroSupport().catch(() => null);
+        }
+        if (needPersistent) {
+          status.logitechPersistentButtons = await client.readPersistentButtons().catch(() => null);
+        }
+      }).catch(() => null);
       if (status.onboardProfileFormat) status.onboardProfileFormat.factory = factoryDirectoryForFormat(status.onboardProfileFormat.id, 255) !== null;
     }
     const presets = attackShark ? [400, 800, 1600, 3200, 6400, 12800, 22000] : razer ? [400, 800, 1600, 3200, 6400, 8000] : DPI_PRESETS;
@@ -245,27 +261,6 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
       const layer = napeEditedLayer(device.status, writtenTo(key));
       (device.status as any).napeKeymap = await readNapeLayer(candidate.info, layer).catch(() => null);
     }
-    // A Logitech mouse without onboard profiles (MX, office) remaps its buttons
-    // over 0x1B04 instead; reading what each one does is not part of the status.
-    if (!mock && device.brand === "Logitech" && (device.status as any).onboardProfileFormat?.supported !== true) {
-      (device.status as any).logitechButtons = await withLogitechClient(candidate.info, "readButtons", (client: any) => client.readButtons())
-        .catch(() => null);
-    }
-    if (!mock && device.brand === "Logitech" && (device.status as any).onboardProfileFormat?.supported === true) {
-      (device.status as any).logitechMacroSupport = await withLogitechClient(
-        candidate.info,
-        "readOnboardMacroSupport",
-        (client: any) => client.readOnboardMacroSupport(),
-      ).catch(() => null);
-    }
-    // Logitech Options+ mice with 0x1C00 store persistent onboard remaps separately.
-    if (!mock && device.brand === "Logitech" && (device.status as any).logitechPersistentButtonsSupported === true) {
-      (device.status as any).logitechPersistentButtons = await withLogitechClient(
-        candidate.info,
-        "readPersistentButtons",
-        (client: any) => client.readPersistentButtons(),
-      ).catch(() => null);
-    }
     // Razer mice with a structured class 0x02 button layout (Basilisk, Naga,
     // DeathAdder, Viper, Cobra, Orochi) read their live assignments on connect
     // when they are not already using the legacy `razerButtonMappings` picker.
@@ -276,6 +271,7 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
         { profile: 1 },
       ).catch(() => null);
     }
+    lastOnboardProfile.delete(key);
     lastStatus.set(key, device.status);
     lastCaps.set(key, caps);
     return JSON.stringify({
@@ -296,6 +292,10 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
     if (isMockKey(key)) return JSON.stringify({ ...mockOnboard(LOGITECH_BUTTON_ACTIONS as string[]), commands: LOGITECH_COMMANDS });
     const candidate = await resolveCandidate(key);
     const profiles: any[] = await withLogitechClient(candidate.info, "readOnboardProfiles", (client: any) => client.readOnboardProfiles());
+    const current = profiles.find((p: any) => p.isCurrent);
+    if (current) {
+      lastOnboardProfile.set(key, { token: candidate.info.connectionToken ?? "", profile: current });
+    }
     // `raw` is a Uint8Array kept for maintainers' captures; the page has no use for it.
     // Each button's `action` becomes the page's command value (a shortcut or media
     // key reads as one, not as "Custom").
@@ -312,6 +312,7 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
     await quiet(key);
     if (isMockKey(key)) return JSON.stringify(mockOnboardAction(action, value));
     const candidate = await resolveCandidate(key);
+    lastOnboardProfile.delete(key);
     return JSON.stringify(
       await withLogitechClient(candidate.info, `onboard ${action}`, async (client: any) => {
         try {
@@ -653,15 +654,21 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
       }
     };
     if (brand === "Logitech" && (action === "dpi" || action === "pollingRate" || action === "liftOff") && onboard?.deviceMode === "Onboard" && onboard?.onboardProfileFormat?.writable) {
+      const token = info.connectionToken ?? "";
       const applied = await withLogitechClient(info, `profile ${action}`, async (client: any) => {
-        const profile = (await client.readOnboardProfiles()).find((p: any) => p.isCurrent);
+        const cached = lastOnboardProfile.get(key);
+        const profile = cached && cached.token === token
+          ? cached.profile
+          : (await client.readOnboardProfiles()).find((p: any) => p.isCurrent);
         if (!profile) throw new Error("Couldn't find the profile the mouse is running.");
+        lastOnboardProfile.set(key, { token, profile });
         if (action === "liftOff") {
           const lod = ({ Low: 1, Medium: 2, High: 3 } as Record<string, number>)[value];
           if (!lod || !profile.dpiStages.some((stage: any) => stage.lod > 0)) throw new Error("This profile doesn't store a lift-off distance. Switch the mouse to host mode to change it.");
           const stages = profile.dpiStages.map((stage: any) => ({ ...stage, lod }));
           await client.writeActiveProfile({ sector: profile.sector, dpiStages: { stages, defaultIndex: Math.min(profile.defaultDpiIndex ?? 0, stages.length - 1) } });
           await client.setCurrentProfile(profile.sector);
+          profile.dpiStages = stages;
           return value;
         }
         if (action === "pollingRate") {
@@ -673,6 +680,7 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
           if (index < 0) throw new Error("This profile has no DPI stages.");
           const stages = profile.dpiStages.map((stage: any, i: number) => (i === index ? { ...stage, x: Math.round(x), y: Math.round(y) } : stage));
           await client.writeActiveProfile({ sector: profile.sector, dpiStages: { stages, defaultIndex: index } });
+          profile.dpiStages = stages;
         }
         await client.setCurrentProfile(profile.sector);
         return typeof value === "number" ? value : { x: Math.round(value.x), y: Math.round(value.y) };

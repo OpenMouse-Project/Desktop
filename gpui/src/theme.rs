@@ -32,6 +32,8 @@ pub struct ThemeStyle {
     pub ascii: crate::marketplace::AsciiThemeConfig,
     pub layout: crate::marketplace::LayoutThemeConfig,
     pub backdrop: crate::marketplace::BackdropThemeConfig,
+    /// Pre-resolved backdrop image path so `render()` does zero `stat()` calls per frame.
+    pub backdrop_image_path: Option<PathBuf>,
 }
 
 impl ThemeStyle {
@@ -571,9 +573,7 @@ pub fn spawn_wallpaper_watcher(
 }
 
 fn dominant_color(img: &image::DynamicImage) -> (u8, u8, u8) {
-    let small = img
-        .resize(64, 64, image::imageops::FilterType::Triangle)
-        .to_rgb8();
+    let small = img.thumbnail(64, 64).to_rgb8();
     let mut buckets: std::collections::HashMap<(u8, u8, u8), f64> =
         std::collections::HashMap::new();
     for pixel in small.pixels() {
@@ -789,6 +789,11 @@ pub fn apply_custom_theme(
         }
     }
 
+    let backdrop_image_path = css
+        .backdrop
+        .image
+        .as_deref()
+        .and_then(crate::marketplace::resolve_theme_asset);
     let style = ThemeStyle {
         card_bg: css.card,
         titlebar_bg: css.titlebar,
@@ -796,6 +801,7 @@ pub fn apply_custom_theme(
         ascii: css.ascii.clone(),
         layout: css.layout.clone(),
         backdrop: css.backdrop.clone(),
+        backdrop_image_path,
     };
     set_active_style(style);
 
