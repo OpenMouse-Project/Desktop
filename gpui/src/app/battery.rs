@@ -747,7 +747,7 @@ fn charge_bands(window: &[BatterySample]) -> [Option<f64>; 10] {
         if !run {
             edge = None;
         } else if b.percent > a.percent {
-            if let Some((at, percent)) = edge.filter(|&(_, percent)| b.percent > percent) {
+            if let Some((at, percent)) = edge.filter(|&(at, percent)| b.at > at && b.percent > percent) {
                 let band = (((percent + b.percent) / 20.0) as usize).min(9);
                 secs_per_point[band].push(b.at.saturating_sub(at) as f64 / (b.percent - percent));
             }
@@ -2007,6 +2007,13 @@ mod tests {
         // At 100%, est_to_full_secs is None.
         let full_insights = compute_battery_insights(&samples, now, Some(100.0), true);
         assert_eq!(full_insights.est_to_full_secs, None);
+    }
+
+    #[test]
+    fn clock_steps_back_while_charging_do_not_time_a_band() {
+        let samples = [sample(T0, 40.0, true), sample(T0 + 600, 50.0, true), sample(T0 + 300, 60.0, true)];
+        let insights = compute_battery_insights(&samples, T0 + 600, Some(60.0), true);
+        assert_eq!((insights.charge_per_hour, insights.est_to_full_secs), (None, None));
     }
 
     #[test]
