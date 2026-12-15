@@ -2,13 +2,47 @@
 //! system tray battery readout and the OBS overlay). No pointer coordinates or
 //! button history are retained; only its USB identity is kept.
 use futures::channel::mpsc;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 static LAST: Mutex<Option<String>> = Mutex::new(None);
 static SUBSCRIBERS: Mutex<Vec<mpsc::UnboundedSender<Option<String>>>> = Mutex::new(Vec::new());
 
 pub fn last_key() -> Option<String> { LAST.lock().ok()?.clone() }
 pub const SUPPORTED: bool = cfg!(windows);
+
+/// When the last physical mouse movement/click was seen, in milliseconds on
+/// [`ACTIVITY_CLOCK`]. Written on every non-empty raw-input mouse report via
+/// one relaxed atomic store — no lock, so the 1-8 kHz fast path stays cheap —
+/// and read by background writers that must not land a multi-second device
+/// transaction in the middle of a slide or click (see `quiet_for`).
+static LAST_ACTIVITY_MS: AtomicU64 = AtomicU64::new(0);
+static ACTIVITY_CLOCK: LazyLock<Instant> = LazyLock::new(Instant::now);
+
+fn activity_now_ms() -> u64 {
+    ACTIVITY_CLOCK.elapsed().as_millis() as u64
+}
+
+fn note_activity() {
+    LAST_ACTIVITY_MS.store(activity_now_ms(), Ordering::Relaxed);
+}
+
+/// True when no physical mouse movement or click has been seen for at least
+/// `idle` (or none ever, or on platforms without the raw-input monitor).
+/// Background device transactions wait for this so their stall lands between
+/// slides instead of mid-slide.
+pub fn quiet_for(idle: Duration) -> bool {
+    quiet_for_ms(
+        LAST_ACTIVITY_MS.load(Ordering::Relaxed),
+        activity_now_ms(),
+        idle.as_millis() as u64,
+    )
+}
+
+fn quiet_for_ms(last_ms: u64, now_ms: u64, idle_ms: u64) -> bool {
+    last_ms == 0 || now_ms.saturating_sub(last_ms) >= idle_ms
+}
 
 /// Subscribes to active-mouse changes. Only fires when the active device
 /// identity actually changes, so callers do not need to poll.
@@ -133,6 +167,7 @@ mod win {
                     let mouse = input.data.mouse;
                     // Empty reports and injected events do not switch devices.
                     if mouse.lLastX != 0 || mouse.lLastY != 0 || mouse.Anonymous.Anonymous.usButtonFlags != 0 {
+                        note_activity();
                         let handle = input.header.hDevice as usize;
                         if LAST_HANDLE.with(|h| h.replace(handle) != handle) {
                             let key = NAMES.with(|names| names.borrow_mut().entry(handle).or_insert_with(|| name_for(input.header.hDevice)).clone());
@@ -162,6 +197,15 @@ mod win {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn quiet_only_after_the_idle_window_and_when_never_active() {
+        assert!(quiet_for_ms(0, 10_000, 600));
+        assert!(!quiet_for_ms(10_000, 10_599, 600));
+        assert!(quiet_for_ms(10_000, 10_600, 600));
+        // A clock step backwards reads as not-yet-quiet, never as idle.
+        assert!(!quiet_for_ms(10_000, 9_000, 600));
+    }
+
     #[test]
     fn identifies_composite_mouse_paths_without_confusing_interface_numbers() {
         assert_eq!(device_key(r"\\?\HID#VID_36A7&PID_A860&MI_00#instance"), Some("36a7:a860".into()));
