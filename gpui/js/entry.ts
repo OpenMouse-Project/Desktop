@@ -221,7 +221,12 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
     });
     if (!light && !mock && device.brand === "Logitech") {
       const status = device.status as any;
-      const options = await withLogitechClient(candidate.info, "getDpiOptions", (client: any) => client.getDpiOptions()).catch(() => null) as number[] | null;
+      const options = await withLogitechClient(candidate.info, "getDpiOptions", async (client: any) => {
+        const options = await client.getDpiOptions();
+        status.hidppIndex = client.deviceIndex;
+        status.wirelessStatusIndex = (await client.getFeature(0x1d4b).catch(() => null))?.index ?? 0;
+        return options;
+      }).catch(() => null) as number[] | null;
       if (options && options.length > 1) {
         const sorted = [...options].sort((a, b) => a - b);
         status.dpiOptions = sorted;

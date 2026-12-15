@@ -821,6 +821,7 @@ async fn run(
     let api = Arc::new(core::HidApiHandle::default());
     let registry = Arc::new(core::HidRegistry::default());
     let sink: core::ReportSink = Arc::new(move |payload| {
+        crate::logitech_wake::note(&payload.key, payload.report_id, &payload.data);
         let _ = sink_tx.unbounded_send(Msg::InputReport(payload));
     });
 
