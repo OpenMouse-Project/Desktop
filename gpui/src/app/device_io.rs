@@ -272,7 +272,7 @@ impl AppView {
                     .await;
                 let state = view.update(cx, |v: &mut Self, _| {
                     let tile = v.devices.tiles.iter().find(|t| t.key == key);
-                    let failed_sleep = tile.is_some_and(|t| matches!(&t.status, TileStatus::Failed(err) if is_sleep_timeout_error(err)));
+                    let failed_sleep = tile.is_some_and(|t| matches!(&t.status, TileStatus::Failed(err) if asleep(t.keyboard, err)));
                     let busy = v.devices.writing.is_some();
                     (failed_sleep, busy)
                 });
@@ -1282,7 +1282,7 @@ impl AppView {
                             cx.notify();
                             return;
                         }
-                        let sleep_timeout = is_sleep_timeout_error(&error);
+                        let sleep_timeout = asleep(tile.keyboard, &error);
                         if !(quiet && matches!(tile.status, TileStatus::Connected(_))) {
                             tile.status = TileStatus::Failed(error);
                         }
@@ -1354,6 +1354,10 @@ pub(super) fn is_sleep_timeout_error(error: &str) -> bool {
         || lower.contains("did not answer")
 }
 
+pub(super) fn asleep(keyboard: bool, error: &str) -> bool {
+    !keyboard && is_sleep_timeout_error(error)
+}
+
 /// What a live setting is called in a "saved" message.
 fn setting_name(action: &str) -> &'static str {
     crate::i18n::t(match action {
@@ -1368,7 +1372,7 @@ fn setting_name(action: &str) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_sleep_timeout_error, is_transport_failure};
+    use super::{asleep, is_sleep_timeout_error, is_transport_failure};
 
     #[test]
     fn recognizes_wireless_sleep_timeouts() {
@@ -1376,6 +1380,14 @@ mod tests {
         assert!(is_sleep_timeout_error("Mouse is asleep or out of range"));
         assert!(is_sleep_timeout_error("The mouse did not answer. Move it or click a button."));
         assert!(!is_sleep_timeout_error("HidD_SetFeature: (0x00000001) Incorrect function."));
+    }
+
+    #[test]
+    fn a_keyboard_that_does_not_answer_is_not_asleep() {
+        assert!(!asleep(true, "Keyboard did not answer VIA command 0x2."));
+        assert!(!asleep(true, "Class 0x00 command 0x81 returned status 0x04"));
+        assert!(asleep(false, "The mouse did not answer. Move it or click a button."));
+        assert!(asleep(false, "Class 0x00 command 0x81 returned status 0x04"));
     }
 
     #[test]

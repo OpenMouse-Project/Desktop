@@ -14,6 +14,14 @@ fn order(devices: &[(&str, bool)], last: Option<&str>) -> Vec<String> {
     preferred.chain(others).map(str::to_string).collect()
 }
 
+fn eligible(keyboard: bool, status: &TileStatus) -> bool {
+    match status {
+        TileStatus::Connecting => false,
+        TileStatus::Failed(_) => !keyboard,
+        TileStatus::Idle | TileStatus::Connected(_) => true,
+    }
+}
+
 impl AppView {
     /// Connects and selects a mouse without opening its page. Nothing happens
     /// while a device page is open, as the selection belongs to that page.
@@ -25,7 +33,7 @@ impl AppView {
             .devices
             .tiles
             .iter()
-            .filter(|t| !matches!(t.status, TileStatus::Connecting))
+            .filter(|t| eligible(t.keyboard, &t.status))
             .map(|t| (t.key.as_str(), matches!(t.status, TileStatus::Connected(_))))
             .collect();
         let order = order(&devices, self.settings.last_device.as_deref());
@@ -103,7 +111,7 @@ impl AppView {
 
 #[cfg(test)]
 mod tests {
-    use super::order;
+    use super::{eligible, order, TileStatus};
 
     const IDLE: [(&str, bool); 3] = [("a", false), ("b", false), ("c", false)];
 
@@ -121,5 +129,16 @@ mod tests {
         assert_eq!(order(&one_up, Some("c")), ["c"]);
         assert!(order(&one_up, Some("a")).is_empty());
         assert!(order(&one_up, None).is_empty());
+    }
+
+    #[test]
+    fn a_failed_keyboard_waits_for_a_click() {
+        let failed = || TileStatus::Failed("Keyboard did not answer VIA command 0x2.".into());
+        assert!(!eligible(true, &failed()));
+        assert!(eligible(true, &TileStatus::Idle));
+        assert!(eligible(false, &failed()));
+        assert!(eligible(false, &TileStatus::Idle));
+        assert!(!eligible(false, &TileStatus::Connecting));
+        assert!(!eligible(true, &TileStatus::Connecting));
     }
 }
