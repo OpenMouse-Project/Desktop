@@ -34,6 +34,7 @@ mod device_page;
 mod device_state;
 mod games_page;
 mod goxlr;
+mod host_reapply;
 mod keyboard_panel;
 mod logitech_stages;
 mod macro_panel;
@@ -173,6 +174,7 @@ pub struct AppView {
     focus_gen: u64,
     /// (game, device) pairs with a write in flight, so none is applied twice.
     profile_inflight: Vec<(String, String)>,
+    host_tries: std::collections::HashMap<String, host_reapply::HostTry>,
     /// The device being edited on the profile screen (None: the first connected).
     profile_device: Option<String>,
     toast: Option<Toast>,
@@ -360,6 +362,7 @@ impl AppView {
             focused_game: None,
             focus_gen: 0,
             profile_inflight: Vec::new(),
+            host_tries: Default::default(),
             profile_device: None,
             toast: None,
             toast_seq: 0,
@@ -456,6 +459,7 @@ impl AppView {
         view.scan_devices(cx);
         view.watch_devices(cx);
         view.watch_battery(cx);
+        view.watch_wakes(cx);
         cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
             let Ok(()) = this.update(cx, |v: &mut Self, cx| {
@@ -608,6 +612,7 @@ impl Default for AppView {
             focused_game: None,
             focus_gen: 0,
             profile_inflight: Vec::new(),
+            host_tries: Default::default(),
             profile_device: None,
             toast: None,
             toast_seq: 0,

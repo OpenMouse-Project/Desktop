@@ -320,6 +320,7 @@ impl AppView {
                             v.remember_name(&key);
                             v.sample_battery(&key, true);
                             v.sync_running_profiles(cx);
+                            v.reapply_host(&key, Some(&device.status), cx);
                             v.refresh_presence(cx);
                             cx.notify();
                         });
@@ -608,6 +609,9 @@ impl AppView {
                                 });
                             }
                         }
+                        if !matches!(action, "enable" | "rename") {
+                            v.remember_host(&key, "mode", &applied);
+                        }
                         if action == "stages" {
                             v.saved("DPI stages", cx);
                         }
@@ -733,6 +737,7 @@ impl AppView {
                         }
                         let name = v.control_name(&key, &id);
                         v.saved(&name, cx);
+                        v.remember_host(&key, &format!("control:{id}"), &value);
                         if id.starts_with("via.") && id != "via.file.save" && v.devices.open.as_deref() == Some(key.as_str()) {
                             v.keyboard.drop_board();
                             if matches!(v.devices.tab, DeviceTab::Keys | DeviceTab::Actuation) {
@@ -946,6 +951,7 @@ impl AppView {
                         if let Some(y) = requested_y.filter(|_| applied.get("y").is_none()) {
                             v.patch_dpi_y(&key, y);
                         }
+                        v.remember_host(&key, action, &applied);
                         let applied = applied.get("x").cloned().unwrap_or(applied);
                         v.refresh_presence(cx);
                         expected.push(Expected { action: action.to_string(), value: applied });
@@ -1075,6 +1081,7 @@ impl AppView {
                             v.patch_dpi_y(&key, y);
                         }
                     }
+                    v.remember_host(&key, action, applied);
                 }
                 v.refresh_presence(cx);
                 let skip_read_back = applied_values.is_empty()
@@ -1230,7 +1237,7 @@ impl AppView {
             let answered = matches!(connected, Ok(Ok(_)));
             let mut new_name = None;
             let _ = view.update(cx, |v: &mut Self, cx| {
-                let mut connected_now = false;
+                let mut connected_now = None;
                 let custom_name = v.settings.device_overrides.get(&key).and_then(|o| o.name.clone());
                 let Some(tile) = v.devices.tiles.iter_mut().find(|t| t.key == key) else { return };
                 match connected {
@@ -1247,7 +1254,7 @@ impl AppView {
                         }
                         tile.brand = device.brand.clone();
                         tile.display_brand = device.display_brand.clone().filter(|b| !b.is_empty()).unwrap_or_else(|| device.brand.clone());
-                        connected_now = true;
+                        connected_now = Some(device.status.clone());
                         let readout = DeviceReadout::from_status(
                             &device.status,
                             device.controls.clone(),
@@ -1292,10 +1299,11 @@ impl AppView {
                     }
                     Err(_) => tile.status = TileStatus::Failed("device runtime stopped".into()),
                 }
-                if connected_now {
+                if let Some(status) = connected_now {
                     v.remember_name(&key);
                     v.sample_battery(&key, false);
                     v.sync_running_profiles(cx);
+                    v.reapply_host(&key, Some(&status), cx);
                 }
                 v.refresh_presence(cx);
                 cx.notify();
