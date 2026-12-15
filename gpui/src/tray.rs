@@ -1134,8 +1134,8 @@ mod tests {
         assert_eq!(format_tooltip(Some(&charging)), "Superlight 2 - 84% (Charging)");
         assert_eq!(format_menu_status(Some(&charging)), "Superlight 2 · 84% (Charging)");
 
-        let draining = BatteryStatus { estimate: Some("about 12h 30m left".into()), ..status.clone() };
-        assert_eq!(format_tooltip(Some(&draining)), "Superlight 2 - 84% - about 12h 30m left");
+        let draining = BatteryStatus { estimate: Some("about 15h of use left".into()), ..status.clone() };
+        assert_eq!(format_tooltip(Some(&draining)), "Superlight 2 - 84% - about 15h of use left");
         assert_eq!(format_menu_status(Some(&draining)), "Superlight 2 · 84%");
 
         let filling = BatteryStatus { charging: true, estimate: Some("full in 40m".into()), ..status };
