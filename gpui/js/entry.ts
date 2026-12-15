@@ -712,7 +712,9 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
     };
     if (brand === "Logitech" && (action === "dpi" || action === "pollingRate" || action === "liftOff") && onboard?.deviceMode === "Onboard" && onboard?.onboardProfileFormat?.writable) {
       const applied = await withLogitechClient(info, `profile ${action}`, async (client: any) => {
-        const profile = (await client.readOnboardProfiles().catch((error: unknown) => { if (/\(invalid argument\)/.test(String(error))) return []; throw error; })).find((p: any) => p.isCurrent);
+        const profiles = await client.readOnboardProfiles();
+        const profile = profiles.find((p: any) => p.isCurrent);
+        if (!profile && profiles.length) throw new Error("Couldn't find the profile the mouse is running.");
         if (!profile) return undefined;
         if (action === "liftOff") {
           const lod = ({ Low: 1, Medium: 2, High: 3 } as Record<string, number>)[value];
