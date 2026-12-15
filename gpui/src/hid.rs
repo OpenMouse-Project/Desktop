@@ -1164,15 +1164,100 @@ fn dispatch(
         }
         "via_definition" => {
             let (v, p) = ids()?;
-            json(&via_definition(v, p)?)
+            json(&via_definition(dirs::config_dir(), v, p, download_via_definition)?)
+        }
+        "via_definition_save" => {
+            let (v, p) = ids()?;
+            save_via_definition(dirs::config_dir(), v, p, args.get("text").and_then(Value::as_str))?;
+            Ok(String::new())
         }
         other => Err(format!("unknown command `{other}`")),
     }
 }
 
-fn via_definition(vendor_id: u16, product_id: u16) -> Result<Option<String>, String> {
+const VIA_DEFINITION_LIMIT: u64 = 2_000_000;
+
+fn via_definition_path(root: &std::path::Path, vendor_id: u16, product_id: u16) -> std::path::PathBuf {
     let id = vendor_id as u32 * 65536 + product_id as u32;
-    let cache = dirs::cache_dir().map(|d| d.join("openmouse").join("via-definitions").join(format!("{id}.json")));
+    root.join("openmouse").join("via-definitions").join(format!("{id}.json"))
+}
+
+pub fn has_saved_via_definition(key: &str) -> bool {
+    let ids = key
+        .split_once(':')
+        .and_then(|(v, p)| Some((u16::from_str_radix(v, 16).ok()?, u16::from_str_radix(p, 16).ok()?)));
+    match (ids, dirs::config_dir()) {
+        (Some((v, p)), Some(root)) => via_definition_path(&root, v, p).is_file(),
+        _ => false,
+    }
+}
+
+pub fn read_via_definition_file(path: &std::path::Path) -> Result<String, String> {
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|file| std::io::Read::read_to_end(&mut std::io::Read::take(file, VIA_DEFINITION_LIMIT + 1), &mut bytes))
+        .map_err(|_| crate::i18n::t("Couldn't read that file.").to_string())?;
+    if bytes.len() as u64 > VIA_DEFINITION_LIMIT {
+        return Err(crate::i18n::t("That file is too large to be a VIA layout definition.").to_string());
+    }
+    let text = String::from_utf8(bytes).map_err(|_| crate::i18n::t("That file is not a VIA layout definition.").to_string())?;
+    Ok(text.trim_start_matches('\u{feff}').to_string())
+}
+
+fn save_via_definition(
+    config: Option<std::path::PathBuf>,
+    vendor_id: u16,
+    product_id: u16,
+    text: Option<&str>,
+) -> Result<(), String> {
+    let failed = || crate::i18n::t("Couldn't change the saved layout definition.").to_string();
+    let path = config.map(|root| via_definition_path(&root, vendor_id, product_id)).ok_or_else(failed)?;
+    let Some(text) = text else {
+        return match std::fs::remove_file(&path) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(failed()),
+            _ => Ok(()),
+        };
+    };
+    let id = served_via_definition(text)
+        .and_then(|v| v.get("vendorProductId")?.as_u64())
+        .ok_or_else(|| crate::i18n::t("That file is not a VIA layout definition.").to_string())?;
+    let board = u64::from(vendor_id) * 65536 + u64::from(product_id);
+    if id != board {
+        let hex = |id: u64| format!("{:04X}:{:04X}", id >> 16, id & 0xffff);
+        return Err(crate::i18n::t("This file is for {}, not this keyboard ({}).")
+            .replacen("{}", &hex(id), 1)
+            .replacen("{}", &hex(board), 1));
+    }
+    let temp = path.with_extension("json.tmp");
+    let _ = path.parent().map(std::fs::create_dir_all);
+    if std::fs::write(&temp, text).and_then(|_| std::fs::rename(&temp, &path)).is_err() {
+        let _ = std::fs::remove_file(&temp);
+        return Err(failed());
+    }
+    Ok(())
+}
+
+fn served_via_definition(text: &str) -> Option<Value> {
+    serde_json::from_str::<Value>(text)
+        .ok()
+        .filter(|v| v.get("matrix").is_some_and(Value::is_object) && v.get("layouts").is_some_and(Value::is_object))
+}
+
+fn via_definition(
+    config: Option<std::path::PathBuf>,
+    vendor_id: u16,
+    product_id: u16,
+    download: impl FnOnce(u16, u16) -> Result<Option<String>, String>,
+) -> Result<Option<String>, String> {
+    match config.and_then(|root| std::fs::read_to_string(via_definition_path(&root, vendor_id, product_id)).ok()) {
+        Some(text) => Ok(Some(text)),
+        None => download(vendor_id, product_id),
+    }
+}
+
+fn download_via_definition(vendor_id: u16, product_id: u16) -> Result<Option<String>, String> {
+    let id = vendor_id as u32 * 65536 + product_id as u32;
+    let cache = dirs::cache_dir().map(|d| via_definition_path(&d, vendor_id, product_id));
     let mut reached = false;
     for version in ["v3", "v2"] {
         let output = crate::proc::quiet(
@@ -1194,7 +1279,7 @@ fn via_definition(vendor_id: u16, product_id: u16) -> Result<Option<String>, Str
         }
         reached = true;
         let text = String::from_utf8_lossy(&output.stdout).into_owned();
-        if serde_json::from_str::<serde_json::Value>(&text).is_ok_and(|v| v.get("matrix").is_some_and(|m| m.is_object()) && v.get("layouts").is_some_and(|l| l.is_object())) {
+        if served_via_definition(&text).is_some() {
             if let Some(cache) = &cache {
                 let _ = cache.parent().map(std::fs::create_dir_all);
                 let _ = std::fs::write(cache, &text);
@@ -1238,5 +1323,60 @@ mod tests {
         assert!(is_valid_image(&good));
         assert!(!is_valid_image(&bad));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn via_root(name: &str) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!("openmouse-via-test-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        root
+    }
+
+    #[test]
+    fn a_saved_via_definition_comes_before_the_download() {
+        let root = via_root("order");
+        let downloaded = |_, _| Ok(Some("downloaded".to_string()));
+        assert_eq!(via_definition(Some(root.clone()), 0x320f, 0x5055, downloaded), Ok(Some("downloaded".to_string())));
+        assert_eq!(via_definition(None, 0x320f, 0x5055, downloaded), Ok(Some("downloaded".to_string())));
+        let path = via_definition_path(&root, 0x320f, 0x5055);
+        assert!(path.ends_with(format!("via-definitions/{}.json", 0x320f_5055)));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "saved").unwrap();
+        assert_eq!(via_definition(Some(root.clone()), 0x320f, 0x5055, |_, _| panic!("downloaded")), Ok(Some("saved".to_string())));
+        assert_eq!(via_definition(Some(root.clone()), 0x320f, 0x5088, downloaded), Ok(Some("downloaded".to_string())));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_via_definition_is_saved_only_for_its_own_board() {
+        let root = via_root("save");
+        let wired = serde_json::json!({ "vendorProductId": 0x320f_5055, "matrix": { "rows": 8, "cols": 16 }, "layouts": { "keys": [] } }).to_string();
+        let error = save_via_definition(Some(root.clone()), 0x320f, 0x5088, Some(&wired)).unwrap_err();
+        assert!(error.contains("320F:5055") && error.contains("320F:5088"), "{error}");
+        assert!(save_via_definition(Some(root.clone()), 0x320f, 0x5055, Some("{\"name\": \"Crush 80\"}")).is_err());
+        assert!(save_via_definition(None, 0x320f, 0x5055, Some(&wired)).is_err());
+        assert!(!root.exists());
+        save_via_definition(Some(root.clone()), 0x320f, 0x5055, Some(&wired)).unwrap();
+        assert_eq!(std::fs::read_to_string(via_definition_path(&root, 0x320f, 0x5055)).unwrap(), wired);
+        save_via_definition(Some(root.clone()), 0x320f, 0x5055, None).unwrap();
+        assert!(!via_definition_path(&root, 0x320f, 0x5055).exists());
+        save_via_definition(Some(root.clone()), 0x320f, 0x5055, None).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_via_definition_file_over_the_limit_is_refused() {
+        let root = via_root("read");
+        std::fs::create_dir_all(&root).unwrap();
+        let file = root.join("definition.json");
+        std::fs::write(&file, "\u{feff}{\"name\": \"Crush 80\"}").unwrap();
+        assert_eq!(read_via_definition_file(&file).unwrap(), "{\"name\": \"Crush 80\"}");
+        std::fs::write(&file, vec![b' '; VIA_DEFINITION_LIMIT as usize]).unwrap();
+        assert!(read_via_definition_file(&file).is_ok());
+        std::fs::write(&file, vec![b' '; VIA_DEFINITION_LIMIT as usize + 1]).unwrap();
+        assert!(read_via_definition_file(&file).is_err());
+        std::fs::write(&file, [0xff, 0xfe, 0x00]).unwrap();
+        assert!(read_via_definition_file(&file).is_err());
+        assert!(read_via_definition_file(&root.join("missing.json")).is_err());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
