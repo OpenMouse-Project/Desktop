@@ -40,6 +40,10 @@ pub(super) struct BatterySample {
     /// detected sleep timeout, so drain estimation excludes the sleep interval.
     #[serde(default, skip_serializing_if = "is_false")]
     pub(super) after_sleep: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub(super) full: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) used: Option<u32>,
 }
 
 #[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
@@ -152,6 +156,7 @@ pub(super) struct BatteryLog {
     /// start charging or rise comfortably above the threshold.
     alerted: std::collections::HashSet<String>,
     charged: std::collections::HashSet<String>,
+    use_base: HashMap<String, u64>,
     /// Whether changes should be written to disk (off in `Default::default()` for tests).
     persist: bool,
 }
@@ -234,15 +239,18 @@ impl BatteryLog {
         }
     }
 
-    /// Keeps a reading if the level moved, charging changed, the device just
-    /// woke from sleep, or the last reading is old. Says whether it was kept.
+    /// Keeps a reading if the level moved, charging or full changed, the device
+    /// just woke from sleep, or the last reading is old. Says whether it was kept.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn record_sample(
         &mut self,
         key: &str,
         at: u64,
         percent: f64,
         charging: bool,
+        full: bool,
         after_sleep: bool,
+        used_total: Option<u64>,
     ) -> bool {
         let percent = percent.clamp(0.0, 100.0);
         let cutoff = at.saturating_sub(RETENTION_SECS);
@@ -255,16 +263,26 @@ impl BatteryLog {
                 at.saturating_sub(last.at) >= REFRESH.as_secs()
                     || (last.percent - percent).abs() >= 1.0
                     || last.charging != charging
+                    || last.full != full
             });
         if due {
+            let base = self.use_base.get(key).copied();
+            let mut used = used_total.zip(base).map(|(total, base)| total.saturating_sub(base));
             if history.back().is_some_and(|last| last.at == at) {
-                history.pop_back();
+                let replaced = history.pop_back().and_then(|last| last.used);
+                used = used.zip(replaced).map(|(now, before)| now + u64::from(before));
             }
+            match used_total {
+                Some(total) => self.use_base.insert(key.to_string(), total),
+                None => self.use_base.remove(key),
+            };
             history.push_back(BatterySample {
                 at,
                 percent,
                 charging,
                 after_sleep,
+                full,
+                used: used.map(|secs| u32::try_from(secs).unwrap_or(u32::MAX)),
             });
             while history.len() > MAX_SAMPLES {
                 history.pop_front();
@@ -961,9 +979,9 @@ impl AppView {
             .connected_devices()
             .into_iter()
             .find(|(k, _)| k == key)
-            .and_then(|(_, r)| r.battery.map(|level| (level, r.charging)));
-        if let Some((level, charging)) = reading {
-            self.battery.record_sample(key, now_unix(), level, charging, after_sleep);
+            .and_then(|(_, r)| r.battery.map(|level| (level, r.charging, r.full)));
+        if let Some((level, charging, full)) = reading {
+            self.battery.record_sample(key, now_unix(), level, charging, full, after_sleep, None);
         }
     }
 
@@ -1072,8 +1090,9 @@ impl AppView {
                                 }
                                 r.battery = readout.battery;
                                 r.charging = readout.charging;
+                                r.full = readout.full;
                                 if let Some(percent) = readout.battery {
-                                    v.battery.record_sample(&key, now_unix(), percent, readout.charging, woke);
+                                    v.battery.record_sample(&key, now_unix(), percent, readout.charging, readout.full, woke, None);
                                 }
                                 v.notify_plugins();
                                 v.refresh_tray_battery();
@@ -1531,7 +1550,7 @@ mod tests {
     };
 
     fn sample(at: u64, percent: f64, charging: bool) -> BatterySample {
-        BatterySample { at, percent, charging, after_sleep: false }
+        BatterySample { at, percent, charging, after_sleep: false, full: false, used: None }
     }
 
     #[test]
@@ -1572,13 +1591,13 @@ mod tests {
         let mut log = BatteryLog::default();
         let start = 1_700_000_000u64;
         let step = REFRESH.as_secs();
-        assert!(log.record_sample("m", start, 80.0, false, false));
-        assert!(!log.record_sample("m", start + 60, 80.0, false, false));
-        assert!(log.record_sample("m", start + 90, 79.0, false, false));
-        assert!(log.record_sample("m", start + 120, 79.0, true, false));
-        assert!(log.record_sample("m", start + 120 + step, 79.0, true, false));
+        assert!(log.record_sample("m", start, 80.0, false, false, false, None));
+        assert!(!log.record_sample("m", start + 60, 80.0, false, false, false, None));
+        assert!(log.record_sample("m", start + 90, 79.0, false, false, false, None));
+        assert!(log.record_sample("m", start + 120, 79.0, true, false, false, None));
+        assert!(log.record_sample("m", start + 120 + step, 79.0, true, false, false, None));
         for i in 0..MAX_SAMPLES + 5 {
-            log.record_sample("m", start + step * (i as u64 + 3), 50.0, false, false);
+            log.record_sample("m", start + step * (i as u64 + 3), 50.0, false, false, false, None);
         }
         assert!(log.samples["m"].len() <= MAX_SAMPLES);
     }
@@ -1587,9 +1606,9 @@ mod tests {
     fn prunes_samples_older_than_retention_and_roundtrips_disk() {
         let mut log = BatteryLog::default();
         let now = 1_800_000_000u64;
-        log.record_sample("m", now - RETENTION_SECS - 100, 95.0, false, false);
-        log.record_sample("m", now - 3600, 72.0, false, false);
-        log.record_sample("m", now, 70.0, true, false);
+        log.record_sample("m", now - RETENTION_SECS - 100, 95.0, false, false, false, None);
+        log.record_sample("m", now - 3600, 72.0, false, false, false, None);
+        log.record_sample("m", now, 70.0, true, false, false, None);
         assert_eq!(log.samples["m"].len(), 2);
 
         let path = std::env::temp_dir().join(format!("openmouse-battery-test-{now}.json"));
@@ -1599,6 +1618,43 @@ mod tests {
         assert_eq!(reloaded.samples["m"].len(), 2);
         assert_eq!(reloaded.samples["m"][0].percent, 72.0);
         assert!(reloaded.samples["m"][1].charging);
+    }
+
+    #[test]
+    fn record_sample_tracks_use() {
+        let mut log = BatteryLog::default();
+        let start = 1_700_000_000u64;
+        assert!(log.record_sample("m", start, 80.0, false, false, false, Some(600)));
+        assert!(log.record_sample("m", start + 300, 80.0, false, false, false, Some(660)));
+        assert!(!log.record_sample("m", start + 360, 80.0, false, false, false, Some(720)));
+        assert!(log.record_sample("m", start + 420, 79.0, false, false, false, Some(780)));
+        assert!(log.record_sample("m", start + 420, 78.0, false, false, false, Some(840)));
+        assert!(log.record_sample("m", start + 480, 78.0, false, true, false, Some(840)));
+        assert!(!log.record_sample("m", start + 540, 78.0, false, true, false, Some(900)));
+        assert!(log.record_sample("m", start + 600, 78.0, false, false, false, None));
+        assert!(log.record_sample("m", start + 900, 78.0, false, false, false, Some(960)));
+        let used: Vec<Option<u32>> = log.samples["m"].iter().map(|s| s.used).collect();
+        assert_eq!(used, [None, Some(60), Some(180), Some(0), None, None]);
+        assert!(log.samples["m"][3].full);
+        assert!(log.record_sample("other", start, 50.0, false, false, false, Some(5_000)));
+        assert_eq!(log.samples["other"][0].used, None);
+    }
+
+    #[test]
+    fn history_without_new_fields_loads() {
+        let now = 1_800_000_000u64;
+        let old = format!(r#"{{"devices":{{"m":[{{"at":{now},"percent":50.0,"charging":false}}]}}}}"#);
+        let path = std::env::temp_dir().join(format!("openmouse-battery-old-{now}.json"));
+        std::fs::write(&path, &old).expect("write old history");
+        let loaded = BatteryLog::load_from(&path, now);
+        let _ = std::fs::remove_file(&path);
+        let s = loaded.samples["m"][0];
+        assert!(!s.full);
+        assert_eq!(s.used, None);
+        assert_eq!(
+            serde_json::to_string(&sample(now, 50.0, false)).expect("serialize"),
+            format!(r#"{{"at":{now},"percent":50.0,"charging":false}}"#)
+        );
     }
 
     #[test]
@@ -1645,7 +1701,7 @@ mod tests {
             sample(now - 3 * 3600 - 1800, 77.0, false),
             sample(now - 3 * 3600, 76.0, false),
             // Short 15-minute detected sleep must split the run and not dilute drain rate.
-            BatterySample { at: now - 3 * 3600 + 900, percent: 76.0, charging: false, after_sleep: true },
+            BatterySample { after_sleep: true, ..sample(now - 3 * 3600 + 900, 76.0, false) },
             // 3-hour sleep gap should also not dilute the active drain rate.
             sample(now, 76.0, false),
         ];
