@@ -274,10 +274,7 @@ impl BatteryLog {
                 let replaced = history.pop_back().and_then(|last| last.used);
                 used = used.zip(replaced).map(|(now, before)| now + u64::from(before));
             }
-            match used_total {
-                Some(total) => self.use_base.insert(key.to_string(), total),
-                None => self.use_base.remove(key),
-            };
+            self.use_base.insert(key.to_string(), used_total.or(base).unwrap_or(0));
             history.push_back(BatterySample {
                 at,
                 percent,
@@ -1903,10 +1900,23 @@ mod tests {
         assert!(log.record_sample("m", start + 600, 78.0, false, false, false, None));
         assert!(log.record_sample("m", start + 900, 78.0, false, false, false, Some(960)));
         let used: Vec<Option<u32>> = log.samples["m"].iter().map(|s| s.used).collect();
-        assert_eq!(used, [None, Some(60), Some(180), Some(0), None, None]);
+        assert_eq!(used, [None, Some(60), Some(180), Some(0), None, Some(120)]);
         assert!(log.samples["m"][3].full);
         assert!(log.record_sample("other", start, 50.0, false, false, false, Some(5_000)));
         assert_eq!(log.samples["other"][0].used, None);
+    }
+
+    #[test]
+    fn use_counts_from_zero_when_the_first_reading_came_before_any_input() {
+        let mut log = BatteryLog::default();
+        assert!(log.record_sample("m", T0, 80.0, false, false, false, None));
+        assert!(log.record_sample("m", T0 + 300, 80.0, false, false, false, None));
+        assert!(log.record_sample("m", T0 + 10_800, 65.0, false, false, false, Some(9_000)));
+        assert!(log.record_sample("n", T0, 80.0, false, false, false, None));
+        assert!(log.record_sample("n", T0, 79.0, false, false, false, Some(60)));
+        let used = |key: &str| log.samples[key].iter().map(|s| s.used).collect::<Vec<_>>();
+        assert_eq!(used("m"), [None, None, Some(9_000)]);
+        assert_eq!(used("n"), [None]);
     }
 
     #[test]
