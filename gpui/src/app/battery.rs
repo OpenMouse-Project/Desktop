@@ -679,7 +679,7 @@ fn finest_step(window: &[BatterySample]) -> f64 {
     levels.windows(2).map(|w| w[1] - w[0]).fold(f64::INFINITY, f64::min)
 }
 
-fn drain_rate(window: &[BatterySample], use_mode: bool) -> Option<f64> {
+fn drain_rate(window: &[BatterySample], use_mode: bool, step: f64) -> Option<f64> {
     let (mut drop, mut used, mut edges) = (0.0_f64, 0_u64, 0_u32);
     for pair in window.windows(2).rev() {
         let (a, b) = (&pair[0], &pair[1]);
@@ -689,7 +689,7 @@ fn drain_rate(window: &[BatterySample], use_mode: bool) -> Option<f64> {
         if a.percent > b.percent {
             edges += 1;
             if drop >= 20.0 && edges >= 5 {
-                drop -= (a.percent - b.percent) / 2.0;
+                drop -= (a.percent - b.percent).min(step) / 2.0;
                 break;
             }
         }
@@ -771,8 +771,8 @@ fn compute_battery_insights(
         .filter(|s| s.at >= now.saturating_sub(RETENTION_SECS) && s.at <= now.saturating_add(60))
         .collect();
     let use_mode = window.iter().any(|s| s.used.is_some());
-    let fine_steps = finest_step(&window) <= 10.0;
-    let drain_per_hour = drain_rate(&window, use_mode).filter(|_| fine_steps);
+    let step = finest_step(&window);
+    let drain_per_hour = drain_rate(&window, use_mode, step).filter(|_| step <= 10.0);
     let est_remaining_secs = match (charging, current_percent, drain_per_hour) {
         (false, Some(pct), Some(rate)) => {
             Some((level_now(&window, use_mode, pct, rate).max(0.0) / rate * 3600.0).round() as u64)
@@ -782,7 +782,7 @@ fn compute_battery_insights(
 
     let bands = charge_bands(&window);
     let (charge_per_hour, est_to_full_secs) = match current_percent {
-        Some(pct) if charging && fine_steps && pct < 99.5 && bands.iter().any(Option::is_some) => {
+        Some(pct) if charging && step <= 10.0 && pct < 99.5 && bands.iter().any(Option::is_some) => {
             let band = ((pct.max(0.0) / 10.0) as usize).min(9);
             let to_full: f64 = (band..10)
                 .map(|b| {
@@ -1675,13 +1675,19 @@ mod tests {
 
     #[test]
     fn game_gap_keeps_its_drop() {
-        let mut samples = trace(100.0, &[(Use, 1.0, 2.0)], 1.0);
-        let game_end = samples.last().map_or(T0, |s| s.at) + 7200;
-        samples.push(used_sample(game_end, 88.0, 7200));
-        let after = trace(88.0, &[(Use, 1.0, 2.0)], 1.0);
-        samples.extend(after.into_iter().skip(1).map(|s| BatterySample { at: s.at - T0 + game_end, ..s }));
-        let rate = drain(&samples).expect("drain rate");
+        let with_game = |before: &[(Seg, f64, f64)], secs: u32, points: f64, after: &[(Seg, f64, f64)]| {
+            let mut samples = trace(100.0, before, 1.0);
+            let last = *samples.last().expect("samples");
+            let game_end = last.at + u64::from(secs);
+            samples.push(used_sample(game_end, last.percent - points, secs));
+            let after = trace(last.percent - points, after, 1.0);
+            samples.extend(after.into_iter().skip(1).map(|s| BatterySample { at: s.at - T0 + game_end, ..s }));
+            drain(&samples).expect("drain rate")
+        };
+        let rate = with_game(&[(Use, 1.0, 2.0)], 7200, 10.0, &[(Use, 1.0, 2.0)]);
         assert!((rate - 3.5).abs() <= 0.1, "unexpected rate: {rate}");
+        let rate = with_game(&[(Use, 2.0, 2.0)], 10_800, 15.0, &[(Use, 1.0, 2.0), (Idle, 8.0, 0.0), (Use, 2.0, 2.0)]);
+        assert!((rate - 3.5).abs() <= 0.2, "game ends the window: {rate}");
     }
 
     #[test]
