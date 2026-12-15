@@ -26,6 +26,7 @@ const MAX_AGE_MS = 30000;
 export type TakeoverOptions = {
   connected?: (key: string) => boolean;
   modeChanged?: (key: string, mode: Mode) => void;
+  onError?: (key: string) => void;
   quietMs?: number;
   maxAgeMs?: number;
 };
@@ -199,7 +200,10 @@ export class Takeover {
         await client?.close().catch(() => undefined);
       }
     })
-      .catch(reject)
+      .catch((error) => {
+        this.options.onError?.(key);
+        reject(error);
+      })
       .finally(() => { if (this.sessions.get(key) === session) this.sessions.delete(key); });
     return session;
   }

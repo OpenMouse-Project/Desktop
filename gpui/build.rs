@@ -21,6 +21,9 @@ fn main() {
     // watching the whole `js` directory caused `build.rs` and `openmouse-gpui`
     // to rebuild on every `cargo build` / `cargo test`).
     emit_js_rerun_hints(Path::new("js"));
+    println!("cargo:rerun-if-changed=js/dist/bundle.js");
+    println!("cargo:rerun-if-changed=js/dist/changelog.json");
+    emit_git_rerun_hints();
     println!("cargo:rerun-if-changed=assets/icon.ico");
     println!("cargo:rerun-if-changed=../node_modules/@openmouse/protocol/dist");
     println!("cargo:rerun-if-changed=../node_modules/@openmouse/keyboard-protocol/dist");
@@ -62,6 +65,53 @@ fn emit_js_rerun_hints(dir: &Path) {
         if path.is_dir() {
             emit_js_rerun_hints(&path);
         } else {
+            println!("cargo:rerun-if-changed={}", path.display());
+        }
+    }
+}
+
+/// Watches Git HEAD, its active branch ref, packed-refs, and tags so Rust-only
+/// commits still trigger `js/build.mjs` to refresh `changelog.json`.
+fn emit_git_rerun_hints() {
+    let dot_git = Path::new("../.git");
+    let git_dir = if dot_git.is_file() {
+        // Linked worktree: `.git` contains `gitdir: <path>`
+        let Ok(content) = std::fs::read_to_string(dot_git) else { return };
+        let Some(rest) = content.trim().strip_prefix("gitdir:") else { return };
+        let p = Path::new(rest.trim());
+        if p.is_absolute() { p.to_path_buf() } else { Path::new("..").join(p) }
+    } else if dot_git.is_dir() {
+        dot_git.to_path_buf()
+    } else {
+        return;
+    };
+
+    let head = git_dir.join("HEAD");
+    if head.exists() {
+        println!("cargo:rerun-if-changed={}", head.display());
+        if let Ok(text) = std::fs::read_to_string(&head) {
+            if let Some(ref_path) = text.trim().strip_prefix("ref:") {
+                let ref_rel = ref_path.trim();
+                let target = git_dir.join(ref_rel);
+                if target.exists() {
+                    println!("cargo:rerun-if-changed={}", target.display());
+                } else if let Ok(common) = std::fs::read_to_string(git_dir.join("commondir")) {
+                    let common_dir = git_dir.join(common.trim());
+                    let common_target = common_dir.join(ref_rel);
+                    if common_target.exists() {
+                        println!("cargo:rerun-if-changed={}", common_target.display());
+                    }
+                }
+            }
+        }
+    }
+    let common_dir = std::fs::read_to_string(git_dir.join("commondir"))
+        .ok()
+        .map(|c| git_dir.join(c.trim()))
+        .unwrap_or(git_dir);
+    for extra in ["packed-refs", "refs/tags"] {
+        let path = common_dir.join(extra);
+        if path.exists() {
             println!("cargo:rerun-if-changed={}", path.display());
         }
     }

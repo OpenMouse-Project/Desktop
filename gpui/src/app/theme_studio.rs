@@ -1252,6 +1252,9 @@ impl AppView {
                             Ok(asset_rel) => {
                                 if let Some(studio) = &mut this.theme_studio {
                                     studio.backdrop.image = Some(asset_rel.clone());
+                                    let mut cache = studio.preview_cache.borrow_mut();
+                                    cache.backdrop_image_key = None;
+                                    cache.backdrop_image_path = None;
                                 }
                                 this.sync_studio_visual_to_css(window, cx);
                                 this.show_toast(crate::i18n::tf("Added backdrop image ({path})", &[("path", &asset_rel)]), false, cx);

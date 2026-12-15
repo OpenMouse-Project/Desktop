@@ -17,7 +17,7 @@ import * as logitechWrite from "./native-hid/logitech-actions";
 import * as genericWrite from "./native-hid/write";
 import { deviceCapabilities, dpiBounds } from "./native-hid/write";
 import { DPI_MAX, DPI_MIN, DPI_PRESETS, DPI_STEP, GAMING_SURFACE_MODES } from "./lib/logitech-controls";
-import { openLogitechClient, withLogitechClient } from "./native-hid/logitech-actions";
+import { invalidateLogitechIndex, openLogitechClient, withLogitechClient } from "./native-hid/logitech-actions";
 import { Takeover, type TakeoverClient } from "./logitech-takeover";
 import { LOGITECH_BUTTON_ACTIONS, factoryDirectoryForFormat } from "@openmouse/protocol/drivers/logitech/onboard-profiles";
 import { LOGITECH_COMMANDS, commandFor } from "./lib/logitech-commands";
@@ -57,8 +57,6 @@ import { connectToInterface, listCandidateInterfaces, type CandidateInterface } 
 let lastList = new Map<string, CandidateInterface>();
 const lastStatus = new Map<string, any>();
 const lastCaps = new Map<string, any>();
-/** Cached Logitech active onboard profile per `(key, connectionToken)` so consecutive onboard writes skip an 80-round-trip full profile read. */
-const lastOnboardProfile = new Map<string, { token: string; profile: any }>();
 /** What this app has set on each device, for settings a mouse cannot report. */
 const written = new Map<string, Record<string, unknown>>();
 const writtenTo = (key: string) => written.get(key) ?? written.set(key, {}).get(key)!;
@@ -76,6 +74,9 @@ const takeover = new Takeover(async (key) => {
   modeChanged: (key, mode) => {
     const status = lastStatus.get(key);
     if (status) status.deviceMode = mode;
+  },
+  onError: (key) => {
+    invalidateLogitechIndex(key);
   },
 });
 async function quiet(key: string): Promise<void> {
@@ -271,11 +272,9 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
         { profile: 1 },
       ).catch(() => null);
     }
-    if (!light) {
-      lastOnboardProfile.delete(key);
-    } else {
-      // A light battery re-read skips the per-brand extra reads above; don't let
-      // it evict cached metadata that other controls read from this status cache.
+    // A light battery re-read skips the per-brand extra reads above; don't let
+    // it evict cached metadata that other controls read from this status cache.
+    if (light) {
       const prior = lastStatus.get(key) as any;
       for (const field of [
         "dpiOptions",
@@ -321,10 +320,6 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
     if (isMockKey(key)) return JSON.stringify({ ...mockOnboard(LOGITECH_BUTTON_ACTIONS as string[]), commands: LOGITECH_COMMANDS });
     const candidate = await resolveCandidate(key);
     const profiles: any[] = await withLogitechClient(candidate.info, "readOnboardProfiles", (client: any) => client.readOnboardProfiles());
-    const current = profiles.find((p: any) => p.isCurrent);
-    if (current) {
-      lastOnboardProfile.set(key, { token: candidate.info.connectionToken ?? "", profile: current });
-    }
     // `raw` is a Uint8Array kept for maintainers' captures; the page has no use for it.
     // Each button's `action` becomes the page's command value (a shortcut or media
     // key reads as one, not as "Custom").
@@ -341,7 +336,6 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
     await quiet(key);
     if (isMockKey(key)) return JSON.stringify(mockOnboardAction(action, value));
     const candidate = await resolveCandidate(key);
-    lastOnboardProfile.delete(key);
     return JSON.stringify(
       await withLogitechClient(candidate.info, `onboard ${action}`, async (client: any) => {
         try {
@@ -714,17 +708,11 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
       }
     };
     if (brand === "Logitech" && (action === "dpi" || action === "pollingRate" || action === "liftOff") && onboard?.deviceMode === "Onboard" && onboard?.onboardProfileFormat?.writable) {
-      const token = info.connectionToken ?? "";
       const applied = await withLogitechClient(info, `profile ${action}`, async (client: any) => {
-        const cached = lastOnboardProfile.get(key);
-        let profile = cached && cached.token === token ? cached.profile : undefined;
-        if (!profile) {
-          const profiles = await client.readOnboardProfiles();
-          profile = profiles.find((p: any) => p.isCurrent);
-          if (!profile && profiles.length) throw new Error("Couldn't find the profile the mouse is running.");
-          if (!profile) return undefined;
-          lastOnboardProfile.set(key, { token, profile });
-        }
+        const profiles = await client.readOnboardProfiles();
+        const profile = profiles.find((p: any) => p.isCurrent);
+        if (!profile && profiles.length) throw new Error("Couldn't find the profile the mouse is running.");
+        if (!profile) return undefined;
         if (action === "liftOff") {
           const lod = ({ Low: 1, Medium: 2, High: 3 } as Record<string, number>)[value];
           if (!lod || !profile.dpiStages.some((stage: any) => stage.lod > 0)) throw new Error("This profile doesn't store a lift-off distance. Switch the mouse to host mode to change it.");

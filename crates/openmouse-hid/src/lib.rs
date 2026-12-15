@@ -1189,11 +1189,30 @@ pub fn hid_open(
     let mut readers = Vec::new();
     for (index, (path, device)) in devices.into_iter().enumerate() {
         let stop = Arc::new(AtomicBool::new(false));
-        let layout = LAYOUTS
-            .lock()
-            .get(&descriptor_cache_key(vendor_id, product_id, &path))
-            .cloned()
-            .unwrap_or_default();
+        let cache_key = descriptor_cache_key(vendor_id, product_id, &path);
+        let layout = if let Some(cached) = LAYOUTS.lock().get(&cache_key).cloned() {
+            cached
+        } else {
+            // If an earlier scan skipped or failed this descriptor (e.g. inside
+            // the 30s scan negative-cache window), read it now from the open
+            // handle so unnumbered interfaces never snapshot an empty layout.
+            let sysfs = linux_sysfs_descriptor(&path).and_then(|bytes| parse_report_descriptor(&bytes).ok());
+            let parsed = sysfs.or_else(|| {
+                let mut buffer = vec![0u8; MAX_DESCRIPTOR_BYTES];
+                device
+                    .get_report_descriptor(&mut buffer)
+                    .ok()
+                    .and_then(|len| parse_report_descriptor(&buffer[..len]).ok())
+            });
+            if let Some((collections, layout)) = parsed {
+                FAILED_DESCRIPTORS.lock().remove(&cache_key);
+                LAYOUTS.lock().insert(cache_key.clone(), layout.clone());
+                DESCRIPTORS.lock().insert(cache_key, collections);
+                layout
+            } else {
+                ReportLayout::default()
+            }
+        };
         let split = Arc::new(OpenSplit {
             device: Mutex::new(device),
             stop: stop.clone(),

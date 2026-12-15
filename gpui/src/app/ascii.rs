@@ -139,7 +139,7 @@ fn resolved_ramp(config: &AsciiThemeConfig) -> Vec<char> {
         .as_deref()
         .filter(|s| !s.is_empty())
         .unwrap_or(DEFAULT_ASCII_RAMP);
-    let chars: Vec<char> = raw.chars().collect();
+    let chars: Vec<char> = raw.chars().filter(|&c| c != '\n' && c != '\r').collect();
     if chars.len() >= 2 {
         chars
     } else if chars.len() == 1 {
