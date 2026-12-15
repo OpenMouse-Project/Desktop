@@ -223,7 +223,7 @@ impl AppView {
 pub(super) fn device_facts(r: &DeviceReadout, cx: &App) -> Option<Div> {
     let fg = cx.theme().foreground;
     let muted = cx.theme().muted_foreground;
-    let mut facts: Vec<(&str, String)> = Vec::new();
+    let mut facts: Vec<(&'static str, String)> = Vec::new();
     if let Some(mode) = &r.mode {
         facts.push(("Memory mode", mode.clone()));
     }
@@ -246,7 +246,7 @@ pub(super) fn device_facts(r: &DeviceReadout, cx: &App) -> Option<Div> {
                 .justify_between()
                 .gap_4()
                 .text_sm()
-                .child(div().text_color(muted).child(name))
+                .child(div().text_color(muted).child(crate::i18n::t(name)))
                 .child(div().text_color(fg).child(value)),
         );
     }
