@@ -379,7 +379,7 @@ impl AppView {
                 }
             }
             v.keyboard.lights = Some(done.lights);
-            v.show_toast(format!("Coloured {count} {}.", if count == 1 { "key" } else { "keys" }), false, cx);
+            v.show_toast(if count == 1 { crate::i18n::tf("Coloured {count} key.", &[("count", &count.to_string())]) } else { crate::i18n::tf("Coloured {count} keys.", &[("count", &count.to_string())]) }, false, cx);
             Ok(())
         });
     }
@@ -467,7 +467,7 @@ impl AppView {
                 }
             }
             v.keyboard.draft.clear();
-            v.show_toast(format!("Changed {count} {}.", if count == 1 { "key" } else { "keys" }), false, cx);
+            v.show_toast(if count == 1 { crate::i18n::tf("Changed {count} key.", &[("count", &count.to_string())]) } else { crate::i18n::tf("Changed {count} keys.", &[("count", &count.to_string())]) }, false, cx);
             Ok(())
         });
     }
@@ -613,11 +613,11 @@ impl AppView {
         let lighting = self.devices.tab == DeviceTab::Lighting;
         let ready = if lighting { self.keyboard.lights.is_some() } else { self.keyboard.board.is_some() };
         if !ready {
-            col = col.child(div().text_sm().text_color(muted).child(if self.keyboard.busy {
+            col = col.child(div().text_sm().text_color(muted).child(crate::i18n::t(if self.keyboard.busy {
                 "Reading the keyboard…"
             } else {
                 "The keyboard has not been read yet."
-            }));
+            })));
             if !self.keyboard.busy {
                 col = col.child(h_flex().child(Button::new("kb-retry").compact().label(crate::i18n::t("Read again")).on_click(
                     cx.listener(|this, _, _, cx| {
@@ -678,7 +678,7 @@ impl AppView {
         let fg = cx.theme().foreground;
         let muted = cx.theme().muted_foreground;
         let pick = |id: &'static str, label: &'static str, names: Option<&'static [&'static str]>, cx: &mut Context<Self>| {
-            Button::new(id).compact().ghost().label(label).on_click(cx.listener(move |this, _, _, cx| {
+            Button::new(id).compact().ghost().label(crate::i18n::t(label)).on_click(cx.listener(move |this, _, _, cx| {
                 // `None` selects nothing; an empty list, every key; otherwise the keys
                 // the board ships with those names.
                 let Some(board) = &this.keyboard.board else { return };
@@ -755,9 +755,9 @@ impl AppView {
                         div()
                             .flex()
                             .flex_col()
-                            .child(div().text_sm().text_color(fg).child(board.mode_title.clone().unwrap_or_else(|| "Trigger".into())))
-                            .child(div().text_xs().text_color(muted).child(board.mode_hint.clone().unwrap_or_else(|| {
-                                "Off keeps one actuation point. The trigger modes move it with the key.".into()
+                            .child(div().text_sm().text_color(fg).child(board.mode_title.as_deref().map(|s| crate::i18n::lookup(s).unwrap_or(s).to_string()).unwrap_or_else(|| crate::i18n::t("Trigger").to_string())))
+                            .child(div().text_xs().text_color(muted).child(board.mode_hint.as_deref().map(|s| crate::i18n::lookup(s).unwrap_or(s).to_string()).unwrap_or_else(|| {
+                                crate::i18n::t("Off keeps one actuation point. The trigger modes move it with the key.").to_string()
                             }))),
                     )
                     .child(chips),
@@ -798,9 +798,9 @@ impl AppView {
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(if draft.is_some() || resetting { cx.theme().primary } else { fg })
                         .child(if resetting {
-                            reset.clone().unwrap_or_default()
+                            reset.as_deref().map(|s| crate::i18n::lookup(s).unwrap_or(s).to_string()).unwrap_or_default()
                         } else {
-                            shown.map_or_else(|| "Mixed".to_string(), |mm| format!("{mm:.digits$} {unit}").trim_end().to_string())
+                            shown.map_or_else(|| crate::i18n::t("Mixed").to_string(), |mm| format!("{mm:.digits$} {unit}").trim_end().to_string())
                         }),
                 )
                 .child(step(fine, cx))
@@ -831,8 +831,8 @@ impl AppView {
                         div()
                             .flex()
                             .flex_col()
-                            .child(div().text_sm().text_color(fg).child(name))
-                            .child(div().text_xs().text_color(muted).child(hint)),
+                            .child(div().text_sm().text_color(fg).child(crate::i18n::lookup(&name).map(str::to_string).unwrap_or(name)))
+                            .child(div().text_xs().text_color(muted).child(crate::i18n::lookup(&hint).map(str::to_string).unwrap_or(hint))),
                     )
                     .child(stepper),
             );
@@ -851,7 +851,7 @@ impl AppView {
                 .child(
                     Button::new("kb-apply")
                         .compact()
-                        .label(SharedString::from(format!("Apply to {count} {}", if count == 1 { "key" } else { "keys" })))
+                        .label(if count == 1 { crate::i18n::tf("Apply to {count} key", &[("count", &count.to_string())]) } else { crate::i18n::tf("Apply to {count} keys", &[("count", &count.to_string())]) })
                         .disabled(!changed || self.keyboard.busy)
                         .on_click(cx.listener(|this, _, _, cx| this.apply_actuation(cx))),
                 ),
@@ -865,7 +865,7 @@ impl AppView {
         for layer in 0..board.layers {
             layers = layers.child(self.chip(
                 format!("kb-layer-{layer}"),
-                board.layer_names.get(layer as usize).cloned().unwrap_or_else(|| format!("Layer {}", layer + 1)),
+                board.layer_names.get(layer as usize).map(|s| crate::i18n::lookup(s).map(str::to_string).unwrap_or_else(|| s.clone())).unwrap_or_else(|| crate::i18n::tf("Layer {n}", &[("n", &(layer + 1).to_string())])),
                 board.layer == layer,
                 cx,
                 move |this, cx| this.load_layer(layer, cx),
@@ -928,9 +928,9 @@ impl AppView {
                     .justify_between()
                     .items_center()
                     .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(if key.standard_label.is_empty() {
-                        format!("Types {}", key.label)
+                        crate::i18n::tf("Types {label}", &[("label", &key.label)])
                     } else {
-                        format!("{} key · types {}", key.standard_label, key.label)
+                        crate::i18n::tf("{standard} key · types {label}", &[("standard", &key.standard_label), ("label", &key.label)])
                     }))
                     .when(!key.standard_label.is_empty(), |header| header.child(
                         Button::new("kb-default")
@@ -1014,7 +1014,7 @@ impl AppView {
     fn render_mchose_lights(&self, lights: &Lights, cx: &mut Context<Self>) -> Div {
         let fg = cx.theme().foreground;
         let row = |name: &'static str, control: Div| {
-            h_flex().justify_between().items_center().gap_4().child(div().text_sm().text_color(fg).child(name)).child(control)
+            h_flex().justify_between().items_center().gap_4().child(div().text_sm().text_color(fg).child(crate::i18n::t(name))).child(control)
         };
         let current = lights.effects.iter().find(|e| e.value == lights.effect);
         let mut power = segmented(cx);
@@ -1092,7 +1092,7 @@ impl AppView {
         let muted = cx.theme().muted_foreground;
         let chosen = self.keyboard.selected.len();
         let pick = |id: &'static str, label: &'static str, all: bool, cx: &mut Context<Self>| {
-            Button::new(id).compact().ghost().label(label).on_click(cx.listener(move |this, _, _, cx| {
+            Button::new(id).compact().ghost().label(crate::i18n::t(label)).on_click(cx.listener(move |this, _, _, cx| {
                 let Some(board) = &this.keyboard.colours else { return };
                 this.keyboard.selected = if all { board.keys.iter().map(|k| (k.row, k.col)).collect() } else { BTreeSet::new() };
                 cx.notify();
@@ -1118,7 +1118,7 @@ impl AppView {
             .child(
                 Button::new("kb-paint-selected")
                     .compact()
-                    .label(format!("Colour {chosen} selected"))
+                    .label(crate::i18n::tf("Colour {chosen} selected", &[("chosen", &chosen.to_string())]))
                     .disabled(chosen == 0 || self.keyboard.busy)
                     .on_click(cx.listener(|this, _, _, cx| this.paint_keys(false, cx))),
             )
@@ -1148,7 +1148,7 @@ impl AppView {
         }
         let fg = cx.theme().foreground;
         let row = |name: &'static str, control: Div| {
-            h_flex().justify_between().items_center().gap_4().child(div().text_sm().text_color(fg).child(name)).child(control)
+            h_flex().justify_between().items_center().gap_4().child(div().text_sm().text_color(fg).child(crate::i18n::t(name))).child(control)
         };
         let mut power = segmented(cx);
         for (label, on) in [("Off", false), ("On", true)] {

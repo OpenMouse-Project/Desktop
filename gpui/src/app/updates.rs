@@ -48,7 +48,7 @@ pub(super) fn release_row(entry: &crate::changelog::Entry, current: bool, c: Pag
                     .text_xs()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(c.muted)
-                    .child(platform_label),
+                    .child(crate::i18n::lookup(&platform_label).map(str::to_string).unwrap_or(platform_label)),
             );
         }
         for (kind, lines) in section.groups {
@@ -211,7 +211,7 @@ impl AppView {
         if should_toast {
             self.settings.last_notified_update_version = Some(info.version.clone());
             self.settings.save();
-            self.show_toast(format!("OpenMouse Desktop v{} is available - see Updates.", info.version), false, cx);
+            self.show_toast(crate::i18n::tf("OpenMouse Desktop v{version} is available - see Updates.", &[("version", &info.version)]), false, cx);
         }
         cx.notify();
     }
@@ -236,10 +236,10 @@ impl AppView {
                     // once a version's already been nagged about.
                     Some(info) if !crate::update_check::is_newer(APP_VERSION, &info.version) => {
                         view.note_update_available(info, cx);
-                        view.show_toast("You're up to date.", false, cx);
+                        view.show_toast(crate::i18n::t("You're up to date."), false, cx);
                     }
                     Some(info) => view.note_update_available(info, cx),
-                    None => view.show_toast("Couldn't check for updates - check your connection.", true, cx),
+                    None => view.show_toast(crate::i18n::t("Couldn't check for updates - check your connection."), true, cx),
                 }
             });
         })
@@ -287,13 +287,18 @@ impl AppView {
                         .filter(|&t| t > 0)
                         .map(|t| (*downloaded as f32 / t as f32).clamp(0.0, 1.0));
                     let label = match *total {
-                        Some(t) if t > 0 => format!(
-                            "Downloading… {} / {} ({:.0}%)",
-                            format_mb(*downloaded),
-                            format_mb(t),
-                            frac.unwrap_or(0.0) * 100.0
+                        Some(t) if t > 0 => crate::i18n::tf(
+                            "Downloading… {downloaded} / {total} ({percent}%)",
+                            &[
+                                ("downloaded", &format_mb(*downloaded)),
+                                ("total", &format_mb(t)),
+                                ("percent", &format!("{:.0}", frac.unwrap_or(0.0) * 100.0)),
+                            ],
                         ),
-                        _ => format!("Downloading… {}", format_mb(*downloaded)),
+                        _ => crate::i18n::tf(
+                            "Downloading… {downloaded}",
+                            &[("downloaded", &format_mb(*downloaded))],
+                        ),
                     };
                     Some(
                         div()
@@ -341,7 +346,7 @@ impl AppView {
                         .pt_2()
                         .text_xs()
                         .text_color(cx.theme().danger)
-                        .child(err.clone())
+                        .child(crate::i18n::lookup(&err).map(str::to_string).unwrap_or_else(|| err.clone()))
                         .into_any_element(),
                 ),
                 UpdateState::Idle => None,
@@ -360,7 +365,7 @@ impl AppView {
                     Button::new("install-update")
                         .primary()
                         .compact()
-                        .label(label)
+                        .label(crate::i18n::t(label))
                         .loading(busy)
                         .disabled(busy)
                         .on_click(cx.listener(|this, _, _, cx| this.download_and_install_update(cx))),
@@ -405,7 +410,7 @@ impl AppView {
                                                 .text_sm()
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(colors.fg)
-                                                .child(format!("Update available: v{}", info.version)),
+                                                .child(crate::i18n::tf("Update available: v{version}", &[("version", &info.version)])),
                                         ),
                                 )
                                 .children((!notes.is_empty()).then(|| div().text_xs().text_color(colors.muted).child(notes))),

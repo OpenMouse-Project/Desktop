@@ -102,7 +102,7 @@ impl AppView {
     pub(super) fn render_app_picker(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let picker = self.app_picker.as_ref()?;
         let muted = cx.theme().muted_foreground;
-        let note = |text: &'static str| div().p_3().text_sm().text_color(muted).child(text);
+        let note = |text: &'static str| div().p_3().text_sm().text_color(muted).child(crate::i18n::t(text));
         let list_height = (window.viewport_size().height.as_f32() - 260.0).clamp(160.0, 520.0);
         let mut list = div()
             .id("running-apps")

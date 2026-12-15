@@ -393,7 +393,7 @@ impl AppView {
                     .compact()
                     .ghost()
                     .icon(if linked { IconName::Link2 } else { IconName::Unlink2 })
-                    .tooltip(if linked { "X and Y move together" } else { "X and Y are set separately" })
+                    .tooltip(crate::i18n::t(if linked { "X and Y move together" } else { "X and Y are set separately" }))
                     .disabled(!on || busy)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if linked {
@@ -422,9 +422,9 @@ impl AppView {
                     .child(sliders),
             );
         }
-        Some(card.child(div().text_xs().text_color(muted).child(
+        Some(card.child(div().text_xs().text_color(muted).child(crate::i18n::t(
             "Saved to this onboard profile a moment after you stop. The highlighted number is the stage the mouse starts on.",
-        )))
+        ))))
     }
 }
 

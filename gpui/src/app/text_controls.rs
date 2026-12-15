@@ -123,7 +123,7 @@ impl AppView {
                 if text.is_empty() && !optional {
                     this.show_toast("Type a name first.", true, cx);
                 } else if most.is_some_and(|most| text.chars().count() > most) {
-                    this.show_toast(format!("Use at most {} characters.", most.unwrap_or_default()), true, cx);
+                    this.show_toast(crate::i18n::tf("Use at most {n} characters.", &[("n", &most.unwrap_or_default().to_string())]), true, cx);
                 } else {
                     this.set_control(id.clone(), json!(text), cx);
                 }
@@ -163,7 +163,7 @@ impl AppView {
 
     pub(super) fn open_control_file(&mut self, id: String, cx: &mut Context<Self>) {
         let Some(key) = self.devices.tiles.get(self.devices.selected).map(|t| t.key.clone()) else { return };
-        let picked = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Load".into()) });
+        let picked = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some(crate::i18n::t("Load").into()) });
         cx.spawn(async move |view, cx| {
             let Ok(Ok(Some(paths))) = picked.await else { return };
             let Some(path) = paths.into_iter().next() else { return };
@@ -189,7 +189,7 @@ impl AppView {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Select image or GIF".into()),
+            prompt: Some(crate::i18n::t("Select image or GIF").into()),
         });
         cx.spawn(async move |view, cx| {
             let Ok(Ok(Some(mut paths))) = picked.await else { return };
@@ -222,7 +222,7 @@ impl AppView {
         let paths: Vec<std::path::PathBuf> = slots.into_iter().flatten().collect();
         let count = paths.len();
         self.show_toast(
-            format!("Encoding and uploading {count} visual{} to dongle…", if count == 1 { "" } else { "s" }),
+            if count == 1 { crate::i18n::tf("Encoding and uploading {count} visual to dongle…", &[("count", &count.to_string())]) } else { crate::i18n::tf("Encoding and uploading {count} visuals to dongle…", &[("count", &count.to_string())]) },
             false,
             cx,
         );
@@ -262,11 +262,11 @@ impl AppView {
             .border_color(border);
 
         for slot in 0..6 {
-            let title = if slot == 0 { "Main".to_string() } else { format!("Random {slot}") };
+            let title = if slot == 0 { crate::i18n::t("Main").to_string() } else { crate::i18n::tf("Random {slot}", &[("slot", &slot.to_string())]) };
             let picked = slots.and_then(|s| s[slot].as_ref());
             let file_label = picked
                 .and_then(|p| p.file_name().and_then(|n| n.to_str()).map(str::to_string))
-                .unwrap_or_else(|| if slot == 0 { "Required".to_string() } else { "Optional".to_string() });
+                .unwrap_or_else(|| crate::i18n::t(if slot == 0 { "Required" } else { "Optional" }).to_string());
             let has_file = picked.is_some();
             let preview = div()
                 .w(px(64.))
@@ -334,7 +334,7 @@ impl AppView {
                         .child(
                             Button::new(SharedString::from(format!("pick-img-{slot_key}-{slot}")))
                                 .compact()
-                                .label(if has_file { "Change" } else { "Pick" })
+                                .label(crate::i18n::t(if has_file { "Change" } else { "Pick" }))
                                 .disabled(disabled)
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.pick_dongle_slot(pick_key.clone(), slot, cx);
@@ -354,7 +354,7 @@ impl AppView {
         };
         let (fg, muted, accent) = (cx.theme().foreground, cx.theme().muted_foreground, cx.theme().primary);
         let heard = self.text_controls.heard.as_ref().filter(|(at, _)| *at == key).map(|(_, text)| text.clone());
-        let shown = heard.as_deref().or(c.current.as_str()).unwrap_or("Click, then press keys").to_string();
+        let shown = heard.as_deref().or(c.current.as_str()).map(|s| crate::i18n::lookup(s).unwrap_or(s)).unwrap_or_else(|| crate::i18n::t("Click, then press keys")).to_string();
         let focus = handle.clone();
         let boxed = div()
             .id(SharedString::from(format!("listen-{key}")))
@@ -403,19 +403,19 @@ fn encode_dongle_images(paths: Vec<std::path::PathBuf>) -> Result<serde_json::Va
     const HEIGHT: u32 = 170;
 
     if paths.len() > MAX_SLOTS {
-        return Err(format!("Pick at most {MAX_SLOTS} images (1 Main + up to 5 Random)."));
+        return Err(crate::i18n::tf("Pick at most {n} images (1 Main + up to 5 Random).", &[("n", &MAX_SLOTS.to_string())]));
     }
 
     let mut total_bytes = 0usize;
     let mut out = Vec::with_capacity(paths.len());
     for path in paths {
-        let file = std::fs::File::open(&path).map_err(|_| format!("Couldn't open {}.", path.display()))?;
+        let file = std::fs::File::open(&path).map_err(|_| crate::i18n::tf("Couldn't open {path}.", &[("path", &path.display().to_string())]))?;
         let mut raw = Vec::new();
         file.take((MAX_INPUT_BYTES + 1) as u64)
             .read_to_end(&mut raw)
-            .map_err(|_| format!("Couldn't read {}.", path.display()))?;
+            .map_err(|_| crate::i18n::tf("Couldn't read {path}.", &[("path", &path.display().to_string())]))?;
         if raw.len() > MAX_INPUT_BYTES {
-            return Err(format!("{} is too large (max 32 MB per file).", path.display()));
+            return Err(crate::i18n::tf("{path} is too large (max 32 MB per file).", &[("path", &path.display().to_string())]));
         }
         let is_gif = raw.len() >= 10 && (&raw[..6] == b"GIF87a" || &raw[..6] == b"GIF89a");
         let (width, height, format, payload) = if is_gif {
@@ -425,12 +425,12 @@ fn encode_dongle_images(paths: Vec<std::path::PathBuf>) -> Result<serde_json::Va
                 (w, h, "gif", raw)
             } else {
                 let resized_gif = resize_gif_to_dongle(&raw, WIDTH, HEIGHT)
-                    .map_err(|e| format!("Couldn't resize GIF {}: {e}", path.display()))?;
+                    .map_err(|e| crate::i18n::tf("Couldn't resize GIF {path}: {error}", &[("path", &path.display().to_string()), ("error", &e.to_string())]))?;
                 (WIDTH, HEIGHT, "gif", resized_gif)
             }
         } else {
             let img = image::load_from_memory(&raw)
-                .map_err(|_| format!("Couldn't decode {} as an image or GIF.", path.display()))?;
+                .map_err(|_| crate::i18n::tf("Couldn't decode {path} as an image or GIF.", &[("path", &path.display().to_string())]))?;
             // Crop to target aspect ratio before resizing so extreme aspect ratios
             // (e.g. 1x65535) never allocate a giant intermediate buffer.
             let (src_w, src_h) = (img.width().max(1), img.height().max(1));

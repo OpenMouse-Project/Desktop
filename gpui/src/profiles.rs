@@ -70,25 +70,34 @@ impl GameProfile {
             parts.push(format!("{hz} Hz"));
         }
         if let Some(lod) = &self.lod {
-            parts.push(format!("{lod} lift-off"));
+            parts.push(crate::i18n::tf(
+                "{lod} lift-off",
+                &[("lod", crate::i18n::lookup(lod).unwrap_or(lod))],
+            ));
         }
         if let Some(surface) = &self.surface {
-            parts.push(format!("surface {surface}"));
+            parts.push(crate::i18n::tf(
+                "surface {surface}",
+                &[("surface", crate::i18n::lookup(surface).unwrap_or(surface))],
+            ));
         }
         let extra = self.controls.len() + usize::from(self.lighting.is_some());
         if extra > 0 {
             if parts.is_empty() {
                 if self.controls.is_empty() {
-                    parts.push("lighting".to_string());
+                    parts.push(crate::i18n::t("lighting").to_string());
                 } else {
-                    parts.push(format!("{extra} {}", if extra == 1 { "setting" } else { "settings" }));
+                    parts.push(crate::i18n::tf(
+                        if extra == 1 { "{n} setting" } else { "{n} settings" },
+                        &[("n", &extra.to_string())],
+                    ));
                 }
             } else {
-                parts.push(format!("+{extra} more"));
+                parts.push(crate::i18n::tf("+{n} more", &[("n", &extra.to_string())]));
             }
         }
         if !self.button_macros.is_empty() {
-            parts.push("button macros".to_string());
+            parts.push(crate::i18n::t("button macros").to_string());
         }
         parts.join(", ")
     }

@@ -69,6 +69,9 @@ fn link_row(
     let fg = cx.theme().foreground;
     let muted = cx.theme().muted_foreground;
     let border = cx.theme().border;
+    // Bundled credit notes translate; names and remote text fall back as-is.
+    let title = crate::i18n::lookup(&title).map(str::to_string).unwrap_or(title);
+    let subtitle = subtitle.map(|s| crate::i18n::lookup(&s).map(str::to_string).unwrap_or(s));
     let row = div()
         .id(SharedString::from(id))
         .flex()

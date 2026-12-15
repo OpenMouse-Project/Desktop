@@ -78,7 +78,7 @@ impl AppView {
                 .flex()
                 .flex_col()
                 .pt_2()
-                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(title));
+                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(crate::i18n::t(title)));
             if both {
                 // Showing one button's values for two that differ needs saying.
                 let note = if matching(&panel.buttons) {
@@ -86,15 +86,15 @@ impl AppView {
                 } else {
                     "The buttons differ; the left one is shown. A change applies to both."
                 };
-                heading = heading.child(div().text_xs().text_color(muted).child(note));
+                heading = heading.child(div().text_xs().text_color(muted).child(crate::i18n::t(note)));
             }
             card = card.child(super::device_page::divider(cx)).child(heading);
             card = self.magnetic_rows(card, panel, &target, &buttons, cx);
         }
         if panel.calibration_needed {
-            card = card.child(div().text_xs().text_color(cx.theme().danger).child(
+            card = card.child(div().text_xs().text_color(cx.theme().danger).child(crate::i18n::t(
                 "The magnetic switches need calibrating. Do that in the web app, with the mouse on its cable.",
-            ));
+            )));
         }
         card.into_any_element()
     }
@@ -165,7 +165,7 @@ impl AppView {
             card = card.child(magnetic_row(
                 "Rapid trigger",
                 Some("Change it with the mouse on its cable".to_string()),
-                div().text_sm().child(state),
+                div().text_sm().child(crate::i18n::t(state)),
                 cx,
             ));
         }
@@ -242,7 +242,7 @@ impl AppView {
         let mut out = div().flex().flex_col().gap_1p5().child(numbers);
         if advice {
             let muted = cx.theme().muted_foreground;
-            let words = |text: &'static str| div().flex_1().text_xs().text_color(muted).child(text);
+            let words = |text: &'static str| div().flex_1().text_xs().text_color(muted).child(crate::i18n::t(text));
             out = out.child(marks).child(
                 h_flex()
                     .child(words("Easy to trigger"))
@@ -267,7 +267,7 @@ fn magnetic_row(label: &'static str, hint: Option<String>, control: Div, cx: &Ap
                 .flex()
                 .flex_col()
                 .child(div().text_sm().text_color(cx.theme().foreground).child(crate::i18n::t(label)))
-                .children(hint.map(|hint| div().text_xs().text_color(cx.theme().muted_foreground).child(hint))),
+                .children(hint.map(|hint| div().text_xs().text_color(cx.theme().muted_foreground).child(crate::i18n::lookup(&hint).map(str::to_string).unwrap_or(hint)))),
         )
         .child(control.flex_1().min_w_0())
 }

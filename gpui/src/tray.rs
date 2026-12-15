@@ -80,7 +80,10 @@ pub struct BatteryStatus {
 pub(crate) fn format_tooltip(status: Option<&BatteryStatus>) -> String {
     let Some(b) = status else { return "OpenMouse Desktop".to_string() };
     let base = if b.charging {
-        format!("{} - {}% (Charging)", b.name, b.percent)
+        crate::i18n::tf(
+            "{name} - {percent}% (Charging)",
+            &[("name", &b.name), ("percent", &b.percent.to_string())],
+        )
     } else {
         format!("{} - {}%", b.name, b.percent)
     };
@@ -92,7 +95,10 @@ pub(crate) fn format_tooltip(status: Option<&BatteryStatus>) -> String {
 
 pub(crate) fn format_menu_status(status: Option<&BatteryStatus>) -> String {
     match status {
-        Some(b) if b.charging => format!("{} · {}% (Charging)", b.name, b.percent),
+        Some(b) if b.charging => crate::i18n::tf(
+            "{name} · {percent}% (Charging)",
+            &[("name", &b.name), ("percent", &b.percent.to_string())],
+        ),
         Some(b) => format!("{} · {}%", b.name, b.percent),
         None => "OpenMouse Desktop".to_string(),
     }
@@ -510,6 +516,8 @@ mod linux_imp {
         Show(Option<String>),
         Quit,
         Battery(Option<BatteryStatus>),
+        /// Rebuild the menu/tooltip after a language switch.
+        RefreshLabels,
         /// The StatusNotifierWatcher (the panel's tray host) went away or came back.
         TrayHost(bool),
     }
@@ -592,7 +600,7 @@ mod linux_imp {
                 .into(),
                 MenuItem::Separator,
                 StandardItem {
-                    label: "Open OpenMouse".into(),
+                    label: crate::i18n::t("Open OpenMouse").into(),
                     activate: Box::new(|tray: &mut Self| {
                         let token = ksni::current_xdg_activation_token();
                         let _ = tray.commands.unbounded_send(Command::Show(token));
@@ -601,7 +609,7 @@ mod linux_imp {
                 }
                 .into(),
                 StandardItem {
-                    label: "Quit".into(),
+                    label: crate::i18n::t("Quit").into(),
                     activate: Box::new(|tray: &mut Self| {
                         let _ = tray.commands.unbounded_send(Command::Quit);
                     }),
@@ -646,6 +654,14 @@ mod linux_imp {
     pub fn set_battery(status: Option<BatteryStatus>) {
         if let Some(commands) = COMMANDS.get() {
             let _ = commands.unbounded_send(Command::Battery(status));
+        }
+    }
+
+    /// Menu labels are computed in `menu()`/`tool_tip()`; nudge the host to
+    /// re-read them after a language switch.
+    pub fn refresh_labels() {
+        if let Some(commands) = COMMANDS.get() {
+            let _ = commands.unbounded_send(Command::RefreshLabels);
         }
     }
 
@@ -752,6 +768,11 @@ mod linux_imp {
                             let _ = handle.update(|tray| tray.status = status).await;
                         }
                     }
+                    Command::RefreshLabels => {
+                        if let Some(handle) = &handle {
+                            let _ = handle.update(|_| {}).await;
+                        }
+                    }
                 }
             }
         })
@@ -791,6 +812,9 @@ mod imp {
         Show,
         Quit,
         Battery(Option<BatteryStatus>),
+        /// Re-apply menu/tooltip text after a language switch; the menu is
+        /// built once at install and its items are cached.
+        RefreshLabels,
         #[cfg(windows)]
         Taskbar(bool),
     }
@@ -937,6 +961,13 @@ mod imp {
         }
     }
 
+    /// Re-applies the tray menu and tooltip text in the current language.
+    pub fn refresh_labels() {
+        if let Some(tx) = COMMANDS.get() {
+            let _ = tx.unbounded_send(Command::RefreshLabels);
+        }
+    }
+
     fn battery_icon(percent: u8, charging: bool, theme: TrayBatteryTheme, alert_threshold: u8, light: bool) -> Option<Icon> {
         #[cfg(windows)]
         if theme == TrayBatteryTheme::Badge {
@@ -956,8 +987,8 @@ mod imp {
             return false;
         };
         let status_item = MenuItem::with_id("status", "OpenMouse Desktop", false, None);
-        let open = MenuItem::with_id("open", "Open OpenMouse", true, None);
-        let quit = MenuItem::with_id("quit", "Quit", true, None);
+        let open = MenuItem::with_id("open", crate::i18n::t("Open OpenMouse"), true, None);
+        let quit = MenuItem::with_id("quit", crate::i18n::t("Quit"), true, None);
         let menu = Menu::new();
         if menu
             .append_items(&[
@@ -1009,6 +1040,8 @@ mod imp {
         cx.spawn(async move |cx| {
             let tray = tray;
             let status_item = status_item;
+            let open_item = open;
+            let quit_item = quit;
             let mut last_battery: Option<BatteryStatus> = None;
             while let Some(command) = queue.next().await {
                 let status = match command {
@@ -1019,6 +1052,14 @@ mod imp {
                     Command::Quit => {
                         crate::macro_runner::shutdown();
                         cx.update(|cx| cx.quit());
+                        continue;
+                    }
+                    Command::RefreshLabels => {
+                        open_item.set_text(crate::i18n::t("Open OpenMouse"));
+                        quit_item.set_text(crate::i18n::t("Quit"));
+                        status_item.set_text(format_menu_status(last_battery.as_ref()));
+                        let tooltip = format_tooltip(last_battery.as_ref());
+                        let _ = tray.set_tooltip(Some(&tooltip));
                         continue;
                     }
                     Command::Battery(status) => status,
@@ -1077,10 +1118,10 @@ mod imp {
 }
 
 #[cfg(any(windows, target_os = "macos"))]
-pub use imp::{hide, install, set_battery, show};
+pub use imp::{hide, install, refresh_labels, set_battery, show};
 
 #[cfg(target_os = "linux")]
-pub use linux_imp::{hide, install, request_show, set_battery};
+pub use linux_imp::{hide, install, refresh_labels, request_show, set_battery};
 
 #[cfg(target_os = "macos")]
 pub fn set_show_in_dock(show: bool) {
@@ -1109,12 +1150,16 @@ pub fn show(cx: &mut gpui_kit::AsyncApp, window: gpui_kit::AnyWindowHandle) {
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub fn set_battery(_status: Option<BatteryStatus>) {}
 
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+pub fn refresh_labels() {}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn tooltip_and_menu_format_battery_and_charging() {
+        let _guard = crate::i18n::language_test_guard(crate::i18n::Language::English);
         assert_eq!(format_tooltip(None), "OpenMouse Desktop");
         assert_eq!(format_menu_status(None), "OpenMouse Desktop");
 

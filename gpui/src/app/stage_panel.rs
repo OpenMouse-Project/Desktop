@@ -63,7 +63,7 @@ impl AppView {
             };
             let fewer = step("−", now.saturating_sub(1), now > 1, cx);
             let more = step("+", now + 1, now < most, cx);
-            let words = if now == 1 { "1 stage".to_string() } else { format!("{now} stages") };
+            let words = if now == 1 { crate::i18n::t("1 stage").to_string() } else { crate::i18n::tf("{now} stages", &[("now", &now.to_string())]) };
             header = header.child(
                 h_flex()
                     .gap_2()
@@ -116,7 +116,7 @@ impl AppView {
                             .gap_1p5()
                             .items_center()
                             .children(dot.map(|colour| div().size(px(8.)).rounded_full().bg(colour)))
-                            .child(div().text_xs().text_color(muted).child(format!("Stage {}", i + 1))),
+                            .child(div().text_xs().text_color(muted).child(crate::i18n::tf("Stage {n}", &[("n", &(i + 1).to_string())]))),
                     )
                     .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(value))
                     .child(
@@ -124,7 +124,7 @@ impl AppView {
                             .h(px(16.))
                             .text_xs()
                             .text_color(accent)
-                            .children((active == Some(i)).then_some("Active")),
+                            .children((active == Some(i)).then_some(crate::i18n::t("Active"))),
                     ),
             );
         }
@@ -187,7 +187,7 @@ impl AppView {
                 h_flex().justify_end().child(
                     Button::new("use-stage")
                         .compact()
-                        .label(format!("Use stage {}", picked + 1))
+                        .label(crate::i18n::tf("Use stage {n}", &[("n", &(picked + 1).to_string())]))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.set_control(id.clone(), serde_json::json!(picked), cx)
                         })),
@@ -240,7 +240,7 @@ impl AppView {
                     .text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(cx.theme().foreground)
-                    .child(section.title.clone()),
+                    .child(crate::i18n::lookup(&section.title).map(str::to_string).unwrap_or_else(|| section.title.clone())),
             );
             for control in &section.controls {
                 card = card.child(self.render_narrow_control(control, cx));
@@ -257,7 +257,7 @@ impl AppView {
     fn render_narrow_control(&self, c: &ControlSpec, cx: &mut Context<Self>) -> AnyElement {
         let fg = cx.theme().foreground;
         let muted = cx.theme().muted_foreground;
-        let label = div().flex_1().min_w_0().text_sm().text_color(fg).child(c.label.clone());
+        let label = div().flex_1().min_w_0().text_sm().text_color(fg).child(crate::i18n::lookup(&c.label).map(str::to_string).unwrap_or_else(|| c.label.clone()));
         let stacked = |head: Div, body: AnyElement| div().flex().flex_col().gap_2().child(head).child(body);
         match c.kind.as_str() {
             "number" | "stepped" => {
@@ -277,7 +277,7 @@ impl AppView {
                         _ => format!("{now:.places$}{unit}"),
                     }
                 };
-                let head = h_flex().gap_2().child(label).child(div().text_sm().text_color(muted).child(shown));
+                let head = h_flex().gap_2().child(label).child(div().text_sm().text_color(muted).child(crate::i18n::lookup(&shown).map(str::to_string).unwrap_or(shown)));
                 stacked(head, self.wide_slider(c, cx).into_any_element()).into_any_element()
             }
             "choice" if c.options.len() <= 4 => {

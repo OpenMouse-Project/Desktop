@@ -9,6 +9,12 @@ const SITE_URL: &str = "https://openmouse.app";
 /// Stands in for a game in the preview while none is running.
 const SAMPLE_GAME: &str = "Counter-Strike 2";
 
+/// Translate dynamic UI text (plugin descriptions, tags, status) when a
+/// translation exists; otherwise show it as supplied.
+fn tr(text: &str) -> String {
+    crate::i18n::lookup(text).map(str::to_string).unwrap_or_else(|| text.to_string())
+}
+
 fn verified(cx: &App) -> Div {
     let accent = cx.theme().primary;
     h_flex()
@@ -20,7 +26,7 @@ fn verified(cx: &App) -> Div {
         .rounded_full()
         .bg(Hsla { a: 0.14, ..accent })
         .child(Icon::new(IconName::BadgeCheck).size(px(12.)).text_color(accent))
-        .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(accent).child("Verified by OpenMouse"))
+        .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(accent).child(crate::i18n::t("Verified by OpenMouse")))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -78,14 +84,22 @@ fn plugin_mark(icon: &str, cx: &App) -> Div {
 }
 
 fn heading(title: impl Into<SharedString>, description: impl Into<SharedString>, cx: &App) -> Div {
+    let title: SharedString = title.into();
+    let title: SharedString = crate::i18n::lookup(&title)
+        .map(SharedString::from)
+        .unwrap_or(title);
+    let description: SharedString = description.into();
+    let description: SharedString = crate::i18n::lookup(&description)
+        .map(SharedString::from)
+        .unwrap_or(description);
     div()
         .flex()
         .flex_col()
         .flex_1()
         .min_w_0()
         .gap_0p5()
-        .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(cx.theme().foreground).child(title.into()))
-        .child(div().text_xs().text_color(cx.theme().muted_foreground).child(description.into()))
+        .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(cx.theme().foreground).child(title))
+        .child(div().text_xs().text_color(cx.theme().muted_foreground).child(description))
 }
 
 impl AppView {
@@ -96,6 +110,15 @@ impl AppView {
         }
         if self.marketplace_search.is_none() {
             self.marketplace_search = Some(Self::new_marketplace_search(String::new(), window, cx));
+            self.marketplace_search_language = crate::i18n::language();
+        } else if self.marketplace_search_language != crate::i18n::language() {
+            // Placeholder is baked into the cached InputState; refresh it in
+            // place after a language switch, keeping the query untouched.
+            self.marketplace_search_language = crate::i18n::language();
+            if let Some((state, _)) = &self.marketplace_search {
+                let placeholder = crate::i18n::t("Search themes or authors…");
+                state.update(cx, |state, cx| state.set_placeholder(placeholder, window, cx));
+            }
         }
     }
 
@@ -103,11 +126,12 @@ impl AppView {
         if let Some((state, _)) = self.marketplace_search.take() {
             let query = state.read(cx).value().to_string();
             self.marketplace_search = Some(Self::new_marketplace_search(query, window, cx));
+            self.marketplace_search_language = crate::i18n::language();
         }
     }
 
     fn new_marketplace_search(query: String, window: &mut Window, cx: &mut Context<Self>) -> (Entity<InputState>, Subscription) {
-        let state = cx.new(|cx| InputState::new(window, cx).placeholder("Search themes or authors…").default_value(query));
+        let state = cx.new(|cx| InputState::new(window, cx).placeholder(crate::i18n::t("Search themes or authors…")).default_value(query));
         let changed = cx.subscribe(&state, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 cx.notify();
@@ -204,13 +228,13 @@ impl AppView {
                                             .text_base()
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(fg)
-                                            .child("Sign in with Discord to publish"),
+                                            .child(crate::i18n::t("Sign in with Discord to publish")),
                                     )
                                     .child(
                                         div()
                                             .text_xs()
                                             .text_color(muted)
-                                            .child("OpenMouse Marketplace"),
+                                            .child(crate::i18n::t("OpenMouse Marketplace")),
                                     ),
                             ),
                     )
@@ -223,9 +247,9 @@ impl AppView {
                             .bg(Hsla { a: 0.04, ..fg })
                             .text_xs()
                             .text_color(muted)
-                            .child(
+                            .child(crate::i18n::t(
                                 "Discord sign-in is required before publishing themes to prevent spam, abuse, and bot activity. We only read your Discord username and user ID to credit you as the author and let you update your own themes.",
-                            ),
+                            )),
                     )
                     .child(
                         h_flex()
@@ -248,7 +272,7 @@ impl AppView {
                                     .text_xs()
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(fg)
-                                    .child("Cancel")
+                                    .child(crate::i18n::t("Cancel"))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.marketplace_auth_modal = false;
                                         this.marketplace_signing_in = false;
@@ -273,11 +297,11 @@ impl AppView {
                                     .text_xs()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(if waiting { muted } else { fg })
-                                    .child(if waiting {
+                                    .child(crate::i18n::t(if waiting {
                                         "Waiting for Discord…"
                                     } else {
                                         "Continue with Discord"
-                                    })
+                                    }))
                                     .when(!waiting, |b| {
                                         b.on_click(cx.listener(|this, _, _, cx| {
                                             this.start_discord_sign_in(cx);
@@ -350,11 +374,21 @@ impl AppView {
                                 let snap = this.plugin_snapshot();
                                 let _ = this.plugins.set_enabled(&id, true, &cfg, &snap);
                             }
-                            let verb = if was_installed { "Updated" } else { "Installed" };
-                            this.show_toast(format!("{verb} {name} v{version}"), false, cx);
+                            this.show_toast(
+                                crate::i18n::tf(
+                                    if was_installed {
+                                        "Updated {name} v{version}"
+                                    } else {
+                                        "Installed {name} v{version}"
+                                    },
+                                    &[("name", &name), ("version", &version)],
+                                ),
+                                false,
+                                cx,
+                            );
                         }
                         Err(err) => {
-                            this.show_toast(format!("Couldn't load plugin: {err}"), true, cx);
+                            this.show_toast(crate::i18n::tf("Couldn't load plugin: {err}", &[("err", &err)]), true, cx);
                         }
                     },
                     Err(err) => {
@@ -363,7 +397,7 @@ impl AppView {
                             let snap = this.plugin_snapshot();
                             let _ = this.plugins.set_enabled(&id, true, &cfg, &snap);
                         }
-                        this.show_toast(format!("Plugin download failed: {err}"), true, cx);
+                        this.show_toast(crate::i18n::tf("Plugin download failed: {err}", &[("err", &err)]), true, cx);
                     }
                 }
                 cx.notify();
@@ -382,7 +416,7 @@ impl AppView {
         if self.plugin_open.as_deref() == Some(id) {
             self.plugin_open = None;
         }
-        self.show_toast(format!("Removed plugin: {name}"), false, cx);
+        self.show_toast(crate::i18n::tf("Removed plugin: {name}", &[("name", &name)]), false, cx);
         cx.notify();
     }
 
@@ -419,10 +453,10 @@ impl AppView {
                         this.repaint_theme(None, cx);
                         this.theme_seq += 1;
                         crate::theme::crossfade_colors(previous, cx.theme().colors, cx);
-                        this.show_toast(format!("Applied theme: {name}"), false, cx);
+                        this.show_toast(crate::i18n::tf("Applied theme: {name}", &[("name", &name)]), false, cx);
                     }
                     Err(err) => {
-                        this.show_toast(format!("Couldn't install theme: {err}"), true, cx);
+                        this.show_toast(crate::i18n::tf("Couldn't install theme: {err}", &[("err", &err)]), true, cx);
                     }
                 }
                 cx.notify();
@@ -436,7 +470,7 @@ impl AppView {
             return;
         }
         self.marketplace_signing_in = true;
-        self.show_toast("Complete Discord sign-in in your browser…", false, cx);
+        self.show_toast(crate::i18n::t("Complete Discord sign-in in your browser…"), false, cx);
         cx.notify();
         cx.spawn(async move |view, cx| {
             let result = cx
@@ -452,10 +486,10 @@ impl AppView {
                         this.settings.save();
                         this.marketplace_auth_modal = false;
                         if let Some(pending) = this.pending_upload_theme.take() {
-                            this.show_toast(format!("Signed in as {name} - publishing theme…"), false, cx);
+                            this.show_toast(crate::i18n::tf("Signed in as {name} - publishing theme…", &[("name", &name)]), false, cx);
                             this.upload_local_theme(pending, cx);
                         } else {
-                            this.show_toast(format!("Signed in as {name}"), false, cx);
+                            this.show_toast(crate::i18n::tf("Signed in as {name}", &[("name", &name)]), false, cx);
                         }
                     }
                     Err(err) => {
@@ -471,7 +505,7 @@ impl AppView {
     pub(super) fn sign_out_discord(&mut self, cx: &mut Context<Self>) {
         self.settings.marketplace_session = None;
         self.settings.save();
-        self.show_toast("Signed out of Marketplace", false, cx);
+        self.show_toast(crate::i18n::t("Signed out of Marketplace"), false, cx);
         cx.notify();
     }
 
@@ -502,11 +536,14 @@ impl AppView {
                 this.marketplace_busy_id = None;
                 match result {
                     Ok(status) => {
-                        let msg = if status == "pending" {
-                            format!("Submitted “{name}” for review!")
-                        } else {
-                            format!("Published “{name}” to Marketplace!")
-                        };
+                        let msg = crate::i18n::tf(
+                            if status == "pending" {
+                                "Submitted “{name}” for review!"
+                            } else {
+                                "Published “{name}” to Marketplace!"
+                            },
+                            &[("name", &name)],
+                        );
                         this.show_toast(msg, false, cx);
                         this.refresh_marketplace(cx);
                     }
@@ -515,7 +552,7 @@ impl AppView {
                             this.settings.marketplace_session = None;
                             this.settings.save();
                         }
-                        this.show_toast(format!("Upload failed: {err}"), true, cx);
+                        this.show_toast(crate::i18n::tf("Upload failed: {err}", &[("err", &err)]), true, cx);
                     }
                 }
                 cx.notify();
@@ -563,7 +600,7 @@ impl AppView {
                         crate::theme::crossfade_colors(previous, cx.theme().colors, cx);
                     }
                     Err(err) => {
-                        this.show_toast(format!("Couldn't preview theme: {err}"), true, cx);
+                        this.show_toast(crate::i18n::tf("Couldn't preview theme: {err}", &[("err", &err)]), true, cx);
                     }
                 }
                 cx.notify();
@@ -610,11 +647,11 @@ impl AppView {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child("Marketplace"))
-                    .child(div().text_sm().text_color(muted).child(match self.marketplace_tab {
+                    .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child(crate::i18n::t("Marketplace")))
+                    .child(div().text_sm().text_color(muted).child(crate::i18n::t(match self.marketplace_tab {
                         MarketplaceTab::Plugins => "Optional integrations and extensions. Choose one to set it up.",
                         MarketplaceTab::Themes => "Community CSS themes and your local themes folder.",
-                    })),
+                    }))),
             )
             .child(tabs);
 
@@ -773,7 +810,7 @@ impl AppView {
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(fg)
                             .child(Icon::new(IconName::Plus).size(px(13.)).text_color(accent))
-                            .child("Create theme")
+                            .child(crate::i18n::t("Create theme"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_theme_studio(None, window, cx);
                             })),
@@ -782,7 +819,7 @@ impl AppView {
                         Button::new("open-themes-folder")
                             .compact()
                             .icon(IconName::FolderOpen)
-                            .tooltip("Open local themes folder")
+                            .tooltip(crate::i18n::t("Open local themes folder"))
                             .on_click(cx.listener(|_, _, _, _| {
                                 crate::marketplace::open_themes_folder();
                             })),
@@ -791,7 +828,7 @@ impl AppView {
                         Button::new("refresh-marketplace")
                             .compact()
                             .icon(IconName::RefreshCw)
-                            .tooltip(if self.marketplace_loading { "Refreshing…" } else { "Refresh themes" })
+                            .tooltip(crate::i18n::t(if self.marketplace_loading { "Refreshing…" } else { "Refresh themes" }))
                             .disabled(self.marketplace_loading)
                             .on_click(cx.listener(|this, _, _, cx| this.refresh_marketplace(cx))),
                     ),
@@ -818,7 +855,7 @@ impl AppView {
                                     Button::new("discord-sign-out")
                                         .compact()
                                         .ghost()
-                                        .label("Sign out")
+                                        .label(crate::i18n::t("Sign out"))
                                         .on_click(cx.listener(|this, _, _, cx| this.sign_out_discord(cx))),
                                 ),
                         )
@@ -841,7 +878,7 @@ impl AppView {
                                         h_flex()
                                             .gap_1()
                                             .items_center()
-                                            .child(div().text_xs().text_color(muted).child("Active:"))
+                                            .child(div().text_xs().text_color(muted).child(crate::i18n::t("Active:")))
                                             .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(name)),
                                     )
                                 })
@@ -849,11 +886,11 @@ impl AppView {
                                     Button::new("reset-custom-theme")
                                         .compact()
                                         .ghost()
-                                        .label(if self.marketplace_preview.is_some() {
+                                        .label(crate::i18n::t(if self.marketplace_preview.is_some() {
                                             "Exit preview"
                                         } else {
                                             "Reset"
-                                        })
+                                        }))
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             if this.marketplace_preview.is_some() {
                                                 this.set_preview_theme(None, window, cx);
@@ -894,7 +931,7 @@ impl AppView {
                             .text_sm()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(fg)
-                            .child(format!("Previewing “{preview_name}” - not saved yet.")),
+                            .child(crate::i18n::tf("Previewing “{name}” - not saved yet.", &[("name", &preview_name)])),
                     )
                     .child(
                         h_flex()
@@ -902,7 +939,7 @@ impl AppView {
                             .child(
                                 Button::new("cancel-theme-preview")
                                     .compact()
-                                    .label("Cancel")
+                                    .label(crate::i18n::t("Cancel"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.set_preview_theme(None, window, cx);
                                     })),
@@ -912,7 +949,7 @@ impl AppView {
                                     Button::new("keep-theme-preview")
                                         .compact()
                                         .primary()
-                                        .label("Install & keep")
+                                        .label(crate::i18n::t("Install & keep"))
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.install_and_apply_theme(entry.clone(), cx);
                                         })),
@@ -938,22 +975,24 @@ impl AppView {
             feature_tags: Vec<String>,
         }
 
+        // Tags are translated here where built, except the raw font-family
+        // name, so they render as-is (a font called "System" stays "System").
         let local_feature_tags = |item: &crate::marketplace::InstalledTheme| -> Vec<String> {
             let mut tags = Vec::new();
             if let Some(font) = &item.theme.typography.font_family {
                 tags.push(font.clone());
             }
             if !item.theme.ascii.enabled {
-                tags.push("No ASCII".to_string());
+                tags.push(crate::i18n::t("No ASCII").to_string());
             } else if item.theme.ascii.pattern != crate::marketplace::AsciiPattern::Clouds {
-                tags.push(format!("ASCII: {}", item.theme.ascii.pattern.label()));
+                tags.push(crate::i18n::tf("ASCII: {pattern}", &[("pattern", crate::i18n::t(item.theme.ascii.pattern.label()))]));
             }
             if item.theme.backdrop.gradient_from.is_some() || item.theme.backdrop.image.is_some() {
-                tags.push("Backdrop".to_string());
+                tags.push(crate::i18n::t("Backdrop").to_string());
             }
             if let Some(r) = item.theme.layout.radius {
                 if r <= 0.5 {
-                    tags.push("Sharp".to_string());
+                    tags.push(crate::i18n::t("Sharp").to_string());
                 }
             }
             tags.truncate(3);
@@ -1058,7 +1097,7 @@ impl AppView {
             .child(
                 filter_button(
                     "theme-filter-all".into(),
-                    format!("All {all_count}"),
+                    crate::i18n::tf("All {n}", &[("n", &all_count.to_string())]),
                     filter == ThemeFilter::All,
                     cx,
                 )
@@ -1070,7 +1109,7 @@ impl AppView {
             .child(
                 filter_button(
                     "theme-filter-installed".into(),
-                    format!("Installed {installed_count}"),
+                    crate::i18n::tf("Installed {n}", &[("n", &installed_count.to_string())]),
                     filter == ThemeFilter::Installed,
                     cx,
                 )
@@ -1082,7 +1121,7 @@ impl AppView {
             .child(
                 filter_button(
                     "theme-filter-official".into(),
-                    format!("Official {official_count}"),
+                    crate::i18n::tf("Official {n}", &[("n", &official_count.to_string())]),
                     filter == ThemeFilter::Official,
                     cx,
                 )
@@ -1095,7 +1134,7 @@ impl AppView {
             filter_pills = filter_pills.child(
                 filter_button(
                     "theme-filter-mine".into(),
-                    format!("My themes {my_count}"),
+                    crate::i18n::tf("My themes {n}", &[("n", &my_count.to_string())]),
                     filter == ThemeFilter::MyThemes,
                     cx,
                 )
@@ -1148,11 +1187,11 @@ impl AppView {
                         .flex_col()
                         .items_center()
                         .gap_3()
-                        .child(div().text_sm().font_weight(FontWeight::MEDIUM).text_color(fg).child("No themes match this filter."))
+                        .child(div().text_sm().font_weight(FontWeight::MEDIUM).text_color(fg).child(crate::i18n::t("No themes match this filter.")))
                         .child(
                             Button::new("clear-theme-filters")
                                 .compact()
-                                .label("Show all themes")
+                                .label(crate::i18n::t("Show all themes"))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.marketplace_theme_filter = ThemeFilter::All;
                                     if let Some((state, _)) = &this.marketplace_search {
@@ -1162,9 +1201,9 @@ impl AppView {
                                 })),
                         ),
                 )
-                .child(div().text_xs().text_color(muted).child(
+                .child(div().text_xs().text_color(muted).child(crate::i18n::t(
                     "Drop any custom .css theme into the themes folder and click Refresh to load it immediately.",
-                ));
+                )));
         }
 
         let mut grid = h_flex().flex_wrap().gap_4().items_stretch();
@@ -1190,7 +1229,7 @@ impl AppView {
                 let remove_name = remove_name.clone();
                 Button::new(SharedString::from(btn_id))
                     .compact()
-                    .label("Remove")
+                    .label(crate::i18n::t("Remove"))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if let Err(err) = crate::marketplace::remove_theme(&remove_id) {
                             this.show_toast(err, true, cx);
@@ -1200,7 +1239,7 @@ impl AppView {
                             this.set_custom_theme(None, window, cx);
                         }
                         this.installed_themes = crate::marketplace::list_installed_themes();
-                        this.show_toast(format!("Removed {remove_name}"), false, cx);
+                        this.show_toast(crate::i18n::tf("Removed {name}", &[("name", &remove_name)]), false, cx);
                         cx.notify();
                     }))
             };
@@ -1220,7 +1259,7 @@ impl AppView {
                             .border_color(Hsla { a: 0.4, ..accent })
                             .bg(Hsla { a: 0.14, ..accent })
                             .child(Icon::new(IconName::Check).size(px(13.)).text_color(accent))
-                            .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(fg).child("Active")),
+                            .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(crate::i18n::t("Active"))),
                     );
                 } else {
                     footer = footer.child(
@@ -1228,7 +1267,7 @@ impl AppView {
                             .flex_1()
                             .compact()
                             .primary()
-                            .label("Apply")
+                            .label(crate::i18n::t("Apply"))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.set_custom_theme(Some(apply_id.clone()), window, cx);
                             })),
@@ -1240,7 +1279,7 @@ impl AppView {
                             Button::new(SharedString::from(format!("edit-theme-{id}")))
                                 .compact()
                                 .icon(IconName::Pencil)
-                                .tooltip("Edit in Theme Studio")
+                                .tooltip(crate::i18n::t("Edit in Theme Studio"))
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.open_theme_studio(Some(&edit_item), window, cx);
                                 })),
@@ -1258,7 +1297,7 @@ impl AppView {
                             Button::new(SharedString::from(format!("upload-theme-{id}")))
                                 .compact()
                                 .disabled(is_busy)
-                                .label(upload_label)
+                                .label(crate::i18n::t(upload_label))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.upload_local_theme(upload_item.clone(), cx);
                                 })),
@@ -1285,7 +1324,7 @@ impl AppView {
                             .text_xs()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(fg)
-                            .child(if is_previewing { "Stop preview" } else { "Preview" })
+                            .child(crate::i18n::t(if is_previewing { "Stop preview" } else { "Preview" }))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.preview_catalog_theme(preview_entry.clone(), cx);
                             })),
@@ -1307,7 +1346,7 @@ impl AppView {
                             .text_xs()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(fg)
-                            .child(if is_busy { "Installing…" } else { "Install" })
+                            .child(crate::i18n::t(if is_busy { "Installing…" } else { "Install" }))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.install_and_apply_theme(install_entry.clone(), cx);
                             })),
@@ -1364,9 +1403,9 @@ impl AppView {
                                                         )
                                                     }),
                                             )
-                                            .when(is_local_only, |r| r.child(Tag::secondary().small().child("Local")))
+                                            .when(is_local_only, |r| r.child(Tag::secondary().small().child(crate::i18n::t("Local"))))
                                             .when(!is_local_only && !is_active && is_installed, |r| {
-                                                r.child(Tag::secondary().small().child("Installed"))
+                                                r.child(Tag::secondary().small().child(crate::i18n::t("Installed")))
                                             }),
                                     )
                                     .child(
@@ -1374,7 +1413,7 @@ impl AppView {
                                             .text_xs()
                                             .text_color(muted)
                                             .truncate()
-                                            .child(format!("by {} · v{}", card.author, card.version)),
+                                            .child(crate::i18n::tf("by {author} · v{version}", &[("author", &card.author), ("version", &card.version)])),
                                     )
                                     .when(!card.description.is_empty(), |d| {
                                         d.child(
@@ -1406,9 +1445,9 @@ impl AppView {
                 .flex_col()
                 .gap_3()
                 .child(grid)
-                .child(div().text_xs().text_color(muted).child(
+                .child(div().text_xs().text_color(muted).child(crate::i18n::t(
                     "Drop any custom .css theme into the themes folder and click Refresh to load it immediately.",
-                )),
+                ))),
         )
     }
 
@@ -1423,7 +1462,7 @@ impl AppView {
             .gap_2()
             .items_center()
             .child(div().size(px(7.)).rounded_full().bg(colour))
-            .child(div().text_xs().text_color(colour).child(status.label().to_string()))
+            .child(div().text_xs().text_color(colour).child(tr(status.label())))
     }
 
     fn render_plugin_banner(&self, id: &str, icon: &str, name: &str, cx: &App) -> Div {
@@ -1534,7 +1573,7 @@ impl AppView {
                                 .text_color(fg)
                                 .child(name.to_string()),
                         )
-                        .child(div().text_xs().text_color(muted).child("OpenMouse Plugin")),
+                        .child(div().text_xs().text_color(muted).child(crate::i18n::t("OpenMouse Plugin"))),
                 ),
         };
 
@@ -1573,13 +1612,13 @@ impl AppView {
                     .text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(fg)
-                    .child("Installed plugins"),
+                    .child(crate::i18n::t("Installed plugins")),
             )
             .child(
                 Button::new("refresh-plugins-catalog")
                     .compact()
                     .icon(IconName::RefreshCw)
-                    .label(if self.marketplace_loading { "Checking…" } else { "Check for updates" })
+                    .label(crate::i18n::t(if self.marketplace_loading { "Checking…" } else { "Check for updates" }))
                     .disabled(self.marketplace_loading)
                     .on_click(cx.listener(|this, _, _, cx| this.refresh_marketplace(cx))),
             );
@@ -1616,9 +1655,9 @@ impl AppView {
             };
 
             let meta_line = if is_builtin {
-                format!("by {} · Official", m.author)
+                crate::i18n::tf("by {author} · Official", &[("author", &m.author)])
             } else {
-                format!("by {} · v{}", m.author, m.version)
+                crate::i18n::tf("by {author} · v{version}", &[("author", &m.author), ("version", &m.version)])
             };
 
             grid = grid.child(
@@ -1678,13 +1717,13 @@ impl AppView {
                                     )
                                     .child(div().text_xs().text_color(muted).child(meta_line))
                                     .when(!m.description.is_empty(), |d| {
-                                        d.child(div().text_xs().text_color(muted).child(m.description.clone()))
+                                        d.child(div().text_xs().text_color(muted).child(tr(&m.description)))
                                     })
                                     .when(!m.permissions.is_empty(), |col| {
                                         col.child(h_flex().gap_1().flex_wrap().pt_1().children(
                                             m.permissions
                                                 .iter()
-                                                .map(|p| Tag::secondary().small().child(p.label())),
+                                                .map(|p| Tag::secondary().small().child(crate::i18n::t(p.label()))),
                                         ))
                                     }),
                             ),
@@ -1698,7 +1737,7 @@ impl AppView {
                                     .flex_1()
                                     .compact()
                                     .when(active, |b| b.primary())
-                                    .label("Configure")
+                                    .label(crate::i18n::t("Configure"))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.plugin_open = Some(open_id_btn.clone());
                                         cx.notify();
@@ -1706,9 +1745,9 @@ impl AppView {
                             )
                             .when_some(update_entry, |row, entry| {
                                 let label = if is_busy {
-                                    "Updating…".to_string()
+                                    crate::i18n::t("Updating…").to_string()
                                 } else {
-                                    format!("Update v{}", entry.version)
+                                    crate::i18n::tf("Update v{version}", &[("version", &entry.version)])
                                 };
                                 row.child(
                                     Button::new(SharedString::from(format!("update-plugin-{id}")))
@@ -1725,7 +1764,7 @@ impl AppView {
                                 Button::new(SharedString::from(format!("toggle-plugin-{id}")))
                                     .compact()
                                     .disabled(is_busy)
-                                    .label(if is_enabled { "Disable" } else { "Enable" })
+                                    .label(crate::i18n::t(if is_enabled { "Disable" } else { "Enable" }))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.set_plugin_enabled(&toggle_id, !is_enabled, cx);
                                     })),
@@ -1735,7 +1774,7 @@ impl AppView {
                                     Button::new(SharedString::from(format!("remove-plugin-{id}")))
                                         .compact()
                                         .disabled(is_busy)
-                                        .label("Remove")
+                                        .label(crate::i18n::t("Remove"))
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.uninstall_plugin(&remove_id, &remove_name, cx);
                                         })),
@@ -1814,17 +1853,17 @@ impl AppView {
                                             div()
                                                 .text_xs()
                                                 .text_color(muted)
-                                                .child(format!("by {} · v{}", entry.author, entry.version)),
+                                                .child(crate::i18n::tf("by {author} · v{version}", &[("author", &entry.author), ("version", &entry.version)])),
                                         )
                                         .when(!entry.description.is_empty(), |d| {
-                                            d.child(div().text_xs().text_color(muted).child(entry.description.clone()))
+                                            d.child(div().text_xs().text_color(muted).child(tr(&entry.description)))
                                         })
                                         .when(!entry.permissions.is_empty(), |c| {
                                             c.child(h_flex().gap_1().flex_wrap().pt_1().children(
                                                 entry
                                                     .permissions
                                                     .iter()
-                                                    .map(|p| Tag::secondary().small().child(p.label())),
+                                                    .map(|p| Tag::secondary().small().child(crate::i18n::t(p.label()))),
                                             ))
                                         }),
                                 ),
@@ -1835,13 +1874,13 @@ impl AppView {
                                 .compact()
                                 .when(supported_here, |b| b.primary())
                                 .disabled(is_busy || !supported_here)
-                                .label(if is_busy {
+                                .label(crate::i18n::t(if is_busy {
                                     "Downloading…"
                                 } else if !supported_here {
                                     "Unavailable on this OS"
                                 } else {
                                     "Install"
-                                })
+                                }))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.install_or_update_catalog_plugin(install_entry.clone(), cx);
                                 })),
@@ -1853,7 +1892,7 @@ impl AppView {
                     .flex()
                     .flex_col()
                     .gap_3()
-                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child("Available on Marketplace"))
+                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(crate::i18n::t("Available on Marketplace")))
                     .child(catalog_grid),
             );
         }
@@ -1868,7 +1907,7 @@ impl AppView {
                     .ghost()
                     .compact()
                     .icon(IconName::ArrowLeft)
-                    .label("Marketplace")
+                    .label(crate::i18n::t("Marketplace"))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.plugin_open = None;
                         cx.notify();
@@ -1898,7 +1937,7 @@ impl AppView {
                     .ghost()
                     .compact()
                     .icon(IconName::ArrowLeft)
-                    .label("Marketplace")
+                    .label(crate::i18n::t("Marketplace"))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.plugin_open = None;
                         cx.notify();
@@ -1954,7 +1993,7 @@ impl AppView {
                             .pl(px(ROW_INDENT))
                             .text_xs()
                             .text_color(cx.theme().danger)
-                            .child(error)
+                            .child(tr(&error))
                     })),
             );
 
@@ -2003,10 +2042,10 @@ impl AppView {
                                 ));
                             }
                             card = card
-                                .child(div().text_sm().font_weight(FontWeight::MEDIUM).text_color(fg).child(title.clone()))
+                                .child(div().text_sm().font_weight(FontWeight::MEDIUM).text_color(fg).child(tr(&title)))
                                 .child(h_flex().child(bar))
                                 .when(!description.is_empty(), |c| {
-                                    c.child(div().text_xs().text_color(muted).child(description.clone()))
+                                    c.child(div().text_xs().text_color(muted).child(tr(&description)))
                                 });
 
                             if plugin_id == crate::plugins::PLUGIN_ID_OBS && !rendered_obs_setup {
@@ -2114,7 +2153,7 @@ impl AppView {
                                 .pl(px(ROW_INDENT))
                                 .text_xs()
                                 .text_color(cx.theme().muted_foreground)
-                                .child(note),
+                                .child(tr(&note)),
                         )
                     })
                     .when(!plugin_devs.is_empty(), |mut c| {
@@ -2126,7 +2165,7 @@ impl AppView {
                                 Button::new(SharedString::from(format!("open-cfg-dev-{plugin_id}-{}", dev.id)))
                                     .compact()
                                     .primary()
-                                    .label(format!("Open {}", dev.name))
+                                    .label(crate::i18n::tf("Open {name}", &[("name", &dev.name)]))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.open_plugin_device(pid.clone(), did.clone(), cx);
                                     })),
@@ -2154,7 +2193,7 @@ impl AppView {
     ) -> Div {
         let fg = cx.theme().foreground;
         let muted = cx.theme().muted_foreground;
-        let note = |text: &str| div().pl(px(ROW_INDENT)).text_xs().text_color(muted).child(text.to_string());
+        let note = |text: &str| div().pl(px(ROW_INDENT)).text_xs().text_color(muted).child(tr(text));
         let url = crate::obs::url();
         let (copied, opened) = (url.clone(), format!("{url}?preview=1"));
         let (width, height) = self
@@ -2177,24 +2216,24 @@ impl AppView {
                     .truncate()
                     .child(url),
             )
-            .child(Button::new("obs-copy").compact().icon(IconName::Copy).label("Copy").on_click(cx.listener(
+            .child(Button::new("obs-copy").compact().icon(IconName::Copy).label(crate::i18n::t("Copy")).on_click(cx.listener(
                 move |this, _, _, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
-                    this.show_toast("Overlay address copied.", false, cx);
+                    this.show_toast(crate::i18n::t("Overlay address copied."), false, cx);
                 },
             )))
             .child(
                 Button::new("obs-open")
                     .compact()
                     .icon(IconName::ExternalLink)
-                    .label("Preview")
+                    .label(crate::i18n::t("Preview"))
                     .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&opened))),
             );
         card.child(settings_divider(cx))
-            .child(div().text_sm().font_weight(FontWeight::MEDIUM).text_color(fg).child("Add it to OBS"))
+            .child(div().text_sm().font_weight(FontWeight::MEDIUM).text_color(fg).child(crate::i18n::t("Add it to OBS")))
             .child(address)
             .child(note("1. In your scene, add a source: + then Browser."))
-            .child(note(&format!("2. Paste the address. For this theme, set the width to {width} and the height to {height}.")))
+            .child(note(&crate::i18n::tf("2. Paste the address. For this theme, set the width to {width} and the height to {height}.", &[("width", &width.to_string()), ("height", &height.to_string())])))
             .child(note("For the sharpest picture, resize it here with the width and height, in the same proportion, and leave it unscaled in the scene."))
             .child(note("3. Leave “Shutdown source when not visible” off, so it stays live."))
     }
@@ -2221,7 +2260,7 @@ impl AppView {
             preview
                 .battery
                 .filter(|_| config.get_bool(crate::plugins::obs::SETTING_SHOW_BATTERY, true))
-                .map(|b| format!("{b:.0}% battery")),
+                .map(|b| crate::i18n::tf("{percent}% battery", &[("percent", &format!("{b:.0}"))])),
         ]
         .into_iter()
         .flatten()
@@ -2233,13 +2272,13 @@ impl AppView {
         };
         card.child(settings_divider(cx)).child(
             settings_card(cx)
-                .child(div().text_xs().text_color(muted).child("Showing now"))
+                .child(div().text_xs().text_color(muted).child(crate::i18n::t("Showing now")))
                 .child(
                     div()
                         .text_sm()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(fg)
-                        .child(preview.name.clone().unwrap_or_else(|| waiting.to_string())),
+                        .child(preview.name.clone().unwrap_or_else(|| crate::i18n::t(waiting).to_string())),
                 )
                 .children((!readout.is_empty()).then(|| div().text_sm().text_color(fg).child(readout.join(" · ")))),
         )
@@ -2265,13 +2304,13 @@ impl AppView {
             .p_3()
             .rounded_lg()
             .bg(Hsla { a: 0.06, ..fg })
-            .child(div().text_xs().text_color(muted).child("PLAYING A GAME"))
+            .child(div().text_xs().text_color(muted).child(crate::i18n::t("PLAYING A GAME")))
             .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child("OpenMouse Desktop"))
             .child(div().text_sm().text_color(fg).child(details))
             .children((!state.is_empty()).then(|| div().text_sm().text_color(fg).child(state)))
-            .children(show_timestamp.then(|| div().text_xs().text_color(muted).child("00:12 elapsed")))
+            .children(show_timestamp.then(|| div().text_xs().text_color(muted).child(crate::i18n::tf("{time} elapsed", &[("time", "00:12")]))))
             .children(sample.then(|| {
-                div().pt_1().text_xs().text_color(muted).child("An example game is shown. A running game replaces it.")
+                div().pt_1().text_xs().text_color(muted).child(crate::i18n::t("An example game is shown. A running game replaces it."))
             }))
     }
 }

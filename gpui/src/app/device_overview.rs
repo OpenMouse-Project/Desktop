@@ -37,9 +37,9 @@ impl AppView {
                                         .text_sm()
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(fg)
-                                        .child(title),
+                                        .child(crate::i18n::t(title)),
                                 )
-                                .child(div().text_sm().text_color(muted).child(note)),
+                                .child(div().text_sm().text_color(muted).child(crate::i18n::lookup(&note).map(str::to_string).unwrap_or(note))),
                         )
                         .child(
                             Button::new("status-banner-reconnect")
@@ -60,8 +60,9 @@ impl AppView {
             col = col.child(banner);
         }
         if let Some(game) = self.locked_game() {
-            col = col.child(div().text_sm().text_color(muted).child(format!(
-                "Locked while {game} is running - these are your game profile's settings, and they're editable again once the game closes."
+            col = col.child(div().text_sm().text_color(muted).child(crate::i18n::tf(
+                "Locked while {game} is running - these are your game profile's settings, and they're editable again once the game closes.",
+                &[("game", &game)],
             )));
         }
         if let Some(quick) = self.render_quick_settings(r, cx) {
@@ -73,10 +74,10 @@ impl AppView {
         }
 
         if self.devices.writing.is_some() && self.settings.instant_apply {
-            col = col.child(div().text_sm().text_color(muted).child(self.progress_label("Applying…")));
+            col = col.child(div().text_sm().text_color(muted).child(crate::i18n::t(self.progress_label("Applying…"))));
         }
         if let Some(error) = &self.devices.write_error {
-            col = col.child(div().text_sm().text_color(cx.theme().danger).child(format!("Could not apply: {error}")));
+            col = col.child(div().text_sm().text_color(cx.theme().danger).child(crate::i18n::tf("Could not apply: {error}", &[("error", error)])));
         }
         col.into_any_element()
     }
