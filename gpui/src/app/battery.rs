@@ -672,8 +672,8 @@ fn drain_secs(a: &BatterySample, b: &BatterySample, use_mode: bool) -> Option<u6
     (!b.after_sleep && dt <= MAX_ACTIVE_GAP_SECS).then_some(dt)
 }
 
-fn finest_step(window: &[BatterySample]) -> f64 {
-    let mut levels: Vec<f64> = window.iter().filter(|s| !s.charging && !s.full).map(|s| s.percent).collect();
+fn finest_step(window: &[BatterySample], keep: impl Fn(&BatterySample) -> bool) -> f64 {
+    let mut levels: Vec<f64> = window.iter().filter(|s| keep(s)).map(|s| s.percent).collect();
     levels.sort_by(f64::total_cmp);
     levels.dedup();
     levels.windows(2).map(|w| w[1] - w[0]).fold(f64::INFINITY, f64::min)
@@ -771,7 +771,7 @@ fn compute_battery_insights(
         .filter(|s| s.at >= now.saturating_sub(RETENTION_SECS) && s.at <= now.saturating_add(60))
         .collect();
     let use_mode = window.iter().any(|s| s.used.is_some());
-    let step = finest_step(&window);
+    let step = finest_step(&window, |s| !s.charging && !s.full);
     let drain_per_hour = drain_rate(&window, use_mode, step).filter(|_| step <= 10.0);
     let est_remaining_secs = match (charging, current_percent, drain_per_hour) {
         (false, Some(pct), Some(rate)) => {
@@ -782,7 +782,7 @@ fn compute_battery_insights(
 
     let bands = charge_bands(&window);
     let (charge_per_hour, est_to_full_secs) = match current_percent {
-        Some(pct) if charging && step <= 10.0 && pct < 99.5 && bands.iter().any(Option::is_some) => {
+        Some(pct) if charging && finest_step(&window, |s| !s.full) <= 10.0 && pct < 99.5 && bands.iter().any(Option::is_some) => {
             let band = ((pct.max(0.0) / 10.0) as usize).min(9);
             let to_full: f64 = (band..10)
                 .map(|b| {
@@ -1643,6 +1643,9 @@ mod tests {
         samples.extend((0..=2).map(|i| sample(now + 1800 + i * 900, 40.0 + i as f64 * 10.0, true)));
         let now = samples.last().map_or(now, |s| s.at);
         assert_eq!(tray_estimate(&samples, now, 60.0, true).as_deref(), Some("full in about 1h 45m"));
+
+        let first_charge: Vec<BatterySample> = (0..10).map(|i| sample(T0 + i * 300, 20.0 + i as f64 * 6.0, true)).collect();
+        assert_eq!(tray_estimate(&first_charge, T0 + 2700, 74.0, true).as_deref(), Some("full in about 50m"));
     }
 
     #[test]
