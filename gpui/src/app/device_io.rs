@@ -320,6 +320,9 @@ impl AppView {
                             v.remember_name(&key);
                             v.sample_battery(&key, true);
                             v.sync_running_profiles(cx);
+                            if matches!(v.host_tries.get(&key), Some(host_reapply::HostTry::Failed(_))) {
+                                v.host_tries.remove(&key);
+                            }
                             v.reapply_host(&key, Some(&device.status), cx);
                             v.refresh_presence(cx);
                             cx.notify();
