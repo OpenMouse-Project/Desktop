@@ -482,6 +482,7 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
     } catch (error) {
       errors.push(error instanceof Error ? error.message : String(error));
     }
+    if (applied.dpi !== undefined && typeof profile.dpiY === "number") applied.dpiY = profile.dpiY;
     if (profile.controls && typeof profile.controls === "object") {
       // A profile apply (or the restore on focus loss) replays every saved
       // control. Rewriting a value the device already holds costs a full

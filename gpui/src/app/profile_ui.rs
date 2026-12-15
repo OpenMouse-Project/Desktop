@@ -825,7 +825,7 @@ impl AppView {
                         ] {
                             if let Some(value) = applied.get(field) {
                                 v.patch_readout(&key, action, value, cx);
-                                if let Some(y) = profile.dpi_y.filter(|_| action == "dpi") {
+                                if let Some(y) = applied.get("dpiY").and_then(serde_json::Value::as_f64).filter(|_| action == "dpi") {
                                     v.patch_dpi_y(&key, y);
                                 }
                                 if override_.is_none() && !restoring {
