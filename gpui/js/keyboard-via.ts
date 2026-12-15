@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import {
-  decodeViaMacro, describeViaKeycode, encodeViaMacro, evaluateViaCondition, joinViaMacros, parseViaDefinition, parseViaMacroExpression,
+  decodeViaMacro, describeViaKeycode, encodeViaMacro, evaluateViaCondition, joinViaMacros, normalizeRawViaDefinition, parseViaDefinition, parseViaMacroExpression,
   parseViaMenus, viaActiveKeys, viaKeycodeFromLayoutName, viaKeycodePicker, viaKeycodeToLayoutName, viaLayoutChoices, viaMacroToExpression,
   viaNumberToBytes, viaPackLayoutChoices, viaValueToNumber, VIA_MACRO_DELAY_PROTOCOL, VIA_MACRO_MAX_DELAY_MS, type ViaDefinition, type ViaKeycodeGroupId,
   type ViaMacroAction, type ViaMenuItem,
@@ -36,6 +36,24 @@ export async function viaDefinition(info: HidInterfaceInfo): Promise<ViaDefiniti
   if (definition) definitions.set(id, definition);
   else missing.set(id, Date.now());
   return definition;
+}
+
+async function useDefinition(info: HidInterfaceInfo, text: string | null) {
+  let saved: string | null = null;
+  if (text !== null) {
+    try {
+      const definition = normalizeRawViaDefinition(JSON.parse(text));
+      parseViaDefinition(definition);
+      saved = JSON.stringify(definition);
+    } catch {
+      throw new Error("That file is not a VIA layout definition.");
+    }
+  }
+  await invoke("via_definition_save", { vendorId: info.vendorId, productId: info.productId, text: saved });
+  const id = `${info.vendorId}:${info.productId}`;
+  definitions.delete(id);
+  missing.delete(id);
+  return true;
 }
 
 async function context(client: any, info: HidInterfaceInfo) {
@@ -108,6 +126,8 @@ export async function viaOp(client: any, info: HidInterfaceInfo, op: string, arg
       return setKey(client, info, args);
     case "save":
       return true;
+    case "useDefinition":
+      return useDefinition(info, typeof args.text === "string" ? args.text : null);
     default:
       throw new Error(`Unknown keyboard operation ${op}`);
   }
@@ -180,7 +200,7 @@ export async function viaSections(client: any, info: HidInterfaceInfo) {
       if (controls.length) lighting.push({ title: section.label && section.label !== menu.label ? `${menu.label}: ${section.label}` : menu.label, controls });
     }
   }
-  if (definition.labels.length) {
+  if (definition.labels.length && via.layoutOptions != null) {
     sections.push({
       title: "Layout",
       controls: definition.labels.map((label, index) => Array.isArray(label)
@@ -273,10 +293,10 @@ export async function viaWrite(client: any, info: HidInterfaceInfo, id: string, 
   }
   const layout = /^via\.layout\.(\d+)$/.exec(id);
   if (layout) {
-    const { definition, choices } = await context(client, info);
+    const { via, definition, choices } = await context(client, info);
     const index = Number(layout[1]);
     const label = definition.labels[index];
-    if (label === undefined) throw new RangeError("That layout option doesn't exist.");
+    if (label === undefined || via.layoutOptions == null) throw new RangeError("That layout option doesn't exist.");
     const next = [...choices];
     next[index] = typeof value === "boolean" ? Number(value) : Number(value);
     await client.setLayoutOptions(viaPackLayoutChoices(definition.labels, next));

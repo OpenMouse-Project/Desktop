@@ -12,6 +12,7 @@
 // the library's registry is authoritative here. A brand or protocol added
 // upstream now arrives in this app with no change at all.
 
+import { AulaKeyboardHidClient } from "@openmouse/keyboard-protocol/drivers/aula/hid";
 import { DEVICE_DRIVERS } from "@openmouse/protocol/drivers/registry";
 import { SUPPORTED_HID_FILTERS, VENDOR_ID } from "@openmouse/protocol/drivers/vendors";
 import type { MouseStatus } from "@openmouse/protocol/drivers/mouse-types";
@@ -136,6 +137,9 @@ export function candidatesForDevice(info: HidInterfaceInfo): BrandedCandidate[] 
   const all = candidatesForVendorId(info.vendorId, info.productId);
   // A driver whose predicate throws is one that cannot drive this device.
   const probe = new TauriHidDevice(info, all[0]?.preferredCollection);
+  // The HERO 68 XS config interface also exposes FF00:01, which the
+  // Bytech mouse driver claims. Give the catalogued keyboard its own driver.
+  if (AulaKeyboardHidClient.isSupported(probe)) return [];
   // WebHID exposes each USB HID interface as its own HIDDevice, whereas
   // openmouse-hid merges every interface of a (vendorId, productId) into one
   // HidInterface. Drivers that expect a single-collection interface (such as

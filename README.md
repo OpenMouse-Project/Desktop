@@ -128,7 +128,10 @@ The goal is to support every device in the mouse and keyboard protocols with its
 
 ### Keyboards
 
-Keyboards come from `@openmouse/keyboard-protocol` 1.8.0. Each shows what it reports about itself. Wuque Studio boards can also change polling rate, per-key actuation and rapid trigger sensitivity, key assignments and lighting (checked on a BABAO60 HE).
+Keyboards come from `@openmouse/keyboard-protocol`. Each shows what it reports about itself.
+Wuque Studio boards can also change polling rate, per-key actuation and rapid trigger sensitivity, key assignments and lighting (checked on a BABAO60 HE).
+
+The AULA HERO 68 XS uses the same keyboard controls over its 8K receiver and over USB with a keyboard-protocol release that supports `372E:103E`.
 
 - [x] Detect keyboards using its driver registry
 - [x] Detect VIA boards (not yet tried on one)

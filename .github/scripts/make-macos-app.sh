@@ -50,4 +50,5 @@ codesign --force --deep --sign - "$app"
 mkdir "$work/dmg-root"
 cp -R "$app" "$work/dmg-root/"
 ln -s /Applications "$work/dmg-root/Applications"
-hdiutil create -volname "OpenMouse" -srcfolder "$work/dmg-root" -ov -format UDZO "$out/OpenMouse.dmg" >/dev/null
+size_mb=$(du -sm "$work/dmg-root" | cut -f1)
+hdiutil create -volname "OpenMouse" -srcfolder "$work/dmg-root" -size "$((size_mb + size_mb / 5 + 20))m" -ov -format UDZO "$out/OpenMouse.dmg" >/dev/null
