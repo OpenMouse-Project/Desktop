@@ -276,12 +276,20 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
         { profile: 1 },
       ).catch(() => null);
     }
-    // A light battery re-read skips the Nape layer read above; don't let it
-    // evict the cached keymap the Nape controls read from this status cache.
+    // A light battery re-read skips the per-brand extra reads above; don't let
+    // it evict cached metadata that other controls read from this status cache.
     if (light) {
       const prior = lastStatus.get(key) as any;
-      if (prior?.napeKeymap !== undefined && (device.status as any).napeKeymap === undefined) {
-        (device.status as any).napeKeymap = prior.napeKeymap;
+      for (const field of [
+        "napeKeymap",
+        "logitechButtons",
+        "logitechMacroSupport",
+        "logitechPersistentButtons",
+        "razerLayoutButtons",
+      ]) {
+        if (prior?.[field] !== undefined && (device.status as any)[field] === undefined) {
+          (device.status as any)[field] = prior[field];
+        }
       }
     }
     lastStatus.set(key, device.status);

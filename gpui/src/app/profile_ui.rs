@@ -886,6 +886,9 @@ impl AppView {
                     }
                 }
                 if skip_read_back {
+                    // Invalidate any older pending read-back timer so it doesn't
+                    // run a scan or compare against pre-apply expectations.
+                    *v.devices.write_rounds.entry(key.clone()).or_default() += 1;
                     crate::logging::log(&format!(
                         "[profiles] {name} on {key}: confirmed values patched, skipping the X11 read-back scan"
                     ));
