@@ -32,8 +32,11 @@ fn drifted(base: &GameProfile, status: &Value) -> bool {
     let num = |k: &str| status.get(k).and_then(Value::as_f64);
     status.get("deviceMode").and_then(Value::as_str) == Some("Onboard")
         || base.dpi.zip(num("dpi")).is_some_and(|(a, b)| (a - b).abs() >= 0.5)
-        || base.polling.zip(num("pollingRateHz")).is_some_and(|(a, b)| (f64::from(a) - b).abs() >= 0.5)
         || base.lod.as_deref().zip(status.get("liftOffDistance").and_then(Value::as_str)).is_some_and(|(a, b)| a != b)
+}
+
+fn host_key(key: &str, unit: Option<&str>) -> String {
+    unit.map_or_else(|| key.to_string(), |unit| format!("{key}/{unit}"))
 }
 
 fn remember(p: &mut GameProfile, action: &str, applied: &Value, zones: usize) -> bool {
@@ -89,28 +92,29 @@ impl AppView {
 
     pub(super) fn remember_host(&mut self, key: &str, action: &str, applied: &Value) {
         let Some(r) = self.host_readout(key) else { return };
+        let entry = host_key(key, r.unit_id.as_deref());
         if r.mode.as_deref() != Some("Host") {
-            if action == "mode" && crate::profiles::host_settings().contains_key(key) {
-                crate::profiles::set_host_setting(key, None);
+            if action == "mode" && crate::profiles::host_settings().contains_key(&entry) {
+                crate::profiles::set_host_setting(&entry, None);
                 self.host_tries.remove(key);
             }
             return;
         }
         let zones = r.tabs.lighting_zones.len().max(usize::from(r.tabs.lighting.is_some()));
         let applied = if action == "dpi" && r.separate_axes { serde_json::json!({ "x": r.dpi, "y": r.dpi_y }) } else { applied.clone() };
-        if self.game_owns(key) {
+        if self.game_owns(key) || crate::macro_runner::HostMarks::load().get(key).is_some() {
             return;
         }
-        let mut p = crate::profiles::host_settings().remove(key).unwrap_or_default();
+        let mut p = crate::profiles::host_settings().remove(&entry).unwrap_or_default();
         if remember(&mut p, action, &applied, zones) {
-            crate::profiles::set_host_setting(key, Some(p));
+            crate::profiles::set_host_setting(&entry, Some(p));
             self.host_tries.remove(key);
         }
     }
 
     fn host_base(&self, key: &str, last: Option<HostTry>, event: bool) -> Option<GameProfile> {
-        self.host_readout(key)?;
-        let base = crate::profiles::host_settings().remove(key);
+        let r = self.host_readout(key)?;
+        let base = crate::profiles::host_settings().remove(&host_key(key, r.unit_id.as_deref()));
         let game = self.game_owns(key) || crate::profiles::restores().contains_key(key);
         if may_try(base.is_some(), self.devices.writing.is_some(), game, last, Instant::now(), event) {
             base
@@ -134,10 +138,17 @@ impl AppView {
         let fresh = fresh.cloned();
         cx.spawn(async move |view, cx| {
             let executor = cx.background_executor().clone();
+            let settle = async || {
+                let started = Instant::now();
+                while started.elapsed() < Duration::from_millis(2500) && !crate::active_mouse::quiet_for(Duration::from_millis(600)) {
+                    executor.timer(Duration::from_millis(100)).await;
+                }
+            };
             let status = match fresh {
                 Some(status) => Some(status),
                 None => {
                     executor.timer(Duration::from_secs(1)).await;
+                    settle().await;
                     service.connect_battery(&key).await.ok().and_then(Result::ok).map(|d| d.status)
                 }
             };
@@ -153,11 +164,15 @@ impl AppView {
                 show("pollingRateHz"),
                 show("liftOffDistance"),
             ));
-            let started = Instant::now();
-            while started.elapsed() < Duration::from_millis(2500) && !crate::active_mouse::quiet_for(Duration::from_millis(600)) {
-                executor.timer(Duration::from_millis(100)).await;
-            }
-            let still = view.update(cx, |v: &mut Self, _| v.host_base(&key, None, event).as_ref() == Some(&base));
+            settle().await;
+            let still = view.update(cx, |v: &mut Self, cx| {
+                let ok = v.host_base(&key, None, event).as_ref() == Some(&base);
+                if ok {
+                    v.devices.writing = Some("host".into());
+                    cx.notify();
+                }
+                ok
+            });
             if !matches!(still, Ok(true)) {
                 crate::logging::log(&format!("[logitech] {key} host reapply skipped"));
                 let _ = view.update(cx, |v: &mut Self, _| v.host_tries.remove(&key));
@@ -165,8 +180,16 @@ impl AppView {
             }
             let mut profile = base.to_js();
             profile["hostMode"] = Value::Bool(true);
+            if status.get("pollingRateHz").and_then(Value::as_f64) == base.polling.map(f64::from) {
+                if let Some(fields) = profile.as_object_mut() {
+                    fields.remove("pollingRateHz");
+                }
+            }
             let result = service.apply_profile(&key, profile).await;
             let _ = view.update(cx, |v: &mut Self, cx| {
+                if v.devices.writing.as_deref() == Some("host") {
+                    v.devices.writing = None;
+                }
                 let ok = match &result {
                     Ok(Ok(applied)) => {
                         if let Some(Tile { status: TileStatus::Connected(r), .. }) = v.devices.tiles.iter_mut().find(|t| t.key == key) {
@@ -183,6 +206,7 @@ impl AppView {
                 };
                 crate::logging::log(&format!("[logitech] {key} host settings {}", if ok { "reapplied" } else { "reapply failed" }));
                 v.host_tries.insert(key.clone(), if ok { HostTry::Done(Instant::now()) } else { HostTry::Failed(Instant::now()) });
+                v.next_write(cx);
                 v.refresh_presence(cx);
                 cx.notify();
             });
@@ -205,7 +229,7 @@ impl AppView {
 
 #[cfg(test)]
 mod tests {
-    use super::{drifted, may_try, remember, GameProfile, HostTry};
+    use super::{drifted, host_key, may_try, remember, GameProfile, HostTry};
     use serde_json::json;
     use std::time::{Duration, Instant};
 
@@ -219,12 +243,19 @@ mod tests {
         assert!(!drifted(&base(), &host));
         assert!(drifted(&base(), &json!({ "deviceMode": "Onboard", "dpi": 1600 })));
         assert!(drifted(&base(), &json!({ "deviceMode": "Host", "dpi": 1650 })));
-        assert!(drifted(&base(), &json!({ "deviceMode": "Host", "pollingRateHz": 1000 })));
+        assert!(!drifted(&base(), &json!({ "deviceMode": "Host", "pollingRateHz": 1000 })));
         assert!(drifted(&base(), &json!({ "deviceMode": "Host", "liftOffDistance": "Medium" })));
         assert!(!drifted(&base(), &json!({ "deviceMode": "Host" })));
         assert!(!drifted(&base(), &json!({ "deviceMode": "Onboard", "dpi": 800, "ui": { "settingsReady": false } })));
         assert!(!drifted(&base(), &json!({ "dpi": 1600, "pollingRateHz": 2000 })));
         assert!(drifted(&base(), &json!({ "dpi": 800 })));
+    }
+
+    #[test]
+    fn each_mouse_on_a_shared_receiver_keeps_its_own_entry() {
+        assert_eq!(host_key("046d:c539", Some("1a2b3c4d")), "046d:c539/1a2b3c4d");
+        assert_ne!(host_key("046d:c539", Some("1a2b3c4d")), host_key("046d:c539", Some("5e6f7a8b")));
+        assert_eq!(host_key("046d:c539", None), "046d:c539");
     }
 
     #[test]

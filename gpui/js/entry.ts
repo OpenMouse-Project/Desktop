@@ -465,12 +465,8 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
       if (typeof profile.dpiY === "number") profile.dpiY = snapDpi(options, profile.dpiY);
     }
     if (profile.hostMode && candidate.info.vendorId === 0x046d) {
-      try {
-        await withLogitechClient(candidate.info, "setOnboardMode", (client: any) => client.setOnboardMode("Host"));
-        liveStatus().deviceMode = "Host";
-      } catch (error) {
-        errors.push(`Host mode: ${error instanceof Error ? error.message : String(error)}`);
-      }
+      await withLogitechClient(candidate.info, "setOnboardMode", (client: any) => client.setOnboardMode("Host"));
+      liveStatus().deviceMode = "Host";
     }
     try {
       await applyGameProfile(candidate.info, profile, (patch) => {
