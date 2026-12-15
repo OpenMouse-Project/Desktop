@@ -58,6 +58,10 @@ const DEVICE_IMAGES: ReadonlyMap<string, string> = new Map([
   // the same shell. 0xfa61 is the R1, a different mouse.
   ["1d57:fa55", "attackshark-x11.png"],
   ["1d57:fa60", "attackshark-x11.png"],
+  // ATK A9 Plus 2.0+: wired (0x1263) and the shared NearLink Nano receiver
+  // (0x1216) are the same mouse. The plain A9 Plus is a different shell.
+  ["373b:1263", "atk-a9-plus-2-0.png"],
+  ["373b:1216", "atk-a9-plus-2-0.png"],
   // OP1 8K, Purple Frost, and v2. XM2 models use different shells.
   ["3367:1964", "endgame-gear-op1-8k.png"],
   ["3367:1976", "endgame-gear-op1-8k.png"],
@@ -220,6 +224,7 @@ const ART_MAX_EXTENT = 50;
  * equivalent) - same INK_ALPHA cutoff `measureInk` used to use (24).
  */
 const ART_BOUNDS: Readonly<Record<string, ArtBounds>> = {
+  "atk-a9-plus-2-0.png": { x: 0.2657, y: 0.04, w: 0.4671, h: 0.92, aspect: 1 },
   "atk-f1-v2-ultra-max.png": { x: 0.2534, y: 0.0339, w: 0.4932, h: 0.9322, aspect: 1 },
   "attackshark-r5-ultra.png": { x: 0.034, y: 0.02, w: 0.934, h: 0.9567, aspect: 0.5222 },
   "attackshark-x11.png": { x: 0.2637, y: 0.0137, w: 0.5078, h: 0.9688, aspect: 1 },
@@ -421,6 +426,12 @@ function resolveDeviceImageFilename(key: string | null | undefined, displayName:
   if (/\bdragonfly\s*f2\b/i.test(displayName)) return "vgn-dragonfly-f2.png";
   if (/\bmaya\s*x\b/i.test(displayName)) return "lamzu-maya-x.png";
   if (/\bf1\s*v2\b/i.test(displayName)) return "atk-f1-v2-ultra-max.png";
+  // The A9 Plus 2.0+ (BITMOUSE: wired 0x373b:0x1263, Nano receiver 0x373b:0x1216)
+  // is named by the driver on both transports, so its render resolves by name.
+  // The plain A9 Plus and the other A9 variants are different revisions and
+  // keep the placeholder until their own renders are mapped. Same rule as the
+  // web app's device-images.ts.
+  if (/\batk\s*a9\s*plus\s*2(?:\.0)?\s*\+?\b/i.test(displayName)) return "atk-a9-plus-2-0.png";
   if (/\bstarlight\s*x\b/i.test(displayName)) return "finalmouse-slx.png";
   if (/\b(finalmouse|starlight|ulx)\b/i.test(displayName)) return "finalmouse-ulx.png";
   if (/\bbeast\s*max\b/i.test(displayName)) return "wlmouse-beast-max.png";
