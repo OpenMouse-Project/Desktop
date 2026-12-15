@@ -833,6 +833,9 @@ impl AppView {
                                 }
                             }
                         }
+                        if let Some(light) = profile.lighting.as_ref().filter(|_| override_.is_none() && !restoring) {
+                            v.remember_host(&key, "lighting", light);
+                        }
                         // X11 (wired 0xfa55 / receiver 0xfa60): the apply's
                         // batched edit was ACK-confirmed by the device and
                         // JS returned every confirmed value, so patch the
