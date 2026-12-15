@@ -712,8 +712,10 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
     };
     if (brand === "Logitech" && (action === "dpi" || action === "pollingRate" || action === "liftOff") && onboard?.deviceMode === "Onboard" && onboard?.onboardProfileFormat?.writable) {
       const applied = await withLogitechClient(info, `profile ${action}`, async (client: any) => {
-        const profile = (await client.readOnboardProfiles()).find((p: any) => p.isCurrent);
-        if (!profile) throw new Error("Couldn't find the profile the mouse is running.");
+        const profiles = await client.readOnboardProfiles();
+        const profile = profiles.find((p: any) => p.isCurrent);
+        if (!profile && profiles.length) throw new Error("Couldn't find the profile the mouse is running.");
+        if (!profile) return undefined;
         if (action === "liftOff") {
           const lod = ({ Low: 1, Medium: 2, High: 3 } as Record<string, number>)[value];
           if (!lod || !profile.dpiStages.some((stage: any) => stage.lod > 0)) throw new Error("This profile doesn't store a lift-off distance. Switch the mouse to host mode to change it.");
@@ -735,8 +737,10 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
         await client.setCurrentProfile(profile.sector);
         return typeof value === "number" ? value : { x: Math.round(value.x), y: Math.round(value.y) };
       });
-      patchManual(applied);
-      return JSON.stringify(applied);
+      if (applied !== undefined) {
+        patchManual(applied);
+        return JSON.stringify(applied);
+      }
     }
     switch (action) {
       case "dpi": {

@@ -186,7 +186,10 @@ impl AppView {
                     .iter()
                     .flat_map(|s| &s.controls)
                     .any(|c| c.id.starts_with("perf.stage.x."));
-                let profile_stages = r.onboard_profiles_writable && r.mode.as_deref() == Some("Onboard") && self.editing_profile().is_none();
+                let profile_stages = r.onboard_profiles_writable
+                    && r.mode.as_deref() == Some("Onboard")
+                    && self.editing_profile().is_none()
+                    && self.onboard().is_none_or(|list| !list.profiles.is_empty());
                 if profile_stages {
                     let running = self.onboard().and_then(|list| list.profiles.iter().find(|p| p.is_current && p.crc_valid));
                     let unread = self.onboard().is_none() && !self.devices.onboard_loading;
