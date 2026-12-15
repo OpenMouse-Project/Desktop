@@ -787,7 +787,7 @@ fn compute_battery_insights(
         .filter(|s| s.at >= now.saturating_sub(RETENTION_SECS) && s.at <= now.saturating_add(60))
         .collect();
     let step = finest_step(&window, |s| !s.charging && !s.full);
-    let use_mode = window.last().is_some_and(|s| s.used.is_some()) || drain_rate(&window, true, step).is_some();
+    let use_mode = window.iter().rev().take(2).any(|s| s.used.is_some()) || drain_rate(&window, true, step).is_some();
     let drain_per_hour = drain_rate(&window, use_mode, step).filter(|_| step <= 10.0);
     let est_remaining_secs = match (charging, current_percent, drain_per_hour) {
         (false, Some(pct), Some(rate)) => {
@@ -1990,6 +1990,16 @@ mod tests {
         samples[1].used = Some(1800);
         let rate = drain(&samples).expect("drain rate");
         assert!((rate - 2.0).abs() < 0.01, "unexpected rate: {rate}");
+    }
+
+    #[test]
+    fn keeps_use_mode_over_the_first_reading_after_a_restart() {
+        let mut samples = vec![sample(T0, 100.0, false)];
+        samples.extend([97.0, 94.0, 90.0].iter().enumerate().map(|(i, &p)| used_sample(T0 + (i as u64 + 1) * 1200, p, 1000)));
+        samples.push(sample(T0 + 4800, 89.0, false));
+        assert_eq!(drain(&samples), None);
+        samples.push(sample(T0 + 6000, 89.0, false));
+        assert!(drain(&samples).is_some());
     }
 
     #[test]
