@@ -276,6 +276,14 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
         { profile: 1 },
       ).catch(() => null);
     }
+    // A light battery re-read skips the Nape layer read above; don't let it
+    // evict the cached keymap the Nape controls read from this status cache.
+    if (light) {
+      const prior = lastStatus.get(key) as any;
+      if (prior?.napeKeymap !== undefined && (device.status as any).napeKeymap === undefined) {
+        (device.status as any).napeKeymap = prior.napeKeymap;
+      }
+    }
     lastStatus.set(key, device.status);
     lastCaps.set(key, caps);
     return JSON.stringify({

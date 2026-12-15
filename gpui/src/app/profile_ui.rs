@@ -17,15 +17,38 @@ fn patch_applied_controls(view: &mut AppView, key: &str, applied: &serde_json::V
     let TileStatus::Connected(r) = &mut tile.status else { return };
     // A dpi write changes the ACTIVE stage's value (setDpi semantics), which
     // is what its stage control shows; keep it in step or a later
-    // snapshot/restore would offer the pre-apply value as current.
+    // snapshot/restore would offer the pre-apply value as current. Only as
+    // a fallback: a confirmed perf.stage.x value for that stage was written
+    // after the dpi write and must not be overwritten by it.
     if let Some(dpi) = applied.get("dpi").and_then(|d| d.as_f64()) {
-        let active = r.tabs.controls().find(|c| c.id == "perf.dpiStage").and_then(|c| c.current.as_u64());
-        if let Some(active) = active {
-            patches.insert(format!("perf.stage.x.{active}"), serde_json::json!(dpi));
+        if let Some(active) = r.tabs.controls().find(|c| c.id == "perf.dpiStage").and_then(|c| c.current.as_u64()) {
+            let stage_id = format!("perf.stage.x.{active}");
+            if !patches.contains_key(&stage_id) {
+                patches.insert(stage_id, serde_json::json!(dpi));
+            }
         }
     }
     if patches.is_empty() {
         return;
+    }
+    // The readout's headline DPI is the final active stage's value: a stage
+    // switch, an active-stage edit, or a dpi write can each change it, and
+    // patch_readout only saw the dpi field. Snapshots read r.dpi, so
+    // refresh it from the confirmed stage table (patched values first,
+    // then the tile's existing stage rows).
+    let final_active = patches
+        .get("perf.dpiStage")
+        .and_then(|v| v.as_u64())
+        .or_else(|| r.tabs.controls().find(|c| c.id == "perf.dpiStage").and_then(|c| c.current.as_u64()));
+    if let Some(active) = final_active {
+        let stage_id = format!("perf.stage.x.{active}");
+        let value = patches
+            .get(&stage_id)
+            .and_then(|v| v.as_f64())
+            .or_else(|| r.tabs.controls().find(|c| c.id == stage_id).and_then(|c| c.current.as_f64()));
+        if let Some(value) = value {
+            r.dpi = Some(value);
+        }
     }
     for section in [
         &mut r.tabs.performance,
@@ -42,6 +65,10 @@ fn patch_applied_controls(view: &mut AppView, key: &str, applied: &serde_json::V
             }
         }
     }
+    // Sliders cache their position (and slider_live) at creation and prefer
+    // it over c.current, so drop this device's cached sliders to rebuild
+    // them from the confirmed values, as show_read_back does.
+    view.reset_sliders(key);
 }
 
 fn snapshot_lighting(spec: &crate::hid::LightingSpec) -> Option<serde_json::Value> {
@@ -749,6 +776,29 @@ impl AppView {
                 {
                     executor.timer(std::time::Duration::from_millis(100)).await;
                 }
+                // The wait can outlive the transition that queued this
+                // apply (game closed, focus moved on, restore superseded):
+                // revalidate before writing anything. A stale apply is
+                // dropped — inflight cleared and profiles resynced, which
+                // runs the restore/orphan cleanup the write would have —
+                // instead of landing the old profile on the device.
+                let eligible = view.update(cx, |v: &mut Self, _| {
+                    let connected = v.connected_devices().iter().any(|(k, _)| *k == key);
+                    let wanted = if game_id.is_empty() {
+                        crate::profiles::restores().get(&key).is_some()
+                            && !v.profile_overrides.iter().any(|o| o.device == key)
+                    } else {
+                        v.in_force(&game_id, &profile)
+                    };
+                    connected && wanted
+                });
+                if !matches!(eligible, Ok(true)) {
+                    let _ = view.update(cx, |v: &mut Self, cx| {
+                        v.profile_inflight.retain(|(g, d)| !(g == &game_id && d == &key));
+                        v.sync_running_profiles(cx);
+                    });
+                    return;
+                }
             }
             let result = service.apply_profile(&key, profile.to_js()).await;
             let _ = view.update(cx, |v: &mut Self, cx| {
@@ -779,14 +829,21 @@ impl AppView {
                         // after the write, i.e. input dead for seconds after
                         // every profile landing. Lighting profiles still
                         // read back: their values are confirmed separately
-                        // and are not part of `applied`.
+                        // and are not part of `applied`. Structural
+                        // stage-count changes also read back: they add or
+                        // remove stage rows, which patching the tile's
+                        // existing controls cannot rebuild.
                         let all_recorded = profile.controls.keys().all(|id| {
                             applied
                                 .get("controls")
                                 .and_then(|c| c.as_object())
                                 .is_some_and(|c| c.contains_key(id))
                         });
-                        if (key == "1d57:fa55" || key == "1d57:fa60") && profile.lighting.is_none() && all_recorded {
+                        if (key == "1d57:fa55" || key == "1d57:fa60")
+                            && profile.lighting.is_none()
+                            && all_recorded
+                            && !profile.controls.contains_key("perf.stageCount")
+                        {
                             skip_read_back = true;
                             patch_applied_controls(v, &key, &applied);
                         }

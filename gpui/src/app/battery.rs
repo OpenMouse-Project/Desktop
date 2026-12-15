@@ -1037,6 +1037,25 @@ impl AppView {
                     }
                 }
                 for key in keys {
+                    // The idle wait (and any earlier key's read) takes
+                    // seconds, so the conditions sampled above may be
+                    // stale by now: a game may have come to the front or
+                    // a write may have started. Recheck before each
+                    // connection, and keep the refresh due when deferring.
+                    let blocked = view.update(cx, |v: &mut Self, _| {
+                        v.devices.writing.is_some()
+                            || v.devices.tab == DeviceTab::Buttons && v.devices.open.is_some()
+                            || v.focused_game.is_some()
+                            || !v.profile_overrides.is_empty()
+                    });
+                    if !matches!(blocked, Ok(false)) {
+                        if full_due {
+                            if let Some(t) = last_full.checked_sub(REFRESH) {
+                                last_full = t;
+                            }
+                        }
+                        break;
+                    }
                     let error = match service.connect_battery(&key).await {
                         Ok(Ok(device)) => {
                             let readout = DeviceReadout::from_status(&device.status, None, Default::default());
