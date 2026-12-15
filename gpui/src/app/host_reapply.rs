@@ -32,6 +32,8 @@ fn drifted(base: &GameProfile, status: &Value) -> bool {
     let num = |k: &str| status.get(k).and_then(Value::as_f64);
     status.get("deviceMode").and_then(Value::as_str) == Some("Onboard")
         || base.dpi.zip(num("dpi")).is_some_and(|(a, b)| (a - b).abs() >= 0.5)
+        || (status.get("supportsSeparateDpiAxes").and_then(Value::as_bool) == Some(true)
+            && base.dpi_y.or(base.dpi).zip(num("dpiY")).is_some_and(|(a, b)| (a - b).abs() >= 0.5))
         || base.lod.as_deref().zip(status.get("liftOffDistance").and_then(Value::as_str)).is_some_and(|(a, b)| a != b)
 }
 
@@ -249,6 +251,17 @@ mod tests {
         assert!(!drifted(&base(), &json!({ "deviceMode": "Onboard", "dpi": 800, "ui": { "settingsReady": false } })));
         assert!(!drifted(&base(), &json!({ "dpi": 1600, "pollingRateHz": 2000 })));
         assert!(drifted(&base(), &json!({ "dpi": 800 })));
+    }
+
+    #[test]
+    fn a_changed_y_axis_drifts_only_on_a_mouse_that_reports_it() {
+        let split = GameProfile { dpi: Some(800.0), dpi_y: Some(400.0), ..Default::default() };
+        let axes = |x: u32, y: u32| json!({ "deviceMode": "Host", "dpi": x, "dpiY": y, "supportsSeparateDpiAxes": true });
+        assert!(drifted(&split, &axes(800, 800)));
+        assert!(!drifted(&split, &axes(800, 400)));
+        assert!(!drifted(&split, &json!({ "deviceMode": "Host", "dpi": 800, "dpiY": 0 })));
+        assert!(drifted(&base(), &axes(1600, 800)));
+        assert!(!drifted(&base(), &axes(1600, 1600)));
     }
 
     #[test]
