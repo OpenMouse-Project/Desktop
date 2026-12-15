@@ -218,6 +218,15 @@ async function readInitialStatus(
   }
 }
 
+function dpiOptionsOf(client: SupportedClient): number[] | undefined {
+  try {
+    const options = (client as unknown as { getDpiOptions?: () => unknown }).getDpiOptions?.();
+    return Array.isArray(options) ? options : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 async function connectToInterfaceLocked(info: HidInterfaceInfo, configuration: boolean): Promise<ConnectedDevice> {
   const attempts: string[] = [];
   const candidates = candidatesForDevice(info);
@@ -231,6 +240,7 @@ async function connectToInterfaceLocked(info: HidInterfaceInfo, configuration: b
     try {
       await withTimeout(client.open(), OPEN_TIMEOUT_MS, `${name}.open()`);
       const status = await readInitialStatus(info, client, name, configuration);
+      if (candidate.brand !== "Logitech") Object.assign(status, { dpiOptions: dpiOptionsOf(client) });
       await client.close().catch(() => undefined);
       return { key: info.key, brand: candidate.brand, status, driver: name };
     } catch (error) {

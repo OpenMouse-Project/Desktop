@@ -229,6 +229,10 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
         Object.assign(bounds, { min: sorted[0], max: sorted[sorted.length - 1], step: Math.min(...gaps), options: sorted });
       }
       if (status.onboardProfileFormat) status.onboardProfileFormat.factory = factoryDirectoryForFormat(status.onboardProfileFormat.id, 255) !== null;
+    } else if (Array.isArray((device.status as any).dpiOptions)) {
+      const status = device.status as any;
+      status.dpiOptions = status.dpiOptions.filter((dpi: number) => dpi >= bounds.min && dpi <= bounds.max).sort((a: number, b: number) => a - b);
+      Object.assign(bounds, { options: status.dpiOptions });
     }
     const presets = attackShark ? [400, 800, 1600, 3200, 6400, 12800, 22000] : razer ? [400, 800, 1600, 3200, 6400, 8000] : DPI_PRESETS;
     // What the stage editor needs to know about this device (see dpi-stages.ts).
@@ -450,6 +454,11 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
         }
       }
     };
+    const options = status.dpiOptions as number[] | undefined;
+    if (options?.length && typeof profile.dpi === "number") {
+      profile.dpi = snapDpi(options, profile.dpi);
+      if (typeof profile.dpiY === "number") profile.dpiY = snapDpi(options, profile.dpiY);
+    }
     try {
       await applyGameProfile(candidate.info, profile, (patch) => {
         Object.assign(applied, patch);
@@ -673,7 +682,7 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
     }
     const onboard = lastStatus.get(key);
     const options: number[] | undefined = onboard?.dpiOptions;
-    if (brand === "Logitech" && action === "dpi" && options?.length) {
+    if (action === "dpi" && options?.length) {
       const snap = (v: number, from: unknown) => snapDpi(options, v, typeof from === "number" ? from : undefined);
       value = typeof value === "number" ? snap(value, onboard.dpi) : { ...value, x: snap(value.x, onboard.dpi), y: snap(value.y, onboard.dpiY ?? onboard.dpi) };
       onboard.dpi = typeof value === "number" ? value : value.x;

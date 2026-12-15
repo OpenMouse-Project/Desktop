@@ -3,6 +3,7 @@
 // colours, and which one is active. What is offered depends on what the driver
 // that answered can write; the rules follow the web app's DPI card.
 
+import { snapDpi } from "@openmouse/protocol/logitech";
 import { candidatesForDevice, createCandidateClient } from "./native-hid/brands";
 import type { HidInterfaceInfo } from "./native-hid/tauri-hid-device";
 import { callClientMethod } from "./generic-write";
@@ -164,7 +165,10 @@ export const isStageControl = (id: string) => /^perf\.(stage|stageColor|stageCou
 export async function writeStage(info: HidInterfaceInfo, status: any, id: string, value: unknown): Promise<void> {
   const support: StageSupport = status.stageSupport ?? NO_STAGE_SUPPORT;
   const limits = limitsOf(status, status.dpiLimits ?? { min: 50, max: 30000, step: 50 });
-  const dpi = () => Math.min(limits.max, Math.max(limits.min, Math.round(Number(value) / limits.step) * limits.step));
+  const options: number[] | undefined = status.dpiOptions;
+  const dpi = () => options?.length
+    ? snapDpi(options, Number(value))
+    : Math.min(limits.max, Math.max(limits.min, Math.round(Number(value) / limits.step) * limits.step));
   const [, kind, ...rest] = id.split(".");
   const index = Number(rest[rest.length - 1] ?? 0);
 
