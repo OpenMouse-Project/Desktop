@@ -927,7 +927,9 @@ impl AppView {
                 charging: r.charging,
                 theme: self.settings.tray_battery_theme,
                 alert_threshold: self.settings.low_battery_threshold,
-                estimate: tray_estimate(&samples, now_unix(), level, r.charging),
+                estimate: (self.settings.tray_battery_estimate && !r.full)
+                    .then(|| tray_estimate(&samples, now_unix(), level, r.charging))
+                    .flatten(),
                 light_taskbar: crate::tray::light_taskbar(),
             })
         });

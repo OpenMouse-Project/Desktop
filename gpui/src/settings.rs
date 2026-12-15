@@ -139,6 +139,8 @@ struct StoredSettings {
     /// Show the active wireless mouse's battery in the system tray.
     #[serde(default = "default_true")]
     tray_battery_enabled: bool,
+    #[serde(default = "default_true")]
+    tray_battery_estimate: bool,
     /// Visual style of the tray battery icon.
     #[serde(default = "default_tray_battery_theme")]
     tray_battery_theme: String,
@@ -230,6 +232,7 @@ impl Default for StoredSettings {
             obs_show_battery: true,
             obs_theme: default_obs_theme(),
             tray_battery_enabled: true,
+            tray_battery_estimate: true,
             tray_battery_theme: default_tray_battery_theme(),
             tray_pinned: false,
             low_battery_alert: true,
@@ -286,6 +289,7 @@ pub struct Settings {
     pub obs_show_battery: bool,
     pub obs_theme: String,
     pub tray_battery_enabled: bool,
+    pub tray_battery_estimate: bool,
     pub tray_battery_theme: TrayBatteryTheme,
     pub tray_pinned: bool,
     pub low_battery_alert: bool,
@@ -386,6 +390,7 @@ impl Settings {
             obs_show_battery: stored.obs_show_battery,
             obs_theme: stored.obs_theme,
             tray_battery_enabled: stored.tray_battery_enabled,
+            tray_battery_estimate: stored.tray_battery_estimate,
             tray_battery_theme: TrayBatteryTheme::parse(&stored.tray_battery_theme),
             tray_pinned: stored.tray_pinned,
             low_battery_alert: stored.low_battery_alert,
@@ -440,6 +445,7 @@ impl Settings {
             obs_show_battery: obs_cfg.get_bool(crate::plugins::obs::SETTING_SHOW_BATTERY, true),
             obs_theme: obs_cfg.get_str(crate::plugins::obs::SETTING_THEME, "card").to_string(),
             tray_battery_enabled: self.tray_battery_enabled,
+            tray_battery_estimate: self.tray_battery_estimate,
             tray_battery_theme: self.tray_battery_theme.as_str().to_string(),
             tray_pinned: self.tray_pinned,
             low_battery_alert: self.low_battery_alert,
