@@ -162,7 +162,7 @@ export function stageSections(status: any): Section[] {
 export const isStageControl = (id: string) => /^perf\.(stage|stageColor|stageCount|cpi)(\.|$)/.test(id);
 
 /** Writes one stage control and updates `status` to match. */
-export async function writeStage(info: HidInterfaceInfo, status: any, id: string, value: unknown): Promise<void> {
+export async function writeStage(info: HidInterfaceInfo, status: any, id: string, value: unknown): Promise<unknown> {
   const support: StageSupport = status.stageSupport ?? NO_STAGE_SUPPORT;
   const limits = limitsOf(status, status.dpiLimits ?? { min: 50, max: 30000, step: 50 });
   const options: number[] | undefined = status.dpiOptions;
@@ -192,7 +192,7 @@ export async function writeStage(info: HidInterfaceInfo, status: any, id: string
     const level = { ...status.eggCpiStages[index], [rest[0]!]: dpi() };
     await callClientMethod(info, "setCpiStage", index, level.x, level.y);
     status.eggCpiStages[index] = level;
-    return;
+    return level[rest[0]!];
   }
   const axis = rest[0] as "x" | "y";
   const next = dpi();
@@ -209,4 +209,5 @@ export async function writeStage(info: HidInterfaceInfo, status: any, id: string
   }
   if (axis === "y") status.dpiStagesY[index] = next;
   else status.dpiStages[index] = next;
+  return next;
 }
