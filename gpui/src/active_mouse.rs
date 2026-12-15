@@ -2,6 +2,7 @@
 //! system tray battery readout and the OBS overlay). No pointer coordinates or
 //! button history are retained; only its USB identity is kept.
 use futures::channel::mpsc;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
@@ -24,8 +25,25 @@ fn activity_now_ms() -> u64 {
     ACTIVITY_CLOCK.elapsed().as_millis() as u64
 }
 
-fn note_activity() {
-    LAST_ACTIVITY_MS.store(activity_now_ms(), Ordering::Relaxed);
+fn note_activity() -> u64 {
+    let now_ms = activity_now_ms();
+    LAST_ACTIVITY_MS.store(now_ms, Ordering::Relaxed);
+    now_ms
+}
+
+static USED: LazyLock<Mutex<HashMap<String, (u64, u64)>>> = LazyLock::new(Default::default);
+
+pub fn used_secs(key: &str) -> Option<u64> {
+    USED.lock().ok()?.get(key).map(|&(_, minutes)| minutes * 60)
+}
+
+#[cfg(any(windows, test))]
+fn credit(used: &mut HashMap<String, (u64, u64)>, key: &str, minute: u64) {
+    let (last, minutes) = used.entry(key.to_string()).or_insert((u64::MAX, 0));
+    if *last != minute {
+        *last = minute;
+        *minutes += 1;
+    }
 }
 
 /// True when no physical mouse movement or click has been seen for at least
@@ -100,6 +118,7 @@ mod win {
         // Fast-path handle cache so high-polling-rate mice (1k-8k Hz) avoid
         // HashMap lookups, String clones, and Mutex locks on every WM_INPUT.
         static LAST_HANDLE: Cell<usize> = const { Cell::new(0) };
+        static LAST_MINUTE: Cell<(usize, u64)> = const { Cell::new((0, 0)) };
     }
     static SHARED: Mutex<Option<Weak<Inner>>> = Mutex::new(None);
 
@@ -167,11 +186,19 @@ mod win {
                     let mouse = input.data.mouse;
                     // Empty reports and injected events do not switch devices.
                     if mouse.lLastX != 0 || mouse.lLastY != 0 || mouse.Anonymous.Anonymous.usButtonFlags != 0 {
-                        note_activity();
+                        let now_ms = note_activity();
                         let handle = input.header.hDevice as usize;
                         if LAST_HANDLE.with(|h| h.replace(handle) != handle) {
                             let key = NAMES.with(|names| names.borrow_mut().entry(handle).or_insert_with(|| name_for(input.header.hDevice)).clone());
                             set_last(Some(key.unwrap_or_default()));
+                        }
+                        let minute = now_ms / 60_000;
+                        if LAST_MINUTE.with(|m| m.replace((handle, minute)) != (handle, minute)) {
+                            NAMES.with(|names| {
+                                if let (Some(Some(key)), Ok(mut used)) = (names.borrow().get(&handle), USED.lock()) {
+                                    credit(&mut used, key, minute);
+                                }
+                            });
                         }
                     }
                 }
@@ -212,6 +239,19 @@ mod tests {
         assert_eq!(device_key(r"\\?\HID#vid_3367&pid_1964&mi_01&col02#instance"), Some("3367:1964".into()));
         assert_eq!(device_key("ROOT#RDP_MOU"), None);
         assert_eq!(device_key("VID_ZZZZ&PID_1234"), None);
+    }
+
+    #[test]
+    fn credit_counts_each_minute_once() {
+        let mut used = HashMap::new();
+        credit(&mut used, "046d:c547", 10);
+        credit(&mut used, "046d:c547", 10);
+        assert_eq!(used["046d:c547"].1, 1);
+        credit(&mut used, "046d:c547", 11);
+        assert_eq!(used["046d:c547"].1, 2);
+        credit(&mut USED.lock().expect("used minutes"), "test:credited", 3);
+        assert_eq!(used_secs("test:credited"), Some(60));
+        assert_eq!(used_secs("test:never"), None);
     }
     #[cfg(windows)]
     #[test]

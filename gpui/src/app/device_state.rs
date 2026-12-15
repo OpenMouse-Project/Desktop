@@ -208,6 +208,7 @@ pub(super) struct DeviceReadout {
     pub(super) surface: Option<String>,
     pub(super) battery: Option<f64>,
     pub(super) charging: bool,
+    pub(super) full: bool,
     pub(super) dpi: Option<f64>,
     pub(super) polling_hz: Option<f64>,
     pub(super) connection: Option<String>,
@@ -249,6 +250,7 @@ impl DeviceReadout {
                 .unwrap_or_default()
         };
         let ui_flag = |k: &str| s.get("ui").and_then(|u| u.get(k)).and_then(|v| v.as_bool()).unwrap_or(false);
+        let battery_state = s.get("batteryState").and_then(|v| v.as_str()).unwrap_or_default();
         Self {
             keyboard: s
                 .get("keyboardFeatures")
@@ -291,10 +293,8 @@ impl DeviceReadout {
             lod_options: strings("supportedLiftOffDistances"),
             surface: s.get("gamingSurfaceMode").and_then(|v| v.as_str()).map(str::to_string),
             battery: num("batteryPercent"),
-            charging: s
-                .get("batteryState")
-                .and_then(|v| v.as_str())
-                .is_some_and(|b| b.starts_with("Charging")),
+            charging: battery_state.starts_with("Charging") || battery_state == "Almost full",
+            full: battery_state == "Full",
             dpi: num("dpi"),
             polling_hz: num("pollingRateHz"),
             connection: s.get("connectionType").and_then(|v| v.as_str()).map(str::to_string),
@@ -322,5 +322,26 @@ impl DeviceReadout {
                 .filter(|s| !s.is_empty())
                 .map(str::to_string),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::DeviceReadout;
+
+    fn readout(state: &str) -> DeviceReadout {
+        DeviceReadout::from_status(&serde_json::json!({ "batteryState": state }), None, Default::default())
+    }
+
+    #[test]
+    fn readout_maps_full_and_almost_full() {
+        let almost = readout("Almost full");
+        assert!(almost.charging && !almost.full);
+        let full = readout("Full");
+        assert!(full.full && !full.charging);
+        let slow = readout("Charging slowly");
+        assert!(slow.charging && !slow.full);
+        let draining = readout("Discharging");
+        assert!(!draining.charging && !draining.full);
     }
 }
