@@ -21,6 +21,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf "${ANDROID_HOME:-$HOME/Library/Android/sdk}" "$HOME/.dotnet" /usr/local/share/dotnet "$RUNNER_TOOL_CACHE/CodeQL"
+          df -h /
+
       - uses: actions/setup-node@v4
         with:
           node-version: lts/*
