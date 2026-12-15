@@ -131,6 +131,7 @@ impl AppView {
         let kind = catalog.types.iter().find(|k| k.id == self.supported_kind).or(catalog.types.first());
         let (kind_id, label) = kind.map_or(("", "devices".to_string()), |k| (k.id.as_str(), k.label.clone()));
         let noun = label.to_lowercase();
+        let noun = crate::i18n::lookup(&noun).map(str::to_string).unwrap_or(noun);
         let list: Vec<&Device> = catalog.devices.iter().filter(|d| d.kind == kind_id).collect();
 
         let query = self.supported_search.as_ref().map(|(state, _)| state.read(cx).value().to_lowercase()).unwrap_or_default();
@@ -144,11 +145,19 @@ impl AppView {
         let brands = list.chunk_by(|a, b| a.brand == b.brand).count();
         let confirmed = list.iter().filter(|d| d.confirmed()).count();
         let summary = if confirmed == list.len() {
-            format!("{} {noun} from {brands} brands work with OpenMouse. Plug one in and it shows up on Overview.", list.len())
+            crate::i18n::tf(
+                "{n} {noun} from {brands} brands work with OpenMouse. Plug one in and it shows up on Overview.",
+                &[("n", &list.len().to_string()), ("noun", &noun), ("brands", &brands.to_string())],
+            )
         } else {
-            format!(
-                "{} {noun} from {brands} brands. {confirmed} are confirmed on real hardware; the rest have a driver that still needs a hardware test.",
-                list.len()
+            crate::i18n::tf(
+                "{n} {noun} from {brands} brands. {confirmed} are confirmed on real hardware; the rest have a driver that still needs a hardware test.",
+                &[
+                    ("n", &list.len().to_string()),
+                    ("noun", &noun),
+                    ("brands", &brands.to_string()),
+                    ("confirmed", &confirmed.to_string()),
+                ],
             )
         };
         let header = h_flex()
@@ -194,7 +203,7 @@ impl AppView {
             .child(kinds);
 
         let mut brand_row = h_flex().flex_wrap().gap_2().child(
-            filter_button("brand-all".into(), format!("All {}", hits.len()), picked.is_none(), cx).on_click(cx.listener(
+            filter_button("brand-all".into(), crate::i18n::tf("All {n}", &[("n", &hits.len().to_string())]), picked.is_none(), cx).on_click(cx.listener(
                 |this, _, _, cx| {
                     this.supported_brand = None;
                     cx.notify();
@@ -236,7 +245,7 @@ impl AppView {
         }
         if hidden_brands > 0 {
             brand_row = brand_row.child(
-                div().text_xs().text_color(muted).child(format!("and {hidden_brands} more brands, search to find them")),
+                div().text_xs().text_color(muted).child(crate::i18n::tf("and {n} more brands, search to find them", &[("n", &hidden_brands.to_string())])),
             );
         }
 
@@ -259,7 +268,7 @@ impl AppView {
                     .items_center()
                     .gap_2()
                     .py_8()
-                    .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(format!("No supported {noun} match")))
+                    .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(crate::i18n::tf("No supported {noun} match", &[("noun", &noun)])))
                     .child(
                         div()
                             .text_sm()
@@ -284,9 +293,15 @@ impl AppView {
             let visible = &shown[..shown.len().min(MAX_MODELS)];
             if filtering || visible.len() < shown.len() {
                 let note = if visible.len() < shown.len() {
-                    format!("Showing the first {} of {} {noun}. Search or pick a brand to see the rest.", visible.len(), shown.len())
+                    crate::i18n::tf(
+                        "Showing the first {shown} of {total} {noun}. Search or pick a brand to see the rest.",
+                        &[("shown", &visible.len().to_string()), ("total", &shown.len().to_string()), ("noun", &noun)],
+                    )
                 } else {
-                    format!("Showing {} of {}", shown.len(), list.len())
+                    crate::i18n::tf(
+                        "Showing {shown} of {total}",
+                        &[("shown", &shown.len().to_string()), ("total", &list.len().to_string())],
+                    )
                 };
                 results = results.child(
                     h_flex()

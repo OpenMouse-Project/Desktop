@@ -4,6 +4,73 @@
 
 use super::*;
 
+/// Reflects the values a profile apply confirmed (`applied`, from JS — see
+/// `applyProfile` in `js/entry.ts`) onto a tile's tab controls, so the next
+/// snapshot/restore reads what the device holds without a re-read.
+fn patch_applied_controls(view: &mut AppView, key: &str, applied: &serde_json::Value) {
+    let mut patches: std::collections::BTreeMap<String, serde_json::Value> = applied
+        .get("controls")
+        .and_then(|c| c.as_object())
+        .map(|c| c.iter().map(|(id, value)| (id.clone(), value.clone())).collect())
+        .unwrap_or_default();
+    let Some(tile) = view.devices.tiles.iter_mut().find(|t| t.key == key) else { return };
+    let TileStatus::Connected(r) = &mut tile.status else { return };
+    // A dpi write changes the ACTIVE stage's value (setDpi semantics), which
+    // is what its stage control shows; keep it in step or a later
+    // snapshot/restore would offer the pre-apply value as current. Only as
+    // a fallback: a confirmed perf.stage.x value for that stage was written
+    // after the dpi write and must not be overwritten by it.
+    if let Some(dpi) = applied.get("dpi").and_then(|d| d.as_f64()) {
+        if let Some(active) = r.tabs.controls().find(|c| c.id == "perf.dpiStage").and_then(|c| c.current.as_u64()) {
+            let stage_id = format!("perf.stage.x.{active}");
+            if !patches.contains_key(&stage_id) {
+                patches.insert(stage_id, serde_json::json!(dpi));
+            }
+        }
+    }
+    if patches.is_empty() {
+        return;
+    }
+    // The readout's headline DPI is the final active stage's value: a stage
+    // switch, an active-stage edit, or a dpi write can each change it, and
+    // patch_readout only saw the dpi field. Snapshots read r.dpi, so
+    // refresh it from the confirmed stage table (patched values first,
+    // then the tile's existing stage rows).
+    let final_active = patches
+        .get("perf.dpiStage")
+        .and_then(|v| v.as_u64())
+        .or_else(|| r.tabs.controls().find(|c| c.id == "perf.dpiStage").and_then(|c| c.current.as_u64()));
+    if let Some(active) = final_active {
+        let stage_id = format!("perf.stage.x.{active}");
+        let value = patches
+            .get(&stage_id)
+            .and_then(|v| v.as_f64())
+            .or_else(|| r.tabs.controls().find(|c| c.id == stage_id).and_then(|c| c.current.as_f64()));
+        if let Some(value) = value {
+            r.dpi = Some(value);
+        }
+    }
+    for section in [
+        &mut r.tabs.performance,
+        &mut r.tabs.buttons,
+        &mut r.tabs.advanced,
+        &mut r.tabs.receiver,
+        &mut r.tabs.keyboard_lighting,
+    ] {
+        for s in section.iter_mut() {
+            for c in s.controls.iter_mut() {
+                if let Some(value) = patches.get(&c.id) {
+                    c.current = value.clone();
+                }
+            }
+        }
+    }
+    // Sliders cache their position (and slider_live) at creation and prefer
+    // it over c.current, so drop this device's cached sliders to rebuild
+    // them from the confirmed values, as show_read_back does.
+    view.reset_sliders(key);
+}
+
 fn snapshot_lighting(spec: &crate::hid::LightingSpec) -> Option<serde_json::Value> {
     let mut obj = serde_json::Map::new();
     if let Some(m) = &spec.mode {
@@ -388,7 +455,7 @@ impl AppView {
             .filter_map(|(key, _)| self.profile_for(id, key))
             .any(|p| p.is_meaningful() && !p.auto_apply);
         if notice {
-            let text = format!("{} has a profile - apply it in Games", self.game_name(id));
+            let text = crate::i18n::tf("{name} has a profile - apply it in Games", &[("name", &self.game_name(id))]);
             self.announce(text, false, true, cx);
         }
         // A focused game launching with a focus-only auto-apply profile
@@ -537,8 +604,11 @@ impl AppView {
                 continue;
             }
             let text = match closed {
-                Some((name, why)) => format!("{name} {why} - defaults restored"),
-                None => "Defaults restored".to_string(),
+                Some((name, why)) => crate::i18n::tf(
+                    "{name} {why} - defaults restored",
+                    &[("name", name), ("why", crate::i18n::lookup(why).unwrap_or(why))],
+                ),
+                None => crate::i18n::t("Defaults restored").to_string(),
             };
             self.profile_inflight.push((String::new(), device.clone()));
             self.apply_profile_inner("", closed.map_or("default", |(name, _)| name), &device, restore.clone(), None, Some(text), true, cx);
@@ -607,7 +677,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         let Some(r) = self.connected_devices().into_iter().find(|(k, _)| k == device).map(|(_, r)| r) else {
-            self.announce("Connect this device to apply a profile.".into(), true, auto, cx);
+            self.announce(crate::i18n::t("Connect this device to apply a profile.").into(), true, auto, cx);
             return;
         };
         let name = self.game_name(game_id);
@@ -679,7 +749,11 @@ impl AppView {
         if auto {
             self.profile_inflight.push((game_id.to_string(), device.to_string()));
         }
-        self.apply_profile_inner(game_id, &name, device, profile, override_, Some(if auto { format!("{name} profile applied") } else { format!("Applied \"{name}\" profile - {described}.") }), auto, cx);
+        self.apply_profile_inner(game_id, &name, device, profile, override_, Some(if auto {
+                crate::i18n::tf("{name} profile applied", &[("name", &name)])
+            } else {
+                crate::i18n::tf("Applied \"{name}\" profile - {described}.", &[("name", &name), ("described", &described)])
+            }), auto, cx);
     }
 
     pub(super) fn apply_profile_inner(
@@ -696,6 +770,43 @@ impl AppView {
         let (game_id, name, key) = (game_id.to_string(), name.to_string(), device.to_string());
         let service = self.hid_service();
         cx.spawn(async move |view, cx| {
+            if overlay {
+                // An auto apply/restore is one confirmed device transaction
+                // the receiver stalls input for (seconds on the X11). Land
+                // it between slides, not mid-slide or mid-click: wait for
+                // the physical mouse to quiet down, capped so a constantly
+                // moving mouse cannot starve the transition forever.
+                let executor = cx.background_executor().clone();
+                let started = std::time::Instant::now();
+                while started.elapsed() < std::time::Duration::from_millis(2500)
+                    && !crate::active_mouse::quiet_for(std::time::Duration::from_millis(600))
+                {
+                    executor.timer(std::time::Duration::from_millis(100)).await;
+                }
+                // The wait can outlive the transition that queued this
+                // apply (game closed, focus moved on, restore superseded):
+                // revalidate before writing anything. A stale apply is
+                // dropped — inflight cleared and profiles resynced, which
+                // runs the restore/orphan cleanup the write would have —
+                // instead of landing the old profile on the device.
+                let eligible = view.update(cx, |v: &mut Self, _| {
+                    let connected = v.connected_devices().iter().any(|(k, _)| *k == key);
+                    let wanted = if game_id.is_empty() {
+                        crate::profiles::restores().get(&key).is_some()
+                            && !v.profile_overrides.iter().any(|o| o.device == key)
+                    } else {
+                        v.in_force(&game_id, &profile)
+                    };
+                    connected && wanted
+                });
+                if !matches!(eligible, Ok(true)) {
+                    let _ = view.update(cx, |v: &mut Self, cx| {
+                        v.profile_inflight.retain(|(g, d)| !(g == &game_id && d == &key));
+                        v.sync_running_profiles(cx);
+                    });
+                    return;
+                }
+            }
             let result = service.apply_profile(&key, profile.to_js()).await;
             let _ = view.update(cx, |v: &mut Self, cx| {
                 v.profile_inflight.retain(|(g, d)| !(g == &game_id && d == &key));
@@ -703,6 +814,7 @@ impl AppView {
                 let running = v.in_force(&game_id, &profile);
                 let orphaned = override_.is_some() && !running;
                 let restored = restoring && matches!(result, Ok(Ok(_)));
+                let mut skip_read_back = false;
                 match result {
                     Ok(Ok(applied)) => {
                         for (field, action) in [
@@ -714,6 +826,33 @@ impl AppView {
                             if let Some(value) = applied.get(field) {
                                 v.patch_readout(&key, action, value, cx);
                             }
+                        }
+                        // X11 (wired 0xfa55 / receiver 0xfa60): the apply's
+                        // batched edit was ACK-confirmed by the device and
+                        // JS returned every confirmed value, so patch the
+                        // tile from them and skip the read-back below. That
+                        // read-back is a full connect — on this receiver a
+                        // second, multi-second configuration scan right
+                        // after the write, i.e. input dead for seconds after
+                        // every profile landing. Lighting profiles still
+                        // read back: their values are confirmed separately
+                        // and are not part of `applied`. Structural
+                        // stage-count changes also read back: they add or
+                        // remove stage rows, which patching the tile's
+                        // existing controls cannot rebuild.
+                        let all_recorded = profile.controls.keys().all(|id| {
+                            applied
+                                .get("controls")
+                                .and_then(|c| c.as_object())
+                                .is_some_and(|c| c.contains_key(id))
+                        });
+                        if (key == "1d57:fa55" || key == "1d57:fa60")
+                            && profile.lighting.is_none()
+                            && all_recorded
+                            && !profile.controls.contains_key("perf.stageCount")
+                        {
+                            skip_read_back = true;
+                            patch_applied_controls(v, &key, &applied);
                         }
                         // Only take over once the write is confirmed to have landed.
                         if let Some(o) = override_.filter(|_| running) {
@@ -730,25 +869,39 @@ impl AppView {
                     }
                     Ok(Err(_)) | Err(_) if overlay => {
                         crate::logging::log(&format!("[profiles] couldn't apply {name} on {key}: {result:?}"));
-                        v.announce(format!("Couldn't apply {name} profile"), true, true, cx);
+                        v.announce(crate::i18n::tf("Couldn't apply {name} profile", &[("name", &name)]), true, true, cx);
                     }
                     Ok(Err(error)) => {
-                        let problem = crate::write_safety::problem(&error);
-                        v.announce(format!("Couldn't apply \"{name}\" profile. {problem}"), true, overlay, cx);
+                        let problem = { let p = crate::write_safety::problem(&error); crate::i18n::lookup(&p).map(str::to_string).unwrap_or(p) };
+                        v.announce(crate::i18n::tf("Couldn't apply \"{name}\" profile. {problem}", &[("name", &name), ("problem", &problem)]), true, overlay, cx);
                     }
                     Err(_) => {
-                        let problem = crate::write_safety::problem("device runtime stopped");
-                        v.announce(format!("Couldn't apply \"{name}\" profile. {problem}"), true, overlay, cx);
+                        let problem = { let p = crate::write_safety::problem("device runtime stopped"); crate::i18n::lookup(&p).map(str::to_string).unwrap_or(p) };
+                        v.announce(crate::i18n::tf("Couldn't apply \"{name}\" profile. {problem}", &[("name", &name), ("problem", &problem)]), true, overlay, cx);
                     }
                 }
                 if orphaned || restored {
                     if key.starts_with("mock:") {
                         v.sync_running_profiles(cx);
+                    } else if skip_read_back {
+                        // No read-back follows to trigger the sync; do it
+                        // now, as read_back's completion would have.
+                        v.devices.sync_after_read.remove(&key);
+                        v.sync_running_profiles(cx);
                     } else {
                         v.devices.sync_after_read.insert(key.clone());
                     }
                 }
-                v.read_back(&key, Vec::new(), cx);
+                if skip_read_back {
+                    // Invalidate any older pending read-back timer so it doesn't
+                    // run a scan or compare against pre-apply expectations.
+                    *v.devices.write_rounds.entry(key.clone()).or_default() += 1;
+                    crate::logging::log(&format!(
+                        "[profiles] {name} on {key}: confirmed values patched, skipping the X11 read-back scan"
+                    ));
+                } else {
+                    v.read_back(&key, Vec::new(), cx);
+                }
             });
         })
         .detach();
@@ -847,7 +1000,7 @@ impl AppView {
             (Some(exe), true) => format!("{exe} · {}", active_profile.describe()),
             (Some(exe), false) => exe,
             (None, true) => active_profile.describe(),
-            (None, false) => "No overrides yet".to_string(),
+            (None, false) => crate::i18n::t("No overrides yet").to_string(),
         };
 
         let mut toolbar = h_flex()
@@ -950,7 +1103,7 @@ impl AppView {
                             .ghost()
                             .icon(IconName::ArrowLeft)
                             .tooltip(crate::i18n::t("Back to games"))
-                            .accessibility_label("Back to games")
+                            .accessibility_label(crate::i18n::t("Back to games"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.profile_editor = None;
                                 this.control_sliders.clear();
@@ -977,8 +1130,8 @@ impl AppView {
                 let key = tile.key.clone();
                 let has_profile = self.profiles.get(game_id, &tile.key).is_some_and(|p| p.is_meaningful());
                 let label = match (tile.name.as_str(), tile.display_brand.as_str()) {
-                    ("", "") => "Unknown device".to_string(),
-                    ("", brand) => format!("{brand} device"),
+                    ("", "") => crate::i18n::t("Unknown device").to_string(),
+                    ("", brand) => crate::i18n::tf("{brand} device", &[("brand", brand)]),
                     (name, _) => name.to_string(),
                 };
                 row = row.child(self.chip(

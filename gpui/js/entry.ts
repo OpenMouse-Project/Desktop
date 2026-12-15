@@ -199,7 +199,7 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
     if (isMockKey(key)) return JSON.stringify(mockKeyboardOp(action, args, key));
     return JSON.stringify(await keyboardOp(candidate.info, action, args));
   },
-  async connect(key: string): Promise<string> {
+  async connect(key: string, light = false): Promise<string> {
     await quiet(key);
     const candidate = await resolveCandidate(key);
     const mock = isMockKey(key);
@@ -209,7 +209,7 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
       if (key === "mock:mchose") mocked.tabs.advanced.unshift(...(mockMchoseSections() as any[]));
       return JSON.stringify(mocked);
     }
-    const device = mock ? { key, brand: mockBrand(key), driver: "Mock", status: mockStatus(key) as any } : await connectToInterface(candidate.info);
+    const device = mock ? { key, brand: mockBrand(key), driver: "Mock", status: mockStatus(key) as any } : await connectToInterface(candidate.info, light ? { configuration: false } : undefined);
     const caps = mock ? ({ sleepTimeouts: null, lowPowerThresholds: null, debounceMaxMs: null, debounceOptions: null, dpiMax: 26000 } as any) : deviceCapabilities(candidate.info);
     // Fallback DPI limits and presets per brand, as DevicePerformanceTab.tsx has
     // them: the device's own limits win (dpiBounds), these cover drivers that
@@ -221,7 +221,7 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
       max: attackShark ? 22000 : razer ? 8500 : DPI_MAX,
       step: attackShark ? 50 : razer ? 100 : DPI_STEP,
     });
-    if (!mock && device.brand === "Logitech") {
+    if (!light && !mock && device.brand === "Logitech") {
       const status = device.status as any;
       const needButtons = status.onboardProfileFormat?.supported !== true;
       const needMacroSupport = status.onboardProfileFormat?.supported === true;
@@ -257,21 +257,39 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
     });
     // The Nape layer being edited, which reading the status does not include.
     const methods: string[] = (device.status as any).methods;
-    if (methods.includes("readLayerKeymap")) {
+    if (!light && methods.includes("readLayerKeymap")) {
       const layer = napeEditedLayer(device.status, writtenTo(key));
       (device.status as any).napeKeymap = await readNapeLayer(candidate.info, layer).catch(() => null);
     }
     // Razer mice with a structured class 0x02 button layout (Basilisk, Naga,
     // DeathAdder, Viper, Cobra, Orochi) read their live assignments on connect
     // when they are not already using the legacy `razerButtonMappings` picker.
-    if (!mock && device.brand === "Razer" && (device.status as any).razerButtonLayout && !(device.status as any).razerButtonMappings) {
+    if (!light && !mock && device.brand === "Razer" && (device.status as any).razerButtonLayout && !(device.status as any).razerButtonMappings) {
       (device.status as any).razerLayoutButtons = await genericCall(
         candidate.info,
         "readLayoutButtonActions",
         { profile: 1 },
       ).catch(() => null);
     }
-    lastOnboardProfile.delete(key);
+    if (!light) {
+      lastOnboardProfile.delete(key);
+    } else {
+      // A light battery re-read skips the per-brand extra reads above; don't let
+      // it evict cached metadata that other controls read from this status cache.
+      const prior = lastStatus.get(key) as any;
+      for (const field of [
+        "dpiOptions",
+        "napeKeymap",
+        "logitechButtons",
+        "logitechMacroSupport",
+        "logitechPersistentButtons",
+        "razerLayoutButtons",
+      ]) {
+        if (prior?.[field] !== undefined && (device.status as any)[field] === undefined) {
+          (device.status as any)[field] = prior[field];
+        }
+      }
+    }
     lastStatus.set(key, device.status);
     lastCaps.set(key, caps);
     return JSON.stringify({
@@ -284,6 +302,17 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
       controls: { dpi: bounds, dpiPresets: presets, surfaceModes: GAMING_SURFACE_MODES },
       tabs: describeControls(device.brand, device.status, caps, razerSessionScope(candidate.info.key, candidate.info.connectionToken)),
     });
+  },
+  /**
+   * Battery-only re-read for the periodic tray/history poll: the same status
+   * shape `connect` returns, but without the X11 configuration scan or the
+   * per-brand extra reads (see ConnectOptions in scan.ts). Opening the
+   * device and waiting for its push-only battery packet is all that poll
+   * needs, and it must not pay seconds of gap-spaced feature exchanges on
+   * the receiver while the mouse is in use.
+   */
+  async connectBattery(key: string): Promise<string> {
+    return (globalThis as any).__api.connect(key, true);
   },
   /** Logitech onboard profiles, read on demand (a full pass is ~80 round trips). */
   async onboardProfiles(argsJson: string): Promise<string> {
@@ -379,6 +408,19 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
     const candidate = await resolveCandidate(key);
     if (isMockKey(key)) return "{}";
     const applied: Record<string, unknown> = {};
+    // Confirmed per-control values (control id -> applied value), returned
+    // to Rust under `controls` so it can patch the tile readout from them.
+    // On the X11 that replaces the post-apply full read-back scan — a second
+    // multi-second round of receiver queries after the write already
+    // confirmed — which is what left input dead for seconds after a profile
+    // landed. Only scalars are recorded: a setter's object return (a fresh
+    // tab layout, a button list) is not a control value the tile can show.
+    const appliedControls: Record<string, unknown> = {};
+    const recordConfirmed = (id: string, confirmed: unknown, requested: unknown) => {
+      const scalar = (v: unknown) => typeof v === "string" || typeof v === "number" || typeof v === "boolean";
+      if (scalar(confirmed)) appliedControls[id] = confirmed;
+      else if (scalar(requested)) appliedControls[id] = requested;
+    };
     const errors: string[] = [];
     // Confirmations must land in the cache entry that is current when each
     // value is confirmed, not the object captured here: a reconnect during
@@ -461,6 +503,17 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
       const pending = Object.entries(profile.controls as Record<string, unknown>)
         .filter(([id, value]) => !(currents.has(id) && same(currents.get(id) as { current: unknown; step?: unknown }, value)
           && (batchableControl(id) || maintainedStatusField(id) !== undefined)));
+      // Controls just skipped were proven already at their target value:
+      // record the descriptor's current value as confirmed too. Without
+      // this, any already-matching control (e.g. an unchanged active
+      // stage) defeats the caller's all-recorded check and forces the
+      // post-apply read-back scan this return exists to replace.
+      const pendingIds = new Set(pending.map(([id]) => id));
+      for (const [id, value] of Object.entries(profile.controls as Record<string, unknown>)) {
+        if (pendingIds.has(id)) continue;
+        const meta = currents.get(id) as { current: unknown } | undefined;
+        if (meta) recordConfirmed(id, meta.current, value);
+      }
       const edits: X11DpiEdits = {};
       const preStageRest: [string, unknown][] = [];
       const rest: [string, unknown][] = [];
@@ -478,7 +531,7 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
       // stage indices are accepted by setDpiStageValue.
       for (const [id, value] of preStageRest) {
         try {
-          await writeControl(candidate.info, status, id, value);
+          recordConfirmed(id, await writeControl(candidate.info, status, id, value), value);
         } catch (error) {
           errors.push(`${id}: ${error instanceof Error ? error.message : String(error)}`);
         }
@@ -501,6 +554,13 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
             if (done.angleSnap !== undefined) live.angleSnapping = done.angleSnap;
             if (done.rippleControl !== undefined) live.rippleControl = done.rippleControl;
             if (done.motionSync !== undefined) live.motionSync = done.motionSync;
+            if (done.stageValues) {
+              for (const [index, dpi] of Object.entries(done.stageValues)) appliedControls[`perf.stage.x.${index}`] = dpi;
+            }
+            if (done.activeStage !== undefined) appliedControls["perf.dpiStage"] = done.activeStage;
+            if (done.angleSnap !== undefined) appliedControls["perf.angleSnapping"] = done.angleSnap;
+            if (done.rippleControl !== undefined) appliedControls["perf.rippleControl"] = done.rippleControl;
+            if (done.motionSync !== undefined) appliedControls["perf.motionSync"] = done.motionSync;
             // Keep the working copy in step for the writes below.
             if (live !== status) {
               if (Array.isArray(live.dpiStages)) status.dpiStages = live.dpiStages;
@@ -513,7 +573,7 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
             for (const [id, value] of pending) {
               if (preStageRest.some(([pId]) => pId === id) || rest.some(([restId]) => restId === id)) continue;
               try {
-                await writeControl(candidate.info, status, id, value);
+                recordConfirmed(id, await writeControl(candidate.info, status, id, value), value);
                 // writeControl does not maintain these status fields (the
                 // generic setters patch the driver's own lastStatus, not
                 // this object), so patch the confirmed value here -
@@ -541,7 +601,7 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
       }
       for (const [id, value] of rest) {
         try {
-          await writeControl(candidate.info, status, id, value);
+          recordConfirmed(id, await writeControl(candidate.info, status, id, value), value);
         } catch (error) {
           errors.push(`${id}: ${error instanceof Error ? error.message : String(error)}`);
         }
@@ -555,7 +615,7 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
       }
     }
     if (errors.length > 0) throw new Error(errors.join("; "));
-    return JSON.stringify(applied);
+    return JSON.stringify(Object.keys(appliedControls).length ? { ...applied, controls: appliedControls } : applied);
   },
   /**
    * One live setting. Logitech goes through its receiver-aware module, every
@@ -657,11 +717,14 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
       const token = info.connectionToken ?? "";
       const applied = await withLogitechClient(info, `profile ${action}`, async (client: any) => {
         const cached = lastOnboardProfile.get(key);
-        const profile = cached && cached.token === token
-          ? cached.profile
-          : (await client.readOnboardProfiles()).find((p: any) => p.isCurrent);
-        if (!profile) throw new Error("Couldn't find the profile the mouse is running.");
-        lastOnboardProfile.set(key, { token, profile });
+        let profile = cached && cached.token === token ? cached.profile : undefined;
+        if (!profile) {
+          const profiles = await client.readOnboardProfiles();
+          profile = profiles.find((p: any) => p.isCurrent);
+          if (!profile && profiles.length) throw new Error("Couldn't find the profile the mouse is running.");
+          if (!profile) return undefined;
+          lastOnboardProfile.set(key, { token, profile });
+        }
         if (action === "liftOff") {
           const lod = ({ Low: 1, Medium: 2, High: 3 } as Record<string, number>)[value];
           if (!lod || !profile.dpiStages.some((stage: any) => stage.lod > 0)) throw new Error("This profile doesn't store a lift-off distance. Switch the mouse to host mode to change it.");
@@ -685,8 +748,10 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
         await client.setCurrentProfile(profile.sector);
         return typeof value === "number" ? value : { x: Math.round(value.x), y: Math.round(value.y) };
       });
-      patchManual(applied);
-      return JSON.stringify(applied);
+      if (applied !== undefined) {
+        patchManual(applied);
+        return JSON.stringify(applied);
+      }
     }
     switch (action) {
       case "dpi": {

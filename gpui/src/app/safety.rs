@@ -109,7 +109,7 @@ impl AppView {
             return;
         }
         let device = if self.devices.tiles.get(self.devices.selected).is_some_and(|t| t.keyboard) { "keyboard" } else { "mouse" };
-        self.show_toast(format!("{what} saved to your {device}."), false, cx);
+        self.show_toast(crate::i18n::tf("{what} saved to your {device}.", &[("what", crate::i18n::lookup(what).unwrap_or(what)), ("device", crate::i18n::t(device))]), false, cx);
         if self.settings.save_sound {
             crate::audio::play(crate::audio::Chime::Success);
         }
@@ -119,10 +119,10 @@ impl AppView {
     pub(super) fn control_name(&self, key: &str, id: &str) -> String {
         // A whole curve is written under an id no single control has.
         if id.starts_with("mag.") {
-            return "Button setting".to_string();
+            return crate::i18n::t("Button setting").to_string();
         }
         if id.ends_with(".curve") {
-            return "Sensitivity curve".to_string();
+            return crate::i18n::t("Sensitivity curve").to_string();
         }
         let readout = self.devices.tiles.iter().find(|t| t.key == key).and_then(|t| match &t.status {
             TileStatus::Connected(r) => Some(r),
@@ -133,7 +133,7 @@ impl AppView {
                 r.tabs.controls()
                     .find(|c| c.id == id)
             })
-            .map_or_else(|| "Setting".to_string(), |c| c.label.clone())
+            .map_or_else(|| crate::i18n::t("Setting").to_string(), |c| crate::i18n::lookup(&c.label).map(str::to_string).unwrap_or_else(|| c.label.clone()))
     }
 
     /// Refuses a profile switch while another change is being saved or checked.
@@ -147,18 +147,18 @@ impl AppView {
             self.reset_sliders(&key);
         }
         let doing = if self.devices.writing.as_deref() == Some(CHECKING) { "checking" } else { "saving" };
-        self.show_toast(format!("Still {doing} the last change. Try again in a moment."), true, cx);
+        self.show_toast(crate::i18n::tf("Still {doing} the last change. Try again in a moment.", &[("doing", crate::i18n::t(doing))]), true, cx);
         true
     }
 
     /// What to say while the device is occupied: `writing`, or that the mouse
     /// is being read back.
     pub(super) fn progress_label(&self, writing: &'static str) -> &'static str {
-        if self.devices.writing.as_deref() == Some(CHECKING) {
+        crate::i18n::t(if self.devices.writing.as_deref() == Some(CHECKING) {
             "Checking…"
         } else {
             writing
-        }
+        })
     }
 
     /// Shows a failed write on the device's page, or as a message if the user
@@ -168,7 +168,7 @@ impl AppView {
         self.devices.dpi_pending_y = None;
         // Later edits were made expecting this one; writing them could mislead.
         self.devices.queued.retain(Queued::is_rescue);
-        let problem = write_safety::problem(error);
+        let problem = { let p = write_safety::problem(error); crate::i18n::lookup(&p).map(str::to_string).unwrap_or(p) };
         let on_its_page = self.page == Page::Overview && self.devices.open.as_deref() == Some(key);
         if on_its_page {
             self.devices.write_error = Some(problem);
@@ -176,14 +176,14 @@ impl AppView {
         }
         let name = self.devices.tiles.iter().find(|t| t.key == key).map(|t| t.name.clone());
         let text = match name {
-            Some(name) => format!("{name}: {problem}"),
+            Some(name) => crate::i18n::tf("{name}: {problem}", &[("name", &name), ("problem", &problem)]),
             None => problem,
         };
         self.show_toast(text, true, cx);
     }
 
     /// Drops a device's cached sliders so they are rebuilt from its values.
-    fn reset_sliders(&mut self, key: &str) {
+    pub(super) fn reset_sliders(&mut self, key: &str) {
         let prefix = format!("{key}/");
         self.control_sliders.retain(|id, _| !id.starts_with(&prefix));
         self.slider_live.retain(|id, _| !id.starts_with(&prefix));
@@ -300,7 +300,7 @@ impl AppView {
         tile.status = TileStatus::Connected(new);
         self.reset_sliders(key);
         if !differs.is_empty() {
-            let text = format!("The device reports a different value for {}. The page shows what it has.", differs.join(", "));
+            let text = crate::i18n::tf("The device reports a different value for {settings}. The page shows what it has.", &[("settings", &differs.join(", "))]);
             crate::logging::log(&format!("[device] read back differs: {}", differs.join(", ")));
             self.write_failed_text(key, text, cx);
         }
@@ -366,7 +366,7 @@ impl AppView {
     pub(super) fn ask_before_clearing_profile(&mut self, game: &str, device: &str, cx: &mut Context<Self>) {
         self.confirm = Some(Confirm {
             title: "Clear this profile?".into(),
-            detail: format!("The saved settings for {} on this device will be deleted.", self.game_name(game)),
+            detail: crate::i18n::tf("The saved settings for {game} on this device will be deleted.", &[("game", &self.game_name(game))]),
             proceed: "Clear profile",
             then: Pending::ClearProfile { game: game.to_string(), device: device.to_string() },
         });
@@ -376,7 +376,7 @@ impl AppView {
     pub(super) fn ask_before_removing_game(&mut self, game: &str, cx: &mut Context<Self>) {
         self.confirm = Some(Confirm {
             title: "Remove from your list?".into(),
-            detail: format!("{} and its profiles will be deleted. The program itself stays.", self.game_name(game)),
+            detail: crate::i18n::tf("{game} and its profiles will be deleted. The program itself stays.", &[("game", &self.game_name(game))]),
             proceed: "Remove",
             then: Pending::RemoveGame(game.to_string()),
         });
@@ -435,7 +435,7 @@ impl AppView {
             .child(
                 Button::new("confirm-proceed")
                     .primary()
-                    .label(confirm.proceed)
+                    .label(crate::i18n::t(confirm.proceed))
                     .on_click(cx.listener(|this, _, _, cx| this.answer_confirm(true, cx))),
             );
         Some(
@@ -464,8 +464,8 @@ impl AppView {
                         .bg(Hsla { a: 1.0, ..cx.theme().sidebar })
                         .shadow_lg()
                         .text_color(cx.theme().foreground)
-                        .child(div().text_base().font_weight(FontWeight::SEMIBOLD).child(confirm.title.clone()))
-                        .child(div().text_sm().text_color(cx.theme().muted_foreground).child(confirm.detail.clone()))
+                        .child(div().text_base().font_weight(FontWeight::SEMIBOLD).child(crate::i18n::lookup(&confirm.title).map(str::to_string).unwrap_or_else(|| confirm.title.clone())))
+                        .child(div().text_sm().text_color(cx.theme().muted_foreground).child(crate::i18n::lookup(&confirm.detail).map(str::to_string).unwrap_or_else(|| confirm.detail.clone())))
                         .child(buttons),
                 )
                 .into_any_element(),
@@ -483,14 +483,14 @@ fn mismatch(readout: &DeviceReadout, expected: &Expected) -> Option<String> {
     let text = |t: &Option<String>| t.clone().map(Value::from);
     let (name, read) = match expected.action.as_str() {
         "dpi" => ("DPI".to_string(), number(readout.dpi)),
-        "pollingRate" => ("polling rate".to_string(), number(readout.polling_hz)),
-        "liftOff" => ("lift-off distance".to_string(), text(&readout.lod)),
-        "surface" => ("surface mode".to_string(), text(&readout.surface)),
+        "pollingRate" => (crate::i18n::t("polling rate").to_string(), number(readout.polling_hz)),
+        "liftOff" => (crate::i18n::t("lift-off distance").to_string(), text(&readout.lod)),
+        "surface" => (crate::i18n::t("surface mode").to_string(), text(&readout.surface)),
         other => {
             let id = other.strip_prefix("control:")?;
             let control = readout.tabs.controls()
                 .find(|c| c.id == id)?;
-            (control.label.clone(), Some(control.current.clone()))
+            (crate::i18n::lookup(&control.label).map(str::to_string).unwrap_or_else(|| control.label.clone()), Some(control.current.clone()))
         }
     };
     // A value the mouse does not report cannot be checked.

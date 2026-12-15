@@ -200,7 +200,7 @@ impl AppView {
         let Some(name) = gone.iter().find(|t| t.key == open).map(|t| t.name.clone()) else { return };
         self.devices.open = None;
         self.devices.staged = Staged::default();
-        self.show_toast(format!("{name} was disconnected."), false, cx);
+        self.show_toast(crate::i18n::tf("{name} was disconnected.", &[("name", &name)]), false, cx);
     }
 
     pub(super) async fn load_art(
@@ -272,7 +272,7 @@ impl AppView {
                     .await;
                 let state = view.update(cx, |v: &mut Self, _| {
                     let tile = v.devices.tiles.iter().find(|t| t.key == key);
-                    let failed_sleep = tile.is_some_and(|t| matches!(&t.status, TileStatus::Failed(err) if is_sleep_timeout_error(err)));
+                    let failed_sleep = tile.is_some_and(|t| matches!(&t.status, TileStatus::Failed(err) if asleep(t.keyboard, err)));
                     let busy = v.devices.writing.is_some();
                     (failed_sleep, busy)
                 });
@@ -625,7 +625,7 @@ impl AppView {
                             v.show_toast("Factory profiles restored.", false, cx);
                         }
                         if action == "useProfile" {
-                            v.show_toast(format!("Now running profile {}.", value), false, cx);
+                            v.show_toast(crate::i18n::tf("Now running profile {profile}.", &[("profile", &value.to_string())]), false, cx);
                         }
                         // Which profile is running changed; read the list again.
                         v.load_onboard_profiles(cx);
@@ -1108,7 +1108,7 @@ impl AppView {
     pub(super) fn blocked_by_profile(&mut self, cx: &mut Context<Self>) -> bool {
         match self.locked_game() {
             Some(game) => {
-                self.show_toast(format!("Locked while {game} is running - your game profile is in control."), true, cx);
+                self.show_toast(crate::i18n::tf("Locked while {game} is running - your game profile is in control.", &[("game", &game)]), true, cx);
                 true
             }
             None => false,
@@ -1282,7 +1282,7 @@ impl AppView {
                             cx.notify();
                             return;
                         }
-                        let sleep_timeout = is_sleep_timeout_error(&error);
+                        let sleep_timeout = asleep(tile.keyboard, &error);
                         if !(quiet && matches!(tile.status, TileStatus::Connected(_))) {
                             tile.status = TileStatus::Failed(error);
                         }
@@ -1343,6 +1343,17 @@ fn is_transport_failure(error: &str) -> bool {
         || lower.contains("runtime stopped")
 }
 
+/// Display form of a stored `TileStatus::Failed` error. Stored errors stay
+/// in English so classification (`is_sleep_timeout_error`) is
+/// language-independent; the one wrapper this app adds itself is
+/// translated here, at render time.
+pub(super) fn display_failed_error(error: &str) -> String {
+    match error.strip_prefix("The mouse did not answer: ") {
+        Some(rest) => crate::i18n::tf("The mouse did not answer: {error}", &[("error", rest)]),
+        None => error.to_string(),
+    }
+}
+
 /// True when a connect/read error indicates a wireless mouse is asleep or out
 /// of range rather than physically gone (e.g. Razer receiver `status 0x04`
 /// timeout, Logitech "asleep" / "out of range", or "did not answer").
@@ -1352,6 +1363,21 @@ pub(super) fn is_sleep_timeout_error(error: &str) -> bool {
         || lower.contains("asleep")
         || lower.contains("out of range")
         || lower.contains("did not answer")
+}
+
+pub(super) fn is_via_error(error: &str) -> bool {
+    [
+        "Keyboard did not answer VIA command 0x",
+        "The keyboard does not implement VIA command 0x",
+        "Keyboard disconnected.",
+        "Not a VIA raw HID interface.",
+    ]
+    .iter()
+    .any(|text| error.contains(text))
+}
+
+pub(super) fn asleep(keyboard: bool, error: &str) -> bool {
+    is_sleep_timeout_error(error) && !(keyboard && is_via_error(error))
 }
 
 /// What a live setting is called in a "saved" message.
@@ -1368,7 +1394,7 @@ fn setting_name(action: &str) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_sleep_timeout_error, is_transport_failure};
+    use super::{asleep, is_sleep_timeout_error, is_transport_failure};
 
     #[test]
     fn recognizes_wireless_sleep_timeouts() {
@@ -1376,6 +1402,16 @@ mod tests {
         assert!(is_sleep_timeout_error("Mouse is asleep or out of range"));
         assert!(is_sleep_timeout_error("The mouse did not answer. Move it or click a button."));
         assert!(!is_sleep_timeout_error("HidD_SetFeature: (0x00000001) Incorrect function."));
+    }
+
+    #[test]
+    fn only_a_via_keyboard_that_does_not_answer_is_not_asleep() {
+        assert!(!asleep(true, "Keyboard did not answer VIA command 0x2."));
+        assert!(asleep(true, "The Logitech keyboard is switched off or out of range."));
+        assert!(asleep(true, "The Logitech keyboard did not answer feature 0x5 function 0x1."));
+        assert!(asleep(true, "Class 0x00 command 0x81 returned status 0x04"));
+        assert!(asleep(false, "The mouse did not answer. Move it or click a button."));
+        assert!(asleep(false, "Class 0x00 command 0x81 returned status 0x04"));
     }
 
     #[test]

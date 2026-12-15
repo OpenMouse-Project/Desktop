@@ -226,6 +226,20 @@ mod tests {
     }
 
     #[test]
+    fn bundled_catalog_lists_the_atk_a9_plus_2_0_as_supported() {
+        // Mirrors the landing page row (openmouse-landing-page #89): the
+        // BITMOUSE driver in @openmouse/protocol covers 373b:1263/373b:1216.
+        let catalog = parse(BUNDLED).expect("valid public/supported-devices.json");
+        let row = catalog
+            .devices
+            .iter()
+            .find(|d| d.brand == "ATK" && d.model == "A9 Plus 2.0+")
+            .expect("A9 Plus 2.0+ row present");
+        assert_eq!(row.kind, "mouse");
+        assert!(row.confirmed(), "A9 Plus 2.0+ is supported, not likely");
+    }
+
+    #[test]
     fn each_brand_sits_together() {
         let text = r#"{"version":1,"types":[{"id":"mouse","label":"Mice"}],"devices":[
             {"type":"mouse","brand":"A","model":"1","status":"supported"},

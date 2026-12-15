@@ -152,8 +152,21 @@ export async function listCandidateInterfaces(): Promise<CandidateInterface[]> {
  * until that's understood well enough to hold a connection open safely.
  * Throws with the attempted candidates' errors when none answer.
  */
-export async function connectToInterface(info: HidInterfaceInfo): Promise<ConnectedDevice> {
-  return withHidOpenLock(info.key, () => connectToInterfaceLocked(info));
+export interface ConnectOptions {
+  /**
+   * Whether an X11's full configuration pass (the 0xa0 query handshakes for
+   * the DPI table, polling rate, power and button reports) runs. Background
+   * battery polls pass `false`: on the 2.4 GHz receiver every query is a
+   * gap-spaced feature exchange the mouse must answer, and a scan every few
+   * minutes audibly stalls input (movement and clicks) for seconds at a
+   * time. The plain status read still waits for the receiver's push-only
+   * battery packet, which is all a battery poll needs.
+   */
+  configuration?: boolean;
+}
+
+export async function connectToInterface(info: HidInterfaceInfo, options?: ConnectOptions): Promise<ConnectedDevice> {
+  return withHidOpenLock(info.key, () => connectToInterfaceLocked(info, options?.configuration ?? true));
 }
 
 /**
@@ -165,8 +178,9 @@ async function readInitialStatus(
   info: HidInterfaceInfo,
   client: SupportedClient,
   name: string,
+  configuration = true,
 ): Promise<MouseStatus> {
-  if (!readsX11Configuration(info, client)) {
+  if (!configuration || !readsX11Configuration(info, client)) {
     return withTimeout(client.readStatus(), READ_STATUS_TIMEOUT_MS, `${name}.readStatus()`);
   }
   try {
@@ -204,7 +218,7 @@ async function readInitialStatus(
   }
 }
 
-async function connectToInterfaceLocked(info: HidInterfaceInfo): Promise<ConnectedDevice> {
+async function connectToInterfaceLocked(info: HidInterfaceInfo, configuration: boolean): Promise<ConnectedDevice> {
   const attempts: string[] = [];
   const candidates = candidatesForDevice(info);
   if (candidates.length === 0) {
@@ -216,7 +230,7 @@ async function connectToInterfaceLocked(info: HidInterfaceInfo): Promise<Connect
     const name = client.constructor.name || candidate.brand;
     try {
       await withTimeout(client.open(), OPEN_TIMEOUT_MS, `${name}.open()`);
-      const status = await readInitialStatus(info, client, name);
+      const status = await readInitialStatus(info, client, name, configuration);
       await client.close().catch(() => undefined);
       return { key: info.key, brand: candidate.brand, status, driver: name };
     } catch (error) {

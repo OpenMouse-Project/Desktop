@@ -7,6 +7,10 @@ use super::*;
 /// that ignores the palette and reads poorly on the Dynamic theme; coloured
 /// text on a tint of itself falls under 4.5:1 on some wallpapers.)
 pub(super) fn accent_badge(text: impl Into<SharedString>, accent: Hsla, ink: Hsla) -> Div {
+    let text: SharedString = text.into();
+    let text: SharedString = crate::i18n::lookup(&text)
+        .map(SharedString::from)
+        .unwrap_or(text);
     let style = crate::theme::active_style();
     div()
         .flex()
@@ -21,7 +25,7 @@ pub(super) fn accent_badge(text: impl Into<SharedString>, accent: Hsla, ink: Hsl
         .bg(Hsla { a: 0.20, ..accent })
         .text_color(ink)
         .child(div().size(px(6.)).flex_none().rounded_full().bg(accent))
-        .child(text.into())
+        .child(text)
 }
 
 /// The track a row of chips sits in, so they read as one control.

@@ -8,6 +8,12 @@ use crate::plugins::{
     MeterMap, PluginDevice, PluginUiNode, PluginUiPage, PluginUiSection, SectionLayout,
 };
 
+/// Translate plugin-supplied UI text when a translation exists; otherwise
+/// show it as the plugin sent it.
+fn tr(text: &str) -> String {
+    crate::i18n::lookup(text).map(str::to_string).unwrap_or_else(|| text.to_string())
+}
+
 fn device_icon(icon: Option<&str>) -> IconName {
     match icon.unwrap_or("sliders") {
         "audio" | "volume" => IconName::Volume2,
@@ -134,14 +140,14 @@ impl AppView {
                                             .rounded_full()
                                             .bg(Hsla { a: 0.14, ..status_color })
                                             .child(div().size(px(6.)).rounded_full().bg(status_color))
-                                            .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(status_color).child(status_label)),
+                                            .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(status_color).child(crate::i18n::t(status_label))),
                                     ),
                             )
                             .when_some(dev.subtitle.clone(), |c, sub| {
-                                c.child(div().text_xs().text_color(muted).child(sub))
+                                c.child(div().text_xs().text_color(muted).child(tr(&sub)))
                             })
                             .when_some(dev.badge.clone(), |c, badge| {
-                                c.child(h_flex().gap_1().child(Tag::secondary().small().child(badge)))
+                                c.child(h_flex().gap_1().child(Tag::secondary().small().child(tr(&badge))))
                             }),
                     )
                     .child(
@@ -149,7 +155,7 @@ impl AppView {
                             .w_full()
                             .compact()
                             .when(is_connected, |b| b.primary())
-                            .label("Open")
+                            .label(crate::i18n::t("Open"))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.open_plugin_device(pid_btn.clone(), did_btn.clone(), cx);
                             })),
@@ -171,7 +177,7 @@ impl AppView {
                         .text_sm()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(fg)
-                        .child("Plugin Devices"),
+                        .child(crate::i18n::t("Plugin Devices")),
                 )
                 .child(grid),
         )
@@ -210,7 +216,7 @@ impl AppView {
                     .ghost()
                     .compact()
                     .icon(IconName::ArrowLeft)
-                    .label("Overview")
+                    .label(crate::i18n::t("Overview"))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.close_plugin_device(cx);
                     })),
@@ -220,8 +226,8 @@ impl AppView {
             .flex()
             .flex_col()
             .gap_0p5()
-            .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(title))
-            .when_some(subtitle, |c, s| c.child(div().text_sm().text_color(muted).child(s)));
+            .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(tr(&title)))
+            .when_some(subtitle, |c, s| c.child(div().text_sm().text_color(muted).child(tr(&s))));
 
         let body = if let Some(ui_page) = page {
             self.render_declarative_ui_page(plugin_id, Some(device_id), &ui_page, &meters, cx)
@@ -230,7 +236,7 @@ impl AppView {
                 div()
                     .text_sm()
                     .text_color(muted)
-                    .child("Waiting for plugin interface…"),
+                    .child(crate::i18n::t("Waiting for plugin interface…")),
             )
         };
 
@@ -330,10 +336,10 @@ impl AppView {
                         .flex_col()
                         .gap_0p5()
                         .when_some(section.title.clone(), |c, t| {
-                            c.child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(t))
+                            c.child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(tr(&t)))
                         })
                         .when_some(section.description.clone(), |c, d| {
-                            c.child(div().text_xs().text_color(muted).child(d))
+                            c.child(div().text_xs().text_color(muted).child(tr(&d)))
                         }),
                 )
                 .child(settings_divider(cx));
@@ -384,7 +390,7 @@ impl AppView {
                 .text_sm()
                 .when(*emphasis, |d| d.font_weight(FontWeight::SEMIBOLD))
                 .text_color(if *is_muted { muted } else { fg })
-                .child(text.clone())
+                .child(tr(text))
                 .into_any_element(),
 
             PluginUiNode::Badge { label, tone } => {
@@ -402,7 +408,7 @@ impl AppView {
                     .text_xs()
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(col)
-                    .child(label.clone())
+                    .child(tr(label))
                     .into_any_element()
             }
 
@@ -460,7 +466,7 @@ impl AppView {
                         .flex_col()
                         .items_center()
                         .gap_2()
-                        .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(fg).truncate().child(label.clone()))
+                        .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(fg).truncate().child(tr(label)))
                         .child(div().text_xs().text_color(accent).child(readout))
                         .child(
                             div()
@@ -513,7 +519,7 @@ impl AppView {
                             h_flex()
                                 .justify_between()
                                 .items_center()
-                                .child(div().text_sm().font_weight(FontWeight::MEDIUM).text_color(fg).child(label.clone()))
+                                .child(div().text_sm().font_weight(FontWeight::MEDIUM).text_color(fg).child(tr(label)))
                                 .child(
                                     h_flex()
                                         .gap_1p5()
@@ -579,10 +585,10 @@ impl AppView {
                     .flex()
                     .flex_col()
                     .gap_1p5()
-                    .child(div().text_sm().font_weight(FontWeight::MEDIUM).text_color(fg).child(label.clone()))
+                    .child(div().text_sm().font_weight(FontWeight::MEDIUM).text_color(fg).child(tr(label)))
                     .child(h_flex().flex_wrap().child(bar))
                     .when(!description.is_empty(), |c| {
-                        c.child(div().text_xs().text_color(muted).child(description.clone()))
+                        c.child(div().text_xs().text_color(muted).child(tr(description)))
                     })
                     .into_any_element()
             }
@@ -594,7 +600,7 @@ impl AppView {
                     .when(*primary, |b| b.primary())
                     .when(*is_danger, |b| b.danger())
                     .disabled(*disabled)
-                    .label(label.clone())
+                    .label(tr(label))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.plugins.dispatch_action(&pid, did.as_deref(), &aid, serde_json::Value::Bool(true));
                         cx.notify();
@@ -629,7 +635,7 @@ impl AppView {
                                 .overflow_hidden()
                                 .child(div().w_full().h(relative(live)).rounded_full().bg(fill_color)),
                         )
-                        .child(div().text_xs().text_color(muted).child(label.clone()))
+                        .child(div().text_xs().text_color(muted).child(tr(label)))
                         .into_any_element()
                 } else {
                     div()
@@ -640,7 +646,7 @@ impl AppView {
                         .child(
                             h_flex()
                                 .justify_between()
-                                .child(div().text_xs().text_color(muted).child(label.clone()))
+                                .child(div().text_xs().text_color(muted).child(tr(label)))
                                 .child(div().text_xs().text_color(fill_color).child(format!("{:.0}%", live * 100.0))),
                         )
                         .child(
@@ -696,7 +702,7 @@ impl AppView {
                             .gap_2()
                             .items_center()
                             .child(div().size(px(18.)).rounded_md().bg(current_color).border_1().border_color(border))
-                            .child(div().text_sm().font_weight(FontWeight::MEDIUM).text_color(fg).child(label.clone()))
+                            .child(div().text_sm().font_weight(FontWeight::MEDIUM).text_color(fg).child(tr(label)))
                             .child(div().text_xs().text_color(muted).child(hex.clone())),
                     )
                     .child(swatches)
@@ -714,7 +720,7 @@ impl AppView {
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(muted)
                             .truncate()
-                            .child(col_name.clone()),
+                            .child(tr(col_name)),
                     );
                 }
                 table = table.child(header);
@@ -727,7 +733,7 @@ impl AppView {
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(fg)
                             .truncate()
-                            .child(row_name.clone()),
+                            .child(tr(row_name)),
                     );
                     for (c_idx, _col_name) in cols.iter().enumerate() {
                         let on = cells

@@ -34,7 +34,7 @@ impl AppView {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Add".into()),
+            prompt: Some(crate::i18n::t("Add").into()),
         });
         cx.spawn(async move |view, cx| {
             // Cancelled, or the dialog could not open.
@@ -65,12 +65,19 @@ impl AppView {
                 self.open_profile(&entry.id, cx);
             }
             Err(AddError::AlreadyListed(id)) => {
-                self.show_toast(format!("{} is already in your list.", self.game_name(&id)), false, cx);
+                self.show_toast(crate::i18n::tf("{name} is already in your list.", &[("name", &self.game_name(&id))]), false, cx);
                 self.open_profile(&id, cx);
             }
             Err(AddError::NotAProgram) => {
-                let wanted = if cfg!(windows) { "an .exe file" } else { "an app" };
-                self.show_toast(format!("Choose {wanted}."), true, cx);
+                self.show_toast(
+                    crate::i18n::t(if cfg!(windows) {
+                        "Choose an .exe file."
+                    } else {
+                        "Choose an app."
+                    }),
+                    true,
+                    cx,
+                );
             }
         }
     }
@@ -80,7 +87,7 @@ impl AppView {
             Ok(()) => true,
             Err(error) => {
                 crate::logging::log(&format!("[games] could not save the custom list: {error}"));
-                self.show_toast("Couldn't save your games list.", true, cx);
+                self.show_toast(crate::i18n::t("Couldn't save your games list."), true, cx);
                 false
             }
         }
@@ -126,7 +133,7 @@ impl AppView {
         let Some(editor) = &self.name_editor else { return };
         let id = editor.id.clone();
         let Some(name) = custom::clean_name(&editor.state.read(cx).value()) else {
-            self.show_toast("Type a name first.", true, cx);
+            self.show_toast(crate::i18n::t("Type a name first."), true, cx);
             return;
         };
         let mut entries = custom::load();
@@ -143,7 +150,7 @@ impl AppView {
         }
         self.restart_game_watcher(cx);
         self.refresh_presence(cx);
-        self.show_toast("Name saved.", false, cx);
+        self.show_toast(crate::i18n::t("Name saved."), false, cx);
     }
 
     /// Creates the name box when a custom entry's page opens (this needs the

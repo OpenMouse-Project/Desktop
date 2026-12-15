@@ -41,7 +41,10 @@ pub fn problem(error: &str) -> String {
         if detail.len() < first.len() {
             detail.push('…');
         }
-        format!("The mouse didn't accept the change: {detail}")
+        crate::i18n::tf(
+            "The mouse didn't accept the change: {detail}",
+            &[("detail", &detail)],
+        )
     }
 }
 

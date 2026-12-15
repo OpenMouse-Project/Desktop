@@ -70,7 +70,7 @@ impl MacroEditor {
         new.push(step(key, false));
         new.extend(modifiers.iter().rev().map(|m| step(m, false)));
         if self.steps.len() + new.len() > most {
-            self.error = Some(format!("This macro is full: it holds {most} steps."));
+            self.error = Some(crate::i18n::tf("This macro is full: it holds {most} steps.", &[("most", &most.to_string())]));
             return;
         }
         self.error = None;
@@ -102,8 +102,8 @@ impl AppView {
                 let lib = self.macros.lib.as_ref()?;
                 lib.name_on(&place)
             })
-            .map(|name| format!("Macro: {name}"))
-            .unwrap_or_else(|| "Macro".to_string())
+            .map(|name| crate::i18n::tf("Macro: {name}", &[("name", &name)]))
+            .unwrap_or_else(|| crate::i18n::t("Macro").to_string())
     }
 
     pub(super) fn has_takeover_macro(&self, target: i64) -> bool {
@@ -154,7 +154,7 @@ impl AppView {
                     .justify_between()
                     .items_start()
                     .gap_4()
-                    .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(format!("{name} - macro")))
+                    .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(crate::i18n::tf("{name} - macro", &[("name", crate::i18n::lookup(&name).unwrap_or(&name))])))
                     .child(Button::new("macro-modal-close").compact().label(crate::i18n::t("Close")).on_click(cx.listener(|this, _, _, cx| {
                         this.macros.open = None;
                         cx.notify();
@@ -239,9 +239,9 @@ impl AppView {
             let Some(device) = self.devices.open.clone() else { return };
             let body = if body.mode == Mode::Toggle {
                 let Some(key) = crate::macro_runner::triggers::toggle_on(&device, target, body) else {
-                    self.macros.error = Some(format!(
-                        "All {} toggle keys are in use. Remove a Toggle macro from another button first.",
-                        crate::macro_runner::triggers::KEYS
+                    self.macros.error = Some(crate::i18n::tf(
+                        "All {n} toggle keys are in use. Remove a Toggle macro from another button first.",
+                        &[("n", &crate::macro_runner::triggers::KEYS.to_string())],
                     ));
                     cx.notify();
                     return;
@@ -351,8 +351,8 @@ impl AppView {
             .flex()
             .flex_col()
             .gap_3()
-            .child(div().text_xs().text_color(muted).child(spec.note.clone()))
-            .children(crate::macro_runner::inject::permission_note().map(|n| div().text_xs().text_color(cx.theme().warning).child(n)));
+            .child(div().text_xs().text_color(muted).child(crate::i18n::lookup(&spec.note).map(str::to_string).unwrap_or_else(|| spec.note.clone())))
+            .children(crate::macro_runner::inject::permission_note().map(|n| div().text_xs().text_color(cx.theme().warning).child(crate::i18n::lookup(&n).map(str::to_string).unwrap_or_else(|| n.to_string()))));
         let saved = self.macros.lib.as_ref().map(|l| l.macros()).unwrap_or_default();
         if saved.is_empty() {
             col = col.child(div().text_sm().text_color(muted).child(crate::i18n::t("No macros yet. A macro you make here can be used on any button.")));
@@ -385,7 +385,7 @@ impl AppView {
                     Button::new(SharedString::from(format!("macro-delete-{id}")))
                         .compact()
                         .ghost()
-                        .label(if self.macros.deleting == Some(id) { "Really delete?" } else { "Delete" })
+                        .label(crate::i18n::t(if self.macros.deleting == Some(id) { "Really delete?" } else { "Delete" }))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if this.macros.deleting.take() == Some(id) {
                                 this.library().remove(id);
@@ -436,7 +436,7 @@ impl AppView {
         if self.macros.busy {
             col = col.child(div().text_xs().text_color(muted).child(crate::i18n::t("Writing to the mouse…")));
         }
-        col.children(self.macros.error.clone().map(|e| div().text_sm().text_color(cx.theme().danger).child(e))).into_any_element()
+        col.children(self.macros.error.clone().map(|e| div().text_sm().text_color(cx.theme().danger).child(crate::i18n::lookup(&e).map(str::to_string).unwrap_or(e)))).into_any_element()
     }
 
     fn render_library_editor(&self, spec: &MacroPanel, target: i64, cx: &mut Context<Self>) -> AnyElement {
@@ -535,13 +535,13 @@ impl AppView {
         let slot = self.macros.slot;
         let device = if self.devices.tiles.get(self.devices.selected).is_some_and(|t| t.keyboard) { "keyboard" } else { "mouse" };
         let button = fixed.or(self.macros.button).or_else(|| spec.buttons.first().map(|b| b.value)).unwrap_or(0);
-        let note = |text: String| div().text_xs().text_color(muted).child(text);
-        let label = |text: &'static str| div().text_xs().text_color(muted).child(text);
+        let note = |text: String| div().text_xs().text_color(muted).child(crate::i18n::lookup(&text).map(str::to_string).unwrap_or(text));
+        let label = |text: &'static str| div().text_xs().text_color(muted).child(crate::i18n::t(text));
         let mut card = match fixed {
             Some(_) => div().flex().flex_col().gap_3(),
             None => panel(cx).child(super::device_overview::card_title("Macros", cx)),
         }
-        .child(note(spec.note.clone()));
+        .child(note(crate::i18n::lookup(&spec.note).map(str::to_string).unwrap_or_else(|| spec.note.clone())));
         if spec.max_steps == 0 {
             return card;
         }
@@ -551,7 +551,7 @@ impl AppView {
             for choice in &spec.slots {
                 let value = choice.value;
                 // Just the number where there are many.
-                let text = if spec.slots.len() > 6 { (value + 1).to_string() } else { choice.label.clone() };
+                let text = if spec.slots.len() > 6 { (value + 1).to_string() } else { match choice.label.strip_prefix("Macro ").filter(|n| n.chars().all(|c| c.is_ascii_digit())) { Some(n) => crate::i18n::tf("Macro {n}", &[("n", n)]), None => choice.label.clone() } };
                 slots = slots.child(self.chip(format!("macro-slot-{value}"), text, slot == value, cx, move |this, cx| {
                     this.macros.slot = value;
                     this.macros.step_edit = None;
@@ -642,7 +642,7 @@ impl AppView {
         if spec.mouse {
             let mut clicks = h_flex().gap_1().flex_wrap();
             for name in ["Left", "Right", "Middle", "Back", "Forward"] {
-                clicks = clicks.child(self.chip(format!("macro-click-{name}"), format!("+ {name} click"), false, cx, move |this, cx| {
+                clicks = clicks.child(self.chip(format!("macro-click-{name}"), crate::i18n::tf("+ {name} click", &[("name", crate::i18n::t(name))]), false, cx, move |this, cx| {
                     this.macros.record(&format!("Mouse {name}"), &[], most);
                     cx.notify();
                 }));
@@ -671,7 +671,7 @@ impl AppView {
                     .child(format!("{arrow} {} · {} ms", step.key, step.delay)),
             );
         }
-        card = card.child(note(format!("{} of {most} steps", self.macros.steps.len()))).child(steps);
+        card = card.child(note(crate::i18n::tf("{n} of {most} steps", &[("n", &self.macros.steps.len().to_string()), ("most", &most.to_string())]))).child(steps);
         if let Some((index, input, _)) = &self.macros.step_edit {
             if let Some(step) = self.macros.steps.get(*index) {
                 let index = *index;
@@ -680,7 +680,7 @@ impl AppView {
                         .gap_2()
                         .items_center()
                         .flex_wrap()
-                        .child(note(format!("Wait before {} {}", if step.down { "↓" } else { "↑" }, step.key)))
+                        .child(note(crate::i18n::tf("Wait before {arrow} {key}", &[("arrow", if step.down { "↓" } else { "↑" }), ("key", &step.key)])))
                         .child(div().w(px(90.)).child(Input::new(input)))
                         .child(note("ms".to_string()))
                         .child(Button::new("macro-step-all").compact().ghost().label(crate::i18n::t("Use for all steps")).on_click(cx.listener(move |this, _, _, cx| {
@@ -705,7 +705,7 @@ impl AppView {
         let empty = self.macros.steps.is_empty();
         let busy = self.macros.busy;
         let small = |id: &'static str, text: &'static str, enabled: bool| {
-            Button::new(id).compact().ghost().label(text).disabled(!enabled)
+            Button::new(id).compact().ghost().label(crate::i18n::t(text)).disabled(!enabled)
         };
         let mut actions = h_flex()
             .gap_2()
@@ -743,7 +743,7 @@ impl AppView {
         actions = actions.child(
             Button::new("macro-save")
                 .compact()
-                .label(if in_library { "Save macro" } else if confirming { "Erase the others and save" } else if takeover { "Save" } else if device == "keyboard" { "Save to keyboard" } else { "Save to mouse" })
+                .label(crate::i18n::t(if in_library { "Save macro" } else if confirming { "Erase the others and save" } else if takeover { "Save" } else if device == "keyboard" { "Save to keyboard" } else { "Save to mouse" }))
                 .disabled(busy)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if this.macros.editing.is_some() {
@@ -760,13 +760,13 @@ impl AppView {
                 })),
         );
         if confirming {
-            card = card.children(spec.warning.clone().map(|w| div().text_sm().text_color(cx.theme().danger).child(w)));
+            card = card.children(spec.warning.clone().map(|w| div().text_sm().text_color(cx.theme().danger).child(crate::i18n::lookup(&w).map(str::to_string).unwrap_or(w))));
         }
         card = card.child(actions);
         if busy {
             card = card.child(note("Working…".to_string()));
         }
-        card.children(self.macros.error.clone().map(|e| div().text_sm().text_color(cx.theme().danger).child(e)))
+        card.children(self.macros.error.clone().map(|e| div().text_sm().text_color(cx.theme().danger).child(crate::i18n::lookup(&e).map(str::to_string).unwrap_or(e))))
     }
 }
 
@@ -801,7 +801,7 @@ fn summary(body: &TakeoverMacro) -> String {
         .collect::<Vec<_>>()
         .join(", ");
     let keys = if keys.chars().count() > 40 { format!("{}…", keys.chars().take(40).collect::<String>()) } else { keys };
-    format!("{kind} · {keys}")
+    crate::i18n::tf("{kind} · {keys}", &[("kind", crate::i18n::t(kind)), ("keys", &keys)])
 }
 
 const MODES: [(Mode, &str); 3] = [(Mode::Once, "No repeat"), (Mode::Hold, "Repeat while holding"), (Mode::Toggle, "Toggle")];

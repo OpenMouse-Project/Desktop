@@ -15,6 +15,7 @@
 import { AulaKeyboardHidClient } from "@openmouse/keyboard-protocol/drivers/aula/hid";
 import { DEVICE_DRIVERS } from "@openmouse/protocol/drivers/registry";
 import { SUPPORTED_HID_FILTERS, VENDOR_ID } from "@openmouse/protocol/drivers/vendors";
+import { BITMOUSE_PRODUCTS, BITMOUSE_USAGE, BITMOUSE_USAGE_PAGE } from "@openmouse/protocol/bitmouse";
 import type { MouseStatus } from "@openmouse/protocol/drivers/mouse-types";
 import { TauriHidDevice, type HidInterfaceInfo } from "./tauri-hid-device";
 
@@ -162,11 +163,24 @@ export function candidatesForDevice(info: HidInterfaceInfo): BrandedCandidate[] 
     }
   };
   const claimed = all.filter((candidate) => probes.some((target) => matches(candidate, target)));
+  // ATK's BITMOUSE driver is the one `isSupported` in the protocol that also
+  // requires the collection to *list* output report 8 (a browser always
+  // does). The Rust side merges collections from per-interface descriptors
+  // and, for an interface whose descriptor could not be read, contributes
+  // only its `(usage_page, usage)` - so a BITMOUSE mouse can arrive with
+  // the ff05 collection present but no report ids, claim nothing, and be
+  // dropped below as unknown (the A9 Plus 2.0+ on Windows). The pid list
+  // comes from ATK HUB and the driver verifies the paired mouse's identity
+  // before reporting or writing through a receiver, so pid + ff05
+  // collection is specific enough to offer the driver; its own reads then
+  // decide whether it answers.
+  const bitmouse = bitmouseFallback(info, all, probe);
+  const withBitmouse = bitmouse && !claimed.includes(bitmouse) ? [...claimed, bitmouse] : claimed;
   // The vendor fallback only exists for hosts that cannot read report
   // descriptors. Where collections are known, a device no driver claims is not
   // in the protocol and must not be offered (it showed up as "Unknown device").
-  const eligible = claimed.length > 0
-    ? claimed
+  const eligible = withBitmouse.length > 0
+    ? withBitmouse
     : info.collections && info.collections.length > 0
       ? []
       : all.filter((candidate) => brandServesVendor(candidate.brand, info.vendorId));
@@ -186,6 +200,36 @@ export function candidatesForDevice(info: HidInterfaceInfo): BrandedCandidate[] 
   const scored = eligible.map((candidate) => ({ candidate, score: bestScore(candidate) }));
   scored.sort((a, b) => b.score - a.score);
   return scored.map((entry) => entry.candidate);
+}
+
+/**
+ * The ATK BITMOUSE candidate for a known BITMOUSE pid carrying the ff05
+ * configuration collection, or null when this device is not one. Identified
+ * by the client its `create` builds, the same constructor-name check
+ * `scan.ts` already uses for the Attack Shark X11.
+ */
+function bitmouseFallback(
+  info: HidInterfaceInfo,
+  all: BrandedCandidate[],
+  probe: TauriHidDevice,
+): BrandedCandidate | null {
+  if (info.vendorId !== VENDOR_ID.atk || !BITMOUSE_PRODUCTS.has(info.productId)) return null;
+  const hasConfigCollection = (collections: readonly HIDCollectionInfo[]): boolean =>
+    collections.some(
+      (collection) =>
+        (collection.usagePage === BITMOUSE_USAGE_PAGE && collection.usage === BITMOUSE_USAGE)
+        || (collection.children && hasConfigCollection(collection.children)),
+    );
+  if (!info.collections || !hasConfigCollection(info.collections)) return null;
+  return (
+    all.find((candidate) => {
+      try {
+        return candidate.create(probe)?.constructor.name === "AtkBitmouseHidClient";
+      } catch {
+        return false;
+      }
+    }) ?? null
+  );
 }
 
 /** Registry brand name → the vendor ids `VENDOR_ID` lists for that brand. */
