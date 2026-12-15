@@ -320,6 +320,10 @@ impl AppView {
                             v.remember_name(&key);
                             v.sample_battery(&key, true);
                             v.sync_running_profiles(cx);
+                            if matches!(v.host_tries.get(&key), Some(host_reapply::HostTry::Failed(_))) {
+                                v.host_tries.remove(&key);
+                            }
+                            v.reapply_host(&key, Some(&device.status), cx);
                             v.refresh_presence(cx);
                             cx.notify();
                         });
@@ -456,11 +460,11 @@ impl AppView {
     /// status the same way.
     pub(super) fn patch_readout(&mut self, key: &str, action: &str, applied: &serde_json::Value, cx: &mut Context<Self>) {
         let mut left_onboard = false;
+        let none_stored = self.devices.onboard_key.as_deref() == Some(key)
+            && self.devices.onboard.as_ref().is_some_and(|list| list.profiles.is_empty());
         let Some(tile) = self.devices.tiles.iter_mut().find(|t| t.key == key) else { return };
         let TileStatus::Connected(r) = &mut tile.status else { return };
-        let into_profile = matches!(action, "dpi" | "pollingRate" | "liftOff")
-            && r.onboard_profiles_writable
-            && r.mode.as_deref() == Some("Onboard");
+        let into_profile = writes_into_profile(action, r.onboard_profiles_writable, r.mode.as_deref(), none_stored);
         if !into_profile
             && matches!(action, "dpi" | "pollingRate" | "liftOff")
             && r.onboard_profiles
@@ -608,6 +612,9 @@ impl AppView {
                                 });
                             }
                         }
+                        if !matches!(action, "enable" | "rename") {
+                            v.remember_host(&key, "mode", &applied);
+                        }
                         if action == "stages" {
                             v.saved("DPI stages", cx);
                         }
@@ -733,6 +740,7 @@ impl AppView {
                         }
                         let name = v.control_name(&key, &id);
                         v.saved(&name, cx);
+                        v.remember_host(&key, &format!("control:{id}"), &value);
                         if id.starts_with("via.") && id != "via.file.save" && v.devices.open.as_deref() == Some(key.as_str()) {
                             v.keyboard.drop_board();
                             if matches!(v.devices.tab, DeviceTab::Keys | DeviceTab::Actuation) {
@@ -946,6 +954,7 @@ impl AppView {
                         if let Some(y) = requested_y.filter(|_| applied.get("y").is_none()) {
                             v.patch_dpi_y(&key, y);
                         }
+                        v.remember_host(&key, action, &applied);
                         let applied = applied.get("x").cloned().unwrap_or(applied);
                         v.refresh_presence(cx);
                         expected.push(Expected { action: action.to_string(), value: applied });
@@ -1075,6 +1084,7 @@ impl AppView {
                             v.patch_dpi_y(&key, y);
                         }
                     }
+                    v.remember_host(&key, action, applied);
                 }
                 v.refresh_presence(cx);
                 let skip_read_back = applied_values.is_empty()
@@ -1230,7 +1240,7 @@ impl AppView {
             let answered = matches!(connected, Ok(Ok(_)));
             let mut new_name = None;
             let _ = view.update(cx, |v: &mut Self, cx| {
-                let mut connected_now = false;
+                let mut connected_now = None;
                 let custom_name = v.settings.device_overrides.get(&key).and_then(|o| o.name.clone());
                 let Some(tile) = v.devices.tiles.iter_mut().find(|t| t.key == key) else { return };
                 match connected {
@@ -1247,7 +1257,7 @@ impl AppView {
                         }
                         tile.brand = device.brand.clone();
                         tile.display_brand = device.display_brand.clone().filter(|b| !b.is_empty()).unwrap_or_else(|| device.brand.clone());
-                        connected_now = true;
+                        connected_now = Some(device.status.clone());
                         let readout = DeviceReadout::from_status(
                             &device.status,
                             device.controls.clone(),
@@ -1292,10 +1302,14 @@ impl AppView {
                     }
                     Err(_) => tile.status = TileStatus::Failed("device runtime stopped".into()),
                 }
-                if connected_now {
+                if let Some(status) = connected_now {
                     v.remember_name(&key);
                     v.sample_battery(&key, false);
                     v.sync_running_profiles(cx);
+                    if !quiet && matches!(v.host_tries.get(&key), Some(host_reapply::HostTry::Failed(_))) {
+                        v.host_tries.remove(&key);
+                    }
+                    v.reapply_host(&key, Some(&status), cx);
                 }
                 v.refresh_presence(cx);
                 cx.notify();
@@ -1328,7 +1342,7 @@ impl AppView {
 /// disconnect, vanished interface) rather than a device-level rejection.
 /// Following such a failure with a `read_back` `connect()` only stacks
 /// another full open timeout on top of an already-unreachable device (#85).
-fn is_transport_failure(error: &str) -> bool {
+pub(super) fn is_transport_failure(error: &str) -> bool {
     let lower = error.to_ascii_lowercase();
     lower.contains("timed out")
         || lower.contains("disconnected")
@@ -1380,6 +1394,10 @@ pub(super) fn asleep(keyboard: bool, error: &str) -> bool {
     is_sleep_timeout_error(error) && !(keyboard && is_via_error(error))
 }
 
+fn writes_into_profile(action: &str, writable: bool, mode: Option<&str>, none_stored: bool) -> bool {
+    matches!(action, "dpi" | "pollingRate" | "liftOff") && writable && mode == Some("Onboard") && !none_stored
+}
+
 /// What a live setting is called in a "saved" message.
 fn setting_name(action: &str) -> &'static str {
     crate::i18n::t(match action {
@@ -1394,7 +1412,18 @@ fn setting_name(action: &str) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{asleep, is_sleep_timeout_error, is_transport_failure};
+    use super::{asleep, is_sleep_timeout_error, is_transport_failure, writes_into_profile};
+
+    #[test]
+    fn a_live_write_on_an_onboard_mouse_with_no_stored_profiles_is_not_a_profile_write() {
+        assert!(writes_into_profile("dpi", true, Some("Onboard"), false));
+        assert!(writes_into_profile("liftOff", true, Some("Onboard"), false));
+        assert!(!writes_into_profile("dpi", true, Some("Onboard"), true));
+        assert!(!writes_into_profile("pollingRate", true, Some("Onboard"), true));
+        assert!(!writes_into_profile("dpi", false, Some("Onboard"), false));
+        assert!(!writes_into_profile("dpi", true, Some("Host"), false));
+        assert!(!writes_into_profile("surface", true, Some("Onboard"), false));
+    }
 
     #[test]
     fn recognizes_wireless_sleep_timeouts() {

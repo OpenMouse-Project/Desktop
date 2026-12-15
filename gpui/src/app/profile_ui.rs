@@ -825,7 +825,16 @@ impl AppView {
                         ] {
                             if let Some(value) = applied.get(field) {
                                 v.patch_readout(&key, action, value, cx);
+                                if let Some(y) = profile.dpi_y.filter(|_| action == "dpi") {
+                                    v.patch_dpi_y(&key, y);
+                                }
+                                if override_.is_none() && !restoring {
+                                    v.remember_host(&key, action, value);
+                                }
                             }
+                        }
+                        if let Some(light) = profile.lighting.as_ref().filter(|_| override_.is_none() && !restoring) {
+                            v.remember_host(&key, "lighting", light);
                         }
                         // X11 (wired 0xfa55 / receiver 0xfa60): the apply's
                         // batched edit was ACK-confirmed by the device and

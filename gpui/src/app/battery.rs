@@ -1158,6 +1158,7 @@ impl AppView {
                                 v.notify_plugins();
                                 v.refresh_tray_battery();
                                 v.check_low_battery_alerts(cx);
+                                v.reapply_host(&key, Some(&device.status), cx);
                                 cx.notify();
                             });
                             if updated.is_err() {

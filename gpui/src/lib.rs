@@ -14,6 +14,7 @@ pub mod i18n;
 pub mod hid_access;
 mod hotplug;
 pub mod logging;
+pub mod logitech_wake;
 pub mod macro_runner;
 pub mod marketplace;
 pub mod native_window;

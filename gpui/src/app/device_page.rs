@@ -234,14 +234,16 @@ impl AppView {
                     // One stepper per axis: `axis_row(label, value, is_y)`.
                     let axis_row = |label: Option<&str>, value: f64, is_y: bool, cx: &mut Context<Self>| {
                         let (down_id, up_id) = (format!("dpi-down-{is_y}"), format!("dpi-up-{is_y}"));
-                        let apply = move |this: &mut Self, delta: f64, cx: &mut Context<Self>| {
-                            let x_cur = this.devices.dpi_pending.or(this.devices.staged.dpi).unwrap_or(current);
-                            let y_cur = this.devices.dpi_pending_y.or(this.devices.staged.dpi_y).unwrap_or(cur_y);
+                        let apply = move |this: &mut Self, by: f64, cx: &mut Context<Self>| {
+                            let x_cur = this.devices.dpi_pending.or(this.devices.staged.dpi.filter(|_| !profile_mode)).unwrap_or(current);
+                            let y_cur = this.devices.dpi_pending_y.or(this.devices.staged.dpi_y.filter(|_| !profile_mode)).unwrap_or(cur_y);
+                            let to = |from: f64| this.dpi_bounds().map_or(from + by, |b| b.nudge(from, by)).clamp(min, max);
                             if is_y {
-                                this.edit_dpi(x_cur, Some((y_cur + delta).clamp(min, max)), cx);
+                                let y = to(y_cur);
+                                this.edit_dpi(x_cur, Some(y), cx);
                             } else {
-                                let y = this.devices.unlinked_axes.then_some(y_cur);
-                                this.edit_dpi((x_cur + delta).clamp(min, max), y, cx);
+                                let (x, y) = (to(x_cur), this.devices.unlinked_axes.then_some(y_cur));
+                                this.edit_dpi(x, y, cx);
                             }
                         };
                         h_flex()

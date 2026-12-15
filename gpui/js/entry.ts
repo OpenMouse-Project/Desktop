@@ -16,7 +16,7 @@ import { artBounds, deviceImageCandidates } from "./native-hid/device-images";
 import * as logitechWrite from "./native-hid/logitech-actions";
 import * as genericWrite from "./native-hid/write";
 import { deviceCapabilities, dpiBounds } from "./native-hid/write";
-import { DPI_MAX, DPI_MIN, DPI_PRESETS, DPI_STEP, GAMING_SURFACE_MODES } from "./lib/logitech-controls";
+import { DPI_MAX, DPI_MIN, DPI_PRESETS, DPI_STEP, GAMING_SURFACE_MODES, presetsOnGrid } from "./lib/logitech-controls";
 import { invalidateLogitechIndex, openLogitechClient, withLogitechClient } from "./native-hid/logitech-actions";
 import { Takeover, type TakeoverClient } from "./logitech-takeover";
 import { LOGITECH_BUTTON_ACTIONS, factoryDirectoryForFormat } from "@openmouse/protocol/drivers/logitech/onboard-profiles";
@@ -234,6 +234,8 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
           return null;
         });
         const options = await capture(client.getDpiOptions()) as number[] | null;
+        status.hidppIndex = client.deviceIndex;
+        if (!failed) status.wirelessStatusIndex = (await client.getFeature(0x1d4b).catch(() => null))?.index ?? 0;
         if (options && options.length > 1) {
           const sorted = [...options].sort((a, b) => a - b);
           status.dpiOptions = sorted;
@@ -252,8 +254,12 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
         if (failed) invalidateLogitechIndex(key);
       }).catch(() => null);
       if (status.onboardProfileFormat) status.onboardProfileFormat.factory = factoryDirectoryForFormat(status.onboardProfileFormat.id, 255) !== null;
+    } else if (Array.isArray((device.status as any).dpiOptions)) {
+      const status = device.status as any;
+      status.dpiOptions = status.dpiOptions.filter((dpi: number) => dpi >= bounds.min && dpi <= bounds.max).sort((a: number, b: number) => a - b);
+      Object.assign(bounds, { options: status.dpiOptions });
     }
-    const presets = attackShark ? [400, 800, 1600, 3200, 6400, 12800, 22000] : razer ? [400, 800, 1600, 3200, 6400, 8000] : DPI_PRESETS;
+    const presets = presetsOnGrid(attackShark ? [400, 800, 1600, 3200, 6400, 12800, 22000] : razer ? [400, 800, 1600, 3200, 6400, 8000] : DPI_PRESETS, (device.status as any).dpiOptions ?? []);
     // What the stage editor needs to know about this device (see dpi-stages.ts).
     Object.assign(device.status, {
       stageSupport: mock ? ALL_STAGE_SUPPORT : stageSupport(candidate.info, device.driver),
@@ -453,6 +459,20 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
         }
       }
     };
+    const options = status.dpiOptions as number[] | undefined;
+    if (options?.length && typeof profile.dpi === "number") {
+      profile.dpi = snapDpi(options, profile.dpi);
+      if (typeof profile.dpiY === "number") profile.dpiY = snapDpi(options, profile.dpiY);
+    }
+    if (options?.length) {
+      for (const [id, value] of Object.entries(profile.controls ?? {})) {
+        if (typeof value === "number" && /^perf\.(stage|cpi)\.[xy]\.\d+$/.test(id)) profile.controls[id] = snapDpi(options, value);
+      }
+    }
+    if (profile.hostMode && candidate.info.vendorId === 0x046d) {
+      await withLogitechClient(candidate.info, "setOnboardMode", (client: any) => client.setOnboardMode("Host"));
+      liveStatus().deviceMode = "Host";
+    }
     try {
       await applyGameProfile(candidate.info, profile, (patch) => {
         Object.assign(applied, patch);
@@ -676,7 +696,7 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
     }
     const onboard = lastStatus.get(key);
     const options: number[] | undefined = onboard?.dpiOptions;
-    if (brand === "Logitech" && action === "dpi" && options?.length) {
+    if (action === "dpi" && options?.length) {
       const snap = (v: number, from: unknown) => snapDpi(options, v, typeof from === "number" ? from : undefined);
       value = typeof value === "number" ? snap(value, onboard.dpi) : { ...value, x: snap(value.x, onboard.dpi), y: snap(value.y, onboard.dpiY ?? onboard.dpi) };
       onboard.dpi = typeof value === "number" ? value : value.x;

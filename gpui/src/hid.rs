@@ -290,6 +290,24 @@ pub struct DpiBounds {
     pub options: Vec<f64>,
 }
 
+impl DpiBounds {
+    pub fn snap(&self, requested: f64, current: Option<f64>) -> Option<f64> {
+        let nearest = self.options.iter().copied().min_by(|a, b| (a - requested).abs().total_cmp(&(b - requested).abs()))?;
+        let Some(from) = current.filter(|from| requested != *from && (nearest - from) * (requested - from) <= 0.0) else { return Some(nearest) };
+        Some(self.nudge(from, requested - from))
+    }
+
+    pub fn nudge(&self, from: f64, by: f64) -> f64 {
+        let to = from + by;
+        let next = if by > 0.0 {
+            self.options.iter().rev().copied().find(|o| *o > from && *o <= to).or_else(|| self.options.iter().copied().find(|o| *o > from))
+        } else {
+            self.options.iter().copied().find(|o| *o < from && *o >= to).or_else(|| self.options.iter().rev().copied().find(|o| *o < from))
+        };
+        next.or_else(|| self.snap(to, None)).unwrap_or(to)
+    }
+}
+
 /// What the device page may offer, resolved by the shared JS (per-product DPI
 /// limits, the preset list, valid surface modes).
 #[derive(Debug, Clone, Deserialize)]
@@ -816,6 +834,7 @@ async fn run(
     let input_listeners = Arc::new(AtomicUsize::new(0));
     let sink_listeners = input_listeners.clone();
     let sink: core::ReportSink = Arc::new(move |payload| {
+        crate::logitech_wake::note(&payload.key, payload.report_id, &payload.data);
         if sink_listeners.load(Ordering::Relaxed) == 0 {
             return;
         }
@@ -1450,6 +1469,37 @@ mod erased {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dpi_snaps_onto_a_segmented_grid() {
+        let options: Vec<f64> = (1..1000).map(|n| f64::from(n) * 10.0).chain((0..400).map(|n| 10_000.0 + f64::from(n) * 50.0)).collect();
+        let bounds = DpiBounds { min: 10.0, max: 29_950.0, step: 10.0, options };
+        assert_eq!(bounds.snap(10_010.0, None), Some(10_000.0));
+        assert_eq!(bounds.snap(10_030.0, None), Some(10_050.0));
+        assert_eq!(bounds.snap(10_010.0, Some(10_000.0)), Some(10_050.0));
+        assert_eq!(bounds.snap(10_040.0, Some(10_050.0)), Some(10_000.0));
+        assert_eq!(bounds.snap(9_990.0, Some(9_980.0)), Some(9_990.0));
+        assert_eq!(bounds.snap(29_960.0, Some(29_950.0)), Some(29_950.0));
+        assert_eq!(DpiBounds { options: Vec::new(), ..bounds }.snap(800.0, None), None);
+        let sparse = DpiBounds { min: 400.0, max: 1600.0, step: 400.0, options: vec![400.0, 800.0, 1200.0, 1600.0] };
+        assert_eq!(sparse.snap(1050.0, Some(1100.0)), Some(800.0));
+        assert_eq!(sparse.snap(950.0, Some(900.0)), Some(1200.0));
+    }
+
+    #[test]
+    fn dpi_nudges_to_the_adjacent_option() {
+        let sparse = DpiBounds { min: 400.0, max: 1600.0, step: 400.0, options: vec![400.0, 800.0, 1200.0, 1600.0] };
+        assert_eq!(sparse.nudge(650.0, 400.0), 800.0);
+        assert_eq!(sparse.nudge(650.0, -400.0), 400.0);
+        assert_eq!(sparse.nudge(800.0, 400.0), 1200.0);
+        assert_eq!(sparse.nudge(1600.0, 400.0), 1600.0);
+        assert_eq!(sparse.nudge(400.0, -400.0), 400.0);
+        assert_eq!(DpiBounds { options: Vec::new(), ..sparse }.nudge(650.0, 400.0), 1050.0);
+        let dense = DpiBounds { min: 100.0, max: 30_000.0, step: 50.0, options: (100..=30_000).map(f64::from).collect() };
+        assert_eq!(dense.nudge(800.0, 50.0), 850.0);
+        assert_eq!(dense.nudge(800.0, -50.0), 750.0);
+        assert_eq!(dense.nudge(29_990.0, 50.0), 30_000.0);
+    }
 
     #[test]
     fn validates_downloaded_images_with_part_extension() {

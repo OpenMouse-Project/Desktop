@@ -205,6 +205,27 @@ pub fn set_restore(device: &str, restore: Option<GameProfile>) {
     *RESTORES.lock().unwrap_or_else(|e| e.into_inner()) = Some(all);
 }
 
+fn host_path() -> Option<PathBuf> {
+    dirs::config_dir().map(|dir| dir.join("openmouse").join("host-settings.json"))
+}
+
+static HOST: std::sync::Mutex<Option<BTreeMap<String, GameProfile>>> = std::sync::Mutex::new(None);
+
+pub fn host_settings() -> BTreeMap<String, GameProfile> {
+    let mut held = HOST.lock().unwrap_or_else(|e| e.into_inner());
+    held.get_or_insert_with(|| host_path().and_then(|p| crate::settings::read_json(&p)).unwrap_or_default()).clone()
+}
+
+pub fn set_host_setting(device: &str, settings: Option<GameProfile>) {
+    let mut all = host_settings();
+    match settings {
+        Some(s) => all.insert(device.to_string(), s),
+        None => all.remove(device),
+    };
+    save_json(host_path(), &all);
+    *HOST.lock().unwrap_or_else(|e| e.into_inner()) = Some(all);
+}
+
 impl GameProfile {
     pub fn or(mut self, other: &GameProfile) -> GameProfile {
         self.dpi = self.dpi.or(other.dpi);
