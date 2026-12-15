@@ -323,6 +323,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Marketplace", "المتجر"),
     ("Medium", "متوسط"),
     ("Megaphone", "مكبر الصوت"),
+    ("Memory mode", "وضع الذاكرة"),
     ("Meter", "مقياس المستوى"),
     ("Mic", "الميكروفون"),
     ("Mic monitor", "مراقبة الميكروفون"),
