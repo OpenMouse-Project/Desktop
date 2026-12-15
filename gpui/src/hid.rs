@@ -292,7 +292,7 @@ pub struct DpiBounds {
 impl DpiBounds {
     pub fn snap(&self, requested: f64, current: Option<f64>) -> Option<f64> {
         let nearest = self.options.iter().copied().min_by(|a, b| (a - requested).abs().total_cmp(&(b - requested).abs()))?;
-        let Some(from) = current.filter(|from| nearest == *from && requested != *from) else { return Some(nearest) };
+        let Some(from) = current.filter(|from| requested != *from && (nearest - from) * (requested - from) <= 0.0) else { return Some(nearest) };
         let next = if requested > from {
             self.options.iter().copied().find(|o| *o > from)
         } else {
@@ -1343,6 +1343,9 @@ mod tests {
         assert_eq!(bounds.snap(9_990.0, Some(9_980.0)), Some(9_990.0));
         assert_eq!(bounds.snap(29_960.0, Some(29_950.0)), Some(29_950.0));
         assert_eq!(DpiBounds { options: Vec::new(), ..bounds }.snap(800.0, None), None);
+        let sparse = DpiBounds { min: 400.0, max: 1600.0, step: 400.0, options: vec![400.0, 800.0, 1200.0, 1600.0] };
+        assert_eq!(sparse.snap(1050.0, Some(1100.0)), Some(800.0));
+        assert_eq!(sparse.snap(950.0, Some(900.0)), Some(1200.0));
     }
 
     #[test]
