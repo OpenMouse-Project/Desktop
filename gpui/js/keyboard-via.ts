@@ -180,7 +180,7 @@ export async function viaSections(client: any, info: HidInterfaceInfo) {
       if (controls.length) lighting.push({ title: section.label && section.label !== menu.label ? `${menu.label}: ${section.label}` : menu.label, controls });
     }
   }
-  if (definition.labels.length) {
+  if (definition.labels.length && via.layoutOptions != null) {
     sections.push({
       title: "Layout",
       controls: definition.labels.map((label, index) => Array.isArray(label)
@@ -273,10 +273,10 @@ export async function viaWrite(client: any, info: HidInterfaceInfo, id: string, 
   }
   const layout = /^via\.layout\.(\d+)$/.exec(id);
   if (layout) {
-    const { definition, choices } = await context(client, info);
+    const { via, definition, choices } = await context(client, info);
     const index = Number(layout[1]);
     const label = definition.labels[index];
-    if (label === undefined) throw new RangeError("That layout option doesn't exist.");
+    if (label === undefined || via.layoutOptions == null) throw new RangeError("That layout option doesn't exist.");
     const next = [...choices];
     next[index] = typeof value === "boolean" ? Number(value) : Number(value);
     await client.setLayoutOptions(viaPackLayoutChoices(definition.labels, next));

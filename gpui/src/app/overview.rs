@@ -210,7 +210,7 @@ impl AppView {
                     TileStatus::Idle => (crate::i18n::t("Click to connect").to_string(), muted),
                     TileStatus::Connecting => (crate::i18n::t("Connecting…").to_string(), muted),
                     // A wireless mouse that is off or asleep answers nothing; say what to do.
-                    TileStatus::Failed(error) if super::device_io::is_sleep_timeout_error(error) => {
+                    TileStatus::Failed(error) if super::device_io::asleep(t.keyboard, error) => {
                         (crate::i18n::t("Asleep or out of range - wake to retry").to_string(), cx.theme().danger)
                     }
                     TileStatus::Failed(_) => (crate::i18n::t("Couldn't connect - click to retry").to_string(), cx.theme().danger),

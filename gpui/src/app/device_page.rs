@@ -394,7 +394,7 @@ impl AppView {
                 }
                 col.into_any_element()
             }
-            TileStatus::Failed(error) if super::device_io::is_sleep_timeout_error(error) => div()
+            TileStatus::Failed(error) if super::device_io::asleep(tile.keyboard, error) => div()
                 .text_sm()
                 .text_color(muted)
                 .child(crate::i18n::t("Asleep or out of range - wake to retry"))
