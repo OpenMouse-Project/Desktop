@@ -1358,7 +1358,6 @@ pub(super) fn is_via_error(error: &str) -> bool {
     [
         "Keyboard did not answer VIA command 0x",
         "The keyboard does not implement VIA command 0x",
-        "Reconnect the keyboard after a failed transaction.",
         "Keyboard disconnected.",
         "Not a VIA raw HID interface.",
     ]
