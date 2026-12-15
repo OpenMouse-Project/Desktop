@@ -464,6 +464,11 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
       profile.dpi = snapDpi(options, profile.dpi);
       if (typeof profile.dpiY === "number") profile.dpiY = snapDpi(options, profile.dpiY);
     }
+    if (options?.length) {
+      for (const [id, value] of Object.entries(profile.controls ?? {})) {
+        if (typeof value === "number" && /^perf\.(stage|cpi)\.[xy]\.\d+$/.test(id)) profile.controls[id] = snapDpi(options, value);
+      }
+    }
     if (profile.hostMode && candidate.info.vendorId === 0x046d) {
       await withLogitechClient(candidate.info, "setOnboardMode", (client: any) => client.setOnboardMode("Host"));
       liveStatus().deviceMode = "Host";
