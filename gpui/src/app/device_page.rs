@@ -395,6 +395,11 @@ impl AppView {
                 }
                 col.into_any_element()
             }
+            TileStatus::Failed(error) if super::device_io::is_sleep_timeout_error(error) => div()
+                .text_sm()
+                .text_color(muted)
+                .child(crate::i18n::t("Asleep or out of range - wake to retry"))
+                .into_any_element(),
             TileStatus::Failed(error) => div()
                 .text_sm()
                 .text_color(cx.theme().danger)
