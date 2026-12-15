@@ -238,6 +238,7 @@ impl AppView {
         let gear = Icon::new(Page::Settings.icon()).size(px(18.)).text_color(tone(on_settings)).into_any_element();
         let style = crate::theme::active_style();
         let footer_radius = style.radius_lg();
+        let row_radius = px((footer_radius.as_f32() - style.border_width()).max(0.));
         let footer = div()
             .flex()
             .flex_col()
@@ -248,6 +249,7 @@ impl AppView {
             .overflow_hidden()
             .child(
                 self.footer_row("footer-updates", updates_icon, "Updates", Some(&updates_subtitle), on_updates, has_update, collapsed, cx)
+                    .rounded_t(row_radius)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.set_page(Page::Updates, cx);
                     })),
@@ -268,6 +270,7 @@ impl AppView {
             .child(div().h(px(1.)).w_full().bg(style.border_color(border, 0.8)))
             .child(
                 self.footer_row("footer-settings", gear, Page::Settings.label(), None, self.page == Page::Settings, false, collapsed, cx)
+                    .rounded_b(row_radius)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.set_page(Page::Settings, cx);
                     })),
