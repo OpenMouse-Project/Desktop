@@ -456,11 +456,11 @@ impl AppView {
     /// status the same way.
     pub(super) fn patch_readout(&mut self, key: &str, action: &str, applied: &serde_json::Value, cx: &mut Context<Self>) {
         let mut left_onboard = false;
+        let none_stored = self.devices.onboard_key.as_deref() == Some(key)
+            && self.devices.onboard.as_ref().is_some_and(|list| list.profiles.is_empty());
         let Some(tile) = self.devices.tiles.iter_mut().find(|t| t.key == key) else { return };
         let TileStatus::Connected(r) = &mut tile.status else { return };
-        let into_profile = matches!(action, "dpi" | "pollingRate" | "liftOff")
-            && r.onboard_profiles_writable
-            && r.mode.as_deref() == Some("Onboard");
+        let into_profile = writes_into_profile(action, r.onboard_profiles_writable, r.mode.as_deref(), none_stored);
         if !into_profile
             && matches!(action, "dpi" | "pollingRate" | "liftOff")
             && r.onboard_profiles
@@ -1380,6 +1380,10 @@ pub(super) fn asleep(keyboard: bool, error: &str) -> bool {
     is_sleep_timeout_error(error) && !(keyboard && is_via_error(error))
 }
 
+fn writes_into_profile(action: &str, writable: bool, mode: Option<&str>, none_stored: bool) -> bool {
+    matches!(action, "dpi" | "pollingRate" | "liftOff") && writable && mode == Some("Onboard") && !none_stored
+}
+
 /// What a live setting is called in a "saved" message.
 fn setting_name(action: &str) -> &'static str {
     crate::i18n::t(match action {
@@ -1394,7 +1398,18 @@ fn setting_name(action: &str) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{asleep, is_sleep_timeout_error, is_transport_failure};
+    use super::{asleep, is_sleep_timeout_error, is_transport_failure, writes_into_profile};
+
+    #[test]
+    fn a_live_write_on_an_onboard_mouse_with_no_stored_profiles_is_not_a_profile_write() {
+        assert!(writes_into_profile("dpi", true, Some("Onboard"), false));
+        assert!(writes_into_profile("liftOff", true, Some("Onboard"), false));
+        assert!(!writes_into_profile("dpi", true, Some("Onboard"), true));
+        assert!(!writes_into_profile("pollingRate", true, Some("Onboard"), true));
+        assert!(!writes_into_profile("dpi", false, Some("Onboard"), false));
+        assert!(!writes_into_profile("dpi", true, Some("Host"), false));
+        assert!(!writes_into_profile("surface", true, Some("Onboard"), false));
+    }
 
     #[test]
     fn recognizes_wireless_sleep_timeouts() {
