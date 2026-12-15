@@ -981,7 +981,7 @@ impl AppView {
             .find(|(k, _)| k == key)
             .and_then(|(_, r)| r.battery.map(|level| (level, r.charging, r.full)));
         if let Some((level, charging, full)) = reading {
-            self.battery.record_sample(key, now_unix(), level, charging, full, after_sleep, None);
+            self.battery.record_sample(key, now_unix(), level, charging, full, after_sleep, crate::active_mouse::used_secs(key));
         }
     }
 
@@ -1092,7 +1092,7 @@ impl AppView {
                                 r.charging = readout.charging;
                                 r.full = readout.full;
                                 if let Some(percent) = readout.battery {
-                                    v.battery.record_sample(&key, now_unix(), percent, readout.charging, readout.full, woke, None);
+                                    v.battery.record_sample(&key, now_unix(), percent, readout.charging, readout.full, woke, crate::active_mouse::used_secs(&key));
                                 }
                                 v.notify_plugins();
                                 v.refresh_tray_battery();
