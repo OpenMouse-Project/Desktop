@@ -767,6 +767,12 @@ impl AppView {
         overlay: bool,
         cx: &mut Context<Self>,
     ) {
+        if !overlay {
+            if self.busy(cx) {
+                return;
+            }
+            self.devices.writing = Some("profile".into());
+        }
         let (game_id, name, key) = (game_id.to_string(), name.to_string(), device.to_string());
         let service = self.hid_service();
         cx.spawn(async move |view, cx| {
@@ -809,6 +815,9 @@ impl AppView {
             }
             let result = service.apply_profile(&key, profile.to_js()).await;
             let _ = view.update(cx, |v: &mut Self, cx| {
+                if !overlay {
+                    v.devices.writing = None;
+                }
                 v.profile_inflight.retain(|(g, d)| !(g == &game_id && d == &key));
                 let restoring = game_id.is_empty();
                 let running = v.in_force(&game_id, &profile);
@@ -825,7 +834,7 @@ impl AppView {
                         ] {
                             if let Some(value) = applied.get(field) {
                                 v.patch_readout(&key, action, value, cx);
-                                if let Some(y) = profile.dpi_y.filter(|_| action == "dpi") {
+                                if let Some(y) = applied.get("dpiY").and_then(serde_json::Value::as_f64).filter(|_| action == "dpi") {
                                     v.patch_dpi_y(&key, y);
                                 }
                                 if override_.is_none() && !restoring {
@@ -911,6 +920,7 @@ impl AppView {
                 } else {
                     v.read_back(&key, Vec::new(), cx);
                 }
+                v.next_write(cx);
             });
         })
         .detach();

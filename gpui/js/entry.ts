@@ -217,9 +217,10 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
     // publish none.
     const razer = device.brand === "Razer";
     const attackShark = device.brand === "Attack Shark";
+    const listed: number[] = Array.isArray((device.status as any).dpiOptions) ? [...(device.status as any).dpiOptions].sort((a, b) => a - b) : [];
     const bounds = dpiBounds(device.status, caps, {
-      min: attackShark ? 50 : razer ? 100 : DPI_MIN,
-      max: attackShark ? 22000 : razer ? 8500 : DPI_MAX,
+      min: Math.max(listed[0] ?? 0, attackShark ? 50 : razer ? 100 : DPI_MIN),
+      max: listed[listed.length - 1] ?? (attackShark ? 22000 : razer ? 8500 : DPI_MAX),
       step: attackShark ? 50 : razer ? 100 : DPI_STEP,
     });
     if (!light && !mock && device.brand === "Logitech") {
@@ -256,7 +257,7 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
       if (status.onboardProfileFormat) status.onboardProfileFormat.factory = factoryDirectoryForFormat(status.onboardProfileFormat.id, 255) !== null;
     } else if (Array.isArray((device.status as any).dpiOptions)) {
       const status = device.status as any;
-      status.dpiOptions = status.dpiOptions.filter((dpi: number) => dpi >= bounds.min && dpi <= bounds.max).sort((a: number, b: number) => a - b);
+      status.dpiOptions = listed.filter((dpi) => dpi >= bounds.min && dpi <= bounds.max);
       Object.assign(bounds, { options: status.dpiOptions });
     }
     const presets = presetsOnGrid(attackShark ? [400, 800, 1600, 3200, 6400, 12800, 22000] : razer ? [400, 800, 1600, 3200, 6400, 8000] : DPI_PRESETS, (device.status as any).dpiOptions ?? []);
@@ -481,6 +482,7 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
     } catch (error) {
       errors.push(error instanceof Error ? error.message : String(error));
     }
+    if (applied.dpi !== undefined && typeof profile.dpiY === "number") applied.dpiY = profile.dpiY;
     if (profile.controls && typeof profile.controls === "object") {
       // A profile apply (or the restore on focus loss) replays every saved
       // control. Rewriting a value the device already holds costs a full
