@@ -6,7 +6,7 @@ use super::*;
 /// theme's own text colour. (The toolkit's `Tag::success()` is a fixed green
 /// that ignores the palette and reads poorly on the Dynamic theme; coloured
 /// text on a tint of itself falls under 4.5:1 on some wallpapers.)
-pub(super) fn accent_badge(text: impl Into<SharedString>, accent: Hsla, ink: Hsla) -> Div {
+pub(crate) fn accent_badge(text: impl Into<SharedString>, accent: Hsla, ink: Hsla) -> Div {
     let text: SharedString = text.into();
     let text: SharedString = crate::i18n::lookup(&text)
         .map(SharedString::from)

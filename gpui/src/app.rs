@@ -19,7 +19,7 @@ use std::time::Duration;
 mod about_page;
 mod app_picker;
 mod appearance;
-mod ascii;
+pub(crate) mod ascii;
 mod battery;
 mod button_map;
 mod chrome;
@@ -56,7 +56,7 @@ mod mouse_twins;
 mod travel_panel;
 mod updates;
 mod usb_map_page;
-mod widgets;
+pub(crate) mod widgets;
 
 use app_picker::AppPicker;
 use appearance::*;

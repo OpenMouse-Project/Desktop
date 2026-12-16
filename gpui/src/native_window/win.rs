@@ -19,6 +19,13 @@ struct Rect {
 
 #[repr(C)]
 #[derive(Default)]
+struct Point {
+    x: i32,
+    y: i32,
+}
+
+#[repr(C)]
+#[derive(Default)]
 struct MonitorInfo {
     size: u32,
     monitor: Rect,
@@ -36,7 +43,15 @@ extern "system" {
     fn GetWindowLongPtrW(hwnd: isize, index: i32) -> isize;
     fn SetWindowLongPtrW(hwnd: isize, index: i32, value: isize) -> isize;
     fn SetWindowPos(hwnd: isize, after: isize, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> i32;
+    fn GetWindowRect(hwnd: isize, rect: *mut Rect) -> i32;
+    fn GetClientRect(hwnd: isize, rect: *mut Rect) -> i32;
+    fn ClientToScreen(hwnd: isize, point: *mut Point) -> i32;
     fn SetLayeredWindowAttributes(hwnd: isize, key: u32, alpha: u8, flags: u32) -> i32;
+}
+
+#[link(name = "dwmapi")]
+extern "system" {
+    fn DwmSetWindowAttribute(hwnd: isize, attribute: u32, value: *const u32, size: u32) -> i32;
 }
 
 #[link(name = "shcore")]
@@ -56,6 +71,8 @@ const SWP_SHOWWINDOW: u32 = 0x0040;
 const MONITOR_DEFAULTTONEAREST: u32 = 2;
 const MDT_EFFECTIVE_DPI: i32 = 0;
 const LWA_ALPHA: u32 = 0x2;
+const DWMWA_NCRENDERING_POLICY: u32 = 2;
+const DWMNCRP_DISABLED: u32 = 1;
 
 /// Makes the (already open) overlay window click-through and non-activating,
 /// keeps it topmost, and moves it into `corner` of the work area of the monitor
@@ -79,6 +96,7 @@ pub fn configure_overlay_hwnd(hwnd: isize, width: f64, height: f64, corner: Over
         // A layered window shows nothing until its opacity is set; fully opaque,
         // since the pill's own alpha comes from what it draws.
         SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
+        DwmSetWindowAttribute(hwnd, DWMWA_NCRENDERING_POLICY, &DWMNCRP_DISABLED, 4);
 
         // The monitor with the game on it, else the one the overlay is on.
         let foreground = GetForegroundWindow();
@@ -105,7 +123,13 @@ pub fn configure_overlay_hwnd(hwnd: isize, width: f64, height: f64, corner: Over
         };
         let flags = SWP_NOACTIVATE | SWP_SHOWWINDOW;
         if have_area {
-            SetWindowPos(hwnd, HWND_TOPMOST, x, y, w, h, flags);
+            let (mut outer, mut inner, mut origin) = (Rect::default(), Rect::default(), Point::default());
+            GetWindowRect(hwnd, &mut outer);
+            GetClientRect(hwnd, &mut inner);
+            ClientToScreen(hwnd, &mut origin);
+            let (l, t) = (origin.x - outer.left, origin.y - outer.top);
+            let (r, b) = (outer.right - origin.x - inner.right, outer.bottom - origin.y - inner.bottom);
+            SetWindowPos(hwnd, HWND_TOPMOST, x - l, y - t, w + l + r, h + t + b, flags);
         }
     }
 }
