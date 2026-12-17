@@ -325,6 +325,7 @@ pub(crate) fn mouse_report_ids(descriptor: &[u8]) -> Option<Vec<u8>> {
     let mut page = 0_u32;
     let mut usages: Vec<(Option<u32>, u32)> = Vec::new();
     let mut report_id = None;
+    let mut pushed = Vec::new();
     let mut depth = 0_usize;
     let mut mouse_depth = None;
     let mut found = false;
@@ -354,6 +355,8 @@ pub(crate) fn mouse_report_ids(descriptor: &[u8]) -> Option<Vec<u8>> {
         match (kind, prefix >> 4) {
             (1, 0) => page = value,
             (1, 8) => report_id = Some(value as u8),
+            (1, 0xa) => pushed.push((page, report_id)),
+            (1, 0xb) => (page, report_id) = pushed.pop().unwrap_or((page, report_id)),
             (2, 0) => usages.push(if size == 4 {
                 (Some(value >> 16), value & 0xffff)
             } else {
@@ -601,6 +604,12 @@ mod tests {
             0x85, 0x02, 0x81, 0x02, 0xc0,
         ];
         assert_eq!(mouse_report_ids(&keyboard_then_mouse), Some(vec![0x02]));
+        let pushed = [
+            0x05, 0x01, 0x09, 0x02, 0xa1, 0x01, 0x09, 0x01, 0xa1, 0x00, 0x15, 0x81, 0x25, 0x7f, 0x75, 0x08, 0x95,
+            0x02, 0x85, 0x01, 0xa4, 0x85, 0x02, 0x09, 0x30, 0x09, 0x31, 0x81, 0x06, 0xb4, 0x09, 0x30, 0x09, 0x31,
+            0x81, 0x06, 0xc0, 0xc0,
+        ];
+        assert_eq!(mouse_report_ids(&pushed), Some(vec![0x01, 0x02]));
         assert_eq!(mouse_report_ids(&[0x05, 0x01, 0x09, 0x06, 0xa1, 0x01, 0x85, 0x01, 0x81, 0x00, 0xc0]), None);
     }
 }

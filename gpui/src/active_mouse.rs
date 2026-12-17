@@ -181,13 +181,17 @@ mod linux {
         Some(Node { file, key, ids })
     }
 
-    fn mark(key: &str) {
+    fn mark(moved: &[String]) {
         let now_ms = note_activity();
-        if last_key().as_deref() != Some(key) {
-            set_last(Some(key.to_string()));
+        if let [key] = moved {
+            if last_key().as_ref() != Some(key) {
+                set_last(Some(key.clone()));
+            }
         }
         if let Ok(mut used) = USED.lock() {
-            credit(&mut used, key, now_ms / 60_000);
+            for key in moved {
+                credit(&mut used, key, now_ms / 60_000);
+            }
         }
     }
 
@@ -214,7 +218,7 @@ mod linux {
             if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, 2000) } <= 0 {
                 continue;
             }
-            let mut active = false;
+            let mut moved_keys: Vec<String> = Vec::new();
             for (path, fd) in paths.iter().zip(&fds) {
                 if fd.revents == 0 {
                     continue;
@@ -233,18 +237,15 @@ mod linux {
                         }
                     }
                 }
-                if moved {
-                    mark(&node.key);
-                    active = true;
+                if moved && !moved_keys.contains(&node.key) {
+                    moved_keys.push(node.key.clone());
                 }
                 if gone {
-                    let key = nodes.remove(path).map(|node| node.key);
-                    if key.is_some() && last_key() == key && !nodes.values().any(|node| Some(&node.key) == key.as_ref()) {
-                        set_last(None);
-                    }
+                    nodes.remove(path);
                 }
             }
-            if active {
+            if !moved_keys.is_empty() {
+                mark(&moved_keys);
                 std::thread::sleep(Duration::from_millis(100));
             }
         }
@@ -350,12 +351,9 @@ mod win {
             }
             WM_INPUT_DEVICE_CHANGE if wparam == GIDC_REMOVAL as usize => {
                 let handle = lparam as usize;
-                let removed = NAMES.with(|names| names.borrow_mut().remove(&handle)).flatten();
+                NAMES.with(|names| names.borrow_mut().remove(&handle));
                 if LAST_HANDLE.with(|h| h.get() == handle) {
                     LAST_HANDLE.with(|h| h.set(0));
-                }
-                if removed.is_some() && last_key() == removed {
-                    set_last(None);
                 }
             }
             WM_CLOSE => { DestroyWindow(window); return 0; }
