@@ -11,7 +11,7 @@ static LAST: Mutex<Option<String>> = Mutex::new(None);
 static SUBSCRIBERS: Mutex<Vec<mpsc::UnboundedSender<Option<String>>>> = Mutex::new(Vec::new());
 
 pub fn last_key() -> Option<String> { LAST.lock().ok()?.clone() }
-pub const SUPPORTED: bool = cfg!(windows);
+pub const SUPPORTED: bool = cfg!(any(windows, target_os = "linux"));
 
 /// When the last physical mouse movement/click was seen, in milliseconds on
 /// [`ACTIVITY_CLOCK`]. Written on every non-empty raw-input mouse report via
@@ -37,7 +37,7 @@ pub fn used_secs(key: &str) -> Option<u64> {
     USED.lock().ok()?.get(key).map(|&(_, minutes)| minutes * 60)
 }
 
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "linux", test))]
 fn credit(used: &mut HashMap<String, (u64, u64)>, key: &str, minute: u64) {
     let (last, minutes) = used.entry(key.to_string()).or_insert((u64::MAX, 0));
     if *last != minute {
@@ -72,7 +72,7 @@ pub fn subscribe() -> mpsc::UnboundedReceiver<Option<String>> {
     rx
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn set_last(next: Option<String>) {
     let changed = {
         let Ok(mut last) = LAST.lock() else { return };
@@ -99,12 +99,158 @@ fn device_key(path: &str) -> Option<String> {
     Some(format!("{:04x}:{:04x}", component("vid_")?, component("pid_")?))
 }
 
+#[cfg(any(target_os = "linux", test))]
+fn hid_key(uevent: &str) -> Option<String> {
+    let id = uevent.lines().find_map(|line| line.strip_prefix("HID_ID="))?;
+    let mut parts = id.trim().split(':').skip(1).map(|part| u32::from_str_radix(part, 16).ok().and_then(|value| u16::try_from(value).ok()));
+    Some(format!("{:04x}:{:04x}", parts.next()??, parts.next()??))
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn node_key(entry: &std::path::Path) -> Option<String> {
+    let id = |usb: &std::path::Path, name: &str| std::fs::read_to_string(usb.join(name)).ok().and_then(|text| u16::from_str_radix(text.trim(), 16).ok());
+    match crate::hid_access::usb_device(entry) {
+        Some(usb) => Some(format!("{:04x}:{:04x}", id(&usb, "idVendor")?, id(&usb, "idProduct")?)),
+        None => hid_key(&std::fs::read_to_string(entry.join("device").join("uevent")).ok()?),
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn is_activity(report: &[u8], ids: &[u8]) -> bool {
+    let payload = match report.split_first() {
+        _ if ids.is_empty() => report,
+        Some((id, rest)) if ids.contains(id) => rest,
+        _ => return false,
+    };
+    payload.iter().any(|&byte| byte != 0)
+}
+
 #[cfg(windows)]
 pub use win::Monitor;
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+pub use linux::Monitor;
+#[cfg(not(any(windows, target_os = "linux")))]
 pub struct Monitor;
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 impl Monitor { pub fn start() -> std::io::Result<Self> { Ok(Self) } }
+
+#[cfg(target_os = "linux")]
+mod linux {
+    use super::*;
+    use std::collections::hash_map::Entry;
+    use std::fs::{self, File, OpenOptions};
+    use std::io::{ErrorKind, Read};
+    use std::os::unix::{fs::OpenOptionsExt, io::AsRawFd};
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::AtomicBool;
+    use std::sync::{Arc, Weak};
+
+    static SHARED: Mutex<Option<Weak<Inner>>> = Mutex::new(None);
+
+    struct Inner { stop: Arc<AtomicBool> }
+    pub struct Monitor { _inner: Arc<Inner> }
+    impl Monitor {
+        pub fn start() -> std::io::Result<Self> {
+            let mut shared = SHARED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(inner) = shared.as_ref().and_then(Weak::upgrade) {
+                return Ok(Self { _inner: inner });
+            }
+            set_last(None);
+            let stop = Arc::new(AtomicBool::new(false));
+            let flag = stop.clone();
+            std::thread::Builder::new().name("active-mouse".into()).spawn(move || watch(&flag))?;
+            let inner = Arc::new(Inner { stop });
+            *shared = Some(Arc::downgrade(&inner));
+            Ok(Self { _inner: inner })
+        }
+    }
+    impl Drop for Inner {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::Relaxed);
+            set_last(None);
+        }
+    }
+
+    struct Node { file: File, key: String, ids: Vec<u8> }
+
+    fn open(entry: &Path) -> Option<Node> {
+        let device = entry.join("device");
+        let ids = crate::hid_access::mouse_report_ids(&fs::read(device.join("report_descriptor")).ok()?)?;
+        let key = node_key(entry)?;
+        let file = OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(Path::new("/dev").join(entry.file_name()?)).ok()?;
+        Some(Node { file, key, ids })
+    }
+
+    fn mark(moved: &[String]) {
+        let now_ms = note_activity();
+        if let [key] = moved {
+            if last_key().as_ref() != Some(key) {
+                set_last(Some(key.clone()));
+            }
+        }
+        if let Ok(mut used) = USED.lock() {
+            for key in moved {
+                credit(&mut used, key, now_ms / 60_000);
+            }
+        }
+    }
+
+    fn watch(stop: &AtomicBool) {
+        let mut nodes: HashMap<PathBuf, Node> = HashMap::new();
+        let mut scanned: Option<Instant> = None;
+        let mut report = [0u8; 4096];
+        while !stop.load(Ordering::Relaxed) {
+            if scanned.is_none_or(|at| at.elapsed() >= Duration::from_secs(2)) {
+                for entry in fs::read_dir("/sys/class/hidraw").into_iter().flatten().flatten() {
+                    if let Entry::Vacant(slot) = nodes.entry(entry.path()) {
+                        if let Some(node) = open(slot.key()) {
+                            slot.insert(node);
+                        }
+                    }
+                }
+                scanned = Some(Instant::now());
+            }
+            let paths: Vec<PathBuf> = nodes.keys().cloned().collect();
+            let mut fds: Vec<libc::pollfd> = paths
+                .iter()
+                .map(|path| libc::pollfd { fd: nodes[path].file.as_raw_fd(), events: libc::POLLIN, revents: 0 })
+                .collect();
+            if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, 2000) } <= 0 {
+                continue;
+            }
+            let mut moved_keys: Vec<String> = Vec::new();
+            for (path, fd) in paths.iter().zip(&fds) {
+                if fd.revents == 0 {
+                    continue;
+                }
+                let Some(node) = nodes.get_mut(path) else { continue };
+                let mut gone = fd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0;
+                let mut moved = false;
+                loop {
+                    match node.file.read(&mut report) {
+                        Ok(0) => break,
+                        Ok(read) => moved |= is_activity(&report[..read], &node.ids),
+                        Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+                        Err(error) => {
+                            gone |= error.kind() != ErrorKind::WouldBlock;
+                            break;
+                        }
+                    }
+                }
+                if moved && !moved_keys.contains(&node.key) {
+                    moved_keys.push(node.key.clone());
+                }
+                if gone {
+                    nodes.remove(path);
+                }
+            }
+            if !moved_keys.is_empty() {
+                mark(&moved_keys);
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+    }
+}
 
 #[cfg(windows)]
 mod win {
@@ -205,12 +351,9 @@ mod win {
             }
             WM_INPUT_DEVICE_CHANGE if wparam == GIDC_REMOVAL as usize => {
                 let handle = lparam as usize;
-                let removed = NAMES.with(|names| names.borrow_mut().remove(&handle)).flatten();
+                NAMES.with(|names| names.borrow_mut().remove(&handle));
                 if LAST_HANDLE.with(|h| h.get() == handle) {
                     LAST_HANDLE.with(|h| h.set(0));
-                }
-                if removed.is_some() && last_key() == removed {
-                    set_last(None);
                 }
             }
             WM_CLOSE => { DestroyWindow(window); return 0; }
@@ -239,6 +382,42 @@ mod tests {
         assert_eq!(device_key(r"\\?\HID#vid_3367&pid_1964&mi_01&col02#instance"), Some("3367:1964".into()));
         assert_eq!(device_key("ROOT#RDP_MOU"), None);
         assert_eq!(device_key("VID_ZZZZ&PID_1234"), None);
+    }
+
+    #[test]
+    fn linux_hidraw_key_comes_from_the_hid_id() {
+        assert_eq!(hid_key("DRIVER=hid-generic\nHID_ID=0003:00001532:000000AB\nHID_NAME=Razer\n"), Some("1532:00ab".into()));
+        assert_eq!(hid_key("HID_ID=0005:0000046D:0000B023"), Some("046d:b023".into()));
+        assert_eq!(hid_key("HID_ID=0003:00011532:000000AB"), None);
+        assert_eq!(hid_key("HID_NAME=Razer"), None);
+    }
+
+    #[test]
+    fn linux_hidraw_nodes_take_the_key_of_their_usb_device() {
+        let root = std::env::temp_dir().join(format!("openmouse-active-mouse-sysfs-{}", std::process::id()));
+        let receiver = root.join("usb1");
+        let child = receiver.join("interface2").join("receiver-hid").join("dj-child").join("hidraw").join("hidraw5");
+        std::fs::create_dir_all(child.join("device")).unwrap();
+        for (file, text) in [("bNumInterfaces", " 3"), ("idVendor", "046d"), ("idProduct", "c52b")] {
+            std::fs::write(receiver.join(file), format!("{text}\n")).unwrap();
+        }
+        std::fs::write(child.join("device").join("uevent"), "HID_ID=0003:0000046D:00004082\n").unwrap();
+        let bluetooth = root.join("bluetooth").join("hidraw").join("hidraw6");
+        std::fs::create_dir_all(bluetooth.join("device")).unwrap();
+        std::fs::write(bluetooth.join("device").join("uevent"), "HID_ID=0005:0000046D:0000B023\n").unwrap();
+        let keys = (node_key(&child), node_key(&bluetooth));
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(keys, (Some("046d:c52b".into()), Some("046d:b023".into())));
+    }
+
+    #[test]
+    fn only_non_empty_mouse_reports_are_activity() {
+        assert!(is_activity(&[0x00, 0x03, 0x00, 0x00], &[]));
+        assert!(!is_activity(&[0x00, 0x00, 0x00, 0x00], &[]));
+        assert!(is_activity(&[0x02, 0x00, 0x05, 0x00], &[0x02]));
+        assert!(!is_activity(&[0x02, 0x00, 0x00, 0x00], &[0x02]));
+        assert!(!is_activity(&[0x11, 0xff, 0x08, 0x00], &[0x02]));
+        assert!(!is_activity(&[], &[0x02]));
     }
 
     #[test]
