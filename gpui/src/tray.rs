@@ -207,15 +207,15 @@ fn level_color(percent: u8, charging: bool) -> [u8; 4] {
     }
 }
 
-fn draw_bolt(set_px: &mut impl FnMut(usize, usize, [u8; 4]), color: [u8; 4]) {
+fn draw_bolt(mut plot: impl FnMut(usize, usize)) {
     const BOLT: [(usize, usize); 14] = [
         (15, 11), (14, 12), (13, 13), (12, 14),
         (11, 15), (12, 15), (13, 15), (14, 15), (15, 15), (16, 15),
         (15, 16), (14, 17), (13, 18), (12, 19),
     ];
     for (x, y) in BOLT {
-        set_px(x, y, color);
-        set_px(x + 1, y, color);
+        plot(x, y);
+        plot(x + 1, y);
     }
 }
 
@@ -286,8 +286,10 @@ fn render_outline_battery_rgba(percent: u8, charging: bool, monochrome: bool, li
     }
 
     if charging {
-        let bolt_color = if monochrome && !light { [24, 24, 28, 255] } else { [255, 255, 255, 255] };
-        draw_bolt(&mut set_px, bolt_color);
+        let fill_end = 5 + fill_w;
+        let on_fill = if monochrome && !light { [24, 24, 28, 255] } else { [255, 255, 255, 255] };
+        let on_empty = if light { [24, 24, 28, 255] } else { [255, 255, 255, 255] };
+        draw_bolt(|x, y| set_px(x, y, if x < fill_end { on_fill } else { on_empty }));
     }
 
     buf
@@ -338,7 +340,7 @@ fn render_pill_battery_rgba(percent: u8, charging: bool, light: bool) -> Vec<u8>
     }
 
     if charging {
-        draw_bolt(&mut set_px, [255, 255, 255, 255]);
+        draw_bolt(|x, y| set_px(x, y, [255, 255, 255, 255]));
     }
 
     buf
@@ -1274,5 +1276,40 @@ mod tests {
         assert_eq!(px16(1, 8), [244, 244, 248, 255]);
         assert_eq!(px16(14, 8), [128, 132, 142, 255]);
         assert_eq!(px16(4, 4), [24, 24, 28, 255]);
+    }
+
+    #[test]
+    fn outline_charging_bolt_contrasts_on_both_filled_and_empty_interior() {
+        let px_at = |rgba: &[u8], x: usize, y: usize| -> [u8; 4] {
+            let i = (y * 32 + x) * 4;
+            [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
+        };
+        let white = [255, 255, 255, 255];
+        let dark = [24, 24, 28, 255];
+
+        // Minimal on dark taskbar at 29%: bolt sits in empty interior -> white (not dark-on-dark).
+        let min_dark_low = render_battery_rgba(29, true, TrayBatteryTheme::Minimal, 15, false);
+        assert_eq!(px_at(&min_dark_low, 14, 15), white);
+
+        // Minimal on dark taskbar at 50%: fill ends at x=14 -> left bolt pixel is dark on white fill, right is white on empty.
+        let min_dark_mid = render_battery_rgba(50, true, TrayBatteryTheme::Minimal, 15, false);
+        assert_eq!(px_at(&min_dark_mid, 12, 15), dark);
+        assert_eq!(px_at(&min_dark_mid, 15, 15), white);
+
+        // Minimal on dark taskbar at 100%: bolt is dark on white fill.
+        let min_dark_full = render_battery_rgba(100, true, TrayBatteryTheme::Minimal, 15, false);
+        assert_eq!(px_at(&min_dark_full, 14, 15), dark);
+
+        // Minimal on light taskbar at 29% -> dark on empty; at 100% -> white on dark fill.
+        let min_light_low = render_battery_rgba(29, true, TrayBatteryTheme::Minimal, 15, true);
+        assert_eq!(px_at(&min_light_low, 14, 15), dark);
+        let min_light_full = render_battery_rgba(100, true, TrayBatteryTheme::Minimal, 15, true);
+        assert_eq!(px_at(&min_light_full, 14, 15), white);
+
+        // Classic on light taskbar at 29%: empty interior gets dark bolt instead of white-on-light.
+        let classic_light_low = render_battery_rgba(29, true, TrayBatteryTheme::Classic, 15, true);
+        assert_eq!(px_at(&classic_light_low, 14, 15), dark);
+        let classic_light_full = render_battery_rgba(100, true, TrayBatteryTheme::Classic, 15, true);
+        assert_eq!(px_at(&classic_light_full, 14, 15), white);
     }
 }
