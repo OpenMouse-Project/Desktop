@@ -90,6 +90,7 @@ impl AppView {
                 // Keep what is already known about devices that are still here.
                 let keep = v.selected_key();
                 let mut old: Vec<Tile> = std::mem::take(&mut v.devices.tiles);
+                let before: Vec<String> = old.iter().map(|t| t.key.clone()).collect();
                 v.devices.tiles = candidates
                     .iter()
                     .filter(|c| !v.devices.ignored_keys.contains(&c.info.key))
@@ -102,7 +103,11 @@ impl AppView {
                     .collect();
                 v.reselect(keep);
                 v.devices.scanning = false;
+                let after: Vec<String> = v.devices.tiles.iter().map(|t| t.key.clone()).collect();
+                let open = v.devices.open.clone();
                 v.follow_wired_twin(cx);
+                let handed = v.devices.open.clone().filter(|key| open.as_ref() != Some(key));
+                v.recheck_battery(&before, &after, handed.as_deref());
                 v.close_unplugged_page(&old, cx);
                 cx.notify();
                 if std::mem::take(&mut v.devices.rescan) {

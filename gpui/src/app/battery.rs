@@ -895,6 +895,18 @@ fn tray_estimate(samples: &[BatterySample], now: u64, percent: f64, charging: bo
     }
 }
 
+fn changed_vendors(before: &[String], after: &[String]) -> Vec<String> {
+    let mut vendors: Vec<String> = before
+        .iter()
+        .filter(|key| !after.contains(key))
+        .chain(after.iter().filter(|key| !before.contains(key)))
+        .filter_map(|key| key.split(':').next().map(str::to_string))
+        .collect();
+    vendors.sort();
+    vendors.dedup();
+    vendors
+}
+
 /// Picks the mouse whose battery should be shown in the system tray.
 ///
 /// Each entry is `(key, is_connected_mouse, has_battery)`.
@@ -1046,24 +1058,54 @@ impl AppView {
         }
     }
 
+    pub(super) fn recheck_battery(&self, before: &[String], after: &[String], skip: Option<&str>) {
+        let vendors = changed_vendors(before, after);
+        let Some(due) = self.battery_due.as_ref().filter(|_| !vendors.is_empty()) else { return };
+        for (key, readout) in self.connected_devices() {
+            if readout.battery.is_some()
+                && Some(key.as_str()) != skip
+                && key.split(':').next().is_some_and(|vendor| vendors.iter().any(|v| v == vendor))
+            {
+                let _ = due.unbounded_send(key);
+            }
+        }
+    }
+
     /// Reads connected mice again from time to time: their level is otherwise
     /// only as new as the last connect or write.
     pub(super) fn watch_battery(&mut self, cx: &mut Context<Self>) {
+        use futures::future::{select, Either};
+        use futures::StreamExt as _;
+        let (due_tx, mut due) = futures::channel::mpsc::unbounded::<String>();
+        self.battery_due = Some(due_tx);
         cx.spawn(async move |view, cx| {
             let executor = cx.background_executor().clone();
             let mut sleeping: std::collections::HashSet<String> = std::collections::HashSet::new();
+            let mut kicked: std::collections::HashSet<String> = std::collections::HashSet::new();
             let mut last_full = Instant::now();
             loop {
-                if sleeping.is_empty() {
-                    let wait = REFRESH.saturating_sub(last_full.elapsed());
-                    if !wait.is_zero() {
-                        executor.timer(wait).await;
+                let remaining = REFRESH.saturating_sub(last_full.elapsed());
+                let retry = !sleeping.is_empty() || !kicked.is_empty();
+                if retry || !remaining.is_zero() {
+                    let wait = async {
+                        if !retry {
+                            executor.timer(remaining).await;
+                        } else {
+                            let active = SLEEP_RETRY_ACTIVE.min(remaining.max(Duration::from_secs(1)));
+                            let idle = SLEEP_RETRY_IDLE.min(remaining.max(Duration::from_secs(1)));
+                            crate::activity::ACTIVITY.sleep(&executor, active, idle).await;
+                        }
+                    };
+                    match select(std::pin::pin!(wait), std::pin::pin!(due.next())).await {
+                        Either::Left(_) => {}
+                        Either::Right((Some(key), _)) => {
+                            kicked.insert(key);
+                        }
+                        Either::Right((None, wait)) => wait.await,
                     }
-                } else {
-                    let remaining = REFRESH.saturating_sub(last_full.elapsed());
-                    let active = SLEEP_RETRY_ACTIVE.min(remaining.max(Duration::from_secs(1)));
-                    let idle = SLEEP_RETRY_IDLE.min(remaining.max(Duration::from_secs(1)));
-                    crate::activity::ACTIVITY.sleep(&executor, active, idle).await;
+                }
+                while let Ok(key) = due.try_recv() {
+                    kicked.insert(key);
                 }
                 let full_due = last_full.elapsed() >= REFRESH;
                 // Not while the app is writing, or streaming a mouse's travel.
@@ -1078,6 +1120,7 @@ impl AppView {
                     let in_game = v.focused_game.is_some() || !v.profile_overrides.is_empty();
                     let mice = v.connected_devices();
                     sleeping.retain(|key| mice.iter().any(|(k, _)| k == key));
+                    kicked.retain(|key| mice.iter().any(|(k, r)| k == key && r.battery.is_some()));
                     let connected: Vec<String> = mice
                         .into_iter()
                         .filter(|(key, r)| r.battery.is_some() || sleeping.contains(key))
@@ -1088,10 +1131,10 @@ impl AppView {
                     } else if full_due {
                         connected
                     } else {
-                        connected.into_iter().filter(|k| sleeping.contains(k)).collect()
+                        connected.into_iter().filter(|k| sleeping.contains(k) || kicked.contains(k)).collect()
                     };
                     let service = v.hid_service();
-                    Some((service, keys, in_game && !busy))
+                    Some((service, keys, in_game || busy))
                 }) else {
                     return;
                 };
@@ -1135,6 +1178,7 @@ impl AppView {
                         }
                         break;
                     }
+                    kicked.remove(&key);
                     let error = match service.connect_battery(&key).await {
                         Ok(Ok(device)) => {
                             let readout = DeviceReadout::from_status(&device.status, None, Default::default());
@@ -1621,11 +1665,21 @@ impl AppView {
 #[cfg(test)]
 mod tests {
     use super::{
-        add_calendar_days, build_buckets, choose_tray_battery, compute_battery_insights, format_axis_tick,
+        add_calendar_days, build_buckets, changed_vendors, choose_tray_battery, compute_battery_insights, format_axis_tick,
         format_clock_12h, format_duration_short, format_hour_12h, format_use_hours, tray_estimate, BatteryLog, BatteryRange,
         BatterySample, MAX_SAMPLES, REFRESH, RETENTION_SECS, USE_LEFT, USE_SHORT,
     };
     use self::Seg::*;
+
+    #[test]
+    fn a_plugged_or_unplugged_device_rechecks_its_vendor() {
+        let keys = |list: &[&str]| list.iter().map(|key| key.to_string()).collect::<Vec<_>>();
+        let dongle = keys(&["1532:00c8", "046d:c547"]);
+        let cabled = keys(&["1532:00c8", "046d:c547", "1532:00c7"]);
+        assert_eq!(changed_vendors(&dongle, &cabled), ["1532"]);
+        assert_eq!(changed_vendors(&cabled, &dongle), ["1532"]);
+        assert!(changed_vendors(&dongle, &dongle).is_empty());
+    }
 
     const T0: u64 = 1_800_000_000;
 
