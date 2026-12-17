@@ -244,18 +244,18 @@ fn sample_pattern(
     raw
 }
 
-pub(super) struct AsciiBand {
+pub(crate) struct AsciiBand {
     pub text: SharedString,
     pub base_alpha: f32,
     pub start_col: usize,
 }
 
-pub(super) struct AsciiRow {
+pub(crate) struct AsciiRow {
     pub position: f32,
     pub bands: Vec<AsciiBand>,
 }
 
-pub(super) struct ShapedAsciiRow {
+pub(crate) struct ShapedAsciiRow {
     pub row_index: usize,
     pub position: f32,
     pub x_offset: f32,
@@ -339,13 +339,25 @@ pub(super) fn ascii_background_rows(
     rows: usize,
     config: &AsciiThemeConfig,
 ) -> std::sync::Arc<Vec<AsciiRow>> {
+    std::sync::Arc::new(ascii_rows_at(cols, rows, config, 0))
+}
+
+pub(crate) fn ascii_rows_at(cols: usize, rows: usize, config: &AsciiThemeConfig, tick: u32) -> Vec<AsciiRow> {
     if !config.enabled || cols == 0 || rows == 0 {
-        return std::sync::Arc::new(Vec::new());
+        return Vec::new();
     }
 
     let ramp = resolved_ramp(config);
     let last = (ramp.len() - 1) as f32;
-    let (seed_x, seed_y) = resolved_seed(config);
+    let (mut seed_x, seed_y) = resolved_seed(config);
+    let mut y_shift = 0;
+    match config.pattern {
+        AsciiPattern::Clouds => seed_x += 0.025 * tick as f32,
+        AsciiPattern::Rings => seed_x -= 0.35 * tick as f32 / 0.03,
+        AsciiPattern::Matrix => y_shift = (4 - (tick / 2) % 4) % 4,
+        _ => {}
+    }
+    let twinkle = tick > 0 && config.pattern == AsciiPattern::Stars;
     let custom_grid = (config.pattern == AsciiPattern::Custom)
         .then(|| custom_art_rows(cols, rows, config));
     let use_dither = matches!(
@@ -362,13 +374,16 @@ pub(super) fn ascii_background_rows(
             let mut chars = Vec::with_capacity(cols);
             for x in 0..cols {
                 let u = (x as f32 + 0.5) / cols as f32;
-                let t = sample_pattern(x, y, u, position, config, seed_x, seed_y);
+                let t = sample_pattern(x, y + y_shift as usize, u, position, config, seed_x, seed_y);
                 let val = if use_dither {
                     t * last + (ascii_dither(x, y) - 0.5) * 0.9
                 } else {
                     t * last
                 };
-                let index = val.round().clamp(0.0, last) as usize;
+                let mut index = val.round().clamp(0.0, last) as usize;
+                if twinkle && index > 0 && ascii_hash(x as i32 * 7 + y as i32 * 131, tick as i32 * 977 + 41) < 0.25 {
+                    index = (index + 2).max(6).min(last as usize);
+                }
                 chars.push(ramp[index]);
             }
             chars
@@ -407,7 +422,7 @@ pub(super) fn ascii_background_rows(
         }
         out.push(AsciiRow { position, bands });
     }
-    std::sync::Arc::new(out)
+    out
 }
 
 /// Compact string lines for the Theme Studio live preview mockup.
@@ -439,6 +454,134 @@ pub(super) fn ascii_preview_lines(config: &AsciiThemeConfig, cols: usize, rows: 
     lines
 }
 
+pub(crate) struct AsciiGrid {
+    pub font_family: SharedString,
+    pub font_size: Pixels,
+    pub line_height: f32,
+    pub cell_width: f32,
+    pub cols: usize,
+    pub rows: usize,
+}
+
+pub(crate) fn ascii_grid(config: &AsciiThemeConfig, area: Size<Pixels>, window: &Window, cx: &App) -> AsciiGrid {
+    let font_size = config
+        .font_size
+        .map(px)
+        .unwrap_or(cx.theme().mono_font_size);
+    let line_height = font_size.as_f32().max(8.0);
+    let font_family = cx.theme().mono_font_family.clone();
+    let font_id = window.text_system().resolve_font(&gpui::font(font_family.clone()));
+    let cell_width = window
+        .text_system()
+        .advance(font_id, font_size, 'M')
+        .map(|a| a.width.as_f32())
+        .ok()
+        .filter(|w| w.is_finite() && *w > 1.0)
+        .unwrap_or_else(|| line_height * ASCII_CELL_RATIO);
+    AsciiGrid {
+        cols: ((area.width.as_f32() / cell_width).floor() as usize).max(1),
+        rows: ((area.height.as_f32() / line_height).ceil() as usize).max(1),
+        font_family,
+        font_size,
+        line_height,
+        cell_width,
+    }
+}
+
+pub(crate) fn shape_ascii_rows(
+    rows: &[AsciiRow],
+    grid: &AsciiGrid,
+    color: Hsla,
+    gain: f32,
+    window: &Window,
+) -> Vec<ShapedAsciiRow> {
+    let font = gpui::font(grid.font_family.clone());
+    let mut shaped = Vec::new();
+    for (row_index, row) in rows.iter().enumerate() {
+        if row.bands.is_empty() {
+            continue;
+        }
+        let first_col = row.bands[0].start_col;
+        let mut text = String::new();
+        let mut runs = Vec::with_capacity(row.bands.len() * 2);
+        let mut col_cursor = first_col;
+        for band in &row.bands {
+            if band.start_col > col_cursor {
+                let gap = band.start_col - col_cursor;
+                for _ in 0..gap {
+                    text.push(' ');
+                }
+                runs.push(TextRun {
+                    len: gap,
+                    font: font.clone(),
+                    color: Hsla { a: 0.0, ..color },
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                });
+                col_cursor = band.start_col;
+            }
+            let slice = band.text.as_ref();
+            text.push_str(slice);
+            runs.push(TextRun {
+                len: slice.len(),
+                font: font.clone(),
+                color: Hsla {
+                    a: (band.base_alpha * gain).min(1.0),
+                    ..color
+                },
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            });
+            col_cursor += slice.chars().count();
+        }
+        let line = window
+            .text_system()
+            .shape_line(SharedString::from(text), grid.font_size, &runs, None);
+        shaped.push(ShapedAsciiRow {
+            row_index,
+            position: row.position,
+            x_offset: first_col as f32 * grid.cell_width,
+            line,
+        });
+    }
+    shaped
+}
+
+pub(crate) fn paint_ascii_rows(
+    shaped: std::sync::Arc<Vec<ShapedAsciiRow>>,
+    line_height: f32,
+    delta: Option<f32>,
+) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, cx| {
+            let lh = px(line_height);
+            for row in shaped.iter() {
+                let sweep_dx = match delta {
+                    Some(d) => {
+                        let local = ((d - row.position * ASCII_SWEEP_STAGGER)
+                            / (1.0 - ASCII_SWEEP_STAGGER))
+                            .clamp(0.0, 1.0);
+                        let eased = 1.0 - (1.0 - local).powi(3);
+                        (1.0 - eased) * ASCII_SWEEP_OFFSET
+                    }
+                    None => 0.0,
+                };
+                let origin = point(
+                    bounds.origin.x + px(row.x_offset + sweep_dx),
+                    bounds.origin.y + px(row.row_index as f32 * line_height),
+                );
+                let _ = row
+                    .line
+                    .paint(origin, lh, TextAlign::Left, None, window, cx);
+            }
+        },
+    )
+    .size_full()
+}
+
 impl AppView {
     /// Customizable ASCII art backdrop behind the shell. Rows and bands are cached
     /// by `(cols, rows, config_fingerprint)` so theme edits regenerate cleanly.
@@ -449,23 +592,8 @@ impl AppView {
             return div().into_any_element();
         }
 
-        let font_size = config
-            .font_size
-            .map(px)
-            .unwrap_or(cx.theme().mono_font_size);
-        let line_height = font_size.as_f32().max(8.0);
-        let font_family = cx.theme().mono_font_family.clone();
-        let font_id = window.text_system().resolve_font(&gpui::font(font_family.clone()));
-        let cell_width = window
-            .text_system()
-            .advance(font_id, font_size, 'M')
-            .map(|a| a.width.as_f32())
-            .ok()
-            .filter(|w| w.is_finite() && *w > 1.0)
-            .unwrap_or_else(|| line_height * ASCII_CELL_RATIO);
-        let viewport = window.viewport_size();
-        let cols = ((viewport.width.as_f32() / cell_width).floor() as usize).max(1);
-        let grid_rows = ((viewport.height.as_f32() / line_height).ceil() as usize).max(1);
+        let grid = ascii_grid(config, window.viewport_size(), window, cx);
+        let (cols, grid_rows) = (grid.cols, grid.rows);
         let fingerprint = config.grid_fingerprint();
         if self.ascii_dims != (cols, grid_rows) || self.ascii_fingerprint != fingerprint {
             self.ascii_rows = ascii_background_rows(cols, grid_rows, config);
@@ -487,9 +615,9 @@ impl AppView {
             cols.hash(&mut hasher);
             grid_rows.hash(&mut hasher);
             fingerprint.hash(&mut hasher);
-            font_family.hash(&mut hasher);
-            font_size.as_f32().to_bits().hash(&mut hasher);
-            cell_width.to_bits().hash(&mut hasher);
+            grid.font_family.hash(&mut hasher);
+            grid.font_size.as_f32().to_bits().hash(&mut hasher);
+            grid.cell_width.to_bits().hash(&mut hasher);
             color.h.to_bits().hash(&mut hasher);
             color.s.to_bits().hash(&mut hasher);
             color.l.to_bits().hash(&mut hasher);
@@ -498,92 +626,14 @@ impl AppView {
             hasher.finish()
         };
         if self.ascii_shape_key != shape_key {
-            let font = gpui::font(font_family.clone());
-            let mut shaped = Vec::new();
-            for (row_index, row) in self.ascii_rows.iter().enumerate() {
-                if row.bands.is_empty() {
-                    continue;
-                }
-                let first_col = row.bands[0].start_col;
-                let mut text = String::new();
-                let mut runs = Vec::with_capacity(row.bands.len() * 2);
-                let mut col_cursor = first_col;
-                for band in &row.bands {
-                    if band.start_col > col_cursor {
-                        let gap = band.start_col - col_cursor;
-                        for _ in 0..gap {
-                            text.push(' ');
-                        }
-                        runs.push(TextRun {
-                            len: gap,
-                            font: font.clone(),
-                            color: Hsla { a: 0.0, ..color },
-                            background_color: None,
-                            underline: None,
-                            strikethrough: None,
-                        });
-                        col_cursor = band.start_col;
-                    }
-                    let slice = band.text.as_ref();
-                    text.push_str(slice);
-                    runs.push(TextRun {
-                        len: slice.len(),
-                        font: font.clone(),
-                        color: Hsla {
-                            a: (band.base_alpha * gain).min(1.0),
-                            ..color
-                        },
-                        background_color: None,
-                        underline: None,
-                        strikethrough: None,
-                    });
-                    col_cursor += slice.chars().count();
-                }
-                let line = window
-                    .text_system()
-                    .shape_line(SharedString::from(text), font_size, &runs, None);
-                shaped.push(ShapedAsciiRow {
-                    row_index,
-                    position: row.position,
-                    x_offset: first_col as f32 * cell_width,
-                    line,
-                });
-            }
-            self.ascii_shaped = std::sync::Arc::new(shaped);
+            self.ascii_shaped = std::sync::Arc::new(shape_ascii_rows(&self.ascii_rows, &grid, color, gain, window));
             self.ascii_shape_key = shape_key;
         }
 
         let shaped = std::sync::Arc::clone(&self.ascii_shaped);
+        let line_height = grid.line_height;
         let animate = config.animate == AsciiAnimate::Sweep && !cx.reduce_motion();
-        let paint_rows = move |delta: Option<f32>| {
-            let shaped = std::sync::Arc::clone(&shaped);
-            canvas(
-                |_, _, _| {},
-                move |bounds, _, window, cx| {
-                    let lh = px(line_height);
-                    for row in shaped.iter() {
-                        let sweep_dx = match delta {
-                            Some(d) => {
-                                let local = ((d - row.position * ASCII_SWEEP_STAGGER)
-                                    / (1.0 - ASCII_SWEEP_STAGGER))
-                                    .clamp(0.0, 1.0);
-                                let eased = 1.0 - (1.0 - local).powi(3);
-                                (1.0 - eased) * ASCII_SWEEP_OFFSET
-                            }
-                            None => 0.0,
-                        };
-                        let origin = point(
-                            bounds.origin.x + px(row.x_offset + sweep_dx),
-                            bounds.origin.y + px(row.row_index as f32 * line_height),
-                        );
-                        let _ = row
-                            .line
-                            .paint(origin, lh, TextAlign::Left, None, window, cx);
-                    }
-                },
-            )
-            .size_full()
-        };
+        let paint_rows = move |delta: Option<f32>| paint_ascii_rows(std::sync::Arc::clone(&shaped), line_height, delta);
 
         let container = div()
             .absolute()
@@ -604,5 +654,27 @@ impl AppView {
                 move |field, delta| field.child(paint_rows(Some(delta))),
             )
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ascii_background_rows, ascii_rows_at, AsciiRow};
+    use crate::marketplace::{AsciiPattern, AsciiThemeConfig};
+
+    fn text(rows: &[AsciiRow]) -> Vec<String> {
+        rows.iter()
+            .map(|r| r.bands.iter().map(|b| format!("{}:{}", b.start_col, b.text)).collect())
+            .collect()
+    }
+
+    #[test]
+    fn weather_ticks_move_the_field_and_tick_zero_is_the_backdrop() {
+        for pattern in [AsciiPattern::Clouds, AsciiPattern::Matrix, AsciiPattern::Rings, AsciiPattern::Stars] {
+            let config = AsciiThemeConfig { pattern, seed: Some(7), scale: 3.0, reach: 2.0, ..Default::default() };
+            let rest = text(&ascii_rows_at(53, 6, &config, 0));
+            assert_eq!(rest, text(&ascii_background_rows(53, 6, &config)));
+            assert!((1..16).any(|tick| text(&ascii_rows_at(53, 6, &config, tick)) != rest), "{pattern:?} never moves");
+        }
     }
 }

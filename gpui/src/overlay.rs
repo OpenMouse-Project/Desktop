@@ -1,4 +1,4 @@
-//! The on-screen game toast: a small always-on-top, click-through pill shown in
+//! The on-screen game toast: a small always-on-top, click-through card shown in
 //! a corner of the screen the game is on, never under the menu bar, Dock or
 //! taskbar. Used for profile apply/restore messages while a game has focus, so
 //! it lives in its own window (the main window may be minimized or hidden).
@@ -6,18 +6,28 @@
 //! It must not take focus from the game: the window is opened without focus and
 //! made click-through (see `native_window::configure_overlay`).
 
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-use gpui_kit::component::{ActiveTheme as _, Icon, IconName};
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, IconName};
 use gpui_kit::*;
 
+use crate::app::ascii::{ascii_grid, ascii_rows_at, paint_ascii_rows, shape_ascii_rows, ShapedAsciiRow};
+use crate::app::widgets::accent_badge;
+use crate::i18n::t;
+use crate::marketplace::{AsciiOrigin, AsciiPattern, AsciiThemeConfig};
 use crate::native_window::{configure_overlay, OverlayCorner};
 
 /// Card geometry for the on-screen notification overlay.
-const WIDTH: f32 = 380.0;
-const HEIGHT: f32 = 68.0;
-const MARGIN: f32 = 24.0;
+const EDGE: f32 = 24.0;
+const WIDTH: f32 = 380.0 + EDGE;
+const HEIGHT: f32 = 68.0 + EDGE;
+const MARGIN: f32 = 0.0;
+const ENTER: Duration = Duration::from_millis(380);
+const EXIT: Duration = Duration::from_millis(300);
 const VISIBLE_FOR: Duration = Duration::from_secs(4);
+const SWEEP: Duration = Duration::from_millis(520);
+const TICK: Duration = Duration::from_millis(125);
 
 #[derive(Clone)]
 enum OverlayKind {
@@ -28,95 +38,155 @@ enum OverlayKind {
 
 struct OverlayView {
     kind: OverlayKind,
+    corner: OverlayCorner,
+    opened: Instant,
+    field: Option<((u32, Size<Pixels>), Arc<Vec<ShapedAsciiRow>>, f32)>,
+}
+
+impl OverlayView {
+    fn new(kind: OverlayKind, corner: OverlayCorner, cx: &mut Context<Self>) -> Self {
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(TICK).await;
+            if this.update(cx, |_, cx| cx.notify()).is_err() {
+                break;
+            }
+        })
+        .detach();
+        Self { kind, corner, opened: Instant::now(), field: None }
+    }
 }
 
 impl Render for OverlayView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let fg = cx.theme().foreground;
-        let muted = cx.theme().muted_foreground;
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let (fg, muted, border, primary) = (theme.foreground, theme.muted_foreground, theme.border, theme.primary);
+        let dark = theme.background.l < 0.5;
+        let deep = |accent: Hsla, on_light: u32| if dark { accent } else { rgb(on_light).into() };
         let style = crate::theme::active_style();
 
-        let (icon, accent, title, subtitle, badge): (IconName, Hsla, String, Option<String>, Option<String>) =
-            match &self.kind {
-                OverlayKind::Message { text, error } => {
-                    let accent = if *error { cx.theme().danger } else { cx.theme().primary };
-                    (IconName::Bell, accent, text.clone(), None, None)
-                }
-                OverlayKind::Battery { device, percent } => {
-                    let critical = *percent <= 15;
-                    let accent: Hsla = if critical { cx.theme().danger } else { cx.theme().warning };
-                    let heading = if critical { "Critical battery" } else { "Low battery" };
-                    let hint = if critical { "Plug in now" } else { "Plug in soon" };
-                    (
-                        IconName::BatteryLow,
-                        accent,
-                        heading.to_string(),
-                        Some(format!("{device} · {hint}")),
-                        Some(format!("{percent}%")),
-                    )
-                }
-                OverlayKind::Charged { device } => (
-                    IconName::BatteryFull,
-                    rgb(0x22c55e).into(),
-                    "Fully charged".to_string(),
-                    Some(format!("{device} · Ready to unplug")),
-                    Some("100%".to_string()),
-                ),
-            };
+        let (icon, accent, glyph, title, subtitle, percent, (pattern, scale, reach, alarm)) = match &self.kind {
+            OverlayKind::Message { text, error: false } => {
+                (IconName::Check, primary, primary, text.clone(), None, None, (AsciiPattern::Clouds, 1.0, 0.55, false))
+            }
+            OverlayKind::Message { text, error: true } => (
+                IconName::CircleAlert,
+                theme.danger,
+                deep(theme.danger, 0xb91c1c),
+                text.clone(),
+                None,
+                None,
+                (AsciiPattern::Matrix, 0.45, 0.8, true),
+            ),
+            OverlayKind::Battery { device, percent } if *percent <= 15 => (
+                IconName::BatteryLow,
+                theme.danger,
+                deep(theme.danger, 0xb91c1c),
+                t("Critical battery").to_string(),
+                Some(format!("{device} · {}", t("Plug in now"))),
+                Some(*percent),
+                (AsciiPattern::Rings, 0.85, 0.9, true),
+            ),
+            OverlayKind::Battery { device, percent } => (
+                IconName::BatteryLow,
+                theme.warning,
+                deep(theme.warning, 0xa16207),
+                t("Low battery").to_string(),
+                Some(format!("{device} · {}", t("Plug in soon"))),
+                Some(*percent),
+                (AsciiPattern::Clouds, 1.0, 0.75, true),
+            ),
+            OverlayKind::Charged { device } => (
+                IconName::BatteryFull,
+                theme.success,
+                deep(theme.success, 0x15803d),
+                t("Fully charged").to_string(),
+                Some(format!("{device} · {}", t("Ready to unplug"))),
+                Some(100),
+                (AsciiPattern::Stars, 3.0, 1.0, false),
+            ),
+        };
 
-        let icon_tile = div()
-            .flex_none()
-            .size(px(36.))
-            .rounded(style.radius_md())
-            .bg(Hsla { a: 0.16, ..accent })
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(Icon::new(icon).size(px(18.)).text_color(accent));
+        let config = AsciiThemeConfig {
+            enabled: style.ascii.enabled,
+            pattern,
+            scale,
+            reach,
+            origin: AsciiOrigin::TopRight,
+            seed: Some(7),
+            opacity: dark.then_some(if alarm { 0.12 } else { 0.09 }),
+            ..Default::default()
+        };
+        let motion = !cx.reduce_motion();
+        let elapsed = self.opened.elapsed();
+        let tick = if motion { (elapsed.saturating_sub(SWEEP).as_millis() / TICK.as_millis()) as u32 } else { 0 };
+        let progress = |from: Duration, span: Duration| (elapsed.saturating_sub(from).as_secs_f32() / span.as_secs_f32()).min(1.0);
+        let enter = 1.0 - (1.0 - progress(Duration::ZERO, ENTER)).powi(3);
+        let exit = progress(VISIBLE_FOR - EXIT, EXIT).powi(3);
+        if elapsed < ENTER || elapsed + TICK > VISIBLE_FOR - EXIT {
+            window.request_animation_frame();
+        }
+        let viewport = window.viewport_size();
+        let card_size = size(viewport.width - px(EDGE), viewport.height - px(EDGE));
+        let shift = if motion { (1.0 - enter + exit) * viewport.width.as_f32() } else { 0.0 };
+        let right = matches!(self.corner, OverlayCorner::TopRight | OverlayCorner::BottomRight);
+        let top = matches!(self.corner, OverlayCorner::TopLeft | OverlayCorner::TopRight);
+        let key = (tick, card_size);
+        if self.field.as_ref().map(|f| f.0) != Some(key) {
+            let grid = ascii_grid(&config, card_size, window, cx);
+            let rows = ascii_rows_at(grid.cols, grid.rows, &config, tick);
+            let shaped = Arc::new(shape_ascii_rows(&rows, &grid, if dark { accent } else { glyph }, 1.0, window));
+            self.field = Some((key, shaped, grid.line_height));
+        }
+        let (_, shaped, line_height) = self.field.clone().unwrap();
+        let field = div().absolute().top(px(0.)).left(px(0.)).size_full().overflow_hidden();
+        let field = if motion {
+            field
+                .with_animation("weather-sweep", Animation::new(SWEEP), move |field, delta| {
+                    field.child(paint_ascii_rows(Arc::clone(&shaped), line_height, Some(delta)))
+                })
+                .into_any_element()
+        } else {
+            field.child(paint_ascii_rows(shaped, line_height, None)).into_any_element()
+        };
 
-        let text_col = div()
+        let heading = div().min_w_0().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(title);
+        let heading = if subtitle.is_some() { heading.truncate() } else { heading.line_clamp(2) };
+        let text_col = v_flex()
             .flex_1()
             .min_w_0()
-            .flex()
-            .flex_col()
             .gap_0p5()
-            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).truncate().child(title))
+            .child(
+                h_flex()
+                    .min_w_0()
+                    .items_center()
+                    .gap_2()
+                    .child(heading)
+                    .children(percent.map(|p| accent_badge(format!("{p}%"), accent, fg).flex_none())),
+            )
             .children(subtitle.map(|sub| div().text_xs().text_color(muted).truncate().child(sub)));
 
-        let pill = badge.map(|label| {
-            div()
-                .flex_none()
-                .px_2p5()
-                .py_1()
-                .rounded(style.radius_sm())
-                .bg(Hsla { a: 0.16, ..accent })
-                .text_xs()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(accent)
-                .child(label)
-        });
-
-        // Match Windows 11's native 8px DWM popup corner radius so no outer
-        // corner halo peeks out behind the card. Use a flat row with generous
-        // right padding so the trailing badge never clips against the DWM frame.
-        div()
-            .size_full()
+        let card = div()
+            .absolute()
+            .left(px(if right { shift } else { EDGE - shift }))
+            .top(px(if top { EDGE } else { 0.0 }))
+            .w(card_size.width)
+            .h(card_size.height)
+            .opacity(if motion { 1.0 } else { enter * (1.0 - exit) })
             .font_family(cx.theme().font_family.clone())
             .rounded(px(8.))
             .overflow_hidden()
-            .bg(style.card_bg.unwrap_or(cx.theme().sidebar))
-            .border_l(px(3.))
-            .border_color(accent)
-            .pl_3()
+            .bg(Hsla { a: 1.0, ..style.card_bg.unwrap_or(cx.theme().sidebar) })
+            .border_1()
+            .border_color(border)
+            .pl_4()
             .pr_6()
-            .py_2()
             .flex()
-            .flex_row()
             .items_center()
             .gap_3()
-            .child(icon_tile)
-            .child(text_col)
-            .children(pill)
+            .child(field)
+            .child(Icon::new(icon).size(px(16.)).text_color(glyph))
+            .child(text_col);
+        div().size_full().relative().child(card)
     }
 }
 
@@ -194,6 +264,7 @@ fn show_kind(
         kind: window_kind,
         is_movable: false,
         is_resizable: false,
+        inactive_frame_interval: None,
         is_minimizable: false,
         window_background: WindowBackgroundAppearance::Transparent,
         #[cfg(target_os = "linux")]
@@ -227,12 +298,12 @@ fn show_kind(
         let layer_kind = kind.clone();
         cx.open_window(layer_options, move |window, cx| {
             window.set_window_title("OpenMouse Notification");
-            cx.new(|_| OverlayView { kind: layer_kind })
+            cx.new(|cx| OverlayView::new(layer_kind, corner, cx))
         })
         .or_else(|_| {
             cx.open_window(make_options(WindowKind::PopUp), move |window, cx| {
                 window.set_window_title("OpenMouse Notification");
-                cx.new(|_| OverlayView { kind })
+                cx.new(|cx| OverlayView::new(kind, corner, cx))
             })
         })
         .ok()?
@@ -242,7 +313,7 @@ fn show_kind(
     let handle = cx
         .open_window(make_options(WindowKind::PopUp), move |window, cx| {
             window.set_window_title("OpenMouse Notification");
-            cx.new(|_| OverlayView { kind })
+            cx.new(|cx| OverlayView::new(kind, corner, cx))
         })
         .ok()?;
     configure_overlay(WIDTH as f64, HEIGHT as f64, corner, MARGIN as f64);
