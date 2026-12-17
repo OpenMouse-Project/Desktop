@@ -1083,10 +1083,11 @@ impl AppView {
             let mut sleeping: std::collections::HashSet<String> = std::collections::HashSet::new();
             let mut kicked: std::collections::HashSet<String> = std::collections::HashSet::new();
             let mut last_full = Instant::now();
+            let mut deferred = false;
             loop {
                 let remaining = REFRESH.saturating_sub(last_full.elapsed());
                 let retry = !sleeping.is_empty() || !kicked.is_empty();
-                if retry || !remaining.is_zero() {
+                if !std::mem::take(&mut deferred) && (retry || !remaining.is_zero()) {
                     let wait = async {
                         if !retry {
                             executor.timer(remaining).await;
@@ -1142,6 +1143,7 @@ impl AppView {
                     crate::activity::ACTIVITY
                         .sleep(&executor, Duration::from_secs(15), Duration::from_secs(60))
                         .await;
+                    deferred = true;
                     continue;
                 }
                 if full_due {
