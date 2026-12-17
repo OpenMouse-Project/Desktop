@@ -873,7 +873,7 @@ fn is_non_mouse_logitech_audio(vendor_id: u16, product_id: u16, product_string: 
         return true;
     }
     let lower = product_string.to_ascii_lowercase();
-    ["headset", "headphone", "speaker", "microphone", "webcam", "camera"]
+    ["headset", "headphone", "speaker", "microphone", "webcam", "camera", "brio"]
         .iter()
         .any(|kw| lower.contains(kw))
 }
@@ -2438,6 +2438,7 @@ mod tests {
         assert!(is_non_mouse_logitech_audio(0x046d, 0x0aba, "PRO X Wireless Gaming Headset"));
         assert!(is_non_mouse_logitech_audio(0x046d, 0x0ab5, "G733 Gaming Headset"));
         assert!(is_non_mouse_logitech_audio(0x046d, 0x1234, "Logitech USB Webcam"));
+        assert!(is_non_mouse_logitech_audio(0x046d, 0x094c, "Brio 300"));
         assert!(!is_non_mouse_logitech_audio(0x046d, 0xc547, "USB Receiver"));
         assert!(!is_non_mouse_logitech_audio(0x046d, 0xc09d, "G102 LIGHTSYNC Gaming Mouse"));
         assert!(!is_non_mouse_logitech_audio(0x1532, 0x0aba, "Some Other Vendor"));
