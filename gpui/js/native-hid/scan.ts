@@ -19,6 +19,7 @@ import type { MouseStatus } from "@openmouse/protocol/drivers/mouse-types";
 import { allKnownVendorIds, candidatesForDevice, createCandidateClient, pruneRetainedClients, type SupportedClient } from "./brands";
 import { listHidInterfaces, type HidInterfaceInfo } from "./tauri-hid-device";
 import { withHidOpenLock } from "./hid-open-lock";
+import { silentKeychronReceiverError } from "./keychron-receiver";
 
 // `open()` never touches the wire (see TauriHidDevice.open()/LogitechHidppClient.open())
 // - it just claims the HID handle and registers a listener - so it has no
@@ -240,6 +241,8 @@ async function connectToInterfaceLocked(info: HidInterfaceInfo, configuration: b
     try {
       await withTimeout(client.open(), OPEN_TIMEOUT_MS, `${name}.open()`);
       const status = await readInitialStatus(info, client, name, configuration);
+      const silentReceiver = silentKeychronReceiverError(info, status);
+      if (silentReceiver) throw new Error(silentReceiver);
       if (candidate.brand !== "Logitech") Object.assign(status, { dpiOptions: dpiOptionsOf(client) });
       await client.close().catch(() => undefined);
       return { key: info.key, brand: candidate.brand, status, driver: name };
