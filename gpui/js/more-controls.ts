@@ -196,6 +196,15 @@ const RAZER_BUTTON_ACTION_OPTIONS: Option[] = [
   { value: "profileStep:cycleNext", label: "Cycle profile" },
   { value: "hypershift", label: "Hypershift" },
   { value: "scrollModeSwitch", label: "Scroll mode switch" },
+  // The keys an MMO mouse's side grid sends, so a remapped button can be given
+  // its own key back: the number row, or the number pad.
+  ...[..."1234567890"].map((ch) => ({ value: `keyboard:0:${hidUsage(ch)}`, label: `Key ${ch}` })),
+  { value: `keyboard:0:${hidUsage("Minus")}`, label: "Key -" },
+  { value: `keyboard:0:${hidUsage("Equal")}`, label: "Key =" },
+  // Keypad usages run 1 to 9 and then 0, from 0x59.
+  ...[..."1234567890"].map((ch, i) => ({ value: `keyboard:0:${0x59 + i}`, label: `Numpad ${ch}` })),
+  ...["/", "*", "-", "+", "Enter"].map((key, i) => ({ value: `keyboard:0:${0x54 + i}`, label: `Numpad ${key}` })),
+  { value: `keyboard:0:${0x63}`, label: "Numpad ." },
   { value: "keyboard:1:6", label: "Copy (Ctrl+C)" },
   { value: "keyboard:1:25", label: "Paste (Ctrl+V)" },
   { value: "keyboard:1:27", label: "Cut (Ctrl+X)" },
@@ -204,7 +213,7 @@ const RAZER_BUTTON_ACTION_OPTIONS: Option[] = [
   { value: "keyboard:0:41", label: "Key Escape" },
   { value: "keyboard:0:44", label: "Key Space" },
   { value: "keyboard:0:43", label: "Key Tab" },
-  ...[13, 14, 15, 16].map((n) => ({ value: `keyboard:0:${0x68 + n - 13}`, label: `Key F${n}` })),
+  ...Array.from({ length: 12 }, (_, i) => ({ value: `keyboard:0:${0x68 + i}`, label: `Key F${13 + i}` })),
   ...MEDIA.map(([label, code]) => ({ value: `consumer:${code}`, label })),
   { value: "disabled", label: "Disabled" },
 ];
