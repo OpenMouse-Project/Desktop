@@ -282,6 +282,7 @@ pub struct AppView {
     _subscriptions: Vec<Subscription>,
     _game_watcher: Option<crate::game_watcher::GameWatcher>,
     _mouse_monitor: Option<crate::active_mouse::Monitor>,
+    battery_due: Option<futures::channel::mpsc::UnboundedSender<String>>,
     /// Cached ASCII background rows, keyed by grid dimensions + config fingerprint.
     ascii_rows: std::sync::Arc<Vec<ascii::AsciiRow>>,
     ascii_dims: (usize, usize),
@@ -444,6 +445,7 @@ impl AppView {
             _subscriptions: Vec::new(),
             _game_watcher: Some(game_watcher),
             _mouse_monitor: crate::active_mouse::Monitor::start().ok(),
+            battery_due: None,
             ascii_rows: std::sync::Arc::new(Vec::new()),
             ascii_dims: (0, 0),
             ascii_fingerprint: 0,
@@ -687,6 +689,7 @@ impl Default for AppView {
             _subscriptions: Vec::new(),
             _game_watcher: None,
             _mouse_monitor: None,
+            battery_due: None,
             ascii_rows: std::sync::Arc::new(Vec::new()),
             ascii_dims: (0, 0),
             ascii_fingerprint: 0,

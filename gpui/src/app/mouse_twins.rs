@@ -202,7 +202,7 @@ impl AppView {
         .detach();
     }
 
-    pub(super) fn follow_wired_twin(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn follow_wired_twin(&mut self, cx: &mut Context<Self>) -> Option<String> {
         if let Some((wired, wireless)) = self.twins.pair.clone() {
             if self.devices.open.as_deref() != Some(wired.as_str()) {
                 self.twins.pair = None;
@@ -210,19 +210,21 @@ impl AppView {
                 self.twins.pair = None;
                 if self.devices.tiles.iter().any(|t| t.key == wireless) {
                     crate::logging::log(&format!("[device] {wired} came off its cable; back to {wireless}"));
-                    self.handoff_device(&wired, &wireless, true, cx);
+                    if self.handoff_device(&wired, &wireless, true, cx) {
+                        return Some(wireless);
+                    }
                 }
-                return;
+                return None;
             }
         }
-        let Some(open) = self.devices.open.clone() else { return };
-        let Some(i) = self.devices.tiles.iter().position(|t| t.key == open) else { return };
+        let open = self.devices.open.clone()?;
+        let i = self.devices.tiles.iter().position(|t| t.key == open)?;
         if let Some(wired) = self.wired_twin(i) {
             let key = self.devices.tiles[wired].key.clone();
             crate::logging::log(&format!("[device] {open} is on its cable now; showing {key}"));
             self.twins.pair = Some((key.clone(), open.clone()));
             self.handoff_device(&open, &key, false, cx);
-            return;
+            return None;
         }
         if self.twins.pair.is_none() {
             let wired = &self.devices.tiles[i];
@@ -230,9 +232,10 @@ impl AppView {
                 self.twins.pair = Some((wired.key.clone(), self.devices.tiles[twin].key.clone()));
             }
         }
+        None
     }
 
-    fn handoff_device(&mut self, from: &str, to: &str, refresh: bool, cx: &mut Context<Self>) {
+    fn handoff_device(&mut self, from: &str, to: &str, refresh: bool, cx: &mut Context<Self>) -> bool {
         let staged = self.devices.staged.clone();
         let unlinked_axes = self.devices.unlinked_axes;
         let mut queued = std::mem::take(&mut self.devices.queued);
@@ -243,15 +246,16 @@ impl AppView {
         self.devices.staged = staged;
         self.devices.unlinked_axes = unlinked_axes;
         self.devices.queued = queued;
-        if refresh
+        let refreshed = refresh
             && self
                 .devices
                 .tiles
                 .iter()
-                .any(|t| t.key == to && matches!(t.status, TileStatus::Connected(_)))
-        {
+                .any(|t| t.key == to && matches!(t.status, TileStatus::Connected(_)));
+        if refreshed {
             self.connect_tile(to, true, cx);
         }
         self.next_write(cx);
+        refreshed
     }
 }
