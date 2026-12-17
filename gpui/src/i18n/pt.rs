@@ -895,7 +895,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Only while in focus", "Apenas quando em foco"),
     ("Opacity (--ascii-opacity)", "Opacidade (--ascii-opacity)"),
     ("Opaque 100%", "Opaco 100%"),
-    ("Open", "Livre"),
+    ("Open", "Abrir"),
     ("Open GoXLR", "Abrir GoXLR"),
     ("Open OpenMouse", "Abrir o OpenMouse"),
     ("Open OpenMouse automatically when you log in.", "Abrir o OpenMouse automaticamente ao fazer login."),
