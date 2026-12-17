@@ -233,7 +233,7 @@ pub fn save_rule_files() -> anyhow::Result<PathBuf> {
 /// The USB device a hidraw node (`/sys/class/hidraw/hidrawN`) belongs to:
 /// the nearest ancestor of its HID device with `bNumInterfaces`.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-fn usb_device(hidraw: &Path) -> Option<PathBuf> {
+pub(crate) fn usb_device(hidraw: &Path) -> Option<PathBuf> {
     let device = fs::canonicalize(hidraw.join("device")).ok()?;
     device
         .ancestors()
@@ -313,15 +313,28 @@ fn describes_mouse(interface: &Path) -> bool {
 /// usages carry their own, and long items are skipped.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn has_mouse_collection(descriptor: &[u8]) -> bool {
+    mouse_report_ids(descriptor).is_some()
+}
+
+/// The report IDs the Generic Desktop Mouse application collections of a
+/// report descriptor send, parsed like [`has_mouse_collection`]: empty when
+/// the descriptor numbers no reports, `None` without a mouse collection.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn mouse_report_ids(descriptor: &[u8]) -> Option<Vec<u8>> {
     const MOUSE: u32 = 0x0001_0002;
     let mut page = 0_u32;
     let mut usages: Vec<(Option<u32>, u32)> = Vec::new();
+    let mut report_id = None;
+    let mut depth = 0_usize;
+    let mut mouse_depth = None;
+    let mut found = false;
+    let mut ids = Vec::new();
     let mut at = 0;
     while let Some(&prefix) = descriptor.get(at) {
         at += 1;
         if prefix == 0xfe {
             let Some(&size) = descriptor.get(at) else {
-                return false;
+                break;
             };
             at += 2 + usize::from(size);
             continue;
@@ -331,7 +344,7 @@ fn has_mouse_collection(descriptor: &[u8]) -> bool {
             size => usize::from(size),
         };
         let Some(data) = descriptor.get(at..at + size) else {
-            return false;
+            break;
         };
         at += size;
         let value = data.iter().enumerate().fold(0_u32, |value, (index, byte)| {
@@ -340,26 +353,39 @@ fn has_mouse_collection(descriptor: &[u8]) -> bool {
         let kind = (prefix >> 2) & 3;
         match (kind, prefix >> 4) {
             (1, 0) => page = value,
+            (1, 8) => report_id = Some(value as u8),
             (2, 0) => usages.push(if size == 4 {
                 (Some(value >> 16), value & 0xffff)
             } else {
                 (None, value)
             }),
-            (0, 0xa) if value == 1 => {
-                let mouse = usages
-                    .iter()
-                    .any(|(usage_page, usage)| (usage_page.unwrap_or(page) << 16 | usage) == MOUSE);
-                if mouse {
-                    return true;
+            (0, 0xa) => {
+                let mouse = value == 1
+                    && usages
+                        .iter()
+                        .any(|(usage_page, usage)| (usage_page.unwrap_or(page) << 16 | usage) == MOUSE);
+                if mouse && mouse_depth.is_none() {
+                    mouse_depth = Some(depth);
+                    found = true;
+                }
+                depth += 1;
+            }
+            (0, 0xc) => {
+                depth = depth.saturating_sub(1);
+                if mouse_depth == Some(depth) {
+                    mouse_depth = None;
                 }
             }
+            (0, 8) if mouse_depth.is_some() => ids.extend(report_id),
             _ => {}
         }
         if kind == 0 {
             usages.clear();
         }
     }
-    false
+    ids.sort_unstable();
+    ids.dedup();
+    found.then_some(ids)
 }
 
 #[cfg(target_os = "linux")]
@@ -555,5 +581,26 @@ mod tests {
         assert!(!has_mouse_collection(&[
             0x06, 0x00, 0xff, 0x09, 0x02, 0xa1, 0x01
         ]));
+    }
+
+    #[test]
+    fn mouse_report_ids_leave_out_vendor_collections() {
+        let receiver = [
+            0x05, 0x01, 0x09, 0x02, 0xa1, 0x01, 0x85, 0x02, 0x09, 0x01, 0xa1, 0x00, 0x81, 0x02, 0xc0, 0xc0,
+            0x06, 0x00, 0xff, 0x09, 0x01, 0xa1, 0x01, 0x85, 0x10, 0x09, 0x01, 0x81, 0x00, 0x85, 0x11, 0x81,
+            0x00, 0xc0,
+        ];
+        assert_eq!(mouse_report_ids(&receiver), Some(vec![0x02]));
+        assert_eq!(
+            mouse_report_ids(&[0x05, 0x01, 0x09, 0x02, 0xa1, 0x01, 0x09, 0x01, 0xa1, 0x00, 0x81, 0x02, 0xc0, 0xc0]),
+            Some(vec![])
+        );
+        assert_eq!(mouse_report_ids(&[0x05, 0x01, 0x85, 0x02, 0x09, 0x02, 0xa1, 0x01, 0x81, 0x02, 0xc0]), Some(vec![0x02]));
+        let keyboard_then_mouse = [
+            0x05, 0x01, 0x09, 0x06, 0xa1, 0x01, 0x85, 0x01, 0x81, 0x00, 0xc0, 0x05, 0x01, 0x09, 0x02, 0xa1, 0x01,
+            0x85, 0x02, 0x81, 0x02, 0xc0,
+        ];
+        assert_eq!(mouse_report_ids(&keyboard_then_mouse), Some(vec![0x02]));
+        assert_eq!(mouse_report_ids(&[0x05, 0x01, 0x09, 0x06, 0xa1, 0x01, 0x85, 0x01, 0x81, 0x00, 0xc0]), None);
     }
 }
