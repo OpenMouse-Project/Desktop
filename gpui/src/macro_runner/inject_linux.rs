@@ -1,4 +1,4 @@
-use super::inject::KeyEvent;
+use super::inject::{media_key, KeyEvent, BACK, FORWARD};
 use super::keymap::{linux_key, usage_of_linux_key};
 use std::collections::BTreeSet;
 use std::fs::{File, OpenOptions};
@@ -14,9 +14,13 @@ const EV_SYN: u16 = 0;
 const EV_KEY: u16 = 1;
 const EV_REL: u16 = 2;
 const KEY_F13: usize = 183;
+const BTN_LEFT: libc::c_ulong = 0x110;
+const BTN_SIDE: u16 = 0x113;
+const BTN_EXTRA: u16 = 0x114;
 const LOGITECH: u16 = 0x046d;
 const UI_SET_EVBIT: libc::c_ulong = 0x4004_5564;
 const UI_SET_KEYBIT: libc::c_ulong = 0x4004_5565;
+const UI_SET_RELBIT: libc::c_ulong = 0x4004_5566;
 const UI_DEV_SETUP: libc::c_ulong = 0x405c_5503;
 const UI_DEV_CREATE: libc::c_ulong = 0x5501;
 const EVIOCGID: libc::c_ulong = 0x8008_4502;
@@ -48,6 +52,7 @@ struct InputEvent {
 }
 
 static KEYBOARD: Mutex<Option<File>> = Mutex::new(None);
+static MOUSE: Mutex<Option<File>> = Mutex::new(None);
 static WARNED: AtomicBool = AtomicBool::new(false);
 
 fn ioctl(file: &File, request: libc::c_ulong, arg: libc::c_ulong) -> std::io::Result<()> {
@@ -62,13 +67,26 @@ fn eviocgbit(kind: u16, len: usize) -> libc::c_ulong {
 }
 
 fn create_keyboard() -> std::io::Result<File> {
+    create(b"OpenMouse macro keyboard", (1..0x100).chain(0x160..0x300), &[])
+}
+
+fn create_mouse() -> std::io::Result<File> {
+    create(b"OpenMouse macro mouse", [BTN_LEFT, BTN_SIDE.into(), BTN_EXTRA.into()], &[0, 1])
+}
+
+fn create(text: &[u8], keys: impl IntoIterator<Item = libc::c_ulong>, axes: &[libc::c_ulong]) -> std::io::Result<File> {
     let file = OpenOptions::new().write(true).custom_flags(libc::O_NONBLOCK).open("/dev/uinput")?;
     ioctl(&file, UI_SET_EVBIT, libc::c_ulong::from(EV_KEY))?;
-    for code in (1..0x100).chain(0x160..0x300) {
+    for code in keys {
         ioctl(&file, UI_SET_KEYBIT, code)?;
     }
+    if !axes.is_empty() {
+        ioctl(&file, UI_SET_EVBIT, libc::c_ulong::from(EV_REL))?;
+    }
+    for axis in axes {
+        ioctl(&file, UI_SET_RELBIT, *axis)?;
+    }
     let mut name = [0u8; 80];
-    let text = b"OpenMouse macro keyboard";
     name[..text.len()].copy_from_slice(text);
     let setup = UinputSetup { id: InputId { bustype: 0x06, ..Default::default() }, name, ff_effects_max: 0 };
     ioctl(&file, UI_DEV_SETUP, &setup as *const UinputSetup as libc::c_ulong)?;
@@ -77,38 +95,44 @@ fn create_keyboard() -> std::io::Result<File> {
     Ok(file)
 }
 
-fn write_events(events: &[(u16, u16, i32)]) {
-    let mut keyboard = KEYBOARD.lock().unwrap_or_else(|e| e.into_inner());
-    if keyboard.is_none() {
-        match create_keyboard() {
-            Ok(file) => *keyboard = Some(file),
+fn write_events(device: &Mutex<Option<File>>, create: fn() -> std::io::Result<File>, events: &[(u16, u16, i32)]) {
+    let mut device = device.lock().unwrap_or_else(|e| e.into_inner());
+    if device.is_none() {
+        match create() {
+            Ok(file) => *device = Some(file),
             Err(error) => {
                 if !WARNED.swap(true, Ordering::Relaxed) {
-                    crate::logging::log(&format!("[macros] could not create the virtual keyboard: {error}"));
+                    crate::logging::log(&format!("[macros] could not create the virtual keyboard or mouse: {error}"));
                 }
                 return;
             }
         }
     }
-    let Some(file) = keyboard.as_mut() else { return };
+    let Some(file) = device.as_mut() else { return };
     for &(kind, code, value) in events {
         let event = InputEvent { time: libc::timeval { tv_sec: 0, tv_usec: 0 }, kind, code, value };
         let bytes = unsafe {
             std::slice::from_raw_parts(&event as *const InputEvent as *const u8, std::mem::size_of::<InputEvent>())
         };
         if file.write_all(bytes).is_err() {
-            *keyboard = None;
+            *device = None;
             return;
         }
     }
 }
 
 pub fn send(event: KeyEvent) {
-    let Some(code) = linux_key(event.usage) else {
+    let press = |code| [(EV_KEY, code, i32::from(event.down)), (EV_SYN, 0, 0)];
+    match event.usage {
+        BACK => return write_events(&MOUSE, create_mouse, &press(BTN_SIDE)),
+        FORWARD => return write_events(&MOUSE, create_mouse, &press(BTN_EXTRA)),
+        _ => {}
+    }
+    let Some(code) = media_key(event.usage).or_else(|| linux_key(u8::try_from(event.usage).ok()?)) else {
         crate::logging::log(&format!("[macros] key 0x{:02x} cannot be pressed", event.usage));
         return;
     };
-    write_events(&[(EV_KEY, code, i32::from(event.down)), (EV_SYN, 0, 0)]);
+    write_events(&KEYBOARD, create_keyboard, &press(code));
 }
 
 pub fn blocked() -> bool {
@@ -154,7 +178,7 @@ fn read_grabbed(mut file: File, on_key: fn(u8, bool) -> bool) {
             }
         }
         if forward.iter().any(|(kind, _, _)| *kind == EV_KEY) {
-            write_events(&forward);
+            write_events(&KEYBOARD, create_keyboard, &forward);
         }
     }
 }

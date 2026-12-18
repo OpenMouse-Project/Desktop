@@ -68,7 +68,9 @@ const travel = new DepthStream(async (key, sample) => {
 const takeover = new Takeover(async (key) => {
   const info = lastList.get(key)?.info;
   if (!info) throw new Error("The mouse isn't connected.");
-  return (await openLogitechClient(info)) as unknown as TakeoverClient;
+  const client: any = await openLogitechClient(info);
+  client.readMode = async () => (await client.readProfileState((await client.getFeature(0x8100)).index)).deviceMode;
+  return client as TakeoverClient;
 }, {
   connected: (key) => lastList.has(key),
   modeChanged: (key, mode) => {
@@ -79,9 +81,10 @@ const takeover = new Takeover(async (key) => {
     invalidateLogitechIndex(key);
   },
 });
-async function quiet(key: string): Promise<void> {
+async function quiet(key: string, writes = false): Promise<void> {
   await travel.stop(key);
   await takeover.pause(key);
+  if (writes) takeover.assignmentsChanged(key);
 }
 const mockWanted = (): string => String((globalThis as any).__mock ?? "");
 
@@ -188,7 +191,7 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
   async macros(argsJson: string): Promise<string> {
     const { key, action, args } = JSON.parse(argsJson) as { key: string; action: string; args: any };
     const candidate = await resolveCandidate(key);
-    await quiet(key);
+    await quiet(key, true);
     if (isMockKey(key)) return JSON.stringify(action === "read" ? [] : true);
     if ((candidate as any).kind === "keyboard") return JSON.stringify(await keyboardMacroOp(candidate.info, action, args));
     return JSON.stringify(await macroOp(candidate.info, lastStatus.get(key) ?? {}, action, args));
@@ -346,7 +349,7 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
   /** Switch the running onboard profile (volatile, no flash write) or Onboard/Host mode. */
   async onboardAction(argsJson: string): Promise<string> {
     const { key, action, value } = JSON.parse(argsJson) as { key: string; action: "useProfile" | "mode" | "stages" | "rename" | "factory" | "enable"; value: any };
-    await quiet(key);
+    await quiet(key, true);
     if (isMockKey(key)) return JSON.stringify(mockOnboardAction(action, value));
     const candidate = await resolveCandidate(key);
     return JSON.stringify(
@@ -411,7 +414,7 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
   /** A game profile, applied in one device session (the Tauri app's own applyGameProfile), plus any extra control and lighting overrides. Resolves to the values that were applied. */
   async applyProfile(argsJson: string): Promise<string> {
     const { key, profile } = JSON.parse(argsJson) as { key: string; profile: any };
-    await quiet(key);
+    await quiet(key, true);
     const candidate = await resolveCandidate(key);
     if (isMockKey(key)) return "{}";
     const applied: Record<string, unknown> = {};
@@ -663,7 +666,7 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
       value: any;
     };
     const candidate = await resolveCandidate(key);
-    await quiet(key);
+    await quiet(key, true);
     if ((candidate as any).kind === "keyboard") {
       if (key === "mock:mchose") return JSON.stringify(mockMchoseWrite(action, value));
       return JSON.stringify(isMockKey(key) ? value : await writeKeyboard(candidate.info, action, value));

@@ -430,7 +430,7 @@ impl AppView {
                     .map(option_label)
                     .unwrap_or_else(|| crate::i18n::t(if c.current.is_null() { "Choose" } else { "Custom" }).to_string());
                 let shown = match offer.as_ref().filter(|_| has_macro) {
-                    Some((_, target, _)) => self.macro_label(*target),
+                    Some((spec, target, _)) => self.macro_label(spec, *target),
                     None => shown,
                 };
                 if open {
@@ -587,7 +587,7 @@ impl AppView {
                 label_of(current),
             );
             let shown = match offer.as_ref().filter(|_| shown == "Macro") {
-                Some((_, target, _)) => self.macro_label(*target),
+                Some((spec, target, _)) => self.macro_label(spec, *target),
                 None => shown,
             };
             if map.as_ref().is_some_and(|(_, map)| map.marks(n)) {
@@ -720,7 +720,7 @@ impl AppView {
             .get(n)?
             .clone();
         let now = match &self.macros.offer {
-            Some((spec, target, _)) if current == "Macro" || spec.takeover && self.has_takeover_macro(*target) => self.macro_label(*target),
+            Some((spec, target, _)) if current == "Macro" || spec.takeover && self.has_takeover_macro(*target) => self.macro_label(spec, *target),
             _ => command_label(read, &current),
         };
         let (fg, muted, border) = (cx.theme().foreground, cx.theme().muted_foreground, cx.theme().border);
@@ -782,7 +782,7 @@ impl AppView {
                     .min_h_0()
                     .overflow_y_scroll()
                     .child(match self.macros.offer.clone().filter(|_| self.macros.tab) {
-                        Some((spec, target, _)) => div().pl_2().pb_2().child(self.render_macro_tab(&spec, target, current == "Macro", cx)).into_any_element(),
+                        Some((spec, target, _)) => div().pl_2().pb_2().child(self.render_macro_tab(&spec, target, cx)).into_any_element(),
                         None => self.render_button_commands(&id, &current, if gshift { Some("Disabled") } else { BUTTON_DEFAULTS.get(n).copied() }, read, cx),
                     }),
             );

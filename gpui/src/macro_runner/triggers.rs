@@ -1,4 +1,5 @@
 use super::inject::{self, KeyEvent};
+use super::library::without_sector;
 use super::{Link, MacroRunner, MacroStore, Plan};
 use crate::hid::TakeoverEvent;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -15,6 +16,7 @@ const STALE: Duration = Duration::from_secs(1);
 pub struct Keys {
     path: Option<std::path::PathBuf>,
     taken: BTreeMap<String, u8>,
+    picked: BTreeSet<u8>,
 }
 
 impl Keys {
@@ -24,27 +26,33 @@ impl Keys {
 
     fn read(path: Option<std::path::PathBuf>) -> Self {
         let taken = path.as_deref().and_then(crate::settings::read_json).unwrap_or_default();
-        Keys { path, taken }
+        Keys { path, taken, picked: BTreeSet::new() }
     }
 
-    fn get(&self, device: &str, button: i64) -> Option<u8> {
-        self.taken.get(&format!("{device}/{button}")).copied()
+    fn get(&self, place: &str) -> Option<u8> {
+        self.taken.get(place).or_else(|| self.taken.get(&without_sector(place)?)).copied()
     }
 
-    fn take(&mut self, device: &str, button: i64) -> Option<u8> {
-        if let Some(key) = self.get(device, button) {
-            return Some(key);
+    fn pick(&mut self, place: &str, bridge: &BTreeSet<u8>) -> Option<u8> {
+        let own = self.get(place).filter(|key| !bridge.contains(key));
+        let key = own.or_else(|| {
+            (F13..F13 + KEYS).find(|k| !bridge.contains(k) && !self.picked.contains(k) && !self.taken.values().any(|t| t == k))
+        })?;
+        self.picked.insert(key);
+        Some(key)
+    }
+
+    fn settle(&mut self, place: &str, key: Option<u8>) -> Vec<u8> {
+        let old = [Some(place.to_string()), without_sector(place)].into_iter().flatten();
+        let freed: Vec<u8> = old.filter_map(|p| self.taken.remove(&p)).filter(|old| Some(*old) != key).collect();
+        if let Some(key) = key {
+            self.picked.remove(&key);
+            self.taken.insert(place.to_string(), key);
         }
-        let key = (F13..F13 + KEYS).find(|k| !self.taken.values().any(|t| t == k))?;
-        self.taken.insert(format!("{device}/{button}"), key);
-        self.save();
-        Some(key)
-    }
-
-    fn give_back(&mut self, device: &str, button: i64) -> Option<u8> {
-        let key = self.taken.remove(&format!("{device}/{button}"))?;
-        self.save();
-        Some(key)
+        if key.is_some() || !freed.is_empty() {
+            self.save();
+        }
+        freed
     }
 
     fn save(&self) {
@@ -66,10 +74,50 @@ fn keys() -> std::sync::MutexGuard<'static, Keys> {
     KEYS_TAKEN.get_or_init(|| Mutex::new(Keys::load())).lock().unwrap_or_else(|e| e.into_inner())
 }
 
-pub fn toggle_on(device: &str, button: i64, body: super::TakeoverMacro) -> Option<u8> {
-    let key = keys().take(device, button)?;
+fn bridge_config() -> Option<std::path::PathBuf> {
+    if let Some(path) = std::env::var_os("OPENMOUSE_BRIDGE_CONFIG") {
+        return Some(path.into());
+    }
+    let folder = if cfg!(target_os = "windows") {
+        "OpenMouse/OpenMouse Bridge/config"
+    } else if cfg!(target_os = "macos") {
+        "io.OpenMouse.OpenMouse-Bridge"
+    } else {
+        "openmousebridge"
+    };
+    Some(dirs::config_dir()?.join(folder).join("config.json"))
+}
+
+fn bridge_keys(path: Option<std::path::PathBuf>) -> BTreeSet<u8> {
+    let config: serde_json::Value =
+        path.and_then(|p| std::fs::read(p).ok()).and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
+    let stored = config.pointer("/defaultProfile/settings/snapshot/triggerMacros").and_then(|v| v.as_object());
+    stored.into_iter().flat_map(|macros| macros.keys()).filter_map(|key| key.parse().ok()).collect()
+}
+
+pub fn toggle_key(place: &str) -> Option<u8> {
+    let bridge = bridge_keys(bridge_config());
+    keys().pick(place, &bridge)
+}
+
+pub fn toggle_failed(key: u8) {
+    keys().picked.remove(&key);
+}
+
+pub fn toggle_on(device: &str, place: &str, key: u8, body: super::TakeoverMacro) {
+    let freed = keys().settle(place, Some(key));
     global().set_device_macro(device, u16::from(key), Some(body));
-    Some(key)
+    for old in freed {
+        global().set_device_macro(device, u16::from(old), None);
+    }
+}
+
+pub fn toggle_change(place: &str, body: &super::TakeoverMacro) -> bool {
+    let key = keys().get(place);
+    if let (Some(key), Some(device)) = (key, place.split('/').next()) {
+        global().set_device_macro(device, u16::from(key), Some(body.clone()));
+    }
+    key.is_some()
 }
 
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -77,9 +125,17 @@ pub fn in_use() -> bool {
     !keys().taken.is_empty()
 }
 
-pub fn toggle_off(device: &str, button: i64) {
-    if let Some(key) = keys().give_back(device, button) {
+pub fn toggle_off(device: &str, place: &str) {
+    let freed = keys().settle(place, None);
+    for key in freed {
         global().set_device_macro(device, u16::from(key), None);
+    }
+}
+
+pub fn all_toggles_off(device: &str) {
+    let places: Vec<String> = keys().taken.keys().filter(|place| place.split('/').next() == Some(device)).cloned().collect();
+    for place in places {
+        toggle_off(device, &place);
     }
 }
 
@@ -157,7 +213,7 @@ impl Link for KeyLink {
                 return true;
             }
             let age_ms = u64::try_from(now.duration_since(*at).as_millis()).unwrap_or(u64::MAX);
-            taken.push(TakeoverEvent { control: u16::from(*usage), down: *down, age_ms });
+            taken.push(TakeoverEvent { control: u16::from(*usage), down: *down, age_ms, stored: None });
             false
         });
         Ok(taken)
@@ -272,21 +328,69 @@ mod tests {
         let path = std::env::temp_dir().join(format!("openmouse-trigger-keys-{}.json", std::process::id()));
         let _ = std::fs::remove_file(&path);
         let mut keys = Keys::read(Some(path.clone()));
-        let a3 = keys.take("a", 3).unwrap();
-        let b3 = keys.take("b", 3).unwrap();
+        let none = BTreeSet::new();
+        let take = |keys: &mut Keys, place: &str| {
+            let key = keys.pick(place, &none)?;
+            keys.settle(place, Some(key));
+            Some(key)
+        };
+        let a3 = take(&mut keys, "a/1/3").unwrap();
+        let b3 = take(&mut keys, "b/1/3").unwrap();
         assert_ne!(a3, b3);
-        assert_eq!(keys.take("a", 3), Some(a3));
+        assert_eq!(take(&mut keys, "a/1/3"), Some(a3));
         let again = Keys::read(Some(path.clone()));
-        assert_eq!(again.get("b", 3), Some(b3));
+        assert_eq!(again.get("b/1/3"), Some(b3));
         let mut keys = again;
-        assert_eq!(keys.give_back("a", 3), Some(a3));
-        assert_eq!(keys.give_back("a", 3), None);
-        assert_eq!(keys.take("c", 5), Some(a3));
-        for n in 0..(KEYS - 2).into() {
-            assert!(keys.take("d", n).is_some());
+        assert_eq!(keys.settle("a/1/3", None), [a3]);
+        assert!(keys.settle("a/1/3", None).is_empty());
+        assert_eq!(take(&mut keys, "c/1/5"), Some(a3));
+        for n in 0..(KEYS - 2) {
+            assert!(take(&mut keys, &format!("d/1/{n}")).is_some());
         }
-        assert_eq!(keys.take("d", 99), None);
+        assert_eq!(take(&mut keys, "d/1/99"), None);
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn each_onboard_profile_keeps_its_own_toggle_and_an_old_entry_is_replaced() {
+        let none = BTreeSet::new();
+        let mut keys = Keys { taken: BTreeMap::from([("046d:c54f/3".to_string(), 0x68)]), ..Keys::read(None) };
+        assert_eq!(keys.pick("046d:c54f/1/3", &none), Some(0x68));
+        assert!(keys.settle("046d:c54f/1/3", Some(0x68)).is_empty());
+        assert_eq!(keys.taken.keys().collect::<Vec<_>>(), ["046d:c54f/1/3"]);
+        assert_eq!(keys.pick("046d:c54f/2/3", &none), Some(0x69));
+        assert!(keys.settle("046d:c54f/2/3", Some(0x69)).is_empty());
+        assert_eq!(keys.settle("046d:c54f/2/3", None), [0x69]);
+        assert_eq!(keys.get("046d:c54f/1/3"), Some(0x68));
+        keys.taken.insert("046d:c54f/4".to_string(), 0x6a);
+        assert_eq!(keys.settle("046d:c54f/1/4", None), [0x6a]);
+        assert_eq!(keys.get("046d:c54f/1/4"), None);
+    }
+
+    #[test]
+    fn a_key_bridge_plays_is_never_used_and_the_old_one_stays_until_the_mouse_is_written() {
+        let bridge = BTreeSet::from([0x68, 0x6a]);
+        let mut keys = Keys { taken: BTreeMap::from([("a/3".to_string(), 0x68)]), ..Keys::read(None) };
+        assert_eq!(keys.pick("a/1/3", &bridge), Some(0x69));
+        assert_eq!(keys.get("a/1/3"), Some(0x68));
+        assert_eq!(keys.pick("a/1/4", &bridge), Some(0x6b));
+        keys.picked.remove(&0x6b);
+        assert_eq!(keys.settle("a/1/3", Some(0x69)), [0x68]);
+        assert_eq!(keys.pick("a/1/4", &bridge), Some(0x6b));
+    }
+
+    #[test]
+    fn bridge_keys_come_from_its_default_profile_and_a_broken_file_has_none() {
+        let path = std::env::temp_dir().join(format!("openmouse-bridge-config-{}.json", std::process::id()));
+        std::fs::write(&path, r#"{"defaultProfile":{"settings":{"snapshot":{"triggerMacros":{"104":{"steps":[]},"115":{}}}}}}"#).unwrap();
+        assert_eq!(bridge_keys(Some(path.clone())), BTreeSet::from([104, 115]));
+        std::fs::write(&path, r#"{"defaultProfile":null}"#).unwrap();
+        assert!(bridge_keys(Some(path.clone())).is_empty());
+        std::fs::write(&path, "{nope").unwrap();
+        assert!(bridge_keys(Some(path.clone())).is_empty());
+        std::fs::remove_file(&path).unwrap();
+        assert!(bridge_keys(Some(path)).is_empty());
+        assert!(bridge_keys(None).is_empty());
     }
 
     #[test]

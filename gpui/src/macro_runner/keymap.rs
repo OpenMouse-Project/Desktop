@@ -36,10 +36,13 @@ pub fn virtual_key(usage: u8) -> Option<u16> {
         0x52 => 0x26,
         0x53 => 0x90,
         0x68..=0x73 => 0x7c + u16::from(usage - 0x68),
-        0xe0 | 0xe4 => 0x11,
-        0xe1 | 0xe5 => 0x10,
-        0xe2 | 0xe6 => 0x12,
+        0xe0 => 0x11,
+        0xe1 => 0x10,
+        0xe2 => 0x12,
         0xe3 => 0x5b,
+        0xe4 => 0xa3,
+        0xe5 => 0xa1,
+        0xe6 => 0xa5,
         0xe7 => 0x5c,
         _ => return None,
     })
@@ -317,6 +320,34 @@ pub fn usage_of_mac_key(code: u16) -> Option<u8> {
     (0x68..=0x6fu8).find(|usage| mac_key(*usage) == Some(code))
 }
 
+pub fn can_press(usage: u8) -> bool {
+    if cfg!(target_os = "macos") {
+        mac_key(usage).is_some()
+    } else if cfg!(target_os = "linux") {
+        linux_key(usage).is_some()
+    } else {
+        scan_code(usage).or_else(|| virtual_key(usage)).is_some()
+    }
+}
+
+pub fn media_key(usage: u8) -> Option<u16> {
+    let (vk, linux) = match usage {
+        0xe2 => (0xad, 113),
+        0xe9 => (0xaf, 115),
+        0xea => (0xae, 114),
+        0xcd => (0xb3, 164),
+        0xb5 => (0xb0, 163),
+        0xb6 => (0xb1, 165),
+        0xb7 => (0xb2, 166),
+        _ => return None,
+    };
+    if cfg!(target_os = "macos") {
+        None
+    } else {
+        Some(if cfg!(target_os = "linux") { linux } else { vk })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -391,12 +422,14 @@ mod tests {
     }
 
     #[test]
-    fn modifiers_map_to_their_generic_keys() {
+    fn left_modifiers_map_to_their_generic_keys_and_right_ones_to_their_own() {
         assert_eq!(virtual_key(0xe0), Some(0x11));
         assert_eq!(virtual_key(0xe1), Some(0x10));
         assert_eq!(virtual_key(0xe2), Some(0x12));
         assert_eq!(virtual_key(0xe3), Some(0x5b));
-        assert_eq!(virtual_key(0xe4), Some(0x11));
+        assert_eq!(virtual_key(0xe4), Some(0xa3));
+        assert_eq!(virtual_key(0xe5), Some(0xa1));
+        assert_eq!(virtual_key(0xe6), Some(0xa5));
         assert_eq!(virtual_key(0xe7), Some(0x5c));
     }
 

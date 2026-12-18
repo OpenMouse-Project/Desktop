@@ -629,6 +629,7 @@ impl AppView {
                             v.saved("Profile list", cx);
                         }
                         if action == "factory" {
+                            crate::macro_runner::triggers::all_toggles_off(&key);
                             if v.devices.stage_draft.as_ref().is_some_and(|d| d.key == key) {
                                 v.devices.stage_draft = None;
                             }
@@ -662,10 +663,6 @@ impl AppView {
     /// Writes one Buttons/Advanced control (always immediate, as in the Tauri
     /// app) and shows the value that was sent once the mouse accepts it.
     pub(super) fn set_control(&mut self, id: String, value: serde_json::Value, cx: &mut Context<Self>) {
-        let button = id.strip_prefix(super::controls::BUTTON_ID).and_then(|n| n.parse::<i64>().ok());
-        if let (Some(button), Some(device), None) = (button, self.devices.open.clone(), self.editing_profile()) {
-            crate::macro_runner::triggers::toggle_off(&device, button);
-        }
         if id.starts_with("x.lg.") && self.editing_profile().is_some() {
             self.show_toast("This acts on the mouse right away, so a game profile can't keep it.", true, cx);
             return;
@@ -715,6 +712,8 @@ impl AppView {
         self.devices.writing = Some(id.clone());
         self.devices.write_error = None;
         cx.notify();
+        let stores_macros = self.host_readout(&key).and_then(|r| r.tabs.macros.as_ref()).is_some_and(|spec| !spec.takeover);
+        let place = id.strip_prefix(super::controls::BUTTON_ID).filter(|_| stores_macros).and_then(|n| self.onboard_place(n.parse().ok()?));
         let service = self.hid_service();
         cx.spawn(async move |view, cx| {
             let result = service.write(&key, &brand, &format!("control:{id}"), value.clone()).await;
@@ -772,6 +771,10 @@ impl AppView {
                             if matches!(v.devices.tab, DeviceTab::Actuation | DeviceTab::Keys | DeviceTab::Lighting) {
                                 v.load_keyboard_tab(v.devices.tab, cx);
                             }
+                        }
+                        if let Some(place) = &place {
+                            crate::macro_runner::triggers::toggle_off(&key, place);
+                            v.library().set_used(place, None);
                         }
                         // A Logitech button: reflect it in the stored profile we hold.
                         let ours = v.devices.onboard_key.as_deref() == Some(key.as_str());

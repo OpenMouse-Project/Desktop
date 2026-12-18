@@ -94,7 +94,7 @@ fn watch_link(key: &str, status: &Value) {
 }
 
 impl AppView {
-    fn host_readout(&self, key: &str) -> Option<&DeviceReadout> {
+    pub(super) fn host_readout(&self, key: &str) -> Option<&DeviceReadout> {
         let tile = self.devices.tiles.iter().find(|t| t.key == key && t.brand == "Logitech" && !t.keyboard)?;
         match &tile.status {
             TileStatus::Connected(r) => Some(r),

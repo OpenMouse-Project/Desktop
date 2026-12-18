@@ -1,7 +1,15 @@
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct KeyEvent {
-    pub usage: u8,
+    pub usage: u16,
     pub down: bool,
+}
+
+pub const BACK: u16 = 0x0904;
+pub const FORWARD: u16 = 0x0905;
+pub const MEDIA: u16 = 0x0c00;
+
+pub fn media_key(usage: u16) -> Option<u16> {
+    super::keymap::media_key(u8::try_from(usage.checked_sub(MEDIA)?).ok()?)
 }
 
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
@@ -17,7 +25,7 @@ struct KeyInput {
 fn keyboard_input(vk: u16, scan: u32, up: bool) -> KeyInput {
     let prefix = scan >> 8;
     if scan == 0 || prefix == 0xe1 {
-        return KeyInput { vk, scan: 0, scancode: false, extended: false, up };
+        return KeyInput { vk, scan: 0, scancode: false, extended: matches!(vk, 0xad..=0xb3), up };
     }
     let extended = prefix == 0xe0 || matches!(vk, 0x21..=0x28 | 0x2d | 0x2e);
     KeyInput { vk: 0, scan: (scan & 0xff) as u16, scancode: true, extended, up }
@@ -27,14 +35,28 @@ fn keyboard_input(vk: u16, scan: u32, up: bool) -> KeyInput {
 pub fn send(event: KeyEvent) {
     use std::mem::size_of;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP,
-        KEYEVENTF_SCANCODE, MAPVK_VK_TO_VSC_EX, MapVirtualKeyW, SendInput,
+        INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP,
+        KEYEVENTF_SCANCODE, MAPVK_VK_TO_VSC_EX, MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, MOUSEINPUT, MapVirtualKeyW, SendInput,
     };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{XBUTTON1, XBUTTON2};
 
-    let (vk, scan) = match super::keymap::scan_code(event.usage) {
-        Some(scan) => (0, u32::from(scan)),
-        None => {
-            let Some(vk) = super::keymap::virtual_key(event.usage) else {
+    let submit = |input: INPUT| {
+        if unsafe { SendInput(1, &input, size_of::<INPUT>() as i32) } != 1 {
+            crate::logging::log("[macros] Windows did not accept the key input");
+        }
+    };
+    if matches!(event.usage, BACK | FORWARD) {
+        let button = if event.usage == BACK { XBUTTON1 } else { XBUTTON2 };
+        let flags = if event.down { MOUSEEVENTF_XDOWN } else { MOUSEEVENTF_XUP };
+        let mi = MOUSEINPUT { dx: 0, dy: 0, mouseData: u32::from(button), dwFlags: flags, time: 0, dwExtraInfo: 0 };
+        return submit(INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi } });
+    }
+    let usage = u8::try_from(event.usage).ok();
+    let (vk, scan) = match (usage.and_then(super::keymap::scan_code), media_key(event.usage)) {
+        (Some(scan), _) => (0, u32::from(scan)),
+        (None, Some(vk)) => (vk, 0),
+        (None, None) => {
+            let Some(vk) = usage.and_then(super::keymap::virtual_key) else {
                 crate::logging::log(&format!("[macros] key 0x{:02x} cannot be pressed", event.usage));
                 return;
             };
@@ -49,7 +71,7 @@ pub fn send(event: KeyEvent) {
     if key.extended {
         flags |= KEYEVENTF_EXTENDEDKEY;
     }
-    let input = INPUT {
+    submit(INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT {
@@ -60,11 +82,7 @@ pub fn send(event: KeyEvent) {
                 dwExtraInfo: 0,
             },
         },
-    };
-    let sent = unsafe { SendInput(1, &input, size_of::<INPUT>() as i32) };
-    if sent != 1 {
-        crate::logging::log("[macros] Windows did not accept the key input");
-    }
+    });
 }
 
 #[cfg(target_os = "linux")]
@@ -105,6 +123,8 @@ mod tests {
         assert_eq!((right_ctrl.scan, right_ctrl.scancode, right_ctrl.extended), (0x1d, true, true));
         let left = keyboard_input(0x25, 0x4b, true);
         assert_eq!((left.scan, left.scancode, left.extended), (0x4b, true, true));
+        let mute = keyboard_input(0xad, 0, false);
+        assert_eq!((mute.vk, mute.scancode, mute.extended), (0xad, false, true));
         let unknown = keyboard_input(0xff, 0, true);
         assert_eq!((unknown.vk, unknown.scancode), (0xff, false));
     }

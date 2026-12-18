@@ -23,6 +23,12 @@ struct Contents {
     last_id: u64,
 }
 
+pub fn without_sector(place: &str) -> Option<String> {
+    let (rest, button) = place.rsplit_once('/')?;
+    let (device, sector) = rest.rsplit_once('/')?;
+    sector.parse::<u32>().ok().map(|_| format!("{device}/{button}"))
+}
+
 pub struct Library {
     path: Option<PathBuf>,
     contents: Contents,
@@ -72,7 +78,12 @@ impl Library {
     }
 
     pub fn used_on(&self, place: &str) -> Option<u64> {
-        self.contents.used.get(place).copied()
+        let used = &self.contents.used;
+        used.get(place).or_else(|| used.get(&without_sector(place)?)).copied()
+    }
+
+    pub fn places(&self, id: u64) -> Vec<String> {
+        self.contents.used.iter().filter(|(_, used)| **used == id).map(|(place, _)| place.clone()).collect()
     }
 
     pub fn name_on(&self, place: &str) -> Option<String> {
@@ -80,6 +91,9 @@ impl Library {
     }
 
     pub fn set_used(&mut self, place: &str, id: Option<u64>) {
+        if let Some(old) = without_sector(place) {
+            self.contents.used.remove(&old);
+        }
         match id {
             Some(id) => self.contents.used.insert(place.to_string(), id),
             None => self.contents.used.remove(place),
@@ -124,6 +138,26 @@ mod tests {
         assert_eq!(lib.name_on("mouse/4"), None);
         lib.remove(id);
         assert_eq!(lib.name_on("mouse/3"), None);
+    }
+
+    #[test]
+    fn each_onboard_profile_names_its_own_macro_and_an_old_entry_is_replaced() {
+        let path = temp("profiles");
+        std::fs::write(&path, r#"{"macros":[],"used":{"046d:c54f/3":1,"046d:c54f/4":1,"game/046d:c54f/8":1},"last_id":1}"#).unwrap();
+        let mut lib = Library::read(Some(path.clone()));
+        let (one, two) = ("046d:c54f/1/3", "046d:c54f/2/3");
+        assert_eq!((lib.used_on(one), lib.used_on(two)), (Some(1), Some(1)));
+        lib.set_used(one, Some(5));
+        assert_eq!((lib.used_on(one), lib.used_on(two)), (Some(5), None));
+        lib.set_used(two, Some(6));
+        assert_eq!((lib.used_on(one), lib.used_on(two)), (Some(5), Some(6)));
+        lib.set_used(two, None);
+        let again = Library::read(Some(path.clone()));
+        assert_eq!((again.used_on(one), again.used_on(two)), (Some(5), None));
+        assert_eq!(again.places(1), ["046d:c54f/4", "game/046d:c54f/8"]);
+        assert_eq!(without_sector("game/046d:c54f/8"), None);
+        assert_eq!(without_sector("046d:c54f/8"), None);
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]

@@ -235,13 +235,32 @@ fn events(steps: &[Step]) -> Vec<(KeyEvent, u32)> {
     steps
         .iter()
         .filter_map(|step| {
-            let usage = if step.key == player::PAUSE { Some(0) } else { keymap::usage_of(&step.key) };
+            let usage = if step.key == player::PAUSE { Some(0) } else { keymap::usage_of(&step.key).map(u16::from) };
             if usage.is_none() {
                 crate::logging::log(&format!("[macros] skipping key {} the app cannot press", step.key));
             }
             Some((KeyEvent { usage: usage?, down: step.down }, step.delay))
         })
         .collect()
+}
+
+fn side_button_presses(control: u16, stored: Option<[u8; 4]>) -> Vec<u16> {
+    let click = match control {
+        0x08 => inject::BACK,
+        0x10 => inject::FORWARD,
+        _ => return Vec::new(),
+    };
+    match stored {
+        Some([0x80, 0x01, 0, 0x08]) => vec![inject::BACK],
+        Some([0x80, 0x01, 0, 0x10]) => vec![inject::FORWARD],
+        Some([0x80, 0x02, modifiers, key]) if keymap::can_press(key) || key == 0 && modifiers != 0 => (0..8)
+            .filter(|bit| modifiers & (1 << bit) != 0)
+            .map(|bit| 0xe0 + bit)
+            .chain((key != 0).then_some(u16::from(key)))
+            .collect(),
+        Some([0x80, 0x03, 0, usage]) if keymap::media_key(usage).is_some() => vec![inject::MEDIA | u16::from(usage)],
+        _ => vec![click],
+    }
 }
 
 fn plan_for(macros: &Macros) -> Plan {
@@ -417,7 +436,19 @@ fn play(
                 wake.notify_all();
             }
             Ok(Msg::Event(device, event)) => {
-                if let Some(player) = players.get_mut(&device).and_then(|m| m.get_mut(&event.control)) {
+                let Some((macros, players)) = applied.get(&device).zip(players.get_mut(&device)) else { continue };
+                if !macros.contains_key(&event.control) {
+                    for up in players.remove(&event.control).map_or_else(Vec::new, |mut held| held.stop()) {
+                        link.send(up);
+                    }
+                    if event.down {
+                        let held = side_button_presses(event.control, event.stored);
+                        for &usage in &held {
+                            link.send(KeyEvent { usage, down: true });
+                        }
+                        players.insert(event.control, Player::holding(held));
+                    }
+                } else if let Some(player) = players.get_mut(&event.control) {
                     let at = Instant::now();
                     if event.down {
                         player.press(at);
@@ -555,7 +586,10 @@ mod tests {
 
     impl FakeLink {
         fn press(&self, device: &str, control: u16, down: bool) {
-            self.pending.lock().unwrap().push((device.into(), TakeoverEvent { control, down, age_ms: 0 }));
+            self.press_stored(device, control, down, None);
+        }
+        fn press_stored(&self, device: &str, control: u16, down: bool, stored: Option<[u8; 4]>) {
+            self.pending.lock().unwrap().push((device.into(), TakeoverEvent { control, down, age_ms: 0, stored }));
         }
         fn log(&self) -> Vec<String> {
             self.log.lock().unwrap().clone()
@@ -688,6 +722,42 @@ mod tests {
         runner.set_device_macro("m", 0x08, Some(tap("A", Mode::Once)));
         assert!(wait_for(|| link.log().iter().any(|l| l == "sync m [] [8]")), "{:?}", link.log());
         runner.shutdown();
+    }
+
+    #[test]
+    fn a_side_button_without_a_macro_keeps_its_normal_press_until_it_is_let_go() {
+        let (link, runner) = runner();
+        runner.set_all_game_macros(BTreeMap::from([("m".to_string(), Macros::from([(0x08, tap("A", Mode::Once))]))]));
+        assert!(wait_for(|| link.log().iter().any(|l| l == "sync m [] [8]")), "{:?}", link.log());
+        link.press("m", 0x10, true);
+        assert!(wait_for(|| link.sent().len() == 1), "{:?}", link.sent());
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(link.sent(), [KeyEvent { usage: inject::FORWARD, down: true }]);
+        link.press("m", 0x10, false);
+        assert!(wait_for(|| link.sent().len() == 2), "{:?}", link.sent());
+        assert_eq!(link.sent()[1], KeyEvent { usage: inject::FORWARD, down: false });
+        link.press_stored("m", 0x10, true, Some([0x80, 0x02, 0x05, 0x06]));
+        assert!(wait_for(|| link.sent().len() == 5), "{:?}", link.sent());
+        runner.set_all_game_macros(BTreeMap::new());
+        assert!(wait_for(|| link.sent().len() == 8), "{:?}", link.sent());
+        let keys: Vec<_> = link.sent()[2..].iter().map(|e| (e.usage, e.down)).collect();
+        assert_eq!(keys, [(0xe0, true), (0xe2, true), (0x06, true), (0x06, false), (0xe2, false), (0xe0, false)]);
+        runner.shutdown();
+    }
+
+    #[test]
+    fn a_side_button_without_a_macro_does_what_the_mouse_stores_where_the_app_can() {
+        let presses = |stored| side_button_presses(0x10, stored);
+        assert_eq!(presses(None), [inject::FORWARD]);
+        assert_eq!(presses(Some([0x80, 0x01, 0, 0x08])), [inject::BACK]);
+        assert_eq!(presses(Some([0x80, 0x02, 0x01, 0x06])), [0xe0, 0x06]);
+        assert_eq!(presses(Some([0x80, 0x02, 0x02, 0])), [0xe1]);
+        let mute = if cfg!(target_os = "macos") { inject::FORWARD } else { inject::MEDIA | 0xe2 };
+        assert_eq!(presses(Some([0x80, 0x03, 0, 0xe2])), [mute]);
+        for other in [[0xff; 4], [0x90, 0x05, 0, 0], [0, 3, 0, 0], [0x80, 0x02, 0, 0], [0x80, 0x03, 0x01, 0xe2]] {
+            assert_eq!(presses(Some(other)), [inject::FORWARD]);
+        }
+        assert!(side_button_presses(0x00c3, None).is_empty());
     }
 
     #[test]
