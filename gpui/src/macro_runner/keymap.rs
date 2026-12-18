@@ -123,7 +123,10 @@ pub fn layout_label(name: &str) -> String {
     let vk = unsafe { MapVirtualKeyExW(u32::from(scan), MAPVK_VSC_TO_VK_EX, layout) };
     let code = unsafe { MapVirtualKeyExW(vk, MAPVK_VK_TO_CHAR, layout) } & 0xffff;
     match char::from_u32(code) {
-        Some(c) if !c.is_control() && !c.is_whitespace() => c.to_uppercase().to_string(),
+        Some(c) if !c.is_control() && !c.is_whitespace() => {
+            let mut upper = c.to_uppercase();
+            if upper.len() == 1 { upper.next().unwrap_or(c) } else { c }.to_string()
+        }
         _ => name.to_string(),
     }
 }
@@ -131,6 +134,29 @@ pub fn layout_label(name: &str) -> String {
 #[cfg(not(target_os = "windows"))]
 pub fn layout_label(name: &str) -> String {
     name.to_string()
+}
+
+#[cfg(target_os = "windows")]
+pub fn typing_key(name: &str) -> String {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyboardLayout, MAPVK_VK_TO_VSC_EX, MapVirtualKeyExW};
+    usage_of(name)
+        .and_then(virtual_key)
+        .and_then(|vk| usage_of_scan(unsafe { MapVirtualKeyExW(u32::from(vk), MAPVK_VK_TO_VSC_EX, GetKeyboardLayout(0)) }))
+        .and_then(name_of)
+        .unwrap_or_else(|| name.to_string())
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn typing_key(name: &str) -> String {
+    name.to_string()
+}
+
+pub fn each_key(keys: &str, name: fn(&str) -> String) -> String {
+    keys.split('+').map(name).collect::<Vec<_>>().join("+")
+}
+
+pub fn shortcut_label(text: &str) -> String {
+    each_key(text.trim_start_matches("Keyboard: "), layout_label)
 }
 
 const LINUX_KEYS: [u16; 116] = [0, 0, 0, 0, 30, 48, 46, 32, 18, 33, 34, 35, 23, 36, 37, 38, 50, 49, 24, 25, 16, 19, 31, 20, 22, 47, 17, 45, 21, 44, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 28, 1, 14, 15, 57, 12, 13, 26, 27, 43, 43, 39, 40, 41, 51, 52, 53, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 87, 88, 99, 70, 119, 110, 102, 104, 111, 107, 109, 106, 105, 108, 103, 69, 98, 55, 74, 78, 96, 79, 80, 81, 75, 76, 77, 71, 72, 73, 82, 83, 86, 127, 116, 117, 183, 184, 185, 186, 187, 188, 189, 190, 191, 192, 193, 194];
@@ -295,6 +321,37 @@ mod tests {
             let name = name_of(usage).unwrap();
             assert_eq!(usage_of(&name), Some(usage), "{name}");
         }
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn a_german_layout_names_and_picks_its_own_keys() {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{ActivateKeyboardLayout, GetKeyboardLayout, KLF_NOTELLSHELL, LoadKeyboardLayoutW, UnloadKeyboardLayout};
+        let before = unsafe { GetKeyboardLayout(0) };
+        let loaded = (before as usize >> 16 & 0xffff != 0x0407).then(|| {
+            let id: Vec<u16> = "00000407\0".encode_utf16().collect();
+            let german = unsafe { LoadKeyboardLayoutW(id.as_ptr(), KLF_NOTELLSHELL) };
+            unsafe { ActivateKeyboardLayout(german, 0) };
+            german
+        });
+        let labels = ["Y", "Z", "Minus", "Slash", "BracketLeft", "Equal", "IntlBackslash", "Enter", "ArrowLeft", "Ctrl"].map(layout_label);
+        let picked = ["Z", "Y", "C", "Equal", "Minus", "0", "Tab", "Escape", "F5", "ArrowLeft", "Shift"].map(typing_key);
+        let shown = shortcut_label("Keyboard: Ctrl+Shift+Y");
+        if let Some(german) = loaded {
+            unsafe {
+                ActivateKeyboardLayout(before, 0);
+                UnloadKeyboardLayout(german);
+            }
+        }
+        assert_eq!(labels, ["Z", "Y", "ß", "-", "Ü", "´", "<", "Enter", "ArrowLeft", "Ctrl"]);
+        assert_eq!(picked, ["Y", "Z", "C", "BracketRight", "Slash", "0", "Tab", "Escape", "F5", "ArrowLeft", "Shift"]);
+        assert_eq!(shown, "Ctrl+Shift+Z");
+    }
+
+    #[test]
+    fn a_shortcut_label_keeps_what_is_not_a_key() {
+        assert_eq!(shortcut_label("Left click"), "Left click");
+        assert_eq!(shortcut_label("Keyboard: Ctrl+Numpad +"), "Ctrl+Numpad +");
     }
 
     #[test]

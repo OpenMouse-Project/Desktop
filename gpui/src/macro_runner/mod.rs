@@ -59,7 +59,7 @@ fn after_order(steps: Vec<Step>) -> Vec<Step> {
     let lead = steps.first().map_or(0, |step| step.delay);
     let next: Vec<u32> = steps.iter().skip(1).map(|step| step.delay).chain([0]).collect();
     let pause = (lead > 0).then(|| Step { key: player::PAUSE.to_string(), down: false, delay: lead });
-    pause.into_iter().chain(steps.into_iter().zip(next).map(|(step, delay)| Step { delay, ..step })).collect()
+    pause.into_iter().chain(steps.into_iter().zip(next).map(|(step, delay)| Step { key: keymap::typing_key(&step.key), delay, ..step })).collect()
 }
 
 pub type Macros = BTreeMap<u16, TakeoverMacro>;
@@ -777,12 +777,13 @@ mod tests {
 
     #[test]
     fn macros_saved_with_the_wait_before_each_step_keep_their_timing() {
-        let old = r#"{"mode":"hold","steps":[{"key":"A","down":true,"delay":15},{"key":"A","down":false,"delay":30},{"key":"B","down":true,"delay":100},{"key":"B","down":false,"delay":40}]}"#;
+        let old = r#"{"mode":"hold","steps":[{"key":"A","down":true,"delay":15},{"key":"A","down":false,"delay":30},{"key":"Y","down":true,"delay":100},{"key":"Y","down":false,"delay":40}]}"#;
         let loaded: TakeoverMacro = serde_json::from_str(old).unwrap();
         let step = |key: &str, down, delay| Step { key: key.into(), down, delay };
+        let y = keymap::typing_key("Y");
         assert_eq!(
             loaded.steps,
-            [step(player::PAUSE, false, 15), step("A", true, 30), step("A", false, 100), step("B", true, 40), step("B", false, 0)]
+            [step(player::PAUSE, false, 15), step("A", true, 30), step("A", false, 100), step(&y, true, 40), step(&y, false, 0)]
         );
         let again: TakeoverMacro = serde_json::from_str(&serde_json::to_string(&loaded).unwrap()).unwrap();
         assert_eq!(again, loaded);

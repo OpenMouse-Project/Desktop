@@ -2,6 +2,7 @@
 
 use super::device_page::divider;
 use super::*;
+use crate::macro_runner::keymap::{each_key, shortcut_label, typing_key};
 use gpui_kit::base::slider::SliderScale;
 
 /// Swatches offered for lighting colours.
@@ -46,17 +47,27 @@ fn info_value(value: &str) -> String {
         .join(" · ")
 }
 
+fn local_command(option: &crate::hid::OptionSpec) -> (serde_json::Value, String) {
+    let Some(keys) = option.value.as_str().and_then(|v| v.strip_prefix("Keyboard: ")) else {
+        return (option.value.clone(), option.label.clone());
+    };
+    let local = each_key(keys, typing_key);
+    (serde_json::json!(format!("Keyboard: {local}")), option.label.replace(keys, &shortcut_label(&local)))
+}
+
 /// A command's label from the list, else the recorded keys as written.
 fn command_label(read: &crate::hid::OnboardProfiles, value: &str) -> String {
+    let keys = value.starts_with("Keyboard: ");
     read.commands
         .iter()
         .flat_map(|s| &s.options)
-        .find(|o| o.value.as_str() == Some(value))
-        .map(|o| crate::i18n::lookup(&o.label).map(str::to_string).unwrap_or_else(|| o.label.clone()))
-        .unwrap_or_else(|| {
-            let raw = value.trim_start_matches("Keyboard: ");
-            crate::i18n::lookup(raw).map(str::to_string).unwrap_or_else(|| raw.to_string())
-        })
+        .filter(|o| keys || o.value.as_str() == Some(value))
+        .map(local_command)
+        .find(|(v, _)| v.as_str() == Some(value))
+        .map(|(_, label)| label)
+        .or_else(|| Some(shortcut_label(value)))
+        .map(|label| crate::i18n::lookup(&label).map(str::to_string).unwrap_or(label))
+        .unwrap_or_default()
 }
 
 /// The reminder of the rescue shortcut, when the left button no longer
@@ -804,7 +815,7 @@ impl AppView {
             let heard = self.devices.button_heard.as_ref().filter(|(at, _)| at == id).map(|(_, text)| text.clone());
             let shown = heard
                 .as_deref()
-                .map(|h| h.trim_start_matches("Keyboard: ").to_string())
+                .map(shortcut_label)
                 .unwrap_or_else(|| crate::i18n::t("Record a key or shortcut: click, then press it").to_string());
             let (focus, at, alone_at) = (handle.clone(), id.to_string(), id.to_string());
             let boxed = div()
@@ -866,11 +877,11 @@ impl AppView {
         for section in &read.commands {
             let mut chips = segmented(cx);
             for option in &section.options {
-                let (cid, sent) = (id.to_string(), option.value.clone());
+                let (cid, (sent, label)) = (id.to_string(), local_command(option));
                 chips = chips.child(self.chip(
                     format!("{id}-{}", option.label),
-                    option.label.clone(),
-                    option.value.as_str() == Some(current),
+                    label,
+                    sent.as_str() == Some(current),
                     cx,
                     move |this, cx| {
                         this.devices.expanded = None;

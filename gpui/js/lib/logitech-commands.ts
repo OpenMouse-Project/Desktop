@@ -98,7 +98,7 @@ const NAMES = new Map<number, string>([
     BracketRight: 0x30, Backslash: 0x31, Semicolon: 0x33, Quote: 0x34, Backquote: 0x35, Comma: 0x36, Period: 0x37,
     Slash: 0x38, CapsLock: 0x39, PrintScreen: 0x46, ScrollLock: 0x47, Pause: 0x48, Insert: 0x49, Home: 0x4a,
     PageUp: 0x4b, Delete: 0x4c, End: 0x4d, PageDown: 0x4e, ArrowRight: 0x4f, ArrowLeft: 0x50, ArrowDown: 0x51,
-    ArrowUp: 0x52, NumLock: 0x53,
+    ArrowUp: 0x52, NumLock: 0x53, IntlBackslash: 0x64,
   }).map(([name, usage]): [number, string] => [usage, name]),
 ]);
 

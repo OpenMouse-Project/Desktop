@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::hid::{ControlSpec, Section};
+use crate::macro_runner::keymap::shortcut_label;
 use gpui_kit::component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState};
 
 const BUTTON_PREFIX: &str = "keychron.button/";
@@ -208,7 +209,7 @@ impl AppView {
                     cx.notify();
                 }))
                 .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(crate::i18n::lookup(&button.label).map(str::to_string).unwrap_or_else(|| button.label.clone())))
-                .child(div().text_xs().text_color(muted).truncate().child({ let a = action.trim_start_matches(KEY_PREFIX); crate::i18n::lookup(a).map(str::to_string).unwrap_or_else(|| a.to_string()) }));
+                .child(div().text_xs().text_color(muted).truncate().child({ let a = shortcut_label(action); crate::i18n::lookup(&a).map(str::to_string).unwrap_or(a) }));
             let side = &mut sides[i % 2];
             *side = std::mem::replace(side, div()).child(tile);
         }
@@ -290,7 +291,7 @@ impl AppView {
                 Some(key) if !key.contains('+') || key.len() == 1 => {
                     let mut parts = held.clone();
                     parts.push(key);
-                    (key.to_string(), format!("{KEY_PREFIX}{}", parts.join("+")))
+                    (shortcut_label(key), format!("{KEY_PREFIX}{}", parts.join("+")))
                 }
                 Some(_) => continue,
                 None => (action.to_string(), action.to_string()),
@@ -305,7 +306,7 @@ impl AppView {
             ));
         }
         if keys && current.starts_with(KEY_PREFIX) {
-            card = card.child(div().text_xs().text_color(muted).child(crate::i18n::tf("Now: {action}", &[("action", &current[KEY_PREFIX.len()..])])));
+            card = card.child(div().text_xs().text_color(muted).child(crate::i18n::tf("Now: {action}", &[("action", &shortcut_label(current))])));
         }
         card.child(actions)
     }
@@ -396,9 +397,7 @@ impl AppView {
         let handle = self.receiver.listen.clone()?;
         let (fg, muted, accent) = (cx.theme().foreground, cx.theme().muted_foreground, cx.theme().primary);
         let heard = self.receiver.heard.clone();
-        let shown = heard.as_deref().map(|h| {
-            h.trim_start_matches(KEY_PREFIX).split('+').map(crate::macro_runner::keymap::layout_label).collect::<Vec<_>>().join("+")
-        });
+        let shown = heard.as_deref().map(shortcut_label);
         let focus = handle.clone();
         let boxed = div()
             .id("receiver-listen")
