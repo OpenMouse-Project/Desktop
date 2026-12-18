@@ -22,7 +22,10 @@ mod imp {
         let size_kb = ((payload::uncompressed_bytes() / 1024) as u32).max(1);
 
         key.set_value("DisplayName", &paths::APP_DISPLAY_NAME.to_string()).map_err(|e| e.to_string())?;
-        key.set_value("DisplayVersion", &paths::APP_VERSION.to_string()).map_err(|e| e.to_string())?;
+        // Nightly CI sets OPENMOUSE_DISPLAY_VERSION (e.g. 1.10.0-nightly.202612180300)
+        // so Add/Remove Programs shows the build; stable builds leave it unset.
+        let display_version = option_env!("OPENMOUSE_DISPLAY_VERSION").filter(|v| !v.is_empty()).unwrap_or(paths::APP_VERSION);
+        key.set_value("DisplayVersion", &display_version.to_string()).map_err(|e| e.to_string())?;
         key.set_value("Publisher", &"OpenMouse Project".to_string()).map_err(|e| e.to_string())?;
         key.set_value("InstallLocation", &install_dir).map_err(|e| e.to_string())?;
         key.set_value("DisplayIcon", &format!("{app_exe},0")).map_err(|e| e.to_string())?;

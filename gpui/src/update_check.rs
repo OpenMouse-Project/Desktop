@@ -16,9 +16,8 @@ use gpui_kit::{App, Entity};
 use serde::Deserialize;
 
 use crate::app::AppView;
+use crate::channel::Channel;
 
-const LATEST_JSON_URL: &str =
-    "https://github.com/OpenMouse-Project/Desktop/releases/latest/download/latest.json";
 /// Background cadence. There's no rush - a flaky network shouldn't nag, and
 /// the startup check plus the manual "Check for updates" button cover the
 /// cases where someone actually wants a fresh answer right now.
@@ -36,12 +35,26 @@ pub struct PlatformAsset {
 pub struct UpdateInfo {
     pub version: String,
     #[serde(default)]
+    pub channel: Option<String>,
+    #[serde(default)]
+    pub build: Option<u64>,
+    #[serde(default)]
+    pub commit: Option<String>,
+    #[serde(default)]
     pub notes: Option<String>,
     #[serde(default)]
     pub platforms: BTreeMap<String, PlatformAsset>,
 }
 
 impl UpdateInfo {
+    /// Channel declared by this manifest (`Stable` when omitted, matching legacy `latest.json`).
+    pub fn resolved_channel(&self) -> Channel {
+        self.channel
+            .as_deref()
+            .and_then(Channel::from_str_opt)
+            .unwrap_or(Channel::Stable)
+    }
+
     /// Returns the downloadable installer asset for the current OS/arch, if the
     /// release published one.
     pub fn current_platform_asset(&self) -> Option<&PlatformAsset> {
@@ -77,28 +90,35 @@ pub fn current_platform_key() -> &'static str {
     }
 }
 
-fn latest_json_url() -> String {
+fn latest_json_url(channel: Channel) -> String {
     std::env::var("OPENMOUSE_UPDATE_URL")
         .ok()
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| LATEST_JSON_URL.to_string())
+        .unwrap_or_else(|| channel.latest_json_url().to_string())
 }
 
-/// Fetches `latest.json` via the system `curl` - the same dependency-free
-/// convention `games::prefetch_art` uses for network access, rather than
-/// pulling in an HTTP client crate for one small GET. Blocking; callers must
-/// run this off the UI thread.
-pub fn fetch_latest() -> Option<UpdateInfo> {
-    let latest = request_latest();
+/// Fetches `latest.json` for `channel` via the system `curl` - the same
+/// dependency-free convention `games::prefetch_art` uses for network access,
+/// rather than pulling in an HTTP client crate for one small GET. Blocking;
+/// callers must run this off the UI thread.
+pub fn fetch_latest(channel: Channel) -> Option<UpdateInfo> {
+    let latest = request_latest(channel);
     match &latest {
-        Ok(info) => crate::logging::log(&format!("[update] latest release is {}", info.version)),
-        Err(error) => crate::logging::log(&format!("[update] check failed: {error}")),
+        Ok(info) => crate::logging::log(&format!(
+            "[update] latest {} release is {}",
+            channel.as_str(),
+            info.version
+        )),
+        Err(error) => crate::logging::log(&format!(
+            "[update] {} check failed: {error}",
+            channel.as_str()
+        )),
     }
     latest.ok()
 }
 
-fn request_latest() -> Result<UpdateInfo, String> {
-    let url = latest_json_url();
+pub fn request_latest(channel: Channel) -> Result<UpdateInfo, String> {
+    let url = latest_json_url(channel);
     let output = crate::proc::quiet(
         std::process::Command::new("curl")
             .args([
@@ -121,7 +141,16 @@ fn request_latest() -> Result<UpdateInfo, String> {
     if !output.status.success() {
         return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
     }
-    serde_json::from_slice(&output.stdout).map_err(|e| format!("unreadable latest.json: {e}"))
+    let info: UpdateInfo =
+        serde_json::from_slice(&output.stdout).map_err(|e| format!("unreadable latest.json: {e}"))?;
+    if info.resolved_channel() != channel {
+        return Err(format!(
+            "release manifest is for {} channel, expected {}",
+            info.resolved_channel().as_str(),
+            channel.as_str()
+        ));
+    }
+    Ok(info)
 }
 
 /// Progress reported while downloading an update.
@@ -255,8 +284,19 @@ pub fn download_and_verify(
         let _ = std::fs::remove_file(&part_path);
         format!("Could not finalize downloaded installer: {e}")
     })?;
+    prune_old_updates(&dir, &final_path);
     crate::logging::log(&format!("[update] verified installer for v{version}"));
     Ok(final_path)
+}
+
+fn prune_old_updates(dir: &Path, keep: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path != keep && path.is_file() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
 }
 
 /// Walks up `exe_path` to find the enclosing `.app` bundle directory on macOS
@@ -592,15 +632,49 @@ impl Sha256 {
     }
 }
 
-/// True when `latest` is a newer version than `current`. Both are bare
-/// `x.y.z` strings (no prerelease tag, see `APP_VERSION`'s usage in
-/// `app.rs`); a missing/non-numeric component compares as `0`, so a
-/// malformed string never panics - it just sorts low.
+/// True when `latest` is a newer version than `current`. Strips any
+/// prerelease (`-...`) or build metadata (`+...`) suffix before comparing
+/// numeric dot-separated components; a missing/non-numeric component compares
+/// as `0`, so a malformed string never panics - it just sorts low.
 pub fn is_newer(current: &str, latest: &str) -> bool {
     fn parts(v: &str) -> Vec<u32> {
-        v.split('.').map(|p| p.parse().unwrap_or(0)).collect()
+        let core = v.split(['-', '+']).next().unwrap_or("");
+        core.split('.').map(|p| p.parse().unwrap_or(0)).collect()
     }
     parts(latest) > parts(current)
+}
+
+/// True when `latest_build` is strictly newer than `current_build` for nightly
+/// builds (monotonic UTC `YYYYMMDDHHMM` timestamps). If `current_build` is
+/// missing (e.g. local dev build), any valid `latest_build` counts as newer.
+pub fn is_newer_nightly(current_build: Option<u64>, latest_build: Option<u64>) -> bool {
+    match (current_build, latest_build) {
+        (Some(cur), Some(lat)) => lat > cur,
+        (None, Some(_)) => true,
+        _ => false,
+    }
+}
+
+/// Decides whether `info` should be offered as an update/switch from the
+/// currently running build (`running_channel`, `current_version`, `current_build`)
+/// to `target_channel`.
+///
+/// Switching channels is always treated as an available update regardless of
+/// version ordering (so downgrading Nightly -> Stable works).
+pub fn is_update(
+    running_channel: Channel,
+    target_channel: Channel,
+    current_version: &str,
+    current_build: Option<u64>,
+    info: &UpdateInfo,
+) -> bool {
+    if target_channel != running_channel {
+        return true;
+    }
+    match target_channel {
+        Channel::Nightly => is_newer_nightly(current_build, info.build),
+        Channel::Stable => is_newer(current_version, &info.version),
+    }
 }
 
 /// Startup check plus a 6-hour background poll, mirroring
@@ -612,9 +686,14 @@ pub fn spawn_update_watcher(cx: &mut App, view: &Entity<AppView>) {
     let view = view.downgrade();
     cx.spawn(async move |cx| {
         loop {
-            let enabled = view.update(cx, |v, _| v.auto_check_updates_enabled()).unwrap_or(false);
-            if enabled {
-                let info = cx.background_executor().spawn(async { fetch_latest() }).await;
+            let state = view
+                .update(cx, |v, _| (v.auto_check_updates_enabled(), v.update_channel()))
+                .ok();
+            if let Some((true, channel)) = state {
+                let info = cx
+                    .background_executor()
+                    .spawn(async move { fetch_latest(channel) })
+                    .await;
                 if let Some(info) = info {
                     if view.update(cx, |view, cx| view.note_update_available(info, cx)).is_err() {
                         break;
@@ -771,5 +850,77 @@ mod tests {
         );
         let dev_exe = std::path::Path::new("/Users/me/Desktop/gpui/target/debug/openmouse-gpui");
         assert_eq!(super::find_enclosing_app_bundle(dev_exe), None);
+    }
+
+    #[test]
+    fn is_newer_strips_prerelease_and_build_metadata() {
+        assert!(!is_newer("1.10.0-nightly.202612180312", "1.10.0"));
+        assert!(is_newer("1.10.0-nightly.202612180312", "1.10.1"));
+        assert!(!is_newer("1.10.0+abc", "1.10.0"));
+    }
+
+    #[test]
+    fn nightly_build_comparison_and_forced_channel_switch() {
+        use crate::channel::Channel;
+        use std::collections::BTreeMap;
+
+        assert!(super::is_newer_nightly(Some(202612180300), Some(202612180312)));
+        assert!(!super::is_newer_nightly(Some(202612180312), Some(202612180312)));
+        assert!(!super::is_newer_nightly(Some(202612180312), Some(202612180300)));
+        assert!(super::is_newer_nightly(None, Some(202612180312)));
+        assert!(!super::is_newer_nightly(Some(202612180312), None));
+
+        let stable_info = UpdateInfo {
+            version: "1.9.0".into(),
+            channel: None,
+            build: None,
+            commit: None,
+            notes: None,
+            platforms: BTreeMap::new(),
+        };
+        assert_eq!(stable_info.resolved_channel(), Channel::Stable);
+        // Downgrading Nightly (1.10.0) -> Stable (1.9.0) is forced!
+        assert!(super::is_update(
+            Channel::Nightly,
+            Channel::Stable,
+            "1.10.0",
+            Some(202612180312),
+            &stable_info
+        ));
+        // Staying on Stable with older version is not an update.
+        assert!(!super::is_update(
+            Channel::Stable,
+            Channel::Stable,
+            "1.10.0",
+            None,
+            &stable_info
+        ));
+
+        let nightly_info: UpdateInfo = serde_json::from_str(
+            r#"{
+              "version": "1.10.0-nightly.202612190300",
+              "channel": "nightly",
+              "build": 202612190300,
+              "commit": "abcdef1234567890",
+              "platforms": {}
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(nightly_info.resolved_channel(), Channel::Nightly);
+        assert_eq!(nightly_info.build, Some(202612190300));
+        assert!(super::is_update(
+            Channel::Nightly,
+            Channel::Nightly,
+            "1.10.0",
+            Some(202612180312),
+            &nightly_info
+        ));
+        assert!(super::is_update(
+            Channel::Stable,
+            Channel::Nightly,
+            "1.10.0",
+            None,
+            &nightly_info
+        ));
     }
 }

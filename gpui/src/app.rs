@@ -245,6 +245,8 @@ pub struct AppView {
     update_available: Option<crate::update_check::UpdateInfo>,
     update_state: updates::UpdateState,
     checking_for_updates: bool,
+    /// Where the Stable/Nightly switch in Settings is (idle, asking, fetching).
+    channel_switch: updates::ChannelSwitch,
     /// Sponsors, contributors and open-source credits for the About page.
     credits: crate::credits::Credits,
     credits_refreshed: bool,
@@ -415,11 +417,15 @@ impl AppView {
                 .filter(|v| !v.trim().is_empty())
                 .map(|version| crate::update_check::UpdateInfo {
                     version: version.trim().trim_start_matches('v').to_string(),
+                    channel: None,
+                    build: None,
+                    commit: None,
                     notes: None,
                     platforms: Default::default(),
                 }),
             update_state: updates::UpdateState::Idle,
             checking_for_updates: false,
+            channel_switch: updates::ChannelSwitch::Idle,
             credits: crate::credits::load(),
             credits_refreshed: false,
             supported_search: None,
@@ -482,6 +488,7 @@ impl AppView {
         .detach();
         cx.on_app_quit(|_: &mut Self, _| async move { openmouse_goxlr::shutdown() }).detach();
         view.watch_active_mouse(cx);
+        view.reconcile_update_channel(cx);
         view
     }
 
@@ -668,11 +675,15 @@ impl Default for AppView {
                 .filter(|v| !v.trim().is_empty())
                 .map(|version| crate::update_check::UpdateInfo {
                     version: version.trim().trim_start_matches('v').to_string(),
+                    channel: None,
+                    build: None,
+                    commit: None,
                     notes: None,
                     platforms: Default::default(),
                 }),
             update_state: updates::UpdateState::Idle,
             checking_for_updates: false,
+            channel_switch: updates::ChannelSwitch::Idle,
             credits: crate::credits::load(),
             credits_refreshed: false,
             supported_search: None,

@@ -124,8 +124,9 @@ impl AppView {
                 } else if switch_id == "auto-updates-switch" {
                     this.settings.auto_check_updates = *enabled;
                     if *enabled {
+                        let channel = this.update_channel();
                         cx.spawn(async move |view, cx| {
-                            let info = cx.background_executor().spawn(async { crate::update_check::fetch_latest() }).await;
+                            let info = cx.background_executor().spawn(async move { crate::update_check::fetch_latest(channel) }).await;
                             if let Some(info) = info {
                                 let _ = view.update(cx, |view, cx| view.note_update_available(info, cx));
                             }
@@ -339,6 +340,151 @@ impl AppView {
             })
     }
 
+    /// "Update channel": a Stable | Nightly switch. Picking the other channel asks
+    /// first, then downloads and installs it (showing live progress here) and
+    /// restarts into it.
+    fn render_channel_row(&self, cx: &mut Context<Self>) -> AnyElement {
+        use crate::channel::{Channel, BUILD_CHANNEL};
+        let active = self.settings.update_channel;
+        let fetching = self.channel_switch == ChannelSwitch::Fetching;
+        let busy = fetching || self.update_state.is_busy();
+        let muted = cx.theme().muted_foreground;
+        let fg = cx.theme().foreground;
+        let accent = cx.theme().primary;
+        let danger = cx.theme().danger;
+        let amber = nightly_tone();
+        // The only channel this build can switch to.
+        let other = if BUILD_CHANNEL == Channel::Stable { Channel::Nightly } else { Channel::Stable };
+
+        let mut tabs = segmented(cx);
+        for channel in [Channel::Stable, Channel::Nightly] {
+            tabs = tabs.child(self.chip(
+                format!("update-channel-{}", channel.as_str()),
+                channel.label().to_string(),
+                active == channel,
+                cx,
+                move |this, cx| {
+                    if this.update_state.is_busy() || this.channel_switch == ChannelSwitch::Fetching {
+                        return;
+                    }
+                    this.channel_switch = if channel == this.settings.update_channel {
+                        ChannelSwitch::Idle
+                    } else {
+                        ChannelSwitch::Confirming(channel)
+                    };
+                    cx.notify();
+                },
+            ));
+        }
+
+        let description = if active == Channel::Nightly {
+            "You're on Nightly: daily builds with the newest changes, which may be unstable."
+        } else {
+            "Stable gets tested releases. Nightly gets daily builds with the newest changes."
+        };
+        let mut body = div().flex().flex_col().gap_2().pl(px(ROW_INDENT));
+        let mut has_body = false;
+
+        if let ChannelSwitch::Confirming(target) = self.channel_switch {
+            has_body = true;
+            let (tone, warning) = match target {
+                Channel::Nightly => (
+                    amber,
+                    "Nightly builds are untested daily previews and may be unstable. OpenMouse will download the latest Nightly, install it and restart.",
+                ),
+                Channel::Stable => (
+                    accent,
+                    "This installs the latest Stable release, which may be older than your current Nightly build. OpenMouse will download it, install it and restart.",
+                ),
+            };
+            body = body.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2p5()
+                    .p_3()
+                    .rounded(crate::theme::active_style().radius_md())
+                    .border_1()
+                    .border_color(Hsla { a: 0.5, ..tone })
+                    .bg(Hsla { a: 0.08, ..tone })
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(fg)
+                            .child(crate::i18n::tf("Switch to the {channel} channel?", &[("channel", crate::i18n::t(target.label()))])),
+                    )
+                    .child(div().text_xs().line_height(relative(1.45)).text_color(muted).child(crate::i18n::t(warning)))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                Button::new("channel-switch-confirm")
+                                    .primary()
+                                    .compact()
+                                    .label(crate::i18n::t("Switch & restart"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.channel_switch = ChannelSwitch::Idle;
+                                        this.request_channel_switch(target, cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("channel-switch-cancel")
+                                    .compact()
+                                    .label(crate::i18n::t("Cancel"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.channel_switch = ChannelSwitch::Idle;
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
+            );
+        } else if fetching {
+            has_body = true;
+            body = body.child(div().text_xs().text_color(accent).child(crate::i18n::tf(
+                "Looking up the latest {channel} release…",
+                &[("channel", crate::i18n::t(other.label()))],
+            )));
+        } else if busy {
+            if let Some(progress) = render_update_progress(&self.update_state, fg, muted, accent, danger) {
+                has_body = true;
+                body = body.child(progress);
+            }
+        } else if let UpdateState::Failed(_) = &self.update_state {
+            // A plain "update available" failure belongs to the Updates page;
+            // only a failed channel switch (or its lookup) shows up here.
+            let switch_related = self
+                .update_available
+                .as_ref()
+                .map_or(true, |info| info.resolved_channel() != BUILD_CHANNEL);
+            if switch_related {
+                if let Some(error) = render_update_progress(&self.update_state, fg, muted, accent, danger) {
+                    has_body = true;
+                    body = body.child(
+                        h_flex()
+                            .gap_3()
+                            .items_center()
+                            .child(div().flex_1().min_w_0().child(error))
+                            .child(
+                                Button::new("channel-switch-retry")
+                                    .compact()
+                                    .label(crate::i18n::t("Retry"))
+                                    .on_click(cx.listener(move |this, _, _, cx| this.request_channel_switch(other, cx))),
+                            ),
+                    );
+                }
+            }
+        }
+
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(settings_row(IconName::FlaskConical, "Update channel", description, cx).child(tabs))
+            .when(has_body, |col| col.child(body))
+            .into_any_element()
+    }
+
     fn render_general_card(&self, cx: &mut Context<Self>) -> Div {
         let mut languages = segmented(cx);
         for language in crate::i18n::Language::ALL {
@@ -387,7 +533,9 @@ impl AppView {
                 "Check for newer releases at startup and every 6 hours.",
                 self.settings.auto_check_updates,
                 cx,
-            ));
+            ))
+            .child(settings_divider(cx))
+            .child(self.render_channel_row(cx));
         if cfg!(target_os = "macos") {
             card.child(settings_divider(cx)).child(self.render_switch_row(
                 "dock-switch",

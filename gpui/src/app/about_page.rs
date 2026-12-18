@@ -201,6 +201,7 @@ impl AppView {
                                 h_flex()
                                     .gap_2()
                                     .items_center()
+                                    .flex_wrap()
                                     .child(
                                         div()
                                             .text_xl()
@@ -208,7 +209,13 @@ impl AppView {
                                             .text_color(fg)
                                             .child("OpenMouse Desktop"),
                                     )
-                                    .child(accent_badge(format!("v{APP_VERSION}"), accent, fg)),
+                                    .child(accent_badge(format!("v{}", crate::channel::display_version(APP_VERSION)), accent, fg))
+                                    .when(crate::channel::is_nightly(), |row| {
+                                        row.child(accent_badge("Nightly", nightly_tone(), fg)).children(
+                                            crate::channel::short_commit()
+                                                .map(|sha| div().text_xs().text_color(muted).child(format!("· {sha}"))),
+                                        )
+                                    }),
                             )
                             .child(
                                 div()

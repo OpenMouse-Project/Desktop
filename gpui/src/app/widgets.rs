@@ -28,6 +28,11 @@ pub(crate) fn accent_badge(text: impl Into<SharedString>, accent: Hsla, ink: Hsl
         .child(text)
 }
 
+/// Amber that marks a Nightly build or channel wherever one is shown.
+pub(super) fn nightly_tone() -> Hsla {
+    hsla(38.0 / 360.0, 0.92, 0.50, 1.0)
+}
+
 /// The track a row of chips sits in, so they read as one control.
 pub(super) fn segmented(cx: &App) -> Div {
     let style = crate::theme::active_style();
