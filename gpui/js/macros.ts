@@ -91,7 +91,7 @@ function logitechPanel(status: any): MacroPanel {
     return {
       ...base, readable: false, takeover: false, note: "Stored on the mouse.",
       buttons: numbered(onboard.buttonCount, "Button").slice(2),
-      maxSteps: Math.floor((onboard.sectorSize / 3 - 1) / 3) * 2,
+      maxSteps: Math.floor((onboard.sectorSize - 3) / 12) * 2,
     };
   }
   const buttons = gameButtons;

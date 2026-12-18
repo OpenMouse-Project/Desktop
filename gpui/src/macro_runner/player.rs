@@ -37,6 +37,7 @@ pub struct Player {
     cursor: Option<usize>,
     next_at: Option<Instant>,
     last_event: Option<Instant>,
+    pass: Option<Instant>,
     held: Vec<u8>,
 }
 
@@ -51,6 +52,7 @@ impl Player {
             cursor: None,
             next_at: None,
             last_event: None,
+            pass: None,
             held: Vec::new(),
         }
     }
@@ -149,15 +151,18 @@ impl Player {
 
     fn start(&mut self, phase: usize, at: Instant, again: bool) {
         self.phase = phase;
-        if self.parts[phase].is_empty() {
+        let Some(&(first, wait)) = self.parts[phase].first() else {
             if self.mode == Mode::Sequence && phase != 1 {
                 self.finish(at);
             }
             return;
-        }
-        let gap = self.last_event.filter(|_| again).map_or(at, |last| last + PASS_GAP);
+        };
+        let lead = if first.usage == 0 { wait } else { 0 };
+        let gap = PASS_GAP.saturating_sub(Duration::from_millis(u64::from(lead)));
+        let last = self.last_event.max(self.pass).filter(|_| again);
         self.cursor = Some(0);
-        self.next_at = Some(at.max(gap));
+        self.next_at = Some(last.map_or(at, |last| at.max(last + gap)));
+        self.pass = self.next_at;
     }
 
     fn release_held(&mut self) -> Vec<KeyEvent> {
@@ -205,8 +210,27 @@ mod tests {
         p.press(base);
         assert_eq!(run(&mut p, base, 49), Vec::<KeyEvent>::new());
         assert_eq!(p.due(ms(base, 50)), vec![ev(A, true), ev(A, false)]);
-        assert_eq!(run(&mut p, base, 109), Vec::<KeyEvent>::new());
-        assert_eq!(p.due(ms(base, 110)), vec![ev(A, true), ev(A, false)]);
+        assert_eq!(run(&mut p, base, 99), Vec::<KeyEvent>::new());
+        assert_eq!(p.due(ms(base, 100)), vec![ev(A, true), ev(A, false)]);
+    }
+
+    #[test]
+    fn a_short_wait_at_the_start_counts_toward_the_gap_between_passes() {
+        let base = Instant::now();
+        let mut p = Player::new(vec![(ev(0, false), 4), (ev(A, true), 0), (ev(A, false), 0)], Mode::Hold);
+        p.press(base);
+        assert_eq!(p.due(ms(base, 4)), vec![ev(A, true), ev(A, false)]);
+        assert_eq!(run(&mut p, base, 13), Vec::<KeyEvent>::new());
+        assert_eq!(p.due(ms(base, 14)), vec![ev(A, true), ev(A, false)]);
+    }
+
+    #[test]
+    fn a_loop_that_presses_nothing_still_waits_between_passes() {
+        let base = Instant::now();
+        let mut p = Player::new(vec![(ev(0, false), 0)], Mode::Hold);
+        p.press(base);
+        assert_eq!(p.due(base), Vec::<KeyEvent>::new());
+        assert_eq!(p.next_deadline(), Some(ms(base, 10)));
     }
 
     #[test]

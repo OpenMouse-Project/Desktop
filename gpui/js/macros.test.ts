@@ -3,6 +3,9 @@ import test from "node:test";
 
 import { foldPauses, macroPanel, onboardMacroEntry, PAUSE, stepsToChords, type MacroStep } from "./macros";
 import { bindingFor, commandFor } from "./lib/logitech-commands";
+import { viaMacroOp } from "./keyboard-via";
+import { xiaomiShortcut } from "./more-controls";
+import { encodeMacroSector } from "@openmouse/protocol/drivers/logitech/onboard-profiles";
 
 const s = (key: string, down: boolean, delay = 0): MacroStep => ({ key, down, delay });
 const logitech = (extra: Record<string, unknown>) => ({ driverName: "LogitechHidppClient", methods: [], ...extra });
@@ -46,7 +49,7 @@ test("panel prefers onboard storage and keeps left and right click out of reach"
   assert.equal(panel.note, "Stored on the mouse.");
   assert.equal(panel.takeover, false);
   assert.deepEqual(panel.buttons.map((b) => b.value), [2, 3, 4, 5]);
-  assert.equal(panel.maxSteps, 56);
+  assert.equal(panel.maxSteps, 42);
 });
 
 test("panel falls back to take-over buttons", () => {
@@ -111,6 +114,33 @@ test("a macro of only Ctrl, Shift, Alt or Win is refused instead of saving empty
 test("the key beside the left Shift reads back as the shortcut that was stored", () => {
   assert.equal(commandFor("Custom", [0x80, 2, 1, 0x64]), "Keyboard: Ctrl+IntlBackslash");
   assert.deepEqual(bindingFor("Keyboard: Ctrl+IntlBackslash"), { kind: "keyboard", key: 0x64, modifiers: 1 });
+});
+
+test("a macro of the most steps the editor allows fits one sector with every delay set", () => {
+  const { maxSteps } = macroPanel(logitech({ logitechMacroSupport: { sectorSize: 255, buttonCount: 5 } }))!;
+  const taps = (steps: number) => Array.from({ length: steps / 2 }, () => [s("A", true, 20), s("A", false, 20)]).flat();
+  const entry = onboardMacroEntry({ button: 3, steps: taps(maxSteps) }, maxSteps);
+  assert.doesNotThrow(() => encodeMacroSector(255, entry.steps));
+  assert.throws(() => encodeMacroSector(255, stepsToChords(taps(maxSteps + 2))), /too long/);
+});
+
+test("a VIA keyboard stores and reads back a wait before the first key", async () => {
+  let stored: number[][] = [[]];
+  const client = {
+    readStatus: async () => ({ via: { protocolVersion: 12 } }),
+    readMacros: async () => ({ count: 1, bufferSize: 200, macros: stored }),
+    writeMacros: async (next: number[][]) => { stored = next; },
+  };
+  const steps = [s(PAUSE, false, 50), s("A", true, 20), s("A", false, 30)];
+  await viaMacroOp(client, "save", { slot: 0, steps });
+  assert.deepEqual(await viaMacroOp(client, "read", { slot: 0 }), steps);
+});
+
+test("a custom Xiaomi shortcut reads back as the keys that were stored", () => {
+  assert.equal(xiaomiShortcut("Custom (Ctrl+Y)"), "Keyboard: Ctrl+Y");
+  assert.equal(xiaomiShortcut("Custom (R-Ctrl+Y)"), "Custom (R-Ctrl+Y)");
+  assert.equal(xiaomiShortcut("Back"), "Back");
+  assert.equal(xiaomiShortcut(null), null);
 });
 
 test("a macro stored on the mouse reads as Macro, an empty record does not", () => {

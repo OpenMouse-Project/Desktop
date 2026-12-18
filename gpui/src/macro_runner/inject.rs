@@ -19,7 +19,8 @@ fn keyboard_input(vk: u16, scan: u32, up: bool) -> KeyInput {
     if scan == 0 || prefix == 0xe1 {
         return KeyInput { vk, scan: 0, scancode: false, extended: false, up };
     }
-    KeyInput { vk: 0, scan: (scan & 0xff) as u16, scancode: true, extended: prefix == 0xe0, up }
+    let extended = prefix == 0xe0 || matches!(vk, 0x21..=0x28 | 0x2d | 0x2e);
+    KeyInput { vk: 0, scan: (scan & 0xff) as u16, scancode: true, extended, up }
 }
 
 #[cfg(target_os = "windows")]
@@ -102,6 +103,8 @@ mod tests {
         assert_eq!((a.vk, a.scan, a.scancode, a.extended, a.up), (0, 0x1e, true, false, true));
         let right_ctrl = keyboard_input(0xa3, 0xe01d, true);
         assert_eq!((right_ctrl.scan, right_ctrl.scancode, right_ctrl.extended), (0x1d, true, true));
+        let left = keyboard_input(0x25, 0x4b, true);
+        assert_eq!((left.scan, left.scancode, left.extended), (0x4b, true, true));
         let unknown = keyboard_input(0xff, 0, true);
         assert_eq!((unknown.vk, unknown.scancode), (0xff, false));
     }

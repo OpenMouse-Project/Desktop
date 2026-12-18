@@ -37,3 +37,12 @@ export function parseShortcut(text: string): { modifiers: number; usage: number 
   }, 0);
   return { modifiers, usage: hidUsage(key) };
 }
+
+export function isShortcut(text: string): boolean {
+  try {
+    parseShortcut(text);
+    return true;
+  } catch {
+    return false;
+  }
+}

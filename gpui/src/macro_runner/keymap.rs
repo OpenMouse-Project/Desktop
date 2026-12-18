@@ -56,6 +56,15 @@ const NAMED: &[(&str, u8)] = &[
     ("NumLock", 0x53), ("IntlBackslash", 0x64), ("Ctrl", 0xe0), ("Shift", 0xe1), ("Alt", 0xe2), ("Win", 0xe3),
 ];
 
+const SYMBOLS: &[(char, &str)] = &[
+    ('-', "Minus"), ('=', "Equal"), ('[', "BracketLeft"), (']', "BracketRight"), ('\\', "Backslash"),
+    (';', "Semicolon"), ('\'', "Quote"), ('`', "Backquote"), (',', "Comma"), ('.', "Period"), ('/', "Slash"),
+];
+
+pub fn symbol_name(key: &str) -> Option<&'static str> {
+    SYMBOLS.iter().find(|(symbol, _)| key.chars().eq([*symbol])).map(|(_, name)| *name)
+}
+
 pub fn usage_of(name: &str) -> Option<u8> {
     let bytes = name.as_bytes();
     if bytes.len() == 1 {
@@ -95,19 +104,46 @@ fn usage_of_scan(scan: u32) -> Option<u8> {
 }
 
 #[cfg(target_os = "windows")]
+fn usage_of_vk(vk: u16) -> Option<u8> {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyboardLayout, MAPVK_VK_TO_VSC_EX, MapVirtualKeyExW};
+    usage_of_scan(unsafe { MapVirtualKeyExW(u32::from(vk), MAPVK_VK_TO_VSC_EX, GetKeyboardLayout(0)) })
+}
+
+#[cfg(target_os = "windows")]
+fn layout_char(usage: u8) -> Option<char> {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyboardLayout, MAPVK_VK_TO_CHAR, MAPVK_VSC_TO_VK_EX, MapVirtualKeyExW};
+    let scan = scan_code(usage)?;
+    let layout = unsafe { GetKeyboardLayout(0) };
+    let vk = unsafe { MapVirtualKeyExW(u32::from(scan), MAPVK_VSC_TO_VK_EX, layout) };
+    let code = unsafe { MapVirtualKeyExW(vk, MAPVK_VK_TO_CHAR, layout) } & 0xffff;
+    char::from_u32(code).filter(|c| !c.is_control() && !c.is_whitespace())
+}
+
+fn capital(c: char) -> char {
+    let mut upper = c.to_uppercase();
+    match (upper.next(), upper.next()) {
+        (Some(up), None) if up.to_lowercase().eq([c]) => up,
+        _ => c,
+    }
+}
+
+#[cfg(target_os = "windows")]
 pub fn layout_key(key: &str) -> Option<(String, u8)> {
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyboardLayout, MAPVK_VK_TO_VSC_EX, MapVirtualKeyExW, VkKeyScanExW};
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyboardLayout, VkKeyScanExW};
     let mut chars = key.chars();
     let (Some(c), None) = (chars.next(), chars.next()) else { return None };
+    let letter = c.is_ascii_alphabetic().then(|| usage_of_vk(c.to_ascii_uppercase() as u16)).flatten();
+    let plain = || (0x04..=0x38).chain([0x64]).find(|usage| layout_char(*usage).map(capital) == Some(capital(c)));
+    if let Some(usage) = letter.or_else(plain) {
+        return Some((name_of(usage)?, 0));
+    }
     let unit = u16::try_from(u32::from(c)).ok()?;
-    let layout = unsafe { GetKeyboardLayout(0) };
-    let found = unsafe { VkKeyScanExW(unit, layout) };
+    let found = unsafe { VkKeyScanExW(unit, GetKeyboardLayout(0)) };
     if found == -1 {
         return None;
     }
     let [vk, state] = (found as u16).to_le_bytes();
-    let usage = usage_of_scan(unsafe { MapVirtualKeyExW(u32::from(vk), MAPVK_VK_TO_VSC_EX, layout) })?;
-    Some((name_of(usage)?, state & 0x07))
+    Some((name_of(usage_of_vk(u16::from(vk))?)?, state & 0x07))
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -117,18 +153,7 @@ pub fn layout_key(_key: &str) -> Option<(String, u8)> {
 
 #[cfg(target_os = "windows")]
 pub fn layout_label(name: &str) -> String {
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyboardLayout, MAPVK_VK_TO_CHAR, MAPVK_VSC_TO_VK_EX, MapVirtualKeyExW};
-    let Some(scan) = usage_of(name).and_then(scan_code) else { return name.to_string() };
-    let layout = unsafe { GetKeyboardLayout(0) };
-    let vk = unsafe { MapVirtualKeyExW(u32::from(scan), MAPVK_VSC_TO_VK_EX, layout) };
-    let code = unsafe { MapVirtualKeyExW(vk, MAPVK_VK_TO_CHAR, layout) } & 0xffff;
-    match char::from_u32(code) {
-        Some(c) if !c.is_control() && !c.is_whitespace() => {
-            let mut upper = c.to_uppercase();
-            if upper.len() == 1 { upper.next().unwrap_or(c) } else { c }.to_string()
-        }
-        _ => name.to_string(),
-    }
+    usage_of(name).and_then(layout_char).map_or_else(|| name.to_string(), |c| capital(c).to_string())
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -138,12 +163,12 @@ pub fn layout_label(name: &str) -> String {
 
 #[cfg(target_os = "windows")]
 pub fn typing_key(name: &str) -> String {
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyboardLayout, MAPVK_VK_TO_VSC_EX, MapVirtualKeyExW};
-    usage_of(name)
-        .and_then(virtual_key)
-        .and_then(|vk| usage_of_scan(unsafe { MapVirtualKeyExW(u32::from(vk), MAPVK_VK_TO_VSC_EX, GetKeyboardLayout(0)) }))
-        .and_then(name_of)
-        .unwrap_or_else(|| name.to_string())
+    let typed = || {
+        let (symbol, _) = SYMBOLS.iter().find(|(_, n)| *n == name)?;
+        layout_key(&symbol.to_string()).filter(|(_, state)| *state == 0).map(|(key, _)| key)
+    };
+    let by_code = usage_of(name).and_then(virtual_key).and_then(usage_of_vk).and_then(name_of);
+    by_code.or_else(typed).unwrap_or_else(|| name.to_string())
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -346,6 +371,11 @@ mod tests {
         assert_eq!(labels, ["Z", "Y", "ß", "-", "Ü", "´", "<", "Enter", "ArrowLeft", "Ctrl"]);
         assert_eq!(picked, ["Y", "Z", "C", "BracketRight", "Slash", "0", "Tab", "Escape", "F5", "ArrowLeft", "Shift"]);
         assert_eq!(shown, "Ctrl+Shift+Z");
+    }
+
+    #[test]
+    fn capitals_stay_one_letter_and_belong_to_the_same_key() {
+        assert_eq!(['a', 'ü', 'ß', 'ı', 'µ', '-'].map(capital), ['A', 'Ü', 'ß', 'ı', 'µ', '-']);
     }
 
     #[test]

@@ -10,7 +10,7 @@ import { XIAOMI_BUTTON_NAMES, XIAOMI_KEY_COMBOS } from "@openmouse/protocol/xiao
 import { callClientMethod } from "./generic-write";
 import { withLogitechClient } from "./native-hid/logitech-actions";
 import { SWATCHES, rgbOf } from "./extra-controls";
-import { hidUsage, parseShortcut } from "./keys";
+import { hidUsage, isShortcut, parseShortcut } from "./keys";
 import type { Control, Section } from "./controls";
 import type { HidInterfaceInfo } from "./native-hid/tauri-hid-device";
 
@@ -402,12 +402,17 @@ export function moreControls(s: any, written: Record<string, unknown>): Tabs {
       title: "Keyboard shortcuts",
       controls: SHORTCUT_BUTTONS.map((button): Control => ({
         id: `x.xm.key/${button}`, label: `${button} button`, kind: "shortcut",
-        current: s.buttonMappings?.[button] ?? null,
+        current: xiaomiShortcut(s.buttonMappings?.[button] ?? null),
       })),
     });
   }
   out.buttons.push(...mapSections(s, written));
   return out;
+}
+
+export function xiaomiShortcut(label: string | null): string | null {
+  const text = `Keyboard: ${/^Custom \((.+)\)$/.exec(label ?? "")?.[1]}`;
+  return isShortcut(text) ? text : label;
 }
 
 export const isMoreControl = (id: string) => /^x\.(lg|fmp|prox|xm|map|rzbtn)\./.test(id);

@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::hid::{ControlSpec, Section};
-use crate::macro_runner::keymap::shortcut_label;
+use crate::macro_runner::keymap::{shortcut_label, symbol_name};
 use gpui_kit::component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState};
 
 const BUTTON_PREFIX: &str = "keychron.button/";
@@ -320,17 +320,6 @@ fn key_name(key: &str) -> Option<String> {
         "backspace" => "Backspace",
         "tab" => "Tab",
         "space" => "Space",
-        "-" => "Minus",
-        "=" => "Equal",
-        "[" => "BracketLeft",
-        "]" => "BracketRight",
-        "\\" => "Backslash",
-        ";" => "Semicolon",
-        "'" => "Quote",
-        "`" => "Backquote",
-        "," => "Comma",
-        "." => "Period",
-        "/" => "Slash",
         "capslock" => "CapsLock",
         "printscreen" => "PrintScreen",
         "scrolllock" => "ScrollLock",
@@ -346,7 +335,7 @@ fn key_name(key: &str) -> Option<String> {
         "down" => "ArrowDown",
         "up" => "ArrowUp",
         "numlock" => "NumLock",
-        _ => "",
+        _ => symbol_name(key).unwrap_or_default(),
     };
     if !named.is_empty() {
         return Some(named.to_string());
@@ -366,6 +355,7 @@ pub(super) fn combination(keystroke: &Keystroke) -> Option<String> {
             modifiers.alt |= state & 4 != 0;
             key
         }
+        None if cfg!(target_os = "windows") && keystroke.key.chars().count() == 1 => return None,
         None => key_name(&keystroke.key)?,
     };
     let mut parts = held(modifiers);
@@ -417,7 +407,7 @@ impl AppView {
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 // The press is the value, not a shortcut for the app.
                 cx.stop_propagation();
-                if let Some(action) = combination(&event.keystroke) {
+                if let Some(action) = combination(&event.keystroke).filter(|a| !a.ends_with("IntlBackslash")) {
                     this.receiver.heard = Some(action);
                     cx.notify();
                 }

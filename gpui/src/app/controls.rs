@@ -47,6 +47,11 @@ fn info_value(value: &str) -> String {
         .join(" · ")
 }
 
+fn option_label(option: &crate::hid::OptionSpec) -> String {
+    let label = &option.label;
+    crate::i18n::lookup(label).map(str::to_string).unwrap_or_else(|| if label.starts_with("Keyboard: ") { shortcut_label(label) } else { label.clone() })
+}
+
 fn local_command(option: &crate::hid::OptionSpec) -> (serde_json::Value, String) {
     let Some(keys) = option.value.as_str().and_then(|v| v.strip_prefix("Keyboard: ")) else {
         return (option.value.clone(), option.label.clone());
@@ -392,7 +397,7 @@ impl AppView {
                     slider,
                     c.options
                         .get(index)
-                        .map(|o| crate::i18n::lookup(&o.label).map(str::to_string).unwrap_or_else(|| o.label.clone()))
+                        .map(option_label)
                         .unwrap_or_default(),
                     cx,
                 )
@@ -405,7 +410,7 @@ impl AppView {
                     let cid = id.clone();
                     row = row.child(self.chip(
                         format!("{id}-{}", option.label),
-                        option.label.clone(),
+                        option_label(option),
                         c.current == value,
                         cx,
                         move |this, cx| this.set_control(cid.clone(), sent.clone(), cx),
@@ -422,7 +427,7 @@ impl AppView {
                     .options
                     .iter()
                     .find(|o| o.value == c.current)
-                    .map(|o| crate::i18n::lookup(&o.label).map(str::to_string).unwrap_or_else(|| o.label.clone()))
+                    .map(option_label)
                     .unwrap_or_else(|| crate::i18n::t(if c.current.is_null() { "Choose" } else { "Custom" }).to_string());
                 let shown = match offer.as_ref().filter(|_| has_macro) {
                     Some((_, target, _)) => self.macro_label(*target),
@@ -434,7 +439,7 @@ impl AppView {
                         let (cid, sent) = (id.clone(), option.value.clone());
                         grid = grid.child(self.chip(
                             format!("{id}-{}", option.label),
-                            option.label.clone(),
+                            option_label(option),
                             c.current == option.value && !has_macro,
                             cx,
                             move |this, cx| {
