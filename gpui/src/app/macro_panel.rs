@@ -6,10 +6,32 @@ use super::widgets::panel;
 use crate::hid::MacroPanel;
 use serde_json::{json, Value};
 
-const DELAYS: [u32; 5] = [10, 20, 50, 100, 250];
+const DELAYS: [u32; 6] = [0, 10, 20, 50, 100, 250];
+
+#[derive(Clone, Copy)]
+struct DelayDrag {
+    from: usize,
+    ms: u32,
+}
+
+struct DelayPreview {
+    ms: u32,
+    grabbed: Point<Pixels>,
+}
+
+impl Render for DelayPreview {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let chip = div().px_2().py_0p5().rounded_md().bg(cx.theme().primary).text_color(cx.theme().primary_foreground).text_xs().child(format!("{} ms", self.ms));
+        div().pl(self.grabbed.x + px(14.)).pt(self.grabbed.y + px(18.)).opacity(0.85).child(chip)
+    }
+}
 
 use crate::macro_runner::library::Library;
-use crate::macro_runner::player::{Mode, Step};
+use crate::macro_runner::player::{Mode, Step, PAUSE};
+
+fn is_pause(step: &Step) -> bool {
+    step.key == PAUSE
+}
 use crate::macro_runner::TakeoverMacro;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 
@@ -19,8 +41,7 @@ pub(super) struct MacroEditor {
     button: Option<i64>,
     steps: Vec<Step>,
     step_edit: Option<(usize, Entity<InputState>, Subscription)>,
-    /// The delay given to steps as they are recorded; the second of `DELAYS`
-    /// until chosen.
+    /// The wait given after each step as it is recorded; 20 ms until chosen.
     delay: Option<u32>,
     mode: Option<Mode>,
     open: Option<(MacroPanel, i64, String)>,
@@ -42,6 +63,33 @@ pub(super) struct MacroEditor {
 }
 
 impl MacroEditor {
+    /// Moves the wait of step `from` to after step `to`, or to the start when `to` is None, and says where it ended up.
+    fn move_delay(&mut self, from: usize, to: Option<usize>) -> Option<usize> {
+        let lead = self.steps.first().is_some_and(is_pause);
+        let ms = self.steps.get(from)?.delay;
+        let to = to.filter(|&to| !(lead && to == 0));
+        if ms == 0 || to.is_some_and(|to| to == from || to >= self.steps.len()) || (to.is_none() && lead && from == 0) {
+            return None;
+        }
+        self.steps[from].delay = 0;
+        let mut at = match to {
+            Some(to) => to,
+            None if lead => 0,
+            None => {
+                self.steps.insert(0, Step { key: PAUSE.to_string(), down: false, delay: 0 });
+                0
+            }
+        };
+        self.steps[at].delay = self.steps[at].delay.saturating_add(ms).min(60_000);
+        if self.steps.first().is_some_and(|step| is_pause(step) && step.delay == 0) {
+            self.steps.remove(0);
+            at = at.saturating_sub(1);
+        }
+        self.step_edit = None;
+        self.confirming = false;
+        Some(at)
+    }
+
     pub(super) fn reset(&mut self) {
         *self = MacroEditor { round: self.round + 1, recorder: self.recorder.take(), lib: self.lib.take(), ..Default::default() };
     }
@@ -58,7 +106,7 @@ impl MacroEditor {
     }
 
     fn delay(&self) -> u32 {
-        self.delay.unwrap_or(DELAYS[1])
+        self.delay.unwrap_or(20)
     }
 
     /// One press and release of `key`, with the held modifiers around it.
@@ -600,7 +648,8 @@ impl AppView {
 
         let mut delays = segmented(cx);
         for ms in DELAYS {
-            delays = delays.child(self.chip(format!("macro-delay-{ms}"), format!("{ms} ms"), self.macros.delay() == ms, cx, move |this, cx| {
+            let text = if ms == 0 { crate::i18n::t("None").to_string() } else { format!("{ms} ms") };
+            delays = delays.child(self.chip(format!("macro-delay-{ms}"), text, self.macros.delay() == ms, cx, move |this, cx| {
                 this.macros.delay = Some(ms);
                 cx.notify();
             }));
@@ -652,37 +701,118 @@ impl AppView {
 
         let mut steps = h_flex().gap_1().flex_wrap();
         let editing_step = self.macros.step_edit.as_ref().map(|(index, _, _)| *index);
+        let dragging = cx.has_active_drag();
+        if !self.macros.steps.is_empty() && !self.macros.steps.first().is_some_and(is_pause) {
+            let start = div()
+                .id("macro-wait-start")
+                .rounded_md()
+                .drag_over::<DelayDrag>(move |style, _, _, _| style.bg(Hsla { a: 0.35, ..accent }).border_color(accent))
+                .on_drop(cx.listener(|this, drag: &DelayDrag, _, cx| {
+                    this.macros.move_delay(drag.from, None);
+                    cx.notify();
+                }));
+            steps = steps.child(if dragging {
+                start.w(px(32.)).h(px(20.)).border_1().border_dashed().border_color(Hsla { a: 0.6, ..muted })
+            } else {
+                start.h(px(20.))
+            });
+        }
         for (index, step) in self.macros.steps.iter().enumerate() {
             let arrow = if step.down { "↓" } else { "↑" };
             let picked = editing_step == Some(index);
-            steps = steps.child(
-                div()
-                    .id(SharedString::from(format!("macro-step-{index}")))
+            let target = (!is_pause(step)).then_some(index);
+            if target.is_some() {
+                steps = steps.child(
+                    div()
+                        .id(SharedString::from(format!("macro-step-{index}")))
+                        .cursor_pointer()
+                        .border_1()
+                        .border_color(if picked { accent } else { Hsla { a: 0.0, ..accent } })
+                        .hover(move |style| style.border_color(Hsla { a: 0.6, ..accent }))
+                        .on_click(cx.listener(move |this, _, window, cx| this.edit_step(index, window, cx)))
+                        .drag_over::<DelayDrag>(move |style, _, _, _| style.border_color(accent))
+                        .on_drop(cx.listener(move |this, drag: &DelayDrag, _, cx| {
+                            this.macros.move_delay(drag.from, Some(index));
+                            cx.notify();
+                        }))
+                        .px_2()
+                        .py_0p5()
+                        .rounded_md()
+                        .bg(Hsla { a: 0.08, ..fg })
+                        .text_xs()
+                        .child(format!("{arrow} {}", crate::macro_runner::keymap::layout_label(&step.key))),
+                );
+            }
+            let ms = step.delay;
+            let wait = div()
+                .id(SharedString::from(format!("macro-wait-{index}")))
+                .rounded_md()
+                .text_xs()
+                .drag_over::<DelayDrag>(move |style, _, _, _| style.bg(Hsla { a: 0.35, ..accent }).border_color(accent))
+                .on_drop(cx.listener(move |this, drag: &DelayDrag, _, cx| {
+                    this.macros.move_delay(drag.from, target);
+                    cx.notify();
+                }));
+            steps = steps.child(if ms == 0 && dragging {
+                wait.w(px(32.)).h(px(20.)).border_1().border_dashed().border_color(Hsla { a: 0.6, ..muted })
+            } else if ms == 0 {
+                wait.w(px(4.)).h(px(20.))
+            } else {
+                wait.px_2()
+                    .py_0p5()
                     .cursor_pointer()
                     .border_1()
-                    .border_color(if picked { accent } else { Hsla { a: 0.0, ..accent } })
-                    .hover(move |style| style.border_color(Hsla { a: 0.6, ..accent }))
+                    .border_color(if picked { accent } else { Hsla { a: 0.3, ..fg } })
+                    .text_color(muted)
                     .on_click(cx.listener(move |this, _, window, cx| this.edit_step(index, window, cx)))
-                    .px_2()
-                    .py_0p5()
-                    .rounded_md()
-                    .bg(Hsla { a: 0.08, ..fg })
-                    .text_xs()
-                    .child(format!("{arrow} {} · {} ms", step.key, step.delay)),
-            );
+                    .on_drag(DelayDrag { from: index, ms }, |drag, grabbed, _, cx| cx.new(|_| DelayPreview { ms: drag.ms, grabbed }))
+                    .child(format!("{ms} ms"))
+            });
         }
         card = card.child(note(crate::i18n::tf("{n} of {most} steps", &[("n", &self.macros.steps.len().to_string()), ("most", &most.to_string())]))).child(steps);
         if let Some((index, input, _)) = &self.macros.step_edit {
             if let Some(step) = self.macros.steps.get(*index) {
                 let index = *index;
+                let lead = self.macros.steps.first().is_some_and(is_pause);
+                let earlier = if is_pause(step) || step.delay == 0 {
+                    None
+                } else if index == 0 || (index == 1 && lead) {
+                    Some(None)
+                } else {
+                    Some(Some(index - 1))
+                };
+                let later = (step.delay > 0 && index + 1 < self.macros.steps.len()).then_some(index + 1);
+                let what = if is_pause(step) {
+                    crate::i18n::t("Wait at the start").to_string()
+                } else {
+                    crate::i18n::tf("Wait after {arrow} {key}", &[("arrow", if step.down { "↓" } else { "↑" }), ("key", &crate::macro_runner::keymap::layout_label(&step.key))])
+                };
                 card = card.child(
                     h_flex()
                         .gap_2()
                         .items_center()
                         .flex_wrap()
-                        .child(note(crate::i18n::tf("Wait before {arrow} {key}", &[("arrow", if step.down { "↓" } else { "↑" }), ("key", &step.key)])))
+                        .child(note(what))
                         .child(div().w(px(90.)).child(Input::new(input)))
                         .child(note("ms".to_string()))
+                        .child(Button::new("macro-step-earlier").compact().ghost().label(crate::i18n::t("← Earlier")).disabled(earlier.is_none()).on_click(cx.listener(move |this, _, window, cx| {
+                            if let Some(at) = earlier.and_then(|to| this.macros.move_delay(index, to)) {
+                                this.edit_step(at, window, cx);
+                            }
+                        })))
+                        .child(Button::new("macro-step-later").compact().ghost().label(crate::i18n::t("Later →")).disabled(later.is_none()).on_click(cx.listener(move |this, _, window, cx| {
+                            if let Some(at) = later.and_then(|to| this.macros.move_delay(index, Some(to))) {
+                                this.edit_step(at, window, cx);
+                            }
+                        })))
+                        .child(Button::new("macro-step-none").compact().ghost().label(crate::i18n::t("Remove delay")).on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(step) = this.macros.steps.get_mut(index) {
+                                step.delay = 0;
+                            }
+                            this.macros.steps.retain(|step| !is_pause(step) || step.delay > 0);
+                            this.macros.step_edit = None;
+                            cx.notify();
+                        })))
                         .child(Button::new("macro-step-all").compact().ghost().label(crate::i18n::t("Use for all steps")).on_click(cx.listener(move |this, _, _, cx| {
                             if let Some(delay) = this.macros.steps.get(index).map(|s| s.delay) {
                                 this.macros.steps.iter_mut().for_each(|s| s.delay = delay);
@@ -696,10 +826,7 @@ impl AppView {
                 );
             }
         } else if !self.macros.steps.is_empty() {
-            card = card.child(note("Click a step to change its time.".to_string()));
-        }
-        if in_library && !takeover && self.macros.mode() != Mode::Toggle && !self.macros.steps.is_empty() {
-            card = card.child(note("Stored on the mouse, only the time before a key press (↓) counts.".to_string()));
+            card = card.child(note("Click a key to set the wait after it. Drag a delay to a gap between keys to move it.".to_string()));
         }
 
         let empty = self.macros.steps.is_empty();
@@ -797,7 +924,7 @@ fn summary(body: &TakeoverMacro) -> String {
         .into_iter()
         .flatten()
         .filter(|s| s.down)
-        .map(|s| s.key.as_str())
+        .map(|s| crate::macro_runner::keymap::layout_label(&s.key))
         .collect::<Vec<_>>()
         .join(", ");
     let keys = if keys.chars().count() > 40 { format!("{}…", keys.chars().take(40).collect::<String>()) } else { keys };
@@ -997,6 +1124,29 @@ mod tests {
         let want = [("Ctrl", true), ("Shift", true), ("C", true), ("C", false), ("Shift", false), ("Ctrl", false)];
         assert_eq!(shape, want.map(|(k, d)| (k.to_string(), d)));
         assert!(editor.steps.iter().all(|s| s.delay == 20));
+    }
+
+    #[test]
+    fn a_dragged_delay_moves_after_the_key_it_lands_on_and_adds_to_its_wait() {
+        let mut editor = MacroEditor::default();
+        editor.delay = Some(0);
+        editor.record("A", &[], 30);
+        editor.record("B", &[], 30);
+        editor.steps[1].delay = 100;
+        editor.steps[2].delay = 5;
+        assert_eq!(editor.move_delay(1, Some(2)), Some(2));
+        assert_eq!(editor.steps.iter().map(|s| s.delay).collect::<Vec<_>>(), [0, 0, 105, 0]);
+        assert_eq!(editor.move_delay(2, Some(0)), Some(0));
+        assert_eq!(editor.steps.iter().map(|s| s.delay).collect::<Vec<_>>(), [105, 0, 0, 0]);
+        assert_eq!(editor.move_delay(0, Some(9)), None);
+        assert_eq!(editor.steps[0].delay, 105);
+        assert_eq!(editor.move_delay(0, None), Some(0));
+        assert!(super::is_pause(&editor.steps[0]));
+        assert_eq!(editor.steps.iter().map(|s| s.delay).collect::<Vec<_>>(), [105, 0, 0, 0, 0]);
+        assert_eq!(editor.move_delay(0, None), None);
+        assert_eq!(editor.move_delay(0, Some(2)), Some(1));
+        let left: Vec<(&str, u32)> = editor.steps.iter().map(|s| (s.key.as_str(), s.delay)).collect();
+        assert_eq!(left, [("A", 0), ("A", 105), ("B", 0), ("B", 0)]);
     }
 
     #[test]

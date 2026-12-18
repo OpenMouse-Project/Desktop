@@ -38,34 +38,42 @@ export interface MacroPanel {
   inline?: boolean;
 }
 
-type Chord = { key: number; modifiers: number; delayMs: number };
+type Chord = { key: number; modifiers: number; delayMs: number; holdMs: number; gapMs: number };
 
 const MODIFIER_BITS: Record<string, number> = { Ctrl: 0x01, Shift: 0x02, Alt: 0x04, Win: 0x08 };
+export const PAUSE = "Wait";
 const OVERLAP = "This macro holds a key across another key, which the mouse can't store.";
 
-export function stepsToChords(steps: MacroStep[], leadingDelay = false): Chord[] {
+export function stepsToChords(steps: MacroStep[]): Chord[] {
   const chords: Chord[] = [];
   let modifiers = 0;
-  let pressed: { key: string; delayMs: number } | null = null;
-  let elapsed = 0;
+  let pressed: { key: string; holdMs: number } | null = null;
+  let waiting = 0;
   for (const step of steps) {
-    elapsed += step.delay;
+    if (step.key === PAUSE) {
+      if (pressed) pressed.holdMs += step.delay;
+      else waiting += step.delay;
+      continue;
+    }
     if (step.key.startsWith("Mouse ")) throw new Error("The mouse can't store mouse clicks in a macro.");
     const bit = MODIFIER_BITS[step.key];
     if (bit !== undefined) {
       if (pressed) throw new Error(OVERLAP);
       modifiers = step.down ? modifiers | bit : modifiers & ~bit;
+      waiting += step.delay;
     } else if (step.down) {
       if (pressed) throw new Error(OVERLAP);
-      pressed = { key: step.key, delayMs: chords.length || leadingDelay ? elapsed : 0 };
+      pressed = { key: step.key, holdMs: step.delay };
     } else {
       if (pressed?.key !== step.key) throw new Error(OVERLAP);
-      chords.push({ key: hidUsage(step.key), modifiers, delayMs: pressed.delayMs });
+      chords.push({ key: hidUsage(step.key), modifiers, delayMs: waiting, holdMs: pressed.holdMs, gapMs: step.delay });
       pressed = null;
-      elapsed = 0;
+      waiting = 0;
     }
   }
   if (pressed) throw new Error(OVERLAP);
+  const last = chords.at(-1);
+  if (last) last.gapMs += waiting;
   return chords;
 }
 
@@ -112,7 +120,7 @@ export function onboardMacroEntry(args: any, maxSteps: number) {
   if (!steps.length && !release.length) throw new Error("Record at least one key first.");
   if (steps.length + release.length > maxSteps) throw new Error(`A macro holds at most ${maxSteps} steps.`);
   const chords = steps.length ? stepsToChords(steps) : [];
-  const after = release.length ? stepsToChords(release, true) : [];
+  const after = release.length ? stepsToChords(release) : [];
   if (!chords.length && !after.length) throw new Error("A macro stored on the mouse needs a key besides Ctrl, Shift, Alt or Win.");
   return { layer: "primary" as const, button: Number(args.button) || 0, kind, steps: chords, release: after };
 }
@@ -127,7 +135,7 @@ export const nameOf = (usage: number): string => {
   const candidates = [..."ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890", ...Array.from({ length: 24 }, (_, i) => `F${i + 1}`),
     "Enter", "Escape", "Backspace", "Tab", "Space", "Minus", "Equal", "BracketLeft", "BracketRight", "Backslash",
     "Semicolon", "Quote", "Backquote", "Comma", "Period", "Slash", "CapsLock", "PrintScreen", "ScrollLock", "Pause",
-    "Insert", "Home", "PageUp", "Delete", "End", "PageDown", "ArrowRight", "ArrowLeft", "ArrowDown", "ArrowUp", "NumLock"];
+    "Insert", "Home", "PageUp", "Delete", "End", "PageDown", "ArrowRight", "ArrowLeft", "ArrowDown", "ArrowUp", "NumLock", "IntlBackslash"];
   const found = candidates.find((name) => hidUsage(name) === usage);
   if (!found) throw new Error("This macro uses a key the app can't show, so it is left as it is.");
   return found;
@@ -285,6 +293,20 @@ function brandOf(status: any): Brand {
 }
 
 /** `read` the macro in a slot (or on a button), or `save` one. */
+export function foldPauses(steps: MacroStep[]): MacroStep[] {
+  const out: MacroStep[] = [];
+  for (const step of steps) {
+    if (step.key !== PAUSE) {
+      out.push({ ...step });
+      continue;
+    }
+    const last = out.at(-1);
+    if (!last) throw new Error("This mouse can't wait before the first key.");
+    last.delay += step.delay;
+  }
+  return out;
+}
+
 export async function macroOp(info: HidInterfaceInfo, status: any, op: string, args: any): Promise<unknown> {
   if (status.driverName === "LogitechHidppClient") return logitechMacroOp(info, status, op, args);
   const brand = brandOf(status);
@@ -296,7 +318,7 @@ export async function macroOp(info: HidInterfaceInfo, status: any, op: string, a
     return brand.read(info, panel.slots.length ? slot : button);
   }
   if (op !== "save") throw new Error(`Unknown macro operation ${op}`);
-  const steps = args.steps as MacroStep[];
+  const steps = foldPauses(args.steps as MacroStep[]);
   if (steps.length > panel.maxSteps) throw new Error(`A macro holds at most ${panel.maxSteps} steps.`);
   if (steps.length === 0 && status.driverName !== "WallhackMouseHidClient" && status.driverName !== "WLMouseHidClient") {
     throw new Error("Record at least one key first.");

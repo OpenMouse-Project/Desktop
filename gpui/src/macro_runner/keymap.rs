@@ -53,7 +53,7 @@ const NAMED: &[(&str, u8)] = &[
     ("PrintScreen", 0x46), ("ScrollLock", 0x47), ("Pause", 0x48), ("Insert", 0x49),
     ("Home", 0x4a), ("PageUp", 0x4b), ("Delete", 0x4c), ("End", 0x4d), ("PageDown", 0x4e),
     ("ArrowRight", 0x4f), ("ArrowLeft", 0x50), ("ArrowDown", 0x51), ("ArrowUp", 0x52),
-    ("NumLock", 0x53), ("Ctrl", 0xe0), ("Shift", 0xe1), ("Alt", 0xe2), ("Win", 0xe3),
+    ("NumLock", 0x53), ("IntlBackslash", 0x64), ("Ctrl", 0xe0), ("Shift", 0xe1), ("Alt", 0xe2), ("Win", 0xe3),
 ];
 
 pub fn usage_of(name: &str) -> Option<u8> {
@@ -74,6 +74,63 @@ pub fn usage_of(name: &str) -> Option<u8> {
         };
     }
     NAMED.iter().find(|(n, _)| *n == name).map(|(_, usage)| *usage)
+}
+
+pub fn name_of(usage: u8) -> Option<String> {
+    match usage {
+        0x04..=0x1d => Some(char::from(b'A' + usage - 0x04).to_string()),
+        0x1e..=0x26 => Some(char::from(b'1' + usage - 0x1e).to_string()),
+        0x27 => Some("0".to_string()),
+        _ => NAMED.iter().find(|(_, u)| *u == usage).map(|(n, _)| n.to_string()),
+    }
+}
+
+pub fn scan_code(usage: u8) -> Option<u16> {
+    matches!(usage, 0x04..=0x38 | 0x64).then(|| linux_key(usage)).flatten()
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn usage_of_scan(scan: u32) -> Option<u8> {
+    (0x04..=0x38).chain([0x64]).find(|usage| scan_code(*usage).map(u32::from) == Some(scan))
+}
+
+#[cfg(target_os = "windows")]
+pub fn layout_key(key: &str) -> Option<(String, u8)> {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyboardLayout, MAPVK_VK_TO_VSC_EX, MapVirtualKeyExW, VkKeyScanExW};
+    let mut chars = key.chars();
+    let (Some(c), None) = (chars.next(), chars.next()) else { return None };
+    let unit = u16::try_from(u32::from(c)).ok()?;
+    let layout = unsafe { GetKeyboardLayout(0) };
+    let found = unsafe { VkKeyScanExW(unit, layout) };
+    if found == -1 {
+        return None;
+    }
+    let [vk, state] = (found as u16).to_le_bytes();
+    let usage = usage_of_scan(unsafe { MapVirtualKeyExW(u32::from(vk), MAPVK_VK_TO_VSC_EX, layout) })?;
+    Some((name_of(usage)?, state & 0x07))
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn layout_key(_key: &str) -> Option<(String, u8)> {
+    None
+}
+
+#[cfg(target_os = "windows")]
+pub fn layout_label(name: &str) -> String {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyboardLayout, MAPVK_VK_TO_CHAR, MAPVK_VSC_TO_VK_EX, MapVirtualKeyExW};
+    let Some(scan) = usage_of(name).and_then(scan_code) else { return name.to_string() };
+    let layout = unsafe { GetKeyboardLayout(0) };
+    let vk = unsafe { MapVirtualKeyExW(u32::from(scan), MAPVK_VSC_TO_VK_EX, layout) };
+    let code = unsafe { MapVirtualKeyExW(vk, MAPVK_VK_TO_CHAR, layout) } & 0xffff;
+    match char::from_u32(code) {
+        Some(c) if !c.is_control() && !c.is_whitespace() => c.to_uppercase().to_string(),
+        _ => name.to_string(),
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn layout_label(name: &str) -> String {
+    name.to_string()
 }
 
 const LINUX_KEYS: [u16; 116] = [0, 0, 0, 0, 30, 48, 46, 32, 18, 33, 34, 35, 23, 36, 37, 38, 50, 49, 24, 25, 16, 19, 31, 20, 22, 47, 17, 45, 21, 44, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 28, 1, 14, 15, 57, 12, 13, 26, 27, 43, 43, 39, 40, 41, 51, 52, 53, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 87, 88, 99, 70, 119, 110, 102, 104, 111, 107, 109, 106, 105, 108, 103, 69, 98, 55, 74, 78, 96, 79, 80, 81, 75, 76, 77, 71, 72, 73, 82, 83, 86, 127, 116, 117, 183, 184, 185, 186, 187, 188, 189, 190, 191, 192, 193, 194];
@@ -222,6 +279,22 @@ mod tests {
         assert_eq!(virtual_key(0x73), Some(0x87));
         assert_eq!(virtual_key(0x52), Some(0x26));
         assert_eq!(virtual_key(0x32), None);
+    }
+
+    #[test]
+    fn printable_keys_have_their_physical_scan_codes() {
+        assert_eq!(scan_code(0x04), Some(0x1e));
+        assert_eq!(scan_code(0x1c), Some(0x15));
+        assert_eq!(scan_code(0x2d), Some(0x0c));
+        assert_eq!(scan_code(0x38), Some(0x35));
+        assert_eq!(scan_code(0x64), Some(0x56));
+        assert_eq!(scan_code(0x4f), None);
+        assert_eq!(usage_of_scan(0x2b), Some(0x31));
+        assert_eq!(usage_of_scan(0x56), Some(0x64));
+        for usage in (0x04..=0x38).chain([0x64]).filter(|u| *u != 0x32) {
+            let name = name_of(usage).unwrap();
+            assert_eq!(usage_of(&name), Some(usage), "{name}");
+        }
     }
 
     #[test]

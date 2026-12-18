@@ -357,8 +357,18 @@ fn key_name(key: &str) -> Option<String> {
 
 /// `Keyboard: Ctrl+Shift+A`, with modifiers in the receiver's order.
 pub(super) fn combination(keystroke: &Keystroke) -> Option<String> {
-    let mut parts = held(keystroke.modifiers);
-    parts.push(key_name(&keystroke.key)?);
+    let mut modifiers = keystroke.modifiers;
+    let key = match crate::macro_runner::keymap::layout_key(&keystroke.key) {
+        Some((key, state)) => {
+            modifiers.shift |= state & 1 != 0;
+            modifiers.control |= state & 2 != 0;
+            modifiers.alt |= state & 4 != 0;
+            key
+        }
+        None => key_name(&keystroke.key)?,
+    };
+    let mut parts = held(modifiers);
+    parts.push(key);
     Some(format!("{KEY_PREFIX}{}", parts.join("+")))
 }
 
@@ -386,7 +396,9 @@ impl AppView {
         let handle = self.receiver.listen.clone()?;
         let (fg, muted, accent) = (cx.theme().foreground, cx.theme().muted_foreground, cx.theme().primary);
         let heard = self.receiver.heard.clone();
-        let shown = heard.as_deref().map(|h| h.trim_start_matches(KEY_PREFIX).to_string());
+        let shown = heard.as_deref().map(|h| {
+            h.trim_start_matches(KEY_PREFIX).split('+').map(crate::macro_runner::keymap::layout_label).collect::<Vec<_>>().join("+")
+        });
         let focus = handle.clone();
         let boxed = div()
             .id("receiver-listen")

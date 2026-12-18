@@ -30,11 +30,16 @@ pub fn send(event: KeyEvent) {
         KEYEVENTF_SCANCODE, MAPVK_VK_TO_VSC_EX, MapVirtualKeyW, SendInput,
     };
 
-    let Some(vk) = super::keymap::virtual_key(event.usage) else {
-        crate::logging::log(&format!("[macros] key 0x{:02x} cannot be pressed", event.usage));
-        return;
+    let (vk, scan) = match super::keymap::scan_code(event.usage) {
+        Some(scan) => (0, u32::from(scan)),
+        None => {
+            let Some(vk) = super::keymap::virtual_key(event.usage) else {
+                crate::logging::log(&format!("[macros] key 0x{:02x} cannot be pressed", event.usage));
+                return;
+            };
+            (vk, unsafe { MapVirtualKeyW(u32::from(vk), MAPVK_VK_TO_VSC_EX) })
+        }
     };
-    let scan = unsafe { MapVirtualKeyW(u32::from(vk), MAPVK_VK_TO_VSC_EX) };
     let key = keyboard_input(vk, scan, !event.down);
     let mut flags = if key.up { KEYEVENTF_KEYUP } else { 0 };
     if key.scancode {

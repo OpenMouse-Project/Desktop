@@ -204,7 +204,7 @@ fn events(steps: &[Step]) -> Vec<(KeyEvent, u32)> {
     steps
         .iter()
         .filter_map(|step| {
-            let usage = keymap::usage_of(&step.key);
+            let usage = if step.key == player::PAUSE { Some(0) } else { keymap::usage_of(&step.key) };
             if usage.is_none() {
                 crate::logging::log(&format!("[macros] skipping key {} the app cannot press", step.key));
             }
@@ -569,8 +569,8 @@ mod tests {
     fn tap(key: &str, mode: Mode) -> TakeoverMacro {
         TakeoverMacro {
             steps: vec![
-                Step { key: key.into(), down: true, delay: 0 },
-                Step { key: key.into(), down: false, delay: 5 },
+                Step { key: key.into(), down: true, delay: 5 },
+                Step { key: key.into(), down: false, delay: 0 },
             ],
             mode,
             hold: vec![],
@@ -722,7 +722,7 @@ mod tests {
     #[test]
     fn shutdown_releases_everything() {
         let (link, runner) = runner();
-        let hold = TakeoverMacro { steps: vec![Step { key: "A".into(), down: true, delay: 0 }, Step { key: "A".into(), down: false, delay: 1000 }], mode: Mode::Hold, hold: vec![], release: vec![] };
+        let hold = TakeoverMacro { steps: vec![Step { key: "A".into(), down: true, delay: 1000 }, Step { key: "A".into(), down: false, delay: 0 }], mode: Mode::Hold, hold: vec![], release: vec![] };
         runner.set_device_macro("m", 0x00c3, Some(hold));
         assert!(wait_for(|| link.log().iter().any(|l| l.starts_with("sync m"))));
         link.press("m", 0x00c3, true);

@@ -1,21 +1,36 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { macroPanel, onboardMacroEntry, stepsToChords, type MacroStep } from "./macros";
+import { foldPauses, macroPanel, onboardMacroEntry, PAUSE, stepsToChords, type MacroStep } from "./macros";
 import { commandFor } from "./lib/logitech-commands";
 
 const s = (key: string, down: boolean, delay = 0): MacroStep => ({ key, down, delay });
 const logitech = (extra: Record<string, unknown>) => ({ driverName: "LogitechHidppClient", methods: [], ...extra });
 
 test("stepsToChords turns Ctrl+C into one chord with modifier 0x01", () => {
-  assert.deepEqual(stepsToChords([s("Ctrl", true), s("C", true), s("C", false), s("Ctrl", false)]), [{ key: 0x06, modifiers: 0x01, delayMs: 0 }]);
+  assert.deepEqual(stepsToChords([s("Ctrl", true), s("C", true), s("C", false), s("Ctrl", false)]), [{ key: 0x06, modifiers: 0x01, delayMs: 0, holdMs: 0, gapMs: 0 }]);
 });
 
-test("stepsToChords keeps the delay before each chord", () => {
+test("stepsToChords keeps each delay as the wait after its key", () => {
   assert.deepEqual(stepsToChords([s("A", true, 10), s("A", false, 20), s("B", true, 50), s("B", false, 10)]), [
-    { key: 0x04, modifiers: 0, delayMs: 0 },
-    { key: 0x05, modifiers: 0, delayMs: 50 },
+    { key: 0x04, modifiers: 0, delayMs: 0, holdMs: 10, gapMs: 20 },
+    { key: 0x05, modifiers: 0, delayMs: 0, holdMs: 50, gapMs: 10 },
   ]);
+});
+
+test("a delay after a modifier waits before the next key, and one after the last modifier ends the macro", () => {
+  assert.deepEqual(stepsToChords([s("A", true), s("A", false), s("Ctrl", true, 40), s("C", true), s("C", false), s("Ctrl", false, 70)]), [
+    { key: 0x04, modifiers: 0, delayMs: 0, holdMs: 0, gapMs: 0 },
+    { key: 0x06, modifiers: 0x01, delayMs: 40, holdMs: 0, gapMs: 70 },
+  ]);
+});
+
+test("a wait at the start goes before the first key, and other brands fold or refuse it", () => {
+  assert.deepEqual(stepsToChords([s(PAUSE, false, 300), s("A", true, 10), s("A", false, 20)]), [
+    { key: 0x04, modifiers: 0, delayMs: 300, holdMs: 10, gapMs: 20 },
+  ]);
+  assert.deepEqual(foldPauses([s("A", true, 10), s(PAUSE, false, 5), s("A", false)]), [s("A", true, 15), s("A", false)]);
+  assert.throws(() => foldPauses([s(PAUSE, false, 5), s("A", true)]), /wait before the first key/);
 });
 
 test("stepsToChords refuses overlapping keys", () => {
@@ -75,12 +90,12 @@ test("Logitech macros live on the buttons card, not a card of their own", () => 
 test("a stored Logitech macro carries its type and the sequence's release part", () => {
   const tap = (key: string): MacroStep[] => [{ key, down: true, delay: 0 }, { key, down: false, delay: 20 }];
   assert.deepEqual(onboardMacroEntry({ button: 3, steps: tap("A"), kind: "toggle" }, 10), {
-    layer: "primary", button: 3, kind: "toggle", steps: [{ key: 0x04, modifiers: 0, delayMs: 0 }], release: [],
+    layer: "primary", button: 3, kind: "toggle", steps: [{ key: 0x04, modifiers: 0, delayMs: 0, holdMs: 0, gapMs: 20 }], release: [],
   });
   const sequence = onboardMacroEntry({ button: 3, steps: [], kind: "sequence", release: tap("B") }, 10);
-  assert.deepEqual(sequence.release, [{ key: 0x05, modifiers: 0, delayMs: 0 }]);
+  assert.deepEqual(sequence.release, [{ key: 0x05, modifiers: 0, delayMs: 0, holdMs: 0, gapMs: 20 }]);
   const late = onboardMacroEntry({ button: 3, steps: [], kind: "sequence", release: [s("B", true, 250), s("B", false)] }, 10);
-  assert.deepEqual(late.release, [{ key: 0x05, modifiers: 0, delayMs: 250 }]);
+  assert.deepEqual(late.release, [{ key: 0x05, modifiers: 0, delayMs: 0, holdMs: 250, gapMs: 0 }]);
   assert.equal(onboardMacroEntry({ button: 3, steps: tap("A") }, 10).kind, "once");
   assert.throws(() => onboardMacroEntry({ button: 3, steps: tap("A"), kind: "sequence", hold: tap("B") }, 10), /While holding/);
   assert.throws(() => onboardMacroEntry({ button: 3, steps: [], kind: "sequence" }, 10), /Record at least one key/);
