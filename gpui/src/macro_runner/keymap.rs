@@ -132,9 +132,9 @@ pub fn layout_key(key: &str) -> Option<(String, u8)> {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyboardLayout, VkKeyScanExW};
     let mut chars = key.chars();
     let (Some(c), None) = (chars.next(), chars.next()) else { return None };
-    let letter = c.is_ascii_alphabetic().then(|| usage_of_vk(c.to_ascii_uppercase() as u16)).flatten();
-    let plain = || (0x04..=0x38).chain([0x64]).find(|usage| layout_char(*usage).map(capital) == Some(capital(c)));
-    if let Some(usage) = letter.or_else(plain) {
+    let plain = (0x04..=0x38).chain([0x64]).find(|usage| layout_char(*usage) == Some(c));
+    let letter = || c.is_ascii_alphabetic().then(|| usage_of_vk(c.to_ascii_uppercase() as u16)).flatten();
+    if let Some(usage) = plain.or_else(letter) {
         return Some((name_of(usage)?, 0));
     }
     let unit = u16::try_from(u32::from(c)).ok()?;
@@ -362,6 +362,7 @@ mod tests {
         let labels = ["Y", "Z", "Minus", "Slash", "BracketLeft", "Equal", "IntlBackslash", "Enter", "ArrowLeft", "Ctrl"].map(layout_label);
         let picked = ["Z", "Y", "C", "Equal", "Minus", "0", "Tab", "Escape", "F5", "ArrowLeft", "Shift"].map(typing_key);
         let shown = shortcut_label("Keyboard: Ctrl+Shift+Y");
+        let pressed = ["z", "ö", "Ö", "ß", "?", "<", ">", "1", "@"].map(|key| layout_key(key).unwrap());
         if let Some(german) = loaded {
             unsafe {
                 ActivateKeyboardLayout(before, 0);
@@ -371,6 +372,11 @@ mod tests {
         assert_eq!(labels, ["Z", "Y", "ß", "-", "Ü", "´", "<", "Enter", "ArrowLeft", "Ctrl"]);
         assert_eq!(picked, ["Y", "Z", "C", "BracketRight", "Slash", "0", "Tab", "Escape", "F5", "ArrowLeft", "Shift"]);
         assert_eq!(shown, "Ctrl+Shift+Z");
+        let key = |name: &str, state: u8| (name.to_string(), state);
+        assert_eq!(pressed, [
+            key("Y", 0), key("Semicolon", 0), key("Semicolon", 1), key("Minus", 0), key("Minus", 1),
+            key("IntlBackslash", 0), key("IntlBackslash", 1), key("1", 0), key("Q", 6),
+        ]);
     }
 
     #[test]

@@ -49,7 +49,7 @@ test("panel prefers onboard storage and keeps left and right click out of reach"
   assert.equal(panel.note, "Stored on the mouse.");
   assert.equal(panel.takeover, false);
   assert.deepEqual(panel.buttons.map((b) => b.value), [2, 3, 4, 5]);
-  assert.equal(panel.maxSteps, 42);
+  assert.equal(panel.maxSteps, 40);
 });
 
 test("panel falls back to take-over buttons", () => {
@@ -120,8 +120,10 @@ test("a macro of the most steps the editor allows fits one sector with every del
   const { maxSteps } = macroPanel(logitech({ logitechMacroSupport: { sectorSize: 255, buttonCount: 5 } }))!;
   const taps = (steps: number) => Array.from({ length: steps / 2 }, () => [s("A", true, 20), s("A", false, 20)]).flat();
   const entry = onboardMacroEntry({ button: 3, steps: taps(maxSteps) }, maxSteps);
-  assert.doesNotThrow(() => encodeMacroSector(255, entry.steps));
-  assert.throws(() => encodeMacroSector(255, stepsToChords(taps(maxSteps + 2))), /too long/);
+  for (const kind of ["once", "hold", "sequence"] as const) {
+    assert.doesNotThrow(() => encodeMacroSector(255, entry.steps, { kind }));
+  }
+  assert.throws(() => encodeMacroSector(255, stepsToChords(taps(maxSteps + 2)), { kind: "hold" }), /too long/);
 });
 
 test("a VIA keyboard stores and reads back a wait before the first key", async () => {
@@ -138,6 +140,8 @@ test("a VIA keyboard stores and reads back a wait before the first key", async (
 
 test("a custom Xiaomi shortcut reads back as the keys that were stored", () => {
   assert.equal(xiaomiShortcut("Custom (Ctrl+Y)"), "Keyboard: Ctrl+Y");
+  assert.equal(xiaomiShortcut("Custom (Ctrl+Shift+ONE)"), "Keyboard: Ctrl+Shift+1");
+  assert.equal(xiaomiShortcut("Custom (SQR BRKT OPEN)"), "Keyboard: BracketLeft");
   assert.equal(xiaomiShortcut("Custom (R-Ctrl+Y)"), "Custom (R-Ctrl+Y)");
   assert.equal(xiaomiShortcut("Back"), "Back");
   assert.equal(xiaomiShortcut(null), null);

@@ -6,11 +6,12 @@
 // protocol driver's own method.
 
 import { capabilitiesForFormat } from "@openmouse/protocol/drivers/logitech/onboard-profiles";
-import { XIAOMI_BUTTON_NAMES, XIAOMI_KEY_COMBOS } from "@openmouse/protocol/xiaomi";
+import { XIAOMI_BUTTON_NAMES, XIAOMI_KEY_CODES, XIAOMI_KEY_COMBOS } from "@openmouse/protocol/xiaomi";
 import { callClientMethod } from "./generic-write";
 import { withLogitechClient } from "./native-hid/logitech-actions";
 import { SWATCHES, rgbOf } from "./extra-controls";
 import { hidUsage, isShortcut, parseShortcut } from "./keys";
+import { nameOf } from "./macros";
 import type { Control, Section } from "./controls";
 import type { HidInterfaceInfo } from "./native-hid/tauri-hid-device";
 
@@ -411,8 +412,14 @@ export function moreControls(s: any, written: Record<string, unknown>): Tabs {
 }
 
 export function xiaomiShortcut(label: string | null): string | null {
-  const text = `Keyboard: ${/^Custom \((.+)\)$/.exec(label ?? "")?.[1]}`;
-  return isShortcut(text) ? text : label;
+  const parts = /^Custom \((.+)\)$/.exec(label ?? "")?.[1]?.split("+") ?? [];
+  const usage = (XIAOMI_KEY_CODES as Record<string, number>)[(parts.pop() ?? "").replace(/ /g, "_")];
+  try {
+    const text = `Keyboard: ${[...parts, nameOf(usage!)].join("+")}`;
+    return isShortcut(text) ? text : label;
+  } catch {
+    return label;
+  }
 }
 
 export const isMoreControl = (id: string) => /^x\.(lg|fmp|prox|xm|map|rzbtn)\./.test(id);

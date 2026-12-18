@@ -110,13 +110,17 @@ impl Player {
                         self.held.push(event.usage);
                     }
                     out.push(event);
-                    self.last_event = Some(at);
+                    self.last_event = Some(now);
                 }
                 self.cursor = Some(cursor + 1);
                 self.next_at = Some(at + Duration::from_millis(u64::from(after)));
                 continue;
             }
-            out.extend(self.release_held());
+            let released = self.release_held();
+            if !released.is_empty() {
+                self.last_event = Some(now);
+            }
+            out.extend(released);
             self.cursor = None;
             self.next_at = None;
             self.finish(now.max(at));
@@ -222,6 +226,22 @@ mod tests {
         assert_eq!(p.due(ms(base, 4)), vec![ev(A, true), ev(A, false)]);
         assert_eq!(run(&mut p, base, 13), Vec::<KeyEvent>::new());
         assert_eq!(p.due(ms(base, 14)), vec![ev(A, true), ev(A, false)]);
+    }
+
+    #[test]
+    fn a_late_wakeup_or_a_key_left_down_still_gets_the_gap_between_passes() {
+        let base = Instant::now();
+        let mut p = Player::new(tap_a(), Mode::Hold);
+        p.press(base);
+        assert_eq!(p.due(base), vec![ev(A, true)]);
+        assert_eq!(p.due(ms(base, 25)), vec![ev(A, false)]);
+        assert_eq!(p.next_deadline(), Some(ms(base, 35)));
+
+        let mut p = Player::new(vec![(ev(A, true), 50)], Mode::Hold);
+        p.press(base);
+        assert_eq!(p.due(base), vec![ev(A, true)]);
+        assert_eq!(p.due(ms(base, 50)), vec![ev(A, false)]);
+        assert_eq!(p.next_deadline(), Some(ms(base, 60)));
     }
 
     #[test]
