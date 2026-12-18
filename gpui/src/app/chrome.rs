@@ -3,8 +3,11 @@
 use super::*;
 
 /// Release stage label shown in the titlebar badge: every 0.x build is a
-/// Beta, 1.0 and later are Public.
+/// Beta, 1.0 and later are Public; a Nightly build is always Nightly.
 pub(super) fn release_stage(version: &str) -> &'static str {
+    if crate::channel::is_nightly() {
+        return "Nightly";
+    }
     let major = version
         .trim_start_matches('v')
         .split('.')
@@ -237,6 +240,16 @@ impl AppView {
                 "Update available · v{version}",
                 &[("version", &info.version)],
             ),
+            None if crate::channel::is_nightly() => {
+                // The id is a timestamp; the date part is enough for a narrow row.
+                match crate::channel::build_id().map(|id| id.to_string()) {
+                    Some(build) => {
+                        let day = build.get(..8).unwrap_or(&build).to_string();
+                        crate::i18n::tf("Nightly · {build}", &[("build", &day)])
+                    }
+                    None => crate::i18n::t("Nightly").to_string(),
+                }
+            }
             None => crate::i18n::tf(
                 "v{version} · Release notes",
                 &[("version", APP_VERSION)],
@@ -320,10 +333,47 @@ impl AppView {
             }));
         let badge_label = match release_stage(APP_VERSION) {
             "Public" => format!("v{APP_VERSION}"),
+            "Nightly" => format!("v{APP_VERSION} · {}", crate::i18n::t("Nightly").to_uppercase()),
             stage => crate::i18n::tf("v{version} · {stage}", &[("version", APP_VERSION), ("stage", crate::i18n::t(stage))]),
         };
         let fg = cx.theme().foreground;
         let border = cx.theme().border;
+        let nightly = crate::channel::is_nightly();
+        let badge_base = div()
+            .text_xs()
+            .px_1p5()
+            .py_0p5()
+            .rounded_full()
+            .border_1()
+            .child(badge_label);
+        // A Nightly build says so at all times (amber, not hover-only), so it is
+        // never mistaken for a Stable install in a screenshot or bug report.
+        let badge: AnyElement = if nightly {
+            let amber = nightly_tone();
+            badge_base
+                .font_weight(FontWeight::SEMIBOLD)
+                .border_color(Hsla { a: 0.55, ..amber })
+                .bg(Hsla { a: 0.16, ..amber })
+                .text_color(fg)
+                .into_any_element()
+        } else {
+            badge_base
+                .border_color(Hsla { a: 0.35, ..border })
+                .bg(Hsla { a: 0.08, ..fg })
+                .text_color(cx.theme().muted_foreground)
+                .when(!hovered, |this| this.invisible())
+                .with_animation(
+                    ElementId::NamedInteger("title-badge".into(), hovered as u64),
+                    Animation::new(BADGE_FADE).with_easing(gpui_kit::base::animation::ease_out_cubic),
+                    move |this, delta| {
+                        // Fade + slight rise on enter, reversed on exit
+                        // via the keyed id retargeting the animation.
+                        let progress = if hovered { delta } else { 1.0 - delta };
+                        this.opacity(progress).top(px(-4.0 * (1.0 - progress)))
+                    },
+                )
+                .into_any_element()
+        };
         let brand = h_flex()
             .id("title-brand")
             .items_center()
@@ -340,30 +390,7 @@ impl AppView {
                     .text_color(fg)
                     .child("OpenMouse Desktop"),
             )
-            .child(
-                div()
-                    .text_xs()
-                    .px_1p5()
-                    .py_0p5()
-                    .rounded_full()
-                    .border_1()
-                    .border_color(Hsla { a: 0.35, ..border })
-                    .bg(Hsla { a: 0.08, ..fg })
-                    .text_color(cx.theme().muted_foreground)
-                    .when(!hovered, |this| this.invisible())
-                    .with_animation(
-                        ElementId::NamedInteger("title-badge".into(), hovered as u64),
-                        Animation::new(BADGE_FADE)
-                            .with_easing(gpui_kit::base::animation::ease_out_cubic),
-                        move |this, delta| {
-                            // Fade + slight rise on enter, reversed on exit
-                            // via the keyed id retargeting the animation.
-                            let progress = if hovered { delta } else { 1.0 - delta };
-                            this.opacity(progress).top(px(-4.0 * (1.0 - progress)))
-                        },
-                    )
-                    .child(badge_label),
-            );
+            .child(badge);
         // The kit's bar is a Windows caption (drag) region, which turns clicks
         // into window moves; occluding it makes the toggle a normal client hit.
         // Collapsed, the sidebar strip is narrower than the name, so the text

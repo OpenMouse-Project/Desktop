@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::channel::Channel;
 use crate::i18n::Language;
 use crate::native_window::OverlayCorner;
 use crate::theme::ThemeChoice;
@@ -167,6 +168,14 @@ struct StoredSettings {
     /// Interface language id (`system`, `en`, `zh-CN`); see `crate::i18n`.
     #[serde(default = "default_language")]
     language: String,
+    /// Preferred update channel (`"stable"` or `"nightly"`). `None` adopts the
+    /// running binary's compile-time channel.
+    #[serde(default)]
+    update_channel: Option<String>,
+    /// Set right before launching an installer for a channel switch so the next
+    /// boot can detect whether the switch succeeded or failed.
+    #[serde(default)]
+    channel_switch_pending: Option<String>,
 }
 
 fn default_tray_battery_theme() -> String {
@@ -242,6 +251,8 @@ impl Default for StoredSettings {
             plugins: BTreeMap::new(),
             rescue_hotkey: true,
             language: default_language(),
+            update_channel: None,
+            channel_switch_pending: None,
         }
     }
 }
@@ -299,6 +310,20 @@ pub struct Settings {
     pub plugins: BTreeMap<String, crate::plugins::PluginConfig>,
     pub rescue_hotkey: bool,
     pub language: Language,
+    pub update_channel: Channel,
+    pub channel_switch_pending: Option<Channel>,
+}
+
+/// Outcome of reconciling the saved channel preference against the running
+/// binary's compile-time channel on startup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChannelReconcile {
+    /// No user-visible notification needed.
+    None,
+    /// A pending channel switch landed on the expected channel.
+    Completed(Channel),
+    /// A pending channel switch did not take effect (running build is still the old channel).
+    Failed(Channel),
 }
 
 impl Default for Settings {
@@ -400,6 +425,15 @@ impl Settings {
             plugins,
             rescue_hotkey: stored.rescue_hotkey,
             language: Language::parse(&stored.language),
+            update_channel: stored
+                .update_channel
+                .as_deref()
+                .and_then(Channel::from_str_opt)
+                .unwrap_or(crate::channel::BUILD_CHANNEL),
+            channel_switch_pending: stored
+                .channel_switch_pending
+                .as_deref()
+                .and_then(Channel::from_str_opt),
         }
     }
 
@@ -455,6 +489,8 @@ impl Settings {
             plugins: self.plugins.clone(),
             rescue_hotkey: self.rescue_hotkey,
             language: self.language.as_str().to_string(),
+            update_channel: Some(self.update_channel.as_str().to_string()),
+            channel_switch_pending: self.channel_switch_pending.map(|c| c.as_str().to_string()),
         };
         if let Ok(text) = serde_json::to_string_pretty(&stored) {
             let _ = write_atomic(&path, &text);
@@ -471,6 +507,36 @@ impl Settings {
 
     pub fn is_plugin_enabled(&self, id: &str) -> bool {
         self.plugins.get(id).is_some_and(|c| c.enabled)
+    }
+
+    /// Reconciles `update_channel` and `channel_switch_pending` against the
+    /// running binary's compile-time channel. Returns whether a pending switch
+    /// completed or failed so startup can toast the user.
+    pub fn reconcile_channel(&mut self, running: Channel) -> ChannelReconcile {
+        let mut changed = false;
+        let outcome = match self.channel_switch_pending.take() {
+            Some(target) if target == running => {
+                changed = true;
+                self.update_channel = running;
+                ChannelReconcile::Completed(running)
+            }
+            Some(target) => {
+                changed = true;
+                self.update_channel = running;
+                ChannelReconcile::Failed(target)
+            }
+            None => {
+                if self.update_channel != running {
+                    self.update_channel = running;
+                    changed = true;
+                }
+                ChannelReconcile::None
+            }
+        };
+        if changed {
+            self.save();
+        }
+        outcome
     }
 }
 

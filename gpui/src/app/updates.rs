@@ -17,8 +17,90 @@ pub(super) enum UpdateState {
     Failed(String),
 }
 
+/// Where the Settings > Update channel switch is. Only `Fetching` and the
+/// install states in [`UpdateState`] make the row busy.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum ChannelSwitch {
+    #[default]
+    Idle,
+    /// The user picked this channel and is being asked to confirm.
+    Confirming(crate::channel::Channel),
+    /// Asking GitHub for the target channel's `latest.json`.
+    Fetching,
+}
+
+impl UpdateState {
+    /// A download, verification or installer launch is in flight.
+    pub(super) fn is_busy(&self) -> bool {
+        matches!(self, UpdateState::Downloading { .. } | UpdateState::Verifying | UpdateState::Installing)
+    }
+}
+
 fn format_mb(bytes: u64) -> String {
     format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+}
+
+/// The live download / verify / install readout, shared by the Updates page and
+/// the Settings > Update channel row. `None` while idle. Callers add their own
+/// spacing.
+pub(super) fn render_update_progress(state: &UpdateState, fg: Hsla, muted: Hsla, accent: Hsla, danger: Hsla) -> Option<AnyElement> {
+    match state {
+        UpdateState::Downloading { downloaded, total } => {
+            let frac = total
+                .filter(|&t| t > 0)
+                .map(|t| (*downloaded as f32 / t as f32).clamp(0.0, 1.0));
+            let label = match *total {
+                Some(t) if t > 0 => crate::i18n::tf(
+                    "Downloading… {downloaded} / {total} ({percent}%)",
+                    &[
+                        ("downloaded", &format_mb(*downloaded)),
+                        ("total", &format_mb(t)),
+                        ("percent", &format!("{:.0}", frac.unwrap_or(0.0) * 100.0)),
+                    ],
+                ),
+                _ => crate::i18n::tf("Downloading… {downloaded}", &[("downloaded", &format_mb(*downloaded))]),
+            };
+            Some(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1p5()
+                    .child(div().text_xs().text_color(muted).child(label))
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(6.))
+                            .rounded_full()
+                            .overflow_hidden()
+                            .bg(Hsla { a: 0.14, ..fg })
+                            .child(div().h_full().w(relative(frac.unwrap_or(0.25))).rounded_full().bg(accent)),
+                    )
+                    .into_any_element(),
+            )
+        }
+        UpdateState::Verifying => Some(
+            div()
+                .text_xs()
+                .text_color(accent)
+                .child(crate::i18n::t("Verifying SHA-256 checksum…"))
+                .into_any_element(),
+        ),
+        UpdateState::Installing => Some(
+            div()
+                .text_xs()
+                .text_color(accent)
+                .child(crate::i18n::t("Launching installer and restarting…"))
+                .into_any_element(),
+        ),
+        UpdateState::Failed(err) => Some(
+            div()
+                .text_xs()
+                .text_color(danger)
+                .child(crate::i18n::lookup(err).map(str::to_string).unwrap_or_else(|| err.clone()))
+                .into_any_element(),
+        ),
+        UpdateState::Idle => None,
+    }
 }
 
 /// Colours a list row needs, copied into the list's `'static` render closure.
@@ -111,19 +193,117 @@ impl AppView {
         self.settings.auto_check_updates
     }
 
-    /// Downloads the installer for `update_available`, streams progress to the
-    /// UI, verifies its SHA-256, launches it in `--update` mode, and quits so
-    /// the installer can replace the binary and relaunch the app.
-    pub(super) fn download_and_install_update(&mut self, cx: &mut Context<Self>) {
-        if matches!(
-            self.update_state,
-            UpdateState::Downloading { .. } | UpdateState::Verifying | UpdateState::Installing
-        ) {
+    /// The channel the user follows for updates (the build's own channel,
+    /// unless a switch is in progress).
+    pub fn update_channel(&self) -> crate::channel::Channel {
+        self.settings.update_channel
+    }
+
+    /// Startup: settle a channel switch that was in flight when the app last
+    /// quit, and tell the user whether it took.
+    pub(super) fn reconcile_update_channel(&mut self, cx: &mut Context<Self>) {
+        use crate::settings::ChannelReconcile;
+        match self.settings.reconcile_channel(crate::channel::BUILD_CHANNEL) {
+            ChannelReconcile::None => {}
+            ChannelReconcile::Completed(channel) => {
+                crate::logging::log(&format!("[update] switched to the {} channel", channel.as_str()));
+                self.show_toast(
+                    crate::i18n::tf("Switched to the {channel} channel.", &[("channel", crate::i18n::t(channel.label()))]),
+                    false,
+                    cx,
+                );
+            }
+            ChannelReconcile::Failed(target) => {
+                crate::logging::log(&format!(
+                    "[update] switch to the {} channel did not complete; still on {}",
+                    target.as_str(),
+                    crate::channel::BUILD_CHANNEL.as_str()
+                ));
+                self.show_toast(
+                    crate::i18n::tf(
+                        "Couldn't switch to the {channel} channel. You're still on {current}.",
+                        &[
+                            ("channel", crate::i18n::t(target.label())),
+                            ("current", crate::i18n::t(crate::channel::BUILD_CHANNEL.label())),
+                        ],
+                    ),
+                    true,
+                    cx,
+                );
+            }
+        }
+    }
+
+    /// Forgets a half-finished channel switch (nothing was installed).
+    fn clear_pending_channel_switch(&mut self) {
+        if self.settings.channel_switch_pending.take().is_some() {
+            self.settings.save();
+        }
+        self.channel_switch = ChannelSwitch::Idle;
+    }
+
+    /// An install attempt ended in `err`: show it and drop any pending switch.
+    fn fail_update(&mut self, err: String, cx: &mut Context<Self>) {
+        self.clear_pending_channel_switch();
+        self.update_state = UpdateState::Failed(err.clone());
+        self.show_toast(err, true, cx);
+        cx.notify();
+    }
+
+    /// Settings > Update channel: fetches the target channel's latest release
+    /// and, if there is one, installs it. The pending switch is saved first so
+    /// the next boot can tell whether it took.
+    pub(super) fn request_channel_switch(&mut self, target: crate::channel::Channel, cx: &mut Context<Self>) {
+        if self.update_state.is_busy() || self.channel_switch == ChannelSwitch::Fetching {
             return;
         }
+        if matches!(self.update_state, UpdateState::Failed(_)) {
+            self.update_state = UpdateState::Idle;
+        }
+        crate::logging::log(&format!("[update] channel switch to {} requested", target.as_str()));
+        self.channel_switch = ChannelSwitch::Fetching;
+        cx.notify();
+        cx.spawn(async move |view, cx| {
+            let result = cx.background_executor().spawn(async move { crate::update_check::request_latest(target) }).await;
+            let _ = view.update(cx, |v: &mut Self, cx| match result {
+                Ok(info) => {
+                    v.settings.channel_switch_pending = Some(target);
+                    v.settings.save();
+                    v.channel_switch = ChannelSwitch::Idle;
+                    v.update_available = Some(info.clone());
+                    v.start_install(info, cx);
+                }
+                Err(err) => {
+                    crate::logging::log(&format!("[update] channel switch fetch failed: {err}"));
+                    v.channel_switch = ChannelSwitch::Idle;
+                    v.update_state = UpdateState::Failed(err.clone());
+                    v.show_toast(err, true, cx);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Downloads the installer for `update_available`; see [`Self::start_install`].
+    pub(super) fn download_and_install_update(&mut self, cx: &mut Context<Self>) {
         let Some(info) = self.update_available.clone() else { return };
+        self.start_install(info, cx);
+    }
+
+    /// Downloads the installer for `info`, streams progress to the UI,
+    /// verifies its SHA-256, launches it in `--update` mode, and quits so the
+    /// installer can replace the binary and relaunch the app.
+    pub(super) fn start_install(&mut self, info: crate::update_check::UpdateInfo, cx: &mut Context<Self>) {
+        if self.update_state.is_busy() {
+            return;
+        }
         let Some(asset) = info.current_platform_asset().cloned() else {
-            cx.open_url("https://github.com/OpenMouse-Project/Desktop/releases/latest");
+            if self.settings.channel_switch_pending.is_some() {
+                self.fail_update(crate::i18n::t("No installer is published for this platform yet.").to_string(), cx);
+            } else {
+                cx.open_url(info.resolved_channel().release_page_url());
+            }
             return;
         };
         let version = info.version.clone();
@@ -170,18 +350,10 @@ impl AppView {
                             crate::logging::log("[update] installer launched, quitting app to apply update");
                             cx.quit();
                         }
-                        Err(err) => {
-                            v.update_state = UpdateState::Failed(err.clone());
-                            v.show_toast(err, true, cx);
-                            cx.notify();
-                        }
+                        Err(err) => v.fail_update(err, cx),
                     }
                 }
-                Err(err) => {
-                    v.update_state = UpdateState::Failed(err.clone());
-                    v.show_toast(err, true, cx);
-                    cx.notify();
-                }
+                Err(err) => v.fail_update(err, cx),
             });
         })
         .detach();
@@ -196,7 +368,18 @@ impl AppView {
         if std::env::var_os("OPENMOUSE_MOCK_UPDATE").is_some_and(|v| !v.is_empty()) {
             return;
         }
-        let is_new = crate::update_check::is_newer(APP_VERSION, &info.version);
+        let channel = self.update_channel();
+        // A check that started before the channel was switched lands late.
+        if info.resolved_channel() != channel {
+            return;
+        }
+        let is_new = crate::update_check::is_update(
+            crate::channel::BUILD_CHANNEL,
+            channel,
+            APP_VERSION,
+            crate::channel::build_id(),
+            &info,
+        );
         if is_new && self.update_available.as_ref().map(|u| u.version.as_str()) != Some(info.version.as_str()) {
             crate::logging::log(&format!("[update] update available: v{APP_VERSION} -> v{}", info.version));
         }
@@ -226,15 +409,24 @@ impl AppView {
         crate::logging::log("[update] manual check requested");
         self.checking_for_updates = true;
         cx.notify();
+        let channel = self.update_channel();
         cx.spawn(async move |view, cx| {
-            let info = cx.background_executor().spawn(async { crate::update_check::fetch_latest() }).await;
+            let info = cx.background_executor().spawn(async move { crate::update_check::fetch_latest(channel) }).await;
             let _ = view.update(cx, |view, cx| {
                 view.checking_for_updates = false;
                 match info {
                     // A manual click always wants an answer, even "nothing to
                     // report" - `note_update_available` itself stays silent
                     // once a version's already been nagged about.
-                    Some(info) if !crate::update_check::is_newer(APP_VERSION, &info.version) => {
+                    Some(info)
+                        if !crate::update_check::is_update(
+                            crate::channel::BUILD_CHANNEL,
+                            channel,
+                            APP_VERSION,
+                            crate::channel::build_id(),
+                            &info,
+                        ) =>
+                    {
                         view.note_update_available(info, cx);
                         view.show_toast(crate::i18n::t("You're up to date."), false, cx);
                     }
@@ -281,76 +473,9 @@ impl AppView {
                 UpdateState::Downloading { .. } | UpdateState::Verifying | UpdateState::Installing
             );
 
-            let progress_ui: Option<AnyElement> = match &state {
-                UpdateState::Downloading { downloaded, total } => {
-                    let frac = total
-                        .filter(|&t| t > 0)
-                        .map(|t| (*downloaded as f32 / t as f32).clamp(0.0, 1.0));
-                    let label = match *total {
-                        Some(t) if t > 0 => crate::i18n::tf(
-                            "Downloading… {downloaded} / {total} ({percent}%)",
-                            &[
-                                ("downloaded", &format_mb(*downloaded)),
-                                ("total", &format_mb(t)),
-                                ("percent", &format!("{:.0}", frac.unwrap_or(0.0) * 100.0)),
-                            ],
-                        ),
-                        _ => crate::i18n::tf(
-                            "Downloading… {downloaded}",
-                            &[("downloaded", &format_mb(*downloaded))],
-                        ),
-                    };
-                    Some(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1p5()
-                            .pt_2()
-                            .child(div().text_xs().text_color(colors.muted).child(label))
-                            .child(
-                                div()
-                                    .w_full()
-                                    .h(px(6.))
-                                    .rounded_full()
-                                    .overflow_hidden()
-                                    .bg(Hsla { a: 0.14, ..colors.fg })
-                                    .child(
-                                        div()
-                                            .h_full()
-                                            .w(relative(frac.unwrap_or(0.25)))
-                                            .rounded_full()
-                                            .bg(colors.accent),
-                                    ),
-                            )
-                            .into_any_element(),
-                    )
-                }
-                UpdateState::Verifying => Some(
-                    div()
-                        .pt_2()
-                        .text_xs()
-                        .text_color(colors.accent)
-                        .child(crate::i18n::t("Verifying SHA-256 checksum…"))
-                        .into_any_element(),
-                ),
-                UpdateState::Installing => Some(
-                    div()
-                        .pt_2()
-                        .text_xs()
-                        .text_color(colors.accent)
-                        .child(crate::i18n::t("Launching installer and restarting…"))
-                        .into_any_element(),
-                ),
-                UpdateState::Failed(err) => Some(
-                    div()
-                        .pt_2()
-                        .text_xs()
-                        .text_color(cx.theme().danger)
-                        .child(crate::i18n::lookup(&err).map(str::to_string).unwrap_or_else(|| err.clone()))
-                        .into_any_element(),
-                ),
-                UpdateState::Idle => None,
-            };
+            let progress_ui: Option<AnyElement> =
+                render_update_progress(&state, colors.fg, colors.muted, colors.accent, cx.theme().danger)
+                    .map(|el| div().pt_2().child(el).into_any_element());
 
             let mut buttons = h_flex().gap_2().items_center().flex_none();
             if has_asset {
@@ -371,13 +496,12 @@ impl AppView {
                         .on_click(cx.listener(|this, _, _, cx| this.download_and_install_update(cx))),
                 );
             }
+            let release_url = info.resolved_channel().release_page_url();
             buttons = buttons.child(
                 Button::new("view-release")
                     .compact()
                     .label(crate::i18n::t("View release"))
-                    .on_click(cx.listener(|_, _, _, cx| {
-                        cx.open_url("https://github.com/OpenMouse-Project/Desktop/releases/latest")
-                    })),
+                    .on_click(cx.listener(move |_, _, _, cx| cx.open_url(release_url))),
             );
 
             div()
@@ -425,6 +549,10 @@ impl AppView {
         let entries = crate::changelog::entries();
         let list_state = self.updates_list.clone();
         let stage = release_stage(APP_VERSION);
+        let nightly = crate::channel::is_nightly();
+        let version_text = format!("v{}", crate::channel::display_version(APP_VERSION));
+        let commit = crate::channel::short_commit();
+        let stage_tone = if nightly { nightly_tone() } else { colors.accent };
 
         list(list_state, move |ix, _window, _cx| {
             let c = colors;
@@ -461,8 +589,20 @@ impl AppView {
                                         h_flex()
                                             .gap_2p5()
                                             .items_center()
-                                            .child(div().text_2xl().font_weight(FontWeight::BOLD).text_color(c.fg).child(format!("v{APP_VERSION}")))
-                                            .child(accent_badge(stage.to_string(), c.accent, c.fg)),
+                                            .flex_wrap()
+                                            .child(
+                                                div()
+                                                    .text_2xl()
+                                                    .font_weight(FontWeight::BOLD)
+                                                    .text_color(c.fg)
+                                                    .child(version_text.clone()),
+                                            )
+                                            .child(accent_badge(stage.to_string(), stage_tone, c.fg))
+                                            .children(
+                                                commit
+                                                    .filter(|_| nightly)
+                                                    .map(|sha| div().text_sm().text_color(c.muted).child(format!("· {sha}"))),
+                                            ),
                                     ),
                             )
                             .children(check_button.take()),

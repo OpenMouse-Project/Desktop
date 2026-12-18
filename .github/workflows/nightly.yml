@@ -1,0 +1,386 @@
+name: Nightly
+
+# Publishes the rolling "nightly" prerelease from the `nightly` branch. Each run
+# produces build-unique asset names, so a download can always be traced to a
+# build, and republishes the single `nightly` GitHub prerelease:
+#
+#   OpenMouseDesktopSetup-nightly.<BUILD>.exe                    Windows installer
+#   OpenMouse-nightly.<BUILD>.dmg                                macOS Apple Silicon
+#   openmouse-desktop-nightly.<BUILD>-linux-x86_64.tar.gz (+ .sha256)
+#   latest.json                                                  what the app's
+#       Nightly update check reads (releases/download/nightly/latest.json)
+#
+# <BUILD> is the UTC commit time of the branch tip (YYYYMMDDHHMM), so a newer
+# commit always has a larger build number. The version is
+# <gpui/Cargo.toml version>-nightly.<BUILD>.
+#
+# Triggers:
+#   push to `nightly`   build and publish that commit.
+#   schedule (03:00 UTC) build only if the branch tip differs from the commit in
+#                        the published latest.json (nothing new = no build).
+#   manual              always builds; `force` is accepted for symmetry and
+#                       makes the intent explicit.
+#
+# Stable releases (release.yml) are untouched: the `nightly` release is a
+# prerelease and is never marked latest, so releases/latest still resolves to
+# the newest stable release.
+on:
+  push:
+    branches: [nightly]
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Build even if the nightly branch has not changed since the last nightly"
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+
+# Never cancel a run midway through publishing; queue the next one instead.
+concurrency:
+  group: nightly
+  cancel-in-progress: false
+
+jobs:
+  prep:
+    runs-on: ubuntu-latest
+    outputs:
+      should_build: ${{ steps.meta.outputs.should_build }}
+      build: ${{ steps.meta.outputs.build }}
+      sha: ${{ steps.meta.outputs.sha }}
+      base_version: ${{ steps.meta.outputs.base_version }}
+      version: ${{ steps.meta.outputs.version }}
+      prev_commit: ${{ steps.meta.outputs.prev_commit }}
+    steps:
+      # Fully qualified: a `nightly` tag is force-updated on every publish, and
+      # a bare `nightly` would be ambiguous between the branch and that tag.
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/heads/nightly
+          fetch-depth: 0
+
+      - name: Compute build metadata
+        id: meta
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          set -euo pipefail
+
+          sha=$(git rev-parse HEAD)
+          build=$(date -u -d "@$(git show -s --format=%ct HEAD)" +%Y%m%d%H%M)
+          base_version=$(sed -n 's/^version = "\(.*\)"/\1/p' gpui/Cargo.toml | head -1)
+          if [ -z "$base_version" ]; then
+            echo "::error::Could not read the version from gpui/Cargo.toml"
+            exit 1
+          fi
+          version="${base_version}-nightly.${build}"
+
+          # The commit the currently published nightly was built from (empty
+          # before the first nightly). Also feeds the release notes.
+          prev=$(curl -fsSL --retry 3 \
+            "https://github.com/${GITHUB_REPOSITORY}/releases/download/nightly/latest.json" \
+            2>/dev/null | jq -r '.commit // empty' 2>/dev/null || true)
+          if ! [[ "$prev" =~ ^[0-9a-f]{40}$ ]]; then
+            prev=""
+          fi
+
+          should_build=true
+          if [ "$EVENT" = "schedule" ] && [ "$FORCE" != "true" ] && [ "$prev" = "$sha" ]; then
+            should_build=false
+            echo "Nightly branch is still at $sha, which is already published; skipping."
+          fi
+
+          {
+            echo "should_build=$should_build"
+            echo "build=$build"
+            echo "sha=$sha"
+            echo "base_version=$base_version"
+            echo "version=$version"
+            echo "prev_commit=$prev"
+          } >> "$GITHUB_OUTPUT"
+          echo "version=$version sha=$sha prev=${prev:-none} should_build=$should_build"
+
+  build-windows:
+    needs: prep
+    if: needs.prep.outputs.should_build == 'true'
+    runs-on: windows-latest
+    env:
+      OPENMOUSE_CHANNEL: nightly
+      OPENMOUSE_BUILD: ${{ needs.prep.outputs.build }}
+      OPENMOUSE_COMMIT: ${{ needs.prep.outputs.sha }}
+      # Add/Remove Programs shows the full nightly version, see
+      # gpui/installer/src/registry.rs.
+      OPENMOUSE_DISPLAY_VERSION: ${{ needs.prep.outputs.version }}
+      BUILD: ${{ needs.prep.outputs.build }}
+    steps:
+      # Pinned to the commit prep measured, so a push that lands mid-run can't
+      # make the build differ from the version and commit it is labelled with.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prep.outputs.sha }}
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            gpui
+            gpui/installer
+          shared-key: windows
+
+      - name: Install JS dependencies
+        run: npm ci
+
+      - name: Test
+        run: cargo test
+        working-directory: gpui
+
+      - name: Build release binary
+        run: cargo build --release
+        working-directory: gpui
+
+      # Embeds the app's release .exe and .pdb as the installer's payload.
+      - name: Build installer
+        run: cargo build --release
+        working-directory: gpui/installer
+
+      - name: Stage Windows nightly files
+        shell: bash
+        run: |
+          mkdir -p release
+          cp gpui/installer/target/release/openmouse-installer.exe "release/OpenMouseDesktopSetup-nightly.${BUILD}.exe"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nightly-windows
+          path: release/OpenMouseDesktopSetup-nightly.*.exe
+          if-no-files-found: error
+
+  build-macos:
+    needs: prep
+    if: needs.prep.outputs.should_build == 'true'
+    runs-on: macos-latest
+    env:
+      OPENMOUSE_CHANNEL: nightly
+      OPENMOUSE_BUILD: ${{ needs.prep.outputs.build }}
+      OPENMOUSE_COMMIT: ${{ needs.prep.outputs.sha }}
+      BUILD: ${{ needs.prep.outputs.build }}
+      BASE_VERSION: ${{ needs.prep.outputs.base_version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prep.outputs.sha }}
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: gpui
+          shared-key: macos
+
+      - name: Install JS dependencies
+        run: npm ci
+
+      - name: Test
+        run: cargo test
+        working-directory: gpui
+
+      - name: Build release binary
+        run: cargo build --release
+        working-directory: gpui
+
+      # The bundle's Info.plist version must be a plain numeric one, so it gets
+      # the base version; the nightly build number lives in the file name and
+      # in latest.json.
+      - name: Bundle OpenMouse nightly .dmg
+        shell: bash
+        run: |
+          mkdir -p release
+          .github/scripts/make-macos-app.sh gpui/target/release/openmouse-gpui "$BASE_VERSION" release
+          mv release/OpenMouse.dmg "release/OpenMouse-nightly.${BUILD}.dmg"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nightly-macos
+          path: release/OpenMouse-nightly.*.dmg
+          if-no-files-found: error
+
+  build-linux:
+    # Ubuntu 22.04 on purpose, same as release.yml: the binary only runs on the
+    # glibc it was built against or newer, and 22.04's 2.35 keeps Debian 12,
+    # Ubuntu 22.04+, Fedora and Arch working.
+    needs: prep
+    if: needs.prep.outputs.should_build == 'true'
+    runs-on: ubuntu-22.04
+    env:
+      OPENMOUSE_CHANNEL: nightly
+      OPENMOUSE_BUILD: ${{ needs.prep.outputs.build }}
+      OPENMOUSE_COMMIT: ${{ needs.prep.outputs.sha }}
+      BUILD: ${{ needs.prep.outputs.build }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prep.outputs.sha }}
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: gpui
+          shared-key: linux
+
+      - name: Install build libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libudev-dev libxcb1-dev libxcb-xkb-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libpulse-dev
+
+      - name: Install JS dependencies
+        run: npm ci
+
+      - name: Test
+        run: cargo test
+        working-directory: gpui
+
+      - name: Build release binary
+        run: cargo build --release
+        working-directory: gpui
+
+      - name: Package Linux tarball
+        run: |
+          .github/scripts/package-linux.sh \
+            gpui/target/release/openmouse-gpui \
+            "release/openmouse-desktop-nightly.${BUILD}-linux-x86_64.tar.gz"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nightly-linux
+          path: |
+            release/openmouse-desktop-nightly.*-linux-x86_64.tar.gz
+            release/openmouse-desktop-nightly.*-linux-x86_64.tar.gz.sha256
+          if-no-files-found: error
+
+  publish:
+    needs: [prep, build-windows, build-macos, build-linux]
+    if: needs.prep.outputs.should_build == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      BUILD: ${{ needs.prep.outputs.build }}
+      SHA: ${{ needs.prep.outputs.sha }}
+      VERSION: ${{ needs.prep.outputs.version }}
+      PREV_COMMIT: ${{ needs.prep.outputs.prev_commit }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      # Full history: the notes script runs `git log <previous>..<this>`.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prep.outputs.sha }}
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: nightly-windows
+          path: release
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: nightly-macos
+          path: release
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: nightly-linux
+          path: release
+
+      - name: Generate nightly metadata
+        shell: bash
+        run: |
+          node .github/scripts/make-nightly-files.mjs release \
+            "windows-x86_64=release/OpenMouseDesktopSetup-nightly.${BUILD}.exe" \
+            "macos-aarch64-dmg=release/OpenMouse-nightly.${BUILD}.dmg" \
+            "linux-x86_64-tarball=release/openmouse-desktop-nightly.${BUILD}-linux-x86_64.tar.gz"
+          cat release/latest.json
+
+      # Moves the rolling tag to the built commit. Pushed with the explicit
+      # ref so it can't be confused with the `nightly` branch of the same name.
+      - name: Move the nightly tag
+        shell: bash
+        run: |
+          git tag -f nightly "$SHA"
+          git push --force origin "refs/tags/nightly"
+
+      - name: Publish the nightly prerelease
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          binaries=(
+            "release/OpenMouseDesktopSetup-nightly.${BUILD}.exe"
+            "release/OpenMouse-nightly.${BUILD}.dmg"
+            "release/openmouse-desktop-nightly.${BUILD}-linux-x86_64.tar.gz"
+            "release/openmouse-desktop-nightly.${BUILD}-linux-x86_64.tar.gz.sha256"
+          )
+          title="OpenMouse Desktop Nightly"
+
+          # A prerelease, never "latest": releases/latest must keep pointing
+          # at the newest stable release.
+          if gh release view nightly >/dev/null 2>&1; then
+            gh release edit nightly \
+              --title "$title" \
+              --notes-file release/notes.md \
+              --prerelease \
+              --latest=false
+          else
+            gh release create nightly \
+              --title "$title" \
+              --notes-file release/notes.md \
+              --target "$SHA" \
+              --prerelease \
+              --latest=false
+          fi
+
+          # Binaries first, latest.json last: the app's update check only sees
+          # a new version once every file it points at is already downloadable.
+          gh release upload nightly "${binaries[@]}" --clobber
+          gh release upload nightly release/latest.json --clobber
+
+          # Drop assets from earlier nightlies (their names embed old build
+          # numbers). Done after latest.json points at the new files.
+          keep=$(printf '%s\n' "${binaries[@]}" release/latest.json | xargs -n1 basename)
+          gh release view nightly --json assets --jq '.assets[].name' | while IFS= read -r name; do
+            if ! grep -qxF -- "$name" <<<"$keep"; then
+              echo "Deleting stale asset $name"
+              gh release delete-asset nightly "$name" --yes
+            fi
+          done

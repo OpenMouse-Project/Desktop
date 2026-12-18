@@ -5,7 +5,22 @@
 use std::path::Path;
 use std::process::Command;
 
+/// Release-channel metadata CI injects for nightly builds. Each is forwarded to
+/// rustc only when set and non-empty, so `option_env!` in the app is `None` on
+/// local and stable builds, and a change to any of them rebuilds the crate.
+const CHANNEL_ENV_VARS: [&str; 3] = ["OPENMOUSE_CHANNEL", "OPENMOUSE_BUILD", "OPENMOUSE_COMMIT"];
+
 fn main() {
+    for name in CHANNEL_ENV_VARS {
+        println!("cargo:rerun-if-env-changed={name}");
+        if let Ok(value) = std::env::var(name) {
+            let value = value.trim();
+            if !value.is_empty() {
+                println!("cargo:rustc-env={name}={value}");
+            }
+        }
+    }
+
     // Windows default stack is 1 MiB. Unoptimized debug builds of the device
     // page (nested flex rows) need 16 MiB; optimized release builds need far
     // less, so cap release at 4 MiB to keep per-thread stack reserves lean.
@@ -43,8 +58,13 @@ fn main() {
     {
         let mut res = winres::WindowsResource::new();
         res.set_icon("assets/icon.ico");
-        res.set("ProductName", "OpenMouse Desktop");
-        res.set("FileDescription", "OpenMouse Desktop");
+        let product_name = if std::env::var("OPENMOUSE_CHANNEL").as_deref() == Ok("nightly") {
+            "OpenMouse Desktop Nightly"
+        } else {
+            "OpenMouse Desktop"
+        };
+        res.set("ProductName", product_name);
+        res.set("FileDescription", product_name);
         res.set("CompanyName", "OpenMouse Project");
         if let Err(error) = res.compile() {
             println!("cargo:warning=could not embed the app icon: {error}");
