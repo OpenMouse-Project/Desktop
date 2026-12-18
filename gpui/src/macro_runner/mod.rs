@@ -21,14 +21,45 @@ use inject::KeyEvent;
 use player::{Mode, Player, Step};
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, Default)]
+#[serde(from = "StoredMacro", into = "StoredMacro")]
 pub struct TakeoverMacro {
     pub steps: Vec<Step>,
-    #[serde(default)]
     pub mode: Mode,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hold: Vec<Step>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub release: Vec<Step>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct StoredMacro {
+    steps: Vec<Step>,
+    #[serde(default)]
+    mode: Mode,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    hold: Vec<Step>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    release: Vec<Step>,
+    #[serde(default)]
+    delays: String,
+}
+
+impl From<StoredMacro> for TakeoverMacro {
+    fn from(stored: StoredMacro) -> Self {
+        let order = |part: Vec<Step>| if stored.delays == "after" { part } else { after_order(part) };
+        TakeoverMacro { steps: order(stored.steps), mode: stored.mode, hold: order(stored.hold), release: order(stored.release) }
+    }
+}
+
+impl From<TakeoverMacro> for StoredMacro {
+    fn from(m: TakeoverMacro) -> Self {
+        StoredMacro { steps: m.steps, mode: m.mode, hold: m.hold, release: m.release, delays: "after".to_string() }
+    }
+}
+
+fn after_order(steps: Vec<Step>) -> Vec<Step> {
+    let lead = steps.first().map_or(0, |step| step.delay);
+    let next: Vec<u32> = steps.iter().skip(1).map(|step| step.delay).chain([0]).collect();
+    let pause = (lead > 0).then(|| Step { key: player::PAUSE.to_string(), down: false, delay: lead });
+    pause.into_iter().chain(steps.into_iter().zip(next).map(|(step, delay)| Step { delay, ..step })).collect()
 }
 
 pub type Macros = BTreeMap<u16, TakeoverMacro>;
@@ -742,5 +773,18 @@ mod tests {
         std::fs::write(&path, "{ not json").unwrap();
         assert!(MacroStore::read(Some(path)).get("m").is_empty());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn macros_saved_with_the_wait_before_each_step_keep_their_timing() {
+        let old = r#"{"mode":"hold","steps":[{"key":"A","down":true,"delay":15},{"key":"A","down":false,"delay":30},{"key":"B","down":true,"delay":100},{"key":"B","down":false,"delay":40}]}"#;
+        let loaded: TakeoverMacro = serde_json::from_str(old).unwrap();
+        let step = |key: &str, down, delay| Step { key: key.into(), down, delay };
+        assert_eq!(
+            loaded.steps,
+            [step(player::PAUSE, false, 15), step("A", true, 30), step("A", false, 100), step("B", true, 40), step("B", false, 0)]
+        );
+        let again: TakeoverMacro = serde_json::from_str(&serde_json::to_string(&loaded).unwrap()).unwrap();
+        assert_eq!(again, loaded);
     }
 }
