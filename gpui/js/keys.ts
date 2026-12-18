@@ -27,9 +27,14 @@ export function hidUsage(name: string): number {
 export const MODIFIER_BITS: Record<string, number> = { Ctrl: 0x01, Shift: 0x02, Alt: 0x04, Win: 0x08 };
 
 /** `Keyboard: Ctrl+Shift+A` as a modifier byte and a key usage. */
+/** A modifier key pressed alone: the HID usage a real Ctrl/Shift/Alt sends. */
+const MODIFIER_USAGE: Record<string, number> = { Ctrl: 0xe0, Shift: 0xe1, Alt: 0xe2, Meta: 0xe3, Win: 0xe3 };
+
 export function parseShortcut(text: string): { modifiers: number; usage: number } {
   const parts = text.replace(/^Keyboard: /, "").split("+");
   const key = parts.pop()!;
+  // "Keyboard: Ctrl" — a button that sends the modifier itself, no key.
+  if (parts.length === 0 && MODIFIER_USAGE[key] !== undefined) return { modifiers: 0, usage: MODIFIER_USAGE[key] };
   const modifiers = parts.reduce((bits, name) => {
     const bit = MODIFIER_BITS[name];
     if (bit === undefined) throw new Error(`Unknown modifier ${name}.`);

@@ -68,7 +68,8 @@ function razerAndEgg(brand: string, s: any, deviceKey: string): Section[] {
 
   if (isRazer) {
     // Models whose driver advertises their own option list also carry controls
-    // the shared four do not: the Viper Mini's wheel press and bottom button.
+    // the shared four do not: the Viper Mini's wheel press and the button behind
+    // its scroll wheel.
     const controls: readonly string[] = Array.isArray(s.razerButtonOptions)
       ? VIPER_MINI_BUTTON_CONTROLS
       : RAZER_BUTTON_CONTROLS;

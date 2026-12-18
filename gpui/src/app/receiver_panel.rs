@@ -357,6 +357,18 @@ fn key_name(key: &str) -> Option<String> {
 
 /// `Keyboard: Ctrl+Shift+A`, with modifiers in the receiver's order.
 pub(super) fn combination(keystroke: &Keystroke) -> Option<String> {
+    // A modifier pressed on its own is a binding too: a button that sends Ctrl,
+    // Shift or Alt with no key (usage 0xe0..0xe2, confirmed on a Viper Mini).
+    let lone = match keystroke.key.as_str() {
+        "ctrl" | "control" => Some("Ctrl"),
+        "shift" => Some("Shift"),
+        "alt" | "option" => Some("Alt"),
+        "cmd" | "command" | "super" | "win" | "platform" => Some("Meta"),
+        _ => None,
+    };
+    if let Some(name) = lone {
+        return Some(format!("{KEY_PREFIX}{name}"));
+    }
     let held = keystroke.modifiers;
     let mut parts: Vec<String> = [held.control, held.shift, held.alt, held.platform]
         .into_iter()
