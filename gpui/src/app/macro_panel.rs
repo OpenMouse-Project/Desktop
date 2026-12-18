@@ -437,7 +437,7 @@ impl AppView {
                 self.library().set_used(&place, None);
             }
         }
-        if editing == Some(None) || used_here {
+        if used_here {
             self.use_macro(spec, target, id, cx);
         } else {
             self.show_toast("Macro saved.", false, cx);
