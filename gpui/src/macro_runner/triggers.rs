@@ -120,6 +120,11 @@ pub fn toggle_change(place: &str, body: &super::TakeoverMacro) -> bool {
     key.is_some()
 }
 
+pub fn toggle_body(place: &str) -> Option<super::TakeoverMacro> {
+    let key = keys().get(place)?;
+    global().device_macros(place.split('/').next()?).remove(&u16::from(key))
+}
+
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn in_use() -> bool {
     !keys().taken.is_empty()
@@ -219,10 +224,11 @@ impl Link for KeyLink {
         Ok(taken)
     }
 
-    fn stop(&self, device: &str) {
+    fn stop(&self, device: &str) -> bool {
         let mut devices = self.devices.lock().unwrap_or_else(|e| e.into_inner());
         devices.remove(device);
         self.rewatch(&devices);
+        true
     }
 
     fn send(&self, event: KeyEvent) {
@@ -320,7 +326,7 @@ mod tests {
     use super::*;
 
     fn plan(keys: &[u8]) -> Plan {
-        Plan { controls: keys.iter().map(|k| u16::from(*k)).collect(), host_buttons: vec![] }
+        Plan { controls: keys.iter().map(|k| u16::from(*k)).collect(), host_buttons: vec![], from_host: false }
     }
 
     #[test]

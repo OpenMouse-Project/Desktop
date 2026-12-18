@@ -8,7 +8,7 @@ pub mod library;
 pub mod player;
 pub mod triggers;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::{mpsc, Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread::JoinHandle;
@@ -69,12 +69,14 @@ pub struct Plan {
     pub controls: Vec<u16>,
     #[serde(rename = "hostButtons")]
     pub host_buttons: Vec<u16>,
+    #[serde(rename = "fromHost")]
+    pub from_host: bool,
 }
 
 pub trait Link: Send + Sync + 'static {
     fn sync(&self, device: &str, plan: &Plan) -> Result<(), String>;
     fn drain(&self, device: &str) -> Result<Vec<TakeoverEvent>, String>;
-    fn stop(&self, device: &str);
+    fn stop(&self, device: &str) -> bool;
     fn send(&self, event: KeyEvent);
 }
 
@@ -126,9 +128,11 @@ impl MacroStore {
     }
 }
 
-const HOST_BUTTONS: [u16; 2] = [0x08, 0x10];
+pub const HOST_BUTTONS: [u16; 2] = [0x08, 0x10];
 const RETRY: Duration = Duration::from_secs(1);
 const RETRY_MOST: Duration = Duration::from_secs(30);
+
+const STOP_TRIES: u32 = 6;
 
 fn retry_after(failures: u32) -> Duration {
     RETRY.saturating_mul(2u32.saturating_pow(failures)).min(RETRY_MOST)
@@ -202,12 +206,15 @@ const IDLE: Duration = Duration::from_millis(50);
 struct Shared {
     store: MacroStore,
     game: BTreeMap<String, Macros>,
+    hosts: BTreeSet<String>,
+    woke: BTreeSet<String>,
     active: Vec<String>,
     quit: bool,
 }
 
 enum Msg {
     Changed,
+    Woke(String),
     Event(String, TakeoverEvent),
     Gone(String),
     Quit,
@@ -263,14 +270,14 @@ fn side_button_presses(control: u16, stored: Option<[u8; 4]>) -> Vec<u16> {
     }
 }
 
-fn plan_for(macros: &Macros) -> Plan {
+fn plan_for(macros: &Macros, from_host: bool) -> Plan {
     let (host_buttons, controls) = macros.keys().copied().partition(|c| HOST_BUTTONS.contains(c));
-    Plan { controls, host_buttons }
+    Plan { controls, host_buttons, from_host }
 }
 
 impl MacroRunner {
     pub fn start(link: Arc<dyn Link>, store: MacroStore) -> Self {
-        let shared = Arc::new(Mutex::new(Shared { store, game: BTreeMap::new(), active: Vec::new(), quit: false }));
+        let shared = Arc::new(Mutex::new(Shared { store, game: BTreeMap::new(), hosts: BTreeSet::new(), woke: BTreeSet::new(), active: Vec::new(), quit: false }));
         let wake = Arc::new(std::sync::Condvar::new());
         let (tx, rx) = mpsc::channel();
         let player = {
@@ -307,9 +314,18 @@ impl MacroRunner {
         let _ = lock(&self.tx).send(Msg::Changed);
     }
 
-    pub fn set_all_game_macros(&self, all: BTreeMap<String, Macros>) {
-        lock(&self.shared).game = all.into_iter().filter(|(_, m)| !m.is_empty()).collect();
+    pub fn set_all_game_macros(&self, all: BTreeMap<String, Macros>, hosts: BTreeSet<String>) {
+        {
+            let mut shared = lock(&self.shared);
+            shared.game = all.into_iter().filter(|(_, m)| !m.is_empty()).collect();
+            shared.hosts = hosts;
+        }
         let _ = lock(&self.tx).send(Msg::Changed);
+    }
+
+    pub fn woke(&self, device: &str) {
+        lock(&self.shared).woke.insert(device.to_string());
+        let _ = lock(&self.tx).send(Msg::Woke(device.to_string()));
     }
 
     pub fn device_macros(&self, device: &str) -> Macros {
@@ -342,6 +358,9 @@ fn drain(
             }
             if guard.quit {
                 return;
+            }
+            for device in std::mem::take(&mut guard.woke) {
+                backoff.remove(&device);
             }
             guard.active.clone()
         };
@@ -381,8 +400,17 @@ fn play(
     wake: Arc<std::sync::Condvar>,
     rx: mpsc::Receiver<Msg>,
 ) {
-    let mut applied: BTreeMap<String, Macros> = BTreeMap::new();
+    let mut applied: BTreeMap<String, (Macros, bool)> = BTreeMap::new();
     let mut players: BTreeMap<String, BTreeMap<u16, Player>> = BTreeMap::new();
+    let mut owed: BTreeMap<String, Option<(Instant, u32)>> = BTreeMap::new();
+    let hand_back = |owed: &mut BTreeMap<String, Option<(Instant, u32)>>, device: String, tries: Option<u32>| {
+        if link.stop(&device) {
+            owed.remove(&device);
+        } else {
+            let again = tries.filter(|n| *n < STOP_TRIES).map(|n| (Instant::now() + retry_after(n), n + 1));
+            owed.insert(device, again);
+        }
+    };
     let release = |players: &mut BTreeMap<u16, Player>| {
         for player in players.values_mut() {
             for event in player.stop() {
@@ -396,6 +424,7 @@ fn play(
             .values()
             .flat_map(|m| m.values())
             .filter_map(Player::next_deadline)
+            .chain(owed.values().flatten().map(|(at, _)| *at))
             .min();
         let received = match next {
             Some(at) => rx.recv_timeout(at.saturating_duration_since(now)),
@@ -403,14 +432,17 @@ fn play(
         };
         match received {
             Ok(Msg::Changed) => {
-                let mut wanted: BTreeMap<String, Macros> = BTreeMap::new();
+                let mut wanted: BTreeMap<String, (Macros, bool)> = BTreeMap::new();
                 {
                     let shared = lock(&shared);
                     for device in shared.store.devices() {
-                        wanted.insert(device.clone(), shared.store.get(device));
+                        wanted.entry(device.clone()).or_default().0 = shared.store.get(device);
                     }
                     for (device, macros) in &shared.game {
-                        wanted.entry(device.clone()).or_default().extend(macros.clone());
+                        wanted.entry(device.clone()).or_default().0.extend(macros.clone());
+                    }
+                    for (device, (_, from_host)) in &mut wanted {
+                        *from_host = shared.hosts.contains(device);
                     }
                 }
                 for device in applied.keys().cloned().collect::<Vec<_>>() {
@@ -418,25 +450,31 @@ fn play(
                         release(players.entry(device.clone()).or_default());
                         players.remove(&device);
                         applied.remove(&device);
-                        link.stop(&device);
+                        hand_back(&mut owed, device, None);
                     }
                 }
-                for (device, macros) in wanted {
-                    if applied.get(&device) == Some(&macros) {
+                for (device, (macros, from_host)) in wanted {
+                    if applied.get(&device).is_some_and(|(m, h)| *m == macros && *h == from_host) {
                         continue;
                     }
                     release(players.entry(device.clone()).or_default());
-                    if let Err(error) = link.sync(&device, &plan_for(&macros)) {
+                    owed.remove(&device);
+                    if let Err(error) = link.sync(&device, &plan_for(&macros, from_host)) {
                         crate::logging::log(&format!("[macros] could not take over {device}: {error}"));
                     }
                     players.insert(device.clone(), macros.iter().map(|(c, m)| (*c, player_for(m))).collect());
-                    applied.insert(device, macros);
+                    applied.insert(device, (macros, from_host));
                 }
                 lock(&shared).active = applied.keys().cloned().collect();
                 wake.notify_all();
             }
+            Ok(Msg::Woke(device)) => {
+                if owed.contains_key(&device) {
+                    hand_back(&mut owed, device, Some(0));
+                }
+            }
             Ok(Msg::Event(device, event)) => {
-                let Some((macros, players)) = applied.get(&device).zip(players.get_mut(&device)) else { continue };
+                let Some(((macros, _), players)) = applied.get(&device).zip(players.get_mut(&device)) else { continue };
                 if !macros.contains_key(&event.control) {
                     for up in players.remove(&event.control).map_or_else(Vec::new, |mut held| held.stop()) {
                         link.send(up);
@@ -474,6 +512,10 @@ fn play(
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
         let now = Instant::now();
+        let due = owed.iter().filter_map(|(device, again)| again.filter(|(at, _)| *at <= now).map(|(_, n)| (device.clone(), n)));
+        for (device, tries) in due.collect::<Vec<_>>() {
+            hand_back(&mut owed, device, Some(tries));
+        }
         for player in players.values_mut().flat_map(|m| m.values_mut()) {
             for event in player.due(now) {
                 link.send(event);
@@ -501,6 +543,9 @@ impl Link for HidLink {
     fn sync(&self, device: &str, plan: &Plan) -> Result<(), String> {
         let value = serde_json::to_value(plan).map_err(|e| e.to_string())?;
         let synced = futures::executor::block_on(self.0.takeover_sync(device, value)).map_err(|e| e.to_string())??;
+        if plan.from_host {
+            lock(&self.1).remove(device);
+        }
         let from = synced.get("hostFrom").and_then(|v| v.as_str()).filter(|m| *m != "Host");
         if let (false, Some(from)) = (plan.host_buttons.is_empty(), from) {
             let mut marks = lock(&self.1);
@@ -515,13 +560,17 @@ impl Link for HidLink {
         futures::executor::block_on(self.0.takeover_drain(device)).map_err(|e| e.to_string())?
     }
 
-    fn stop(&self, device: &str) {
+    fn stop(&self, device: &str) -> bool {
         let restore = lock(&self.1).get(device);
         match futures::executor::block_on(self.0.takeover_stop(device, restore.as_deref())) {
-            Ok(Ok(())) => lock(&self.1).remove(device),
+            Ok(Ok(())) => {
+                lock(&self.1).remove(device);
+                return true;
+            }
             Ok(Err(error)) => crate::logging::log(&format!("[macros] could not hand {device} back: {error}")),
             Err(_) => {}
         }
+        false
     }
 
     fn send(&self, event: KeyEvent) {
@@ -556,7 +605,7 @@ pub fn global(hid: &crate::hid::HidService) -> &'static MacroRunner {
 
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn plays_macros() -> bool {
-    MacroStore::load().devices().next().is_some() || triggers::in_use()
+    MacroStore::load().devices().next().is_some() || triggers::in_use() || crate::profiles::Profiles::load().has_macros()
 }
 
 pub fn running() -> Option<&'static MacroRunner> {
@@ -573,6 +622,7 @@ pub fn shutdown() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Mutex;
     use std::time::{Duration, Instant};
 
@@ -582,6 +632,7 @@ mod tests {
         pending: Mutex<Vec<(String, TakeoverEvent)>>,
         sent: Mutex<Vec<KeyEvent>>,
         slow: Duration,
+        asleep: AtomicBool,
     }
 
     impl FakeLink {
@@ -602,18 +653,24 @@ mod tests {
     impl Link for FakeLink {
         fn sync(&self, device: &str, plan: &Plan) -> Result<(), String> {
             std::thread::sleep(self.slow);
-            self.log.lock().unwrap().push(format!("sync {device} {:?} {:?}", plan.controls, plan.host_buttons));
+            let host = if plan.from_host { " host" } else { "" };
+            self.log.lock().unwrap().push(format!("sync {device} {:?} {:?}{host}", plan.controls, plan.host_buttons));
             Ok(())
         }
         fn drain(&self, device: &str) -> Result<Vec<TakeoverEvent>, String> {
             std::thread::sleep(Duration::from_millis(5));
+            if self.asleep.load(Ordering::Relaxed) {
+                self.log.lock().unwrap().push("asleep".into());
+                return Err("asleep".into());
+            }
             let mut pending = self.pending.lock().unwrap();
             let (mine, rest): (Vec<_>, Vec<_>) = pending.drain(..).partition(|(d, _)| d == device);
             *pending = rest;
             Ok(mine.into_iter().map(|(_, e)| e).collect())
         }
-        fn stop(&self, device: &str) {
+        fn stop(&self, device: &str) -> bool {
             self.log.lock().unwrap().push(format!("stop {device}"));
+            !self.asleep.load(Ordering::Relaxed)
         }
         fn send(&self, event: KeyEvent) {
             self.sent.lock().unwrap().push(event);
@@ -727,7 +784,7 @@ mod tests {
     #[test]
     fn a_side_button_without_a_macro_keeps_its_normal_press_until_it_is_let_go() {
         let (link, runner) = runner();
-        runner.set_all_game_macros(BTreeMap::from([("m".to_string(), Macros::from([(0x08, tap("A", Mode::Once))]))]));
+        runner.set_all_game_macros(BTreeMap::from([("m".to_string(), Macros::from([(0x08, tap("A", Mode::Once))]))]), BTreeSet::new());
         assert!(wait_for(|| link.log().iter().any(|l| l == "sync m [] [8]")), "{:?}", link.log());
         link.press("m", 0x10, true);
         assert!(wait_for(|| link.sent().len() == 1), "{:?}", link.sent());
@@ -738,7 +795,7 @@ mod tests {
         assert_eq!(link.sent()[1], KeyEvent { usage: inject::FORWARD, down: false });
         link.press_stored("m", 0x10, true, Some([0x80, 0x02, 0x05, 0x06]));
         assert!(wait_for(|| link.sent().len() == 5), "{:?}", link.sent());
-        runner.set_all_game_macros(BTreeMap::new());
+        runner.set_all_game_macros(BTreeMap::new(), BTreeSet::new());
         assert!(wait_for(|| link.sent().len() == 8), "{:?}", link.sent());
         let keys: Vec<_> = link.sent()[2..].iter().map(|e| (e.usage, e.down)).collect();
         assert_eq!(keys, [(0xe0, true), (0xe2, true), (0x06, true), (0x06, false), (0xe2, false), (0xe0, false)]);
@@ -776,8 +833,8 @@ mod tests {
     fn game_exit_restores_device_macros() {
         let (link, runner) = runner();
         runner.set_device_macro("m", 0x00c3, Some(tap("A", Mode::Once)));
-        runner.set_all_game_macros(BTreeMap::from([("m".to_string(), Macros::from([(0x00c3, tap("B", Mode::Hold))]))]));
-        runner.set_all_game_macros(BTreeMap::new());
+        runner.set_all_game_macros(BTreeMap::from([("m".to_string(), Macros::from([(0x00c3, tap("B", Mode::Hold))]))]), BTreeSet::new());
+        runner.set_all_game_macros(BTreeMap::new(), BTreeSet::new());
         assert!(wait_for(|| link.log().iter().filter(|l| l.starts_with("sync m")).count() >= 1));
         std::thread::sleep(Duration::from_millis(50));
         link.press("m", 0x00c3, true);
@@ -789,10 +846,54 @@ mod tests {
     #[test]
     fn a_game_macro_on_a_new_device_takes_it_over() {
         let (link, runner) = runner();
-        runner.set_all_game_macros(BTreeMap::from([("g".to_string(), Macros::from([(0x0053, tap("B", Mode::Once))]))]));
+        runner.set_all_game_macros(BTreeMap::from([("g".to_string(), Macros::from([(0x0053, tap("B", Mode::Once))]))]), BTreeSet::new());
         assert!(wait_for(|| link.log().iter().any(|l| l == "sync g [83] []")), "{:?}", link.log());
-        runner.set_all_game_macros(BTreeMap::new());
+        runner.set_all_game_macros(BTreeMap::new(), BTreeSet::new());
         assert!(wait_for(|| link.log().iter().any(|l| l == "stop g")), "{:?}", link.log());
+        runner.shutdown();
+    }
+
+    #[test]
+    fn the_mouse_is_told_again_when_the_user_takes_it_out_of_host_mode_during_a_game() {
+        let (link, runner) = runner();
+        let macros = || BTreeMap::from([("m".to_string(), Macros::from([(0x08, tap("A", Mode::Once))]))]);
+        runner.set_all_game_macros(macros(), BTreeSet::from(["m".to_string()]));
+        assert!(wait_for(|| link.log() == ["sync m [] [8] host"]), "{:?}", link.log());
+        runner.set_all_game_macros(macros(), BTreeSet::new());
+        assert!(wait_for(|| link.log() == ["sync m [] [8] host", "sync m [] [8]"]), "{:?}", link.log());
+        runner.shutdown();
+    }
+
+    #[test]
+    fn a_mouse_that_slept_is_handed_back_when_it_wakes() {
+        let (link, runner) = runner();
+        let count = |what: &str| link.log().iter().filter(|l| *l == what).count();
+        runner.set_game_macros("m", Some(Macros::from([(0x08, tap("A", Mode::Once))])));
+        assert!(wait_for(|| count("sync m [] [8]") == 1), "{:?}", link.log());
+        link.asleep.store(true, Ordering::Relaxed);
+        runner.set_game_macros("m", None);
+        assert!(wait_for(|| count("stop m") == 1), "{:?}", link.log());
+        runner.woke("m");
+        assert!(wait_for(|| count("stop m") == 2), "{:?}", link.log());
+        link.asleep.store(false, Ordering::Relaxed);
+        assert!(wait_for(|| count("stop m") == 3), "{:?}", link.log());
+        runner.woke("m");
+        std::thread::sleep(Duration::from_millis(50));
+        runner.shutdown();
+        assert_eq!(count("stop m"), 3);
+    }
+
+    #[test]
+    fn a_mouse_that_wakes_is_listened_to_again_at_once() {
+        let (link, runner) = runner();
+        link.asleep.store(true, Ordering::Relaxed);
+        runner.set_game_macros("m", Some(Macros::from([(0x08, tap("A", Mode::Once))])));
+        let tries = || link.log().iter().filter(|l| *l == "asleep").count();
+        assert!(wait_for(|| tries() == 1), "{:?}", link.log());
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(tries(), 1);
+        runner.woke("m");
+        assert!(wait_for(|| tries() == 2), "{:?}", link.log());
         runner.shutdown();
     }
 

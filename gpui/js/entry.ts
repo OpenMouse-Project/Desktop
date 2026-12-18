@@ -18,7 +18,7 @@ import * as genericWrite from "./native-hid/write";
 import { deviceCapabilities, dpiBounds } from "./native-hid/write";
 import { DPI_MAX, DPI_MIN, DPI_PRESETS, DPI_STEP, GAMING_SURFACE_MODES, presetsOnGrid } from "./lib/logitech-controls";
 import { invalidateLogitechIndex, openLogitechClient, withLogitechClient } from "./native-hid/logitech-actions";
-import { Takeover, type TakeoverClient } from "./logitech-takeover";
+import { Takeover, type TakeoverClient, type TakeoverPlan } from "./logitech-takeover";
 import { LOGITECH_BUTTON_ACTIONS, factoryDirectoryForFormat } from "@openmouse/protocol/drivers/logitech/onboard-profiles";
 import { LOGITECH_COMMANDS, commandFor } from "./lib/logitech-commands";
 import { applyGameProfile } from "./lib/game-profiles";
@@ -164,7 +164,7 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
     return JSON.stringify(await travel.drain(key));
   },
   async takeoverSync(argsJson: string): Promise<string> {
-    const { key, plan } = JSON.parse(argsJson) as { key: string; plan: { controls: number[]; hostButtons: number[] } };
+    const { key, plan } = JSON.parse(argsJson) as { key: string; plan: TakeoverPlan };
     if (isMockKey(key)) return JSON.stringify(plan);
     const mode = lastStatus.get(key)?.deviceMode === "Host" ? "Host" : "Onboard";
     return JSON.stringify(await takeover.sync(key, plan, mode));
@@ -352,6 +352,8 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
     await quiet(key, true);
     if (isMockKey(key)) return JSON.stringify(mockOnboardAction(action, value));
     const candidate = await resolveCandidate(key);
+    const toOnboard = action === "useProfile" || action === "factory" || (action === "mode" && value === "Onboard");
+    const left = toOnboard ? await takeover.leaveHost(key) : undefined;
     return JSON.stringify(
       await withLogitechClient(candidate.info, `onboard ${action}`, async (client: any) => {
         try {
@@ -408,6 +410,9 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
           console.warn(`[onboard] ${action} failed: ${error instanceof Error ? error.message : String(error)} diag=${JSON.stringify(diag)}`);
           throw error;
         }
+      }).catch(async (error: unknown) => {
+        if (left) await takeover.sync(key, left, "Host");
+        throw error;
       }),
     );
   },

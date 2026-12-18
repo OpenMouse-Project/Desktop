@@ -1078,6 +1078,19 @@ export async function writeControl(info: HidInterfaceInfo, status: any, id: stri
   if (family === "logi" && kind === "button") {
     const [, , layer, n] = id.split(".");
     if (info.key.startsWith("mock:")) return;
+    if (value !== null && typeof value === "object") {
+      const { sector, raw, command } = value as { sector: number; raw?: number[]; command?: string };
+      const place = { layer: layer === "g-shift" ? "g-shift" : "primary", button: Number(n) };
+      if (command !== undefined) {
+        return withLogitechClient(info, "set button", (client: any) =>
+          client.writeActiveProfile({ sector, buttonAssignments: [{ ...place, binding: bindingFor(command) }] }),
+        );
+      }
+      const target = { ...place, sector, raw };
+      const back = await withLogitechClient(info, "restore button", (client: any) => client.restoreButton(target));
+      if (!back) console.warn(`[profiles] button ${n} of profile ${sector} keeps its command: its macro is gone from the mouse`);
+      return true;
+    }
     return withLogitechClient(info, "set button", (client: any) =>
       client.writeActiveProfile({
         buttonAssignments: [{ layer: layer === "g-shift" ? "g-shift" : "primary", button: Number(n), binding: bindingFor(String(value)) }],

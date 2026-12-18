@@ -1,6 +1,6 @@
 import { isHidBusyError, isHidOpenLocked, msSinceHidRelease, withHidOpenLock, withHidOpenLockRetrying } from "./native-hid/hid-open-lock";
 
-export type TakeoverPlan = { controls: number[]; hostButtons: number[] };
+export type TakeoverPlan = { controls: number[]; hostButtons: number[]; fromHost?: boolean };
 export type TakeoverEvent = { control: number; down: boolean; ageMs: number; stored?: number[] };
 type Mode = "Onboard" | "Host";
 export interface TakeoverClient {
@@ -56,14 +56,17 @@ export class Takeover {
   async sync(key: string, plan: TakeoverPlan, mode: Mode = "Onboard"): Promise<TakeoverPlan & { hostFrom: Mode | null }> {
     const before = this.plans.get(key);
     this.plans.set(key, plan);
-    if (plan.hostButtons.length && !this.hostFrom.has(key)) this.hostFrom.set(key, mode);
+    if (plan.hostButtons.length && (plan.fromHost || !this.hostFrom.has(key))) this.hostFrom.set(key, plan.fromHost ? "Host" : mode);
     if (JSON.stringify(before) !== JSON.stringify(plan)) await this.end(key);
     return { ...plan, hostFrom: this.hostFrom.get(key) ?? null };
   }
 
   async drain(key: string): Promise<TakeoverEvent[]> {
     const plan = this.plans.get(key);
-    if (!plan && !this.queues.get(key)?.length) return [];
+    if (!plan && !this.queues.get(key)?.length) {
+      await wait(WAIT_MS);
+      return [];
+    }
     if (plan && this.options.connected && !this.options.connected(key)) {
       await this.end(key);
       throw new Error("The mouse isn't connected.");
@@ -111,20 +114,38 @@ export class Takeover {
     await this.end(key);
     this.plans.delete(key);
     const from = restore ?? this.hostFrom.get(key);
+    if (from === "Host") this.hostFrom.delete(key);
     await withHidOpenLockRetrying(key, async () => {
       const client = await this.open(key);
       try {
         await client.clearButtonDiversion().catch(() => undefined);
-        if (from) {
-          await client.stopButtonListener().catch(() => undefined);
-          await this.setMode(client, key, from);
-        }
+        const unlistened = client.stopButtonListener();
+        await (from === "Onboard" ? unlistened.catch(() => undefined) : unlistened);
+        if (from && from !== "Host") await this.setMode(client, key, from);
       } finally {
         await client.close().catch(() => undefined);
       }
     });
     this.hostFrom.delete(key);
     this.stored.delete(key);
+  }
+
+  async leaveHost(key: string): Promise<TakeoverPlan | undefined> {
+    const plan = this.plans.get(key);
+    if (!plan?.fromHost) return undefined;
+    this.plans.delete(key);
+    await this.end(key);
+    this.hostFrom.delete(key);
+    this.stored.delete(key);
+    await withHidOpenLockRetrying(key, async () => {
+      const client = await this.open(key);
+      try {
+        await client.stopButtonListener();
+      } finally {
+        await client.close().catch(() => undefined);
+      }
+    }).catch(() => undefined);
+    return plan;
   }
 
   async restore(key: string, mode: Mode): Promise<void> {

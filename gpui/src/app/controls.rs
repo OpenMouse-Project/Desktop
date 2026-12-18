@@ -503,7 +503,21 @@ impl AppView {
         let mut col = div().flex().flex_col().gap_3().flex_1().min_w_0();
         let note = |text: &str| div().text_sm().text_color(muted).child(crate::i18n::lookup(text).map(str::to_string).unwrap_or_else(|| text.to_string()));
 
-        if !onboard_mode {
+        let editing = self.editing_profile();
+        let key = editing.as_ref().map(|(_, device)| device).or(self.devices.open.as_ref());
+        let lent = key.and_then(|key| self.lent_to_game.get(key));
+        if let Some(game) = self.buttons_locked_by() {
+            return col
+                .child(note(&crate::i18n::tf("Locked while {game} is running - your game profile is in control.", &[("game", &game)])))
+                .into_any_element();
+        }
+        if !onboard_mode && !(lent.is_some() && self.running_onboard().is_some()) {
+            if let Some(card) = self.render_host_buttons(r, cx) {
+                col = col.child(card);
+                if editing.is_some() {
+                    return col.into_any_element();
+                }
+            }
             return col
                 .child(note(
                     "Button changes are saved into the mouse's stored profile, which only runs in Onboard memory mode. The mouse is currently under software control.",
@@ -703,10 +717,60 @@ impl AppView {
         col.into_any_element()
     }
 
+    fn buttons_locked_by(&self) -> Option<String> {
+        if self.editing_profile().is_some() {
+            return None;
+        }
+        let key = self.devices.open.as_ref()?;
+        self.lent_to_game.get(key).cloned().or_else(|| {
+            let held = crate::profiles::restores().get(key).is_some_and(|p| p.controls.keys().any(|id| id.starts_with(BUTTON_ID)));
+            self.locked_game().filter(|_| held)
+        })
+    }
+
+    fn render_host_buttons(&self, r: &DeviceReadout, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let spec = self.button_macro_spec(r).filter(|spec| spec.takeover && r.mode.as_deref() == Some("Host"))?;
+        let (fg, muted) = (cx.theme().foreground, cx.theme().muted_foreground);
+        let hover = Hsla { a: 0.06, ..fg };
+        let rows: Vec<AnyElement> = (0..BUTTON_NAMES.len())
+            .filter_map(|n| Some((n, super::macro_panel::row_target(&spec, n)?)))
+            .map(|(n, target)| {
+                let shown = if self.has_takeover_macro(target) {
+                    self.macro_label(&spec, target)
+                } else {
+                    crate::i18n::t(BUTTON_DEFAULTS[n]).to_string()
+                };
+                let spec = spec.clone();
+                h_flex()
+                    .id(SharedString::from(format!("host-button-{n}")))
+                    .justify_between()
+                    .items_center()
+                    .gap_4()
+                    .px_2()
+                    .py_1p5()
+                    .rounded_lg()
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(hover))
+                    .child(div().text_sm().text_color(fg).child(name_of(n)))
+                    .child(div().text_sm().text_color(muted).child(format!("{shown}  ›")))
+                    .on_click(cx.listener(move |this, _, _, cx| this.open_macro(spec.clone(), target, BUTTON_NAMES[n].to_string(), cx)))
+                    .into_any_element()
+            })
+            .collect();
+        (!rows.is_empty()).then(|| {
+            let about = crate::i18n::lookup(&spec.note).map(str::to_string).unwrap_or_else(|| spec.note.clone());
+            super::widgets::panel(cx)
+                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(crate::i18n::t("Macros")))
+                .children(rows)
+                .child(div().text_xs().text_color(muted).child(about))
+                .into_any_element()
+        })
+    }
+
     /// The picker for the Logitech button whose row was clicked, over the whole
     /// device page; none while no button is picked. Choosing closes it.
     pub(super) fn render_button_modal(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let id = self.devices.expanded.clone()?;
+        let id = self.devices.expanded.clone().filter(|_| self.buttons_locked_by().is_none())?;
         let (gshift, n) = match id.strip_prefix(GSHIFT_ID) {
             // Game profiles save the standard layer only, so a G-Shift picker
             // left open from the device page must not edit one.

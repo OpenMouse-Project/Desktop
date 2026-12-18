@@ -321,6 +321,11 @@ impl AppView {
             crate::logging::log(&format!("[device] read back differs: {}", differs.join(", ")));
             self.write_failed_text(key, text, cx);
         }
+        let shown = matches!(self.devices.tab, DeviceTab::Profiles | DeviceTab::Buttons | DeviceTab::Performance);
+        let open = self.devices.open.is_some() || self.editing_profile().is_some();
+        if shown && open && self.selected_key().as_deref() == Some(key) && self.devices.onboard.is_none() && self.host_readout(key).is_some_and(|r| r.onboard_profiles) {
+            self.load_onboard_profiles(cx);
+        }
         self.refresh_presence(cx);
     }
 

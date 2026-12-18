@@ -322,11 +322,15 @@ impl AppView {
                             tile.status = TileStatus::Connected(readout);
                             v.remember_name(&key);
                             v.sample_battery(&key, true);
+                            v.mouse_is_back(&key, cx);
                             v.sync_running_profiles(cx);
                             if matches!(v.host_tries.get(&key), Some(host_reapply::HostTry::Failed(_))) {
                                 v.host_tries.remove(&key);
                             }
                             v.reapply_host(&key, Some(&device.status), cx);
+                            if v.plays_host_macros(&key) {
+                                v.reapply_host(&key, None, cx);
+                            }
                             v.refresh_presence(cx);
                             cx.notify();
                         });
@@ -617,6 +621,7 @@ impl AppView {
                         }
                         if !matches!(action, "enable" | "rename") {
                             v.remember_host(&key, "mode", &applied);
+                            v.sync_game_macros(cx);
                         }
                         if action == "stages" {
                             v.saved("DPI stages", cx);
@@ -1311,6 +1316,7 @@ impl AppView {
                 if let Some(status) = connected_now {
                     v.remember_name(&key);
                     v.sample_battery(&key, false);
+                    v.mouse_is_back(&key, cx);
                     v.sync_running_profiles(cx);
                     if matches!(v.host_tries.get(&key), Some(host_reapply::HostTry::Failed(_))) {
                         v.host_tries.remove(&key);

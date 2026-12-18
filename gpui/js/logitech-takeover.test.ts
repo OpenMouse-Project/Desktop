@@ -4,7 +4,7 @@ import test from "node:test";
 import { withHidOpenLock } from "./native-hid/hid-open-lock";
 import { Takeover, type TakeoverClient } from "./logitech-takeover";
 
-function fakeMouse(options: { noReprog?: boolean; refuseDivert?: boolean; connected?: () => boolean; quietMs?: number; maxAgeMs?: number; sides?: number[][] } = {}) {
+function fakeMouse(options: { noReprog?: boolean; refuseDivert?: boolean; connected?: () => boolean; openFails?: () => boolean; quietMs?: number; maxAgeMs?: number; sides?: number[][] } = {}) {
   const calls: string[] = [];
   const modes: string[] = [];
   const state = { mode: "Onboard", off: false };
@@ -42,7 +42,10 @@ function fakeMouse(options: { noReprog?: boolean; refuseDivert?: boolean; connec
     calls,
     modes,
     state,
-    takeover: new Takeover(async () => client, {
+    takeover: new Takeover(async () => {
+      if (options.openFails?.()) throw new Error("The mouse isn't connected.");
+      return client;
+    }, {
       connected: options.connected,
       modeChanged: (_key, mode) => modes.push(mode),
       quietMs: options.quietMs ?? 0,
@@ -287,6 +290,53 @@ test("a mouse that was in Host mode already reports only the click", async () =>
   mouse.host(0x10);
   assert.deepEqual((await mouse.takeover.drain("m")).map(({ ageMs, ...event }) => event), [{ control: 0x10, down: true }]);
   await mouse.takeover.stop("m");
+});
+
+test("macros for a mouse the user keeps in Host mode leave it there", async () => {
+  const mouse = fakeMouse();
+  const synced = await mouse.takeover.sync("m", { controls: [], hostButtons: [0x08], fromHost: true }, "Onboard");
+  assert.equal(synced.hostFrom, "Host");
+  await mouse.takeover.drain("m");
+  mouse.calls.length = 0;
+  await mouse.takeover.stop("m");
+  assert.ok(mouse.calls.includes("unlisten"), mouse.calls.join(" | "));
+  assert.ok(!mouse.calls.some((call) => call.startsWith("mode")), mouse.calls.join(" | "));
+});
+
+test("a mouse unplugged in Host mode starts over with the mode it comes back in", async () => {
+  let connected = true;
+  const mouse = fakeMouse({ connected: () => connected, openFails: () => !connected });
+  await mouse.takeover.sync("m", { controls: [], hostButtons: [0x08], fromHost: true });
+  await mouse.takeover.drain("m");
+  connected = false;
+  await assert.rejects(mouse.takeover.stop("m"));
+  connected = true;
+  mouse.calls.length = 0;
+  await mouse.takeover.stop("m");
+  assert.ok(mouse.calls.includes("unlisten"), mouse.calls.join(" | "));
+  const synced = await mouse.takeover.sync("m", { controls: [], hostButtons: [0x08] }, "Onboard");
+  assert.equal(synced.hostFrom, "Onboard");
+  await mouse.takeover.stop("m");
+});
+
+test("choosing onboard memory ends Host mode macros, but not the ones of a game", async () => {
+  const mouse = fakeMouse();
+  const plan = { controls: [], hostButtons: [0x08], fromHost: true };
+  await mouse.takeover.sync("m", plan);
+  await mouse.takeover.drain("m");
+  mouse.host(0x08);
+  assert.deepEqual(await mouse.takeover.leaveHost("m"), plan);
+  mouse.calls.length = 0;
+  assert.deepEqual(strip(await mouse.takeover.drain("m")), [{ control: 0x08, down: true }, { control: 0x08, down: false }]);
+  assert.deepEqual(await mouse.takeover.drain("m"), []);
+  assert.deepEqual(mouse.calls, []);
+  await mouse.takeover.stop("m");
+  assert.ok(!mouse.calls.some((call) => call.startsWith("mode")), mouse.calls.join(" | "));
+  await mouse.takeover.sync("m", { controls: [], hostButtons: [0x08] }, "Onboard");
+  await mouse.takeover.drain("m");
+  assert.equal(await mouse.takeover.leaveHost("m"), undefined);
+  await mouse.takeover.stop("m");
+  assert.equal(mouse.state.mode, "Onboard");
 });
 
 test("a divert the mouse refuses hands the buttons it took back", async () => {

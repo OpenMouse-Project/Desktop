@@ -26,6 +26,7 @@ impl Render for DelayPreview {
     }
 }
 
+use crate::profiles::HOST_PROFILE;
 use crate::macro_runner::library::Library;
 use crate::macro_runner::player::{Mode, Step, PAUSE};
 
@@ -141,12 +142,60 @@ impl AppView {
 
     pub(super) fn button_macro_spec(&self, r: &DeviceReadout) -> Option<MacroPanel> {
         let spec = r.tabs.macros.as_ref().filter(|m| m.inline)?;
-        let spec = if self.editing_profile().is_some() { for_game_profile(spec)? } else { spec.clone() };
+        let spec = if self.editing_profile().is_some() {
+            for_game_profile(spec)?
+        } else if r.mode.as_deref() == Some("Host") && !spec.takeover {
+            MacroPanel { note: "Plays while OpenMouse is running.".into(), ..for_game_profile(spec)? }
+        } else {
+            spec.clone()
+        };
         (usable(&spec) && !spec.buttons.is_empty()).then_some(spec)
     }
 
     pub(super) fn load_macro_library(&mut self) {
         self.library();
+    }
+
+    pub(crate) fn refresh_macro_library(&mut self, cx: &mut Context<Self>) {
+        let before = self.library().macros().to_vec();
+        self.library().refresh();
+        let edited: Vec<_> = self.library().macros().iter().filter(|m| before.iter().any(|b| b.id == m.id && b.body != m.body)).cloned().collect();
+        for m in edited {
+            self.update_places(m.id, &m.body, cx);
+        }
+        let older_ran = self.library().take_older_ran();
+        for (place, body) in self.outdated_places() {
+            if older_ran || !self.update_place(&place, &body, cx) {
+                self.library().set_used(&place, None);
+            }
+        }
+        cx.notify();
+    }
+
+    fn outdated_places(&mut self) -> Vec<(String, TakeoverMacro)> {
+        let used: Vec<_> = self.library().used().map(|(place, m)| (place.clone(), m.body.clone())).collect();
+        used.into_iter().filter(|(place, body)| self.stored_copy(place).is_some_and(|copy| copy != *body)).collect()
+    }
+
+    fn stored_copy(&mut self, place: &str) -> Option<TakeoverMacro> {
+        if let Some((game, device, control)) = split_place(place) {
+            let mut macros = match game {
+                Some(game) => self.profile_for(game, device)?.button_macros,
+                None => crate::macro_runner::global(&self.hid_service()).device_macros(device),
+            };
+            if let Some(copy) = macros.remove(&control) {
+                return Some(copy);
+            }
+        }
+        crate::macro_runner::triggers::toggle_body(place)
+    }
+
+    fn macro_profile(&self) -> Option<(String, String)> {
+        self.editing_profile().or_else(|| {
+            let key = self.devices.open.clone()?;
+            let own = self.host_readout(&key)?.tabs.macros.as_ref()?;
+            (!own.takeover).then(|| (HOST_PROFILE.to_string(), key))
+        })
     }
 
     pub(super) fn macro_label(&self, spec: &MacroPanel, target: i64) -> String {
@@ -161,7 +210,7 @@ impl AppView {
 
     pub(super) fn has_takeover_macro(&self, target: i64) -> bool {
         let Ok(target) = u16::try_from(target) else { return false };
-        if let Some((game, device)) = self.editing_profile() {
+        if let Some((game, device)) = self.macro_profile() {
             return self.profile_for(&game, &device).is_some_and(|p| p.button_macros.contains_key(&target));
         }
         let Some(key) = self.devices.open.as_ref() else { return false };
@@ -232,7 +281,7 @@ impl AppView {
 
     fn takeover_load(&mut self, control: i64, cx: &mut Context<Self>) {
         let Ok(control) = u16::try_from(control) else { return };
-        let saved = if let Some((game, device)) = self.editing_profile() {
+        let saved = if let Some((game, device)) = self.macro_profile() {
             self.profile_for(&game, &device).and_then(|mut p| p.button_macros.remove(&control))
         } else {
             let Some(key) = self.devices.open.clone() else { return };
@@ -254,12 +303,16 @@ impl AppView {
     fn takeover_put(&mut self, control: i64, saved: Option<TakeoverMacro>, cx: &mut Context<Self>) {
         let Ok(control) = u16::try_from(control) else { return };
         let removed = saved.is_none();
-        if let Some((game, device)) = self.editing_profile() {
+        if let Some((game, device)) = self.macro_profile() {
             self.edit_profile(&game, &device, |p| match saved {
                 Some(m) => drop(p.button_macros.insert(control, m)),
                 None => drop(p.button_macros.remove(&control)),
             }, cx);
-            self.sync_game_macros();
+            let in_host = self.host_readout(&device).is_some_and(|r| r.mode.as_deref() == Some("Host"));
+            if game == HOST_PROFILE && in_host {
+                self.remember_host(&device, "mode", &json!("Host"));
+            }
+            self.sync_game_macros(cx);
         } else {
             let Some(key) = self.devices.open.clone() else { return };
             crate::macro_runner::global(&self.hid_service()).set_device_macro(&key, control, saved);
@@ -276,10 +329,13 @@ impl AppView {
         if !spec.takeover {
             return self.onboard_place(target);
         }
+        if let Some((host, device)) = self.macro_profile() {
+            return Some(format!("{host}/{device}/{target}"));
+        }
         self.devices.open.as_ref().map(|key| format!("{key}/{target}"))
     }
 
-    fn running_onboard(&self) -> Option<&crate::hid::OnboardProfile> {
+    pub(super) fn running_onboard(&self) -> Option<&crate::hid::OnboardProfile> {
         self.onboard()?.profiles.iter().find(|p| p.is_current)
     }
 
@@ -306,7 +362,7 @@ impl AppView {
             let holds = self.profile_for(game, device).is_some_and(|p| p.button_macros.contains_key(&control));
             if holds {
                 self.edit_profile(game, device, |p| drop(p.button_macros.insert(control, body.clone())), cx);
-                self.sync_game_macros();
+                self.sync_game_macros(cx);
             }
             return holds;
         }
@@ -316,6 +372,14 @@ impl AppView {
             runner.set_device_macro(device, control, Some(body.clone()));
         }
         holds
+    }
+
+    fn update_places(&mut self, id: u64, body: &TakeoverMacro, cx: &mut Context<Self>) {
+        for place in self.library().places(id) {
+            if !self.update_place(&place, body, cx) {
+                self.library().set_used(&place, None);
+            }
+        }
     }
 
     pub(super) fn library(&mut self) -> &mut Library {
@@ -432,11 +496,7 @@ impl AppView {
         self.macros.naming = None;
         let used_here = editing.flatten().is_some_and(|id| self.macro_on(spec, target) == Some(id));
         let id = self.library().put(editing.flatten(), &name, body.clone());
-        for place in self.library().places(id) {
-            if !self.update_place(&place, &body, cx) {
-                self.library().set_used(&place, None);
-            }
-        }
+        self.update_places(id, &body, cx);
         if used_here {
             self.use_macro(spec, target, id, cx);
         } else {
@@ -1106,6 +1166,59 @@ mod tests {
         let mut view = onboard_view(2, &["Left click", "Right click", "Middle click", "Back"]);
         view.library().set_used(&place, Some(7));
         assert_eq!(view.macro_on(&spec, 3), None);
+    }
+
+    #[test]
+    fn a_macro_edited_while_the_app_was_closed_still_reaches_its_buttons() {
+        let path = std::env::temp_dir().join(format!("openmouse-outdated-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let (old, new) = (super::trigger_macro(0x68), super::trigger_macro(0x69));
+        let mut lib = super::Library::read(Some(path.clone()));
+        let id = lib.put(None, "Macro 2", new.clone());
+        for place in ["game/046d:c54f/8", "@host/046d:c54f/16", "gone/046d:c54f/8"] {
+            lib.set_used(place, Some(id));
+        }
+        let mut view = onboard_view(2, &["Left click"]);
+        view.macros.lib = Some(lib);
+        let holding = |control: u16, body: &super::TakeoverMacro| crate::profiles::GameProfile { button_macros: [(control, body.clone())].into(), ..Default::default() };
+        view.profiles.set("game", "046d:c54f", holding(8, &old), false);
+        view.profiles.set(super::HOST_PROFILE, "046d:c54f", holding(16, &new), false);
+        assert_eq!(view.outdated_places(), [("game/046d:c54f/8".to_string(), new)]);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn in_host_mode_back_and_forward_take_macros_the_app_plays() {
+        let panel = |takeover: bool| super::json!({
+            "slots": [], "buttons": [{ "value": 3, "label": "Button 4" }], "maxSteps": 10, "modifiers": true, "mouse": false, "readable": false, "warning": null,
+            "note": "Stored on the mouse.", "takeover": takeover, "inline": true, "gameButtons": [{ "value": 8, "label": "Back" }, { "value": 16, "label": "Forward" }],
+        });
+        let mut view = onboard_view(2, &["Left click", "Right click", "Middle click", "Back"]);
+        let set = |view: &mut super::AppView, mode: &str, takeover: bool| {
+            let super::TileStatus::Connected(r) = &mut view.devices.tiles[0].status else { unreachable!() };
+            r.mode = Some(mode.into());
+            r.tabs.macros = serde_json::from_value(panel(takeover)).ok();
+            r.clone()
+        };
+        let r = set(&mut view, "Onboard", false);
+        let spec = view.button_macro_spec(&r).unwrap();
+        assert!(!spec.takeover);
+        assert_eq!(view.place(&spec, 3).as_deref(), Some("046d:c54f/2/3"));
+        let r = set(&mut view, "Host", false);
+        let spec = view.button_macro_spec(&r).unwrap();
+        assert_eq!((spec.takeover, spec.note.as_str()), (true, "Plays while OpenMouse is running."));
+        assert_eq!([2, 3, 4].map(|row| row_target(&spec, row)), [None, Some(8), Some(16)]);
+        assert_eq!(view.place(&spec, 8).as_deref(), Some("@host/046d:c54f/8"));
+        assert!(!view.has_takeover_macro(8));
+        let body = super::trigger_macro(0x68);
+        let host = crate::profiles::GameProfile { button_macros: [(8, body)].into(), ..Default::default() };
+        view.profiles.set(super::HOST_PROFILE, "046d:c54f", host, false);
+        assert!(view.has_takeover_macro(8) && !view.has_takeover_macro(16));
+        assert_eq!(super::split_place("@host/046d:c54f/8"), Some((Some("@host"), "046d:c54f", 8)));
+        let r = set(&mut view, "Host", true);
+        let spec = view.button_macro_spec(&r).unwrap();
+        assert_eq!(view.place(&spec, 195).as_deref(), Some("046d:c54f/195"));
+        assert!(!view.has_takeover_macro(8));
     }
 
     #[test]

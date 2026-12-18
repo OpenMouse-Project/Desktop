@@ -102,6 +102,34 @@ impl AppView {
         }
     }
 
+    pub(super) fn host_chosen(&self, key: &str) -> bool {
+        let chosen = crate::profiles::host_settings();
+        match self.host_readout(key) {
+            Some(r) => chosen.contains_key(&host_key(key, r.unit_id.as_deref())),
+            None => chosen.keys().any(|entry| entry.split('/').next() == Some(key)),
+        }
+    }
+
+    pub(super) fn mouse_is_back(&mut self, key: &str, cx: &mut Context<Self>) {
+        crate::macro_runner::global(&self.hid_service()).woke(key);
+        let owed = crate::macro_runner::HostMarks::load().get(key);
+        let Some(mode) = owed.filter(|_| !self.lent_to_game.contains_key(key) && !self.host_chosen(key)) else { return };
+        self.show_handed_back(key, mode, cx);
+    }
+
+    pub(super) fn show_handed_back(&mut self, key: &str, mode: String, cx: &mut Context<Self>) {
+        if let Some(TileStatus::Connected(r)) = self.devices.tiles.iter_mut().find(|t| t.key == key).map(|t| &mut t.status) {
+            r.mode = Some(mode);
+        }
+        self.read_back(key, Vec::new(), cx);
+    }
+
+    pub(super) fn plays_host_macros(&self, key: &str) -> bool {
+        let hosts = [key.to_string()].into();
+        let plays = || self.app_macros(&hosts).0.get(key).is_some_and(|m| m.keys().any(|c| crate::macro_runner::HOST_BUTTONS.contains(c)));
+        self.host_chosen(key) && plays()
+    }
+
     fn game_owns(&self, key: &str) -> bool {
         self.profile_overrides.iter().any(|o| o.device == key) || self.profile_inflight.iter().any(|(_, d)| d == key)
     }
@@ -118,7 +146,7 @@ impl AppView {
         }
         let zones = r.tabs.lighting_zones.len().max(usize::from(r.tabs.lighting.is_some()));
         let applied = if action == "dpi" && r.separate_axes { serde_json::json!({ "x": r.dpi, "y": r.dpi_y }) } else { applied.clone() };
-        if self.game_owns(key) || crate::macro_runner::HostMarks::load().get(key).is_some() {
+        if action != "mode" && (self.game_owns(key) || crate::macro_runner::HostMarks::load().get(key).is_some()) {
             return;
         }
         let mut p = crate::profiles::host_settings().remove(&entry).unwrap_or_default();
@@ -144,6 +172,7 @@ impl AppView {
             watch_link(key, status);
         }
         let event = fresh.is_none();
+        let always = event && self.plays_host_macros(key);
         let Some(base) = self.host_base(key, self.host_tries.get(key).copied(), event) else { return };
         if fresh.is_some_and(|status| !drifted(&base, status)) {
             return;
@@ -164,12 +193,19 @@ impl AppView {
             let status = match fresh {
                 Some(status) => Some(status),
                 None => {
-                    executor.timer(Duration::from_secs(1)).await;
-                    settle().await;
-                    service.connect_battery(&key).await.ok().and_then(Result::ok).map(|d| d.status)
+                    let mut status = None;
+                    for wait in [1, 5, 10, 20] {
+                        executor.timer(Duration::from_secs(wait)).await;
+                        settle().await;
+                        status = service.connect_battery(&key).await.ok().and_then(Result::ok).map(|d| d.status);
+                        if status.is_some() || !always {
+                            break;
+                        }
+                    }
+                    status
                 }
             };
-            let Some(status) = status.filter(|s| drifted(&base, s)) else {
+            let Some(status) = status.filter(|s| always || drifted(&base, s)) else {
                 let _ = view.update(cx, |v: &mut Self, _| end_try(&mut v.host_tries, &key, attempt, None));
                 return;
             };
@@ -241,7 +277,12 @@ impl AppView {
         let mut wakes = crate::logitech_wake::subscribe();
         cx.spawn(async move |view, cx| {
             while let Some(key) = wakes.next().await {
-                if view.update(cx, |v: &mut Self, cx| v.reapply_host(&key, None, cx)).is_err() {
+                let woke = view.update(cx, |v: &mut Self, cx| {
+                    v.reapply_host(&key, None, cx);
+                    v.mouse_is_back(&key, cx);
+                    v.sync_running_profiles(cx);
+                });
+                if woke.is_err() {
                     return;
                 }
             }
