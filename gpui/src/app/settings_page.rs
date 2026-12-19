@@ -4,6 +4,7 @@
 //! row: icon, title and description, then the control.
 
 use super::*;
+use gpui_kit::component::input::{Input, InputEvent};
 
 /// Lines content up with a row's text: the icon tile plus the gap after it.
 pub(super) const ROW_INDENT: f32 = 44.0;
@@ -97,7 +98,27 @@ pub(super) fn settings_row(icon: IconName, title: impl Into<SharedString>, descr
 }
 
 pub(super) fn settings_divider(cx: &App) -> Div {
-    div().h(px(1.)).w_full().bg(cx.theme().border)
+    div()
+        .h(px(1.))
+        .w_full()
+        .bg(Hsla { a: 0.45, ..cx.theme().border })
+}
+
+/// A compact uppercase-style group label above a sub-card within a settings tab.
+fn settings_group(title: &'static str, card: Div, cx: &App) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(
+            div()
+                .px_1()
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(cx.theme().muted_foreground)
+                .child(crate::i18n::t(title)),
+        )
+        .child(card)
 }
 
 impl AppView {
@@ -508,14 +529,14 @@ impl AppView {
                 },
             ));
         }
-        let card = settings_card(cx)
+        let mut app_card = settings_card(cx)
             .child(settings_row(
                 IconName::Globe,
                 "Language",
                 "Interface language. Applies immediately.",
                 cx,
             ))
-            .child(languages)
+            .child(h_flex().pl(px(ROW_INDENT)).child(languages))
             .child(settings_divider(cx))
             .child(self.render_switch_row(
                 "startup-switch",
@@ -524,8 +545,18 @@ impl AppView {
                 "Open OpenMouse automatically when you log in.",
                 self.settings.launch_on_startup,
                 cx,
-            ))
-            .child(settings_divider(cx))
+            ));
+        if cfg!(target_os = "macos") {
+            app_card = app_card.child(settings_divider(cx)).child(self.render_switch_row(
+                "dock-switch",
+                IconName::AppWindow,
+                "Show icon in Dock",
+                "Keep OpenMouse in the Dock. Turn off to run from the menu bar only.",
+                self.settings.show_in_dock,
+                cx,
+            ));
+        }
+        let updates_card = settings_card(cx)
             .child(self.render_switch_row(
                 "auto-updates-switch",
                 IconName::Sparkles,
@@ -536,18 +567,14 @@ impl AppView {
             ))
             .child(settings_divider(cx))
             .child(self.render_channel_row(cx));
-        if cfg!(target_os = "macos") {
-            card.child(settings_divider(cx)).child(self.render_switch_row(
-                "dock-switch",
-                IconName::AppWindow,
-                "Show icon in Dock",
-                "Keep OpenMouse in the Dock. Turn off to run from the menu bar only.",
-                self.settings.show_in_dock,
-                cx,
-            ))
-        } else {
-            card
-        }
+
+        div()
+            .flex()
+            .flex_col()
+            .gap_5()
+            .child(settings_group("App & startup", app_card, cx))
+            .child(settings_group("Updates", updates_card, cx))
+            .child(settings_group("Troubleshooting", self.render_troubleshooting_card(cx), cx))
     }
 
     fn render_devices_card(&self, cx: &mut Context<Self>) -> Div {
@@ -589,7 +616,7 @@ impl AppView {
     }
 
     fn render_notifications_card(&self, cx: &mut Context<Self>) -> Div {
-        let mut card = settings_card(cx).child(self.render_switch_row(
+        let mut tray_card = settings_card(cx).child(self.render_switch_row(
             "tray-battery-switch",
             IconName::BatteryMedium,
             "Show battery in system tray",
@@ -598,7 +625,7 @@ impl AppView {
             cx,
         ));
         if cfg!(windows) {
-            card = card.child(settings_divider(cx)).child(self.render_switch_row(
+            tray_card = tray_card.child(settings_divider(cx)).child(self.render_switch_row(
                 "tray-pin-switch",
                 IconName::Pin,
                 "Keep the icon on the taskbar",
@@ -608,7 +635,7 @@ impl AppView {
             ));
         }
         if self.settings.tray_battery_enabled {
-            card = card.child(settings_divider(cx)).child(self.render_switch_row(
+            tray_card = tray_card.child(settings_divider(cx)).child(self.render_switch_row(
                 "tray-estimate-switch",
                 IconName::Clock,
                 "Show time left in the battery tooltip",
@@ -647,7 +674,7 @@ impl AppView {
                         cx.notify();
                     }
                 }));
-            card = card
+            tray_card = tray_card
                 .child(settings_divider(cx))
                 .child(settings_row(
                     IconName::Palette,
@@ -658,23 +685,24 @@ impl AppView {
                 .child(themes);
         }
 
-        card = card.child(settings_divider(cx)).child(self.render_switch_row(
-            "full-charge-switch",
-            IconName::BatteryFull,
-            "Fully charged alerts",
-            "Show an on-screen notice when a charging mouse reaches 100%.",
-            self.settings.full_charge_alert,
-            cx,
-        ));
-
-        card = card.child(settings_divider(cx)).child(self.render_switch_row(
-            "low-battery-switch",
-            IconName::BatteryLow,
-            "Low battery alerts",
-            "Show an on-screen warning when a wireless mouse drops to or below your threshold.",
-            self.settings.low_battery_alert,
-            cx,
-        ));
+        let mut battery_card = settings_card(cx)
+            .child(self.render_switch_row(
+                "full-charge-switch",
+                IconName::BatteryFull,
+                "Fully charged alerts",
+                "Show an on-screen notice when a charging mouse reaches 100%.",
+                self.settings.full_charge_alert,
+                cx,
+            ))
+            .child(settings_divider(cx))
+            .child(self.render_switch_row(
+                "low-battery-switch",
+                IconName::BatteryLow,
+                "Low battery alerts",
+                "Show an on-screen warning when a wireless mouse drops to or below your threshold.",
+                self.settings.low_battery_alert,
+                cx,
+            ));
 
         if self.settings.low_battery_alert {
             let threshold = self.settings.low_battery_threshold;
@@ -703,7 +731,7 @@ impl AppView {
                         .unwrap_or_else(|| crate::i18n::t("Wireless Mouse").to_string());
                     this.notify_low_battery(&name, threshold, cx);
                 }));
-            card = card
+            battery_card = battery_card
                 .child(settings_divider(cx))
                 .child(
                     settings_row(
@@ -717,7 +745,7 @@ impl AppView {
                 .child(h_flex().pl(px(ROW_INDENT)).child(chips));
         }
 
-        card = card.child(settings_divider(cx)).child(self.render_switch_row(
+        let mut overlay_card = settings_card(cx).child(self.render_switch_row(
             "overlay-switch",
             IconName::Bell,
             "Game notifications",
@@ -751,7 +779,7 @@ impl AppView {
                     },
                 ));
             }
-            card = card
+            overlay_card = overlay_card
                 .child(settings_divider(cx))
                 .child(self.render_switch_row(
                     "overlay-sound",
@@ -771,7 +799,13 @@ impl AppView {
                 .child(h_flex().pl(px(ROW_INDENT)).child(corners));
         }
 
-        card
+        div()
+            .flex()
+            .flex_col()
+            .gap_5()
+            .child(settings_group("System tray", tray_card, cx))
+            .child(settings_group("Battery alerts", battery_card, cx))
+            .child(settings_group("On-screen notifications", overlay_card, cx))
     }
 
     /// The logs folder, with a button that opens it.
@@ -793,50 +827,226 @@ impl AppView {
         )
     }
 
+    /// Ensures the settings search input exists and is bound to `window`,
+    /// preserving any existing query across window rebuilds.
+    pub(super) fn rebind_settings_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let query = self
+            .settings_search
+            .take()
+            .map(|(state, _)| state.read(cx).value().to_string())
+            .unwrap_or_default();
+        self.settings_search = Some(Self::new_settings_search(query, window, cx));
+    }
+
+    fn new_settings_search(
+        query: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Entity<InputState>, Subscription) {
+        let state = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(crate::i18n::t("Search settings..."))
+                .default_value(query)
+        });
+        let changed = cx.subscribe(&state, |_, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        });
+        (state, changed)
+    }
+
     pub(super) fn render_settings(&self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        const TABS: [(IconName, &str, &str); 5] = [
+        const TABS: [(IconName, &str, &str); 4] = [
+            (IconName::SlidersHorizontal, "General", "Language, startup, updates, and diagnostics."),
             (IconName::Palette, "Appearance", "Choose a theme and adjust the window backdrop."),
-            (IconName::SlidersHorizontal, "General", "How the app starts."),
             (IconName::Mouse, "Devices", "How changes reach your mouse."),
             (IconName::Bell, "Tray & notifications", "Taskbar battery icon, low-battery alerts, and on-screen notifications."),
-            (IconName::Wrench, "Troubleshooting", "Help with finding what went wrong."),
         ];
+        const SEARCH_INDEX: &[(usize, IconName, &str, &str, &str)] = &[
+            (0, IconName::Globe, "Language", "Interface language. Applies immediately.", "locale translate i18n"),
+            (0, IconName::Power, "Launch on startup", "Open OpenMouse automatically when you log in.", "autostart boot login"),
+            (0, IconName::Sparkles, "Automatic update checks", "Check for newer releases at startup and every 6 hours.", "updates version"),
+            (0, IconName::Sparkles, "Update channel", "Switch between Stable and Nightly releases.", "nightly stable beta prerelease"),
+            (0, IconName::FolderOpen, "Logs and crash reports", "Saved only on this computer. Nothing is sent.", "troubleshooting debug folder"),
+            (1, IconName::Palette, "Theme", "Choose a colour theme or open Theme Studio.", "dark light oled colors"),
+            (1, IconName::Sparkles, "Window backdrop & effects", "Adjust transparency, blur, glass, and ASCII backdrop.", "mica acrylic wallpaper opacity"),
+            (2, IconName::Zap, "Apply changes instantly", "Write changes to the mouse as you make them.", "instant save staged"),
+            (2, IconName::Volume2, "Sound when a change is saved", "Play a quiet chime once your mouse accepts a change.", "audio chime"),
+            (2, IconName::RotateCcw, "Left-click rescue shortcut", "Global shortcut to give a remapped left button its click back.", "hotkey unbind recover"),
+            (3, IconName::BatteryMedium, "Show battery in system tray", "Display the active wireless mouse's battery in the tray.", "taskbar icon"),
+            (3, IconName::Pin, "Keep the icon on the taskbar", "Show the tray icon next to the clock.", "pin taskbar windows"),
+            (3, IconName::Clock, "Show time left in the battery tooltip", "Add hours of use left or time until full to the tooltip.", "estimate eta"),
+            (3, IconName::Palette, "Tray icon theme", "How the battery icon is drawn in the taskbar.", "minimal classic pill"),
+            (3, IconName::BatteryFull, "Fully charged alerts", "Show an on-screen notice when a charging mouse reaches 100%.", "charge complete"),
+            (3, IconName::BatteryLow, "Low battery alerts", "Show an on-screen warning when a mouse drops below your threshold.", "warning threshold"),
+            (3, IconName::Bell, "Game notifications", "Show a message when a game with a profile launches or closes.", "overlay toast hud"),
+            (3, IconName::PictureInPicture2, "Notification position", "Which corner of the screen notifications appear in.", "overlay corner sound"),
+        ];
+
+        let query = self
+            .settings_search
+            .as_ref()
+            .map(|(state, _)| state.read(cx).value().trim().to_lowercase())
+            .unwrap_or_default();
+        let words: Vec<&str> = query.split_whitespace().collect();
+
         let selected = self.settings_tab.min(TABS.len() - 1);
-        let body = match selected {
-            0 => self.render_appearance_card(cx),
-            1 => self.render_general_card(cx),
-            2 => self.render_devices_card(cx),
-            3 => self.render_notifications_card(cx),
-            _ => self.render_troubleshooting_card(cx),
+        let fg = cx.theme().foreground;
+        let muted = cx.theme().muted_foreground;
+        let accent = cx.theme().primary;
+
+        let search_box = self.settings_search.as_ref().map(|(state, _)| {
+            div().w(px(260.)).child(
+                Input::new(state)
+                    .cleanable(true)
+                    .prefix(Icon::new(IconName::Search).size(px(14.)).text_color(muted)),
+            )
+        });
+
+        let header = h_flex()
+            .items_center()
+            .justify_between()
+            .gap_4()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child(crate::i18n::t("Settings")))
+                    .child(div().text_sm().text_color(muted).child(crate::i18n::t("Appearance and app preferences"))),
+            )
+            .children(search_box);
+
+        let content: AnyElement = if !words.is_empty() {
+            let matches: Vec<_> = SEARCH_INDEX
+                .iter()
+                .filter(|&&(tab, _, title, desc, keywords)| {
+                    let haystack = format!(
+                        "{} {} {} {} {} {}",
+                        title,
+                        crate::i18n::t(title),
+                        desc,
+                        crate::i18n::t(desc),
+                        TABS[tab].1,
+                        keywords
+                    )
+                    .to_lowercase();
+                    words.iter().all(|w| haystack.contains(w))
+                })
+                .collect();
+
+            if matches.is_empty() {
+                settings_card(cx)
+                    .items_center()
+                    .py_8()
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(muted)
+                            .child(crate::i18n::t("No matching settings found.")),
+                    )
+                    .into_any_element()
+            } else {
+                let mut card = settings_card(cx);
+                for (i, &&(tab, row_icon, title, desc, _)) in matches.iter().enumerate() {
+                    if i > 0 {
+                        card = card.child(settings_divider(cx));
+                    }
+                    let tab_label = crate::i18n::t(TABS[tab].1);
+                    card = card.child(
+                        div()
+                            .id(format!("settings-search-hit-{i}"))
+                            .cursor_pointer()
+                            .rounded(cx.theme().radius)
+                            .px_2()
+                            .mx(px(-8.))
+                            .hover(|h| h.bg(Hsla { a: 0.06, ..fg }))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.settings_tab = tab;
+                                if let Some((state, _)) = &this.settings_search {
+                                    state.update(cx, |s, cx| s.set_value("", window, cx));
+                                }
+                                window.blur(cx);
+                                cx.notify();
+                            }))
+                            .child(
+                                settings_row(row_icon, title, desc, cx).child(
+                                    h_flex()
+                                        .items_center()
+                                        .gap_1p5()
+                                        .px_2()
+                                        .py_0p5()
+                                        .rounded_full()
+                                        .bg(Hsla { a: 0.12, ..accent })
+                                        .text_xs()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(accent)
+                                        .child(tab_label),
+                                ),
+                            ),
+                    );
+                }
+                settings_group("Search results", card, cx).into_any_element()
+            }
+        } else {
+            let body = match selected {
+                0 => self.render_general_card(cx),
+                1 => self.render_appearance_card(cx),
+                2 => self.render_devices_card(cx),
+                _ => self.render_notifications_card(cx),
+            };
+            let mut tab_bar = segmented(cx);
+            for (index, (tab_icon, label, _)) in TABS.iter().enumerate() {
+                let active = index == selected;
+                tab_bar = tab_bar.child(
+                    div()
+                        .id(format!("settings-tab-{index}"))
+                        .cursor_pointer()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_1p5()
+                        .px_3()
+                        .py_1p5()
+                        .rounded(cx.theme().radius)
+                        .text_xs()
+                        .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
+                        .text_color(if active { fg } else { muted })
+                        .when(active, |el| el.bg(Hsla { a: 0.16, ..accent }))
+                        .when(!active, |el| el.hover(|h| h.bg(Hsla { a: 0.07, ..fg }).text_color(fg)))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.settings_tab = index;
+                            window.blur(cx);
+                            cx.notify();
+                        }))
+                        .child(Icon::new(*tab_icon).size(px(14.)).text_color(if active { accent } else { muted }))
+                        .child(crate::i18n::t(label)),
+                );
+            }
+            let (icon, title, description) = TABS[selected];
+            div()
+                .flex()
+                .flex_col()
+                .gap_6()
+                .child(tab_bar)
+                .child(settings_section(icon, title, description, body, cx))
+                .into_any_element()
         };
-        let mut tab_bar = segmented(cx);
-        for (index, (_, label, _)) in TABS.iter().enumerate() {
-            tab_bar = tab_bar.child(self.chip(format!("settings-tab-{index}"), label.to_string(), index == selected, cx, move |this, cx| {
-                this.settings_tab = index;
-                cx.notify();
-            }));
-        }
-        let (icon, title, description) = TABS[selected];
+
         div()
             .size_full()
             .overflow_y_scrollbar()
             .child(
                 div()
                     .w_full()
+                    .max_w(px(860.))
                     .p_6()
                     .flex()
                     .flex_col()
                     .gap_6()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child(crate::i18n::t("Settings")))
-                            .child(div().text_sm().text_color(cx.theme().muted_foreground).child(crate::i18n::t("Appearance and app preferences"))),
-                    )
-                    .child(tab_bar)
-                    .child(settings_section(icon, title, description, body, cx)),
+                    .child(header)
+                    .child(content),
             )
             .into_any_element()
     }

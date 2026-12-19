@@ -147,6 +147,7 @@ const SIDEBAR_COLLAPSED_W: f32 = 72.0;
 pub struct AppView {
     page: Page,
     settings_tab: usize,
+    settings_search: Option<(Entity<InputState>, Subscription)>,
     sidebar_collapsed: bool,
     settings: Settings,
     games: Vec<Game>,
@@ -350,6 +351,7 @@ impl AppView {
         let mut view = Self {
             page: Page::Overview,
             settings_tab: 0,
+            settings_search: None,
             sidebar_collapsed: false,
             settings,
             games,
@@ -532,6 +534,7 @@ impl AppView {
         self.rebind_name_editor(window, cx);
         self.rebind_device_name_editor(window, cx);
         self.rebind_supported_search(window, cx);
+        self.rebind_settings_search(window, cx);
         self.rebind_marketplace_search(window, cx);
         self.rebind_curve_editor(window, cx);
 
@@ -599,6 +602,7 @@ impl Default for AppView {
         Self {
             page: Page::Overview,
             settings_tab: 0,
+            settings_search: None,
             control_sliders: Default::default(),
             slider_live: Default::default(),
             stage_sliders: Default::default(),
