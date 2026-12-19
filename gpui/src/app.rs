@@ -1379,9 +1379,15 @@ impl Render for AppView {
             .left(px(0.))
             .h_full()
             .w(px(sidebar_w))
+            .overflow_hidden()
             .border_r(px(style.border_width()))
             .border_color(style.border_color(cx.theme().border, 0.7))
-            .bg(Hsla { a: style.sidebar_opacity(), ..cx.theme().sidebar });
+            .bg(Hsla { a: style.sidebar_opacity(), ..cx.theme().sidebar })
+            .children(chrome::render_nightly_sidebar_sky(
+                self.sidebar_collapsed,
+                cx.theme().foreground,
+                cx.theme().primary,
+            ));
         let titlebar_bg = style
             .titlebar_bg
             .map(|c| Hsla { a: style.sidebar_opacity().max(0.45), ..c })
