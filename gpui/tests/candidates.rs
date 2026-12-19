@@ -22,7 +22,7 @@ globalThis.__host = {
     const args = JSON.parse(argsJson || "{}");
     if (command === "hid_list_interfaces") {
       const ids = args.vendorIds || [];
-      return Promise.resolve(ids.includes(0x373b) ? JSON.stringify(globalThis.__fakeInterfaces) : "[]");
+      return Promise.resolve(JSON.stringify(globalThis.__fakeInterfaces.filter(info => ids.includes(info.vendorId))));
     }
     if (command === "hid_vendors_with_usage") return Promise.resolve("[]");
     return Promise.resolve("");
@@ -41,6 +41,12 @@ globalThis.__fakeInterfaces = [
   iface("373b:9999", 0x9999, "Mystery ATK", [collection(0xff05, 0x0001)]),
   // Control: a BITMOUSE pid whose descriptor did list report 8 (the browser shape).
   iface("373b:1154", 0x1154, "ATK ZERO", [collection(0xff05, 0x0001, [{ reportId: 8, items: [{ reportSize: 8, reportCount: 63 }] }])]),
+  // HID++ is shared by mice, keyboards and receivers. Dedicated keyboard IDs
+  // should take the keyboard route while receivers remain eligible as mice.
+  ...[[0xc33e, "G915"], [0xc356, "G915 X LIGHTSPEED"], [0xc08b, "G502 HERO"], [0xc541, "LIGHTSPEED receiver"]]
+    .map(([pid, name]) => ({ key: "046d:" + pid.toString(16), vendorId: 0x046d,
+      productId: pid, productString: name, manufacturerString: "Logitech",
+      collections: [collection(0xff00, 1)], connectionToken: pid.toString(16) })),
 ];
 "#;
 
@@ -126,4 +132,23 @@ fn atk_a9_plus_2_0_artwork_resolves_by_key_and_by_driver_name() {
     // The plain A9 Plus is a different revision and keeps the placeholder path.
     let plain = art(r#"JSON.stringify([null, "ATK A9 Plus"])"#);
     assert_ne!(plain["filename"], "atk-a9-plus-2-0.png");
+}
+
+#[test]
+fn logitech_keyboards_are_listed_as_keyboards() {
+    let candidates = list_candidates();
+    let candidate = |key: &str| {
+        candidates
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["info"]["key"] == key)
+            .unwrap()
+    };
+    for key in ["046d:c33e", "046d:c356"] {
+        assert_eq!(candidate(key)["kind"], "keyboard", "{key} must use the keyboard driver");
+    }
+    for key in ["046d:c08b", "046d:c541"] {
+        assert_ne!(candidate(key)["kind"], "keyboard", "{key} must remain a mouse candidate");
+    }
 }
