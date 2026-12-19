@@ -1,7 +1,8 @@
 //! `openmouse-gpui --list-supported <file>`: writes the supported devices that
 //! are plugged in right now to `<file>` as JSON and exits, without opening a
 //! window. The installer runs this to show what it will work with; it is the
-//! same detection the Overview page uses, so the two always agree.
+//! same initial detection the Overview page uses. Devices discovered during a
+//! later connection attempt may appear only in the desktop app.
 //!
 //! A file rather than stdout, because the release build has no console.
 

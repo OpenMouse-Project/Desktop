@@ -3,6 +3,10 @@
 use super::*;
 use futures::StreamExt as _;
 
+// The JS connection error keeps the original non-mouse rejection and adds this
+// marker when a newly identified keyboard needs to be listed.
+const KEYBOARD_RESCAN: &str = "Keyboard discovered; rescan needed.";
+
 impl AppView {
     pub(super) fn hid_service(&mut self) -> crate::hid::HidService {
         let hid = self.hid.get_or_insert_with(crate::hid::HidService::start).clone();
@@ -368,7 +372,12 @@ impl AppView {
                         });
                         return;
                     }
-                    Ok(Err(error)) if error.to_ascii_lowercase().contains("is not a mouse") => continue,
+                    Ok(Err(error)) if error.to_ascii_lowercase().contains("is not a mouse") => {
+                        if error.contains(KEYBOARD_RESCAN) {
+                            let _ = view.update(cx, |v: &mut Self, cx| v.scan_devices(cx));
+                        }
+                        continue;
+                    }
                     _ => {
                         let _ = view.update(cx, |v: &mut Self, _| v.devices.ignored_keys.remove(&key));
                         return;
@@ -1293,6 +1302,9 @@ impl AppView {
                             }
                             v.refresh_presence(cx);
                             cx.notify();
+                            if error.contains(KEYBOARD_RESCAN) {
+                                v.scan_devices(cx);
+                            }
                             return;
                         }
                         let sleep_timeout = asleep(tile.keyboard, &error);

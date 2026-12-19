@@ -212,7 +212,13 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
     }
     const device = mock ? { key, brand: mockBrand(key), driver: "Mock", status: mockStatus(key) as any }
       : await connectToInterface(candidate.info, light ? { configuration: false } : undefined).catch(async (error: unknown) => {
-        await discoverKeyboardReceiver(candidate.info, error);
+        if (await discoverKeyboardReceiver(candidate.info, error)) {
+          const listed = lastList.get(`${key}/keyboard`)?.info;
+          if (!listed || listed.connectionToken !== candidate.info.connectionToken) {
+            const message = error instanceof Error ? error.message : String(error);
+            throw new Error(`${message}\nKeyboard discovered; rescan needed.`);
+          }
+        }
         throw error;
       });
     const caps = mock ? ({ sleepTimeouts: null, lowPowerThresholds: null, debounceMaxMs: null, debounceOptions: null, dpiMax: 26000 } as any) : deviceCapabilities(candidate.info);

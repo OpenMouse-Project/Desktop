@@ -96,11 +96,12 @@ async function sharedReceiverKeyboard(info: HidInterfaceInfo, listed: string | u
   }
 }
 
+const isC541Receiver = (info: HidInterfaceInfo) => info.vendorId === 0x046d && info.productId === 0xc541;
+
 /** Try C541's keyboard identity only after its mouse driver rejects an answering non-mouse. */
-export async function discoverKeyboardReceiver(info: HidInterfaceInfo, error: unknown): Promise<void> {
-  if (info.vendorId === 0x046d && info.productId === 0xc541 && String(error).toLowerCase().includes("is not a mouse")) {
-    await sharedReceiverKeyboard(info, undefined);
-  }
+export async function discoverKeyboardReceiver(info: HidInterfaceInfo, error: unknown): Promise<boolean> {
+  return isC541Receiver(info) && String(error).toLowerCase().includes("is not a mouse")
+    && Boolean(await sharedReceiverKeyboard(info, undefined));
 }
 
 /** Lists keyboards, including the keyboard endpoint of a shared receiver. */
@@ -276,6 +277,14 @@ export function describeKeyboard(key: string, brand: string, status: any) {
 export async function connectKeyboard(info: KeyboardInterface) {
   return withKeyboard(info, async (client, brand) => {
     const status = await client.readStatus();
+    // C541 has read-only hardware validation; settings writes need a verified
+    // target before they can be offered through this receiver.
+    if (isC541Receiver(info)) {
+      return describeKeyboard(info.key, brand, {
+        ...status, supportedPollingRates: [],
+        ui: { ...status.ui, settingsReady: false, statusNote: "Keyboard detected. Settings changes through this receiver are not supported yet." },
+      });
+    }
     const rates = sharedRates(status) ?? await polling(client);
     const brandSections = status.logitech?.onboardMemory
       ? await logitechKeyboardSections(client, info.key, status.logitech)
@@ -326,6 +335,7 @@ export async function keyboardOp(info: HidInterfaceInfo, op: string, args: any):
 
 /** Writes a keyboard setting and resolves to what the board then reports. */
 export async function writeKeyboard(info: KeyboardInterface, action: string, value: unknown): Promise<unknown> {
+  if (isC541Receiver(info)) throw new Error("Keyboard settings through this receiver are read-only.");
   if (isLogitechKeyboardControl(action)) {
     return withKeyboard(info, async (client, brand) => {
       if (brand !== "Logitech") throw new Error("This control requires a Logitech keyboard.");
