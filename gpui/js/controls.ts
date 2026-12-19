@@ -10,7 +10,7 @@ import { macroPanel } from "./macros";
 import { extraControls, isExtraControl, writeExtra } from "./extra-controls";
 import { keychronControls, writeKeychron } from "./keychron-controls";
 import { isStageControl, stageSections, writeStage } from "./dpi-stages";
-import { parseShortcut } from "./keys";
+import { isShortcut, parseShortcut } from "./keys";
 import { razerWrites } from "./razer-session";
 import { RAZER_BUTTON_CONTROLS, RAZER_BUTTON_CONTROL_LABEL, RAZER_BUTTON_MAPPINGS, RAZER_HYPERSHIFT_LAYER, RAZER_LOCKED_BUTTON_CONTROL, RAZER_TOGGLE_CONTROLS, RAZER_TOGGLE_CONTROL_INFO } from "@openmouse/protocol/razer";
 import { EGG_BUTTON_NAMES, EGG_BUTTON_MAPPINGS } from "@openmouse/protocol/drivers/endgame/egg-op1-hid";
@@ -86,6 +86,7 @@ const RAZER_TO_CAPTURE_KEY: Record<string, string> = {
   Down: "ArrowDown",
   Up: "ArrowUp",
   "Num Lock": "NumLock",
+  "0x64": "IntlBackslash",
 };
 
 function normalizeRazerKeyLabel(raw: string): string {
@@ -147,7 +148,8 @@ function razerChoiceFor(base: readonly string[], current: string | null, support
     const matched = RAZER_KEY_OPTIONS.find((k) => k.keyLabel === current);
     if (matched) return { options: list, current: matched.value };
   }
-  return { options: [{ value: current, label: current }, ...list], current };
+  const label = normalizeRazerKeyLabel(current);
+  return { options: [{ value: current, label: isShortcut(label) ? label : current }, ...list], current };
 }
 
 function razerAndEgg(brand: string, s: any, deviceScope: string): Section[] {
@@ -163,12 +165,7 @@ function razerAndEgg(brand: string, s: any, deviceScope: string): Section[] {
     const written = razerWrites(deviceScope);
     const isKey = (value: string | undefined | null): value is string => {
       if (typeof value !== "string" || value.length === 0 || baseOptions.includes(value) || value.startsWith("DPI ")) return false;
-      try {
-        parseShortcut(normalizeRazerKeyLabel(value));
-        return true;
-      } catch {
-        return false;
-      }
+      return isShortcut(normalizeRazerKeyLabel(value));
     };
     out.push({
       title: "Razer - Buttons",
@@ -1081,6 +1078,19 @@ export async function writeControl(info: HidInterfaceInfo, status: any, id: stri
   if (family === "logi" && kind === "button") {
     const [, , layer, n] = id.split(".");
     if (info.key.startsWith("mock:")) return;
+    if (value !== null && typeof value === "object") {
+      const { sector, raw, command } = value as { sector: number; raw?: number[]; command?: string };
+      const place = { layer: layer === "g-shift" ? "g-shift" : "primary", button: Number(n) };
+      if (command !== undefined) {
+        return withLogitechClient(info, "set button", (client: any) =>
+          client.writeActiveProfile({ sector, buttonAssignments: [{ ...place, binding: bindingFor(command) }] }),
+        );
+      }
+      const target = { ...place, sector, raw };
+      const back = await withLogitechClient(info, "restore button", (client: any) => client.restoreButton(target));
+      if (!back) console.warn(`[profiles] button ${n} of profile ${sector} keeps its command: its macro is gone from the mouse`);
+      return true;
+    }
     return withLogitechClient(info, "set button", (client: any) =>
       client.writeActiveProfile({
         buttonAssignments: [{ layer: layer === "g-shift" ? "g-shift" : "primary", button: Number(n), binding: bindingFor(String(value)) }],

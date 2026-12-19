@@ -101,6 +101,7 @@ impl GameWatcher {
                 .await;
             let mut polled_gens: HashMap<String, u64> = HashMap::new();
             let mut last_focused: Option<String> = None;
+            let mut last_macros = crate::macro_runner::library::changed_at();
             loop {
                 let started = Instant::now();
                 let next_catalog = process_sync
@@ -110,20 +111,26 @@ impl GameWatcher {
                 if let Some((_, _, ref gens)) = next_catalog {
                     polled_gens = gens.clone();
                 }
-                let (updated, (mut changes, focused)) = cx
+                let (updated, (mut changes, focused), macros) = cx
                     .background_executor()
                     .spawn(async move {
                         if let Some((next, reset_ids, _)) = next_catalog {
                             tracker.sync_catalog(next, &reset_ids);
                         }
                         let changes = tracker.poll();
-                        (tracker, changes)
+                        (tracker, changes, crate::macro_runner::library::changed_at())
                     })
                     .await;
                 tracker = updated;
                 if !changes.is_empty() {
                     if let Ok(slot) = process_sync.lock() {
                         slot.filter_stale(&mut changes, &polled_gens);
+                    }
+                }
+                if macros != last_macros {
+                    last_macros = macros;
+                    if view.update(cx, |view, cx| view.refresh_macro_library(cx)).is_err() {
+                        break;
                     }
                 }
                 if focused != last_focused {

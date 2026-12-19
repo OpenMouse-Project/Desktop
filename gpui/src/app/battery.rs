@@ -1443,6 +1443,10 @@ impl AppView {
                                 v.refresh_tray_battery();
                                 v.check_low_battery_alerts(cx);
                                 v.reapply_host(&key, Some(&device.status), cx);
+                                if woke {
+                                    v.mouse_is_back(&key, cx);
+                                    v.sync_running_profiles(cx);
+                                }
                                 cx.notify();
                             });
                             if updated.is_err() {

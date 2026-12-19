@@ -6,10 +6,33 @@ use super::widgets::panel;
 use crate::hid::MacroPanel;
 use serde_json::{json, Value};
 
-const DELAYS: [u32; 5] = [10, 20, 50, 100, 250];
+const DELAYS: [u32; 6] = [0, 10, 20, 50, 100, 250];
 
+#[derive(Clone, Copy)]
+struct DelayDrag {
+    from: usize,
+    ms: u32,
+}
+
+struct DelayPreview {
+    ms: u32,
+    grabbed: Point<Pixels>,
+}
+
+impl Render for DelayPreview {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let chip = div().px_2().py_0p5().rounded_md().bg(cx.theme().primary).text_color(cx.theme().primary_foreground).text_xs().child(format!("{} ms", self.ms));
+        div().pl(self.grabbed.x + px(14.)).pt(self.grabbed.y + px(18.)).opacity(0.85).child(chip)
+    }
+}
+
+use crate::profiles::HOST_PROFILE;
 use crate::macro_runner::library::Library;
-use crate::macro_runner::player::{Mode, Step};
+use crate::macro_runner::player::{Mode, Step, PAUSE};
+
+fn is_pause(step: &Step) -> bool {
+    step.key == PAUSE
+}
 use crate::macro_runner::TakeoverMacro;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 
@@ -19,8 +42,7 @@ pub(super) struct MacroEditor {
     button: Option<i64>,
     steps: Vec<Step>,
     step_edit: Option<(usize, Entity<InputState>, Subscription)>,
-    /// The delay given to steps as they are recorded; the second of `DELAYS`
-    /// until chosen.
+    /// The wait given after each step as it is recorded; 20 ms until chosen.
     delay: Option<u32>,
     mode: Option<Mode>,
     open: Option<(MacroPanel, i64, String)>,
@@ -29,7 +51,6 @@ pub(super) struct MacroEditor {
     lib: Option<Library>,
     editing: Option<Option<u64>>,
     naming: Option<Entity<InputState>>,
-    pending_use: Option<(String, u64)>,
     part: usize,
     parts: [Vec<Step>; 3],
     deleting: Option<u64>,
@@ -42,6 +63,33 @@ pub(super) struct MacroEditor {
 }
 
 impl MacroEditor {
+    /// Moves the wait of step `from` to after step `to`, or to the start when `to` is None, and says where it ended up.
+    fn move_delay(&mut self, from: usize, to: Option<usize>) -> Option<usize> {
+        let lead = self.steps.first().is_some_and(is_pause);
+        let ms = self.steps.get(from)?.delay;
+        let to = to.filter(|&to| !(lead && to == 0));
+        if ms == 0 || to.is_some_and(|to| to == from || to >= self.steps.len()) || (to.is_none() && lead && from == 0) {
+            return None;
+        }
+        self.steps[from].delay = 0;
+        let mut at = match to {
+            Some(to) => to,
+            None if lead => 0,
+            None => {
+                self.steps.insert(0, Step { key: PAUSE.to_string(), down: false, delay: 0 });
+                0
+            }
+        };
+        self.steps[at].delay = self.steps[at].delay.saturating_add(ms).min(60_000);
+        if self.steps.first().is_some_and(|step| is_pause(step) && step.delay == 0) {
+            self.steps.remove(0);
+            at = at.saturating_sub(1);
+        }
+        self.step_edit = None;
+        self.confirming = false;
+        Some(at)
+    }
+
     pub(super) fn reset(&mut self) {
         *self = MacroEditor { round: self.round + 1, recorder: self.recorder.take(), lib: self.lib.take(), ..Default::default() };
     }
@@ -58,19 +106,25 @@ impl MacroEditor {
     }
 
     fn delay(&self) -> u32 {
-        self.delay.unwrap_or(DELAYS[1])
+        self.delay.unwrap_or(20)
+    }
+
+    fn count(&self, spec: &MacroPanel) -> usize {
+        let together = !spec.takeover && self.mode() == Mode::Sequence;
+        let others = self.parts.iter().filter(|_| together).flatten();
+        self.steps.iter().chain(others).filter(|step| !is_pause(step)).count()
     }
 
     /// One press and release of `key`, with the held modifiers around it.
-    fn record(&mut self, key: &str, modifiers: &[&str], most: usize) {
+    fn record(&mut self, key: &str, modifiers: &[&str], spec: &MacroPanel) {
         let delay = self.delay();
         let step = |key: &str, down: bool| Step { key: key.to_string(), down, delay };
         let mut new: Vec<Step> = modifiers.iter().map(|m| step(m, true)).collect();
         new.push(step(key, true));
         new.push(step(key, false));
         new.extend(modifiers.iter().rev().map(|m| step(m, false)));
-        if self.steps.len() + new.len() > most {
-            self.error = Some(crate::i18n::tf("This macro is full: it holds {most} steps.", &[("most", &most.to_string())]));
+        if self.count(spec) + new.len() > spec.max_steps {
+            self.error = Some(crate::i18n::tf("This macro is full: it holds {most} steps.", &[("most", &spec.max_steps.to_string())]));
             return;
         }
         self.error = None;
@@ -88,7 +142,13 @@ impl AppView {
 
     pub(super) fn button_macro_spec(&self, r: &DeviceReadout) -> Option<MacroPanel> {
         let spec = r.tabs.macros.as_ref().filter(|m| m.inline)?;
-        let spec = if self.editing_profile().is_some() { for_game_profile(spec)? } else { spec.clone() };
+        let spec = if self.editing_profile().is_some() {
+            for_game_profile(spec)?
+        } else if r.mode.as_deref() == Some("Host") && !spec.takeover {
+            MacroPanel { note: "Plays while OpenMouse is running.".into(), ..for_game_profile(spec)? }
+        } else {
+            spec.clone()
+        };
         (usable(&spec) && !spec.buttons.is_empty()).then_some(spec)
     }
 
@@ -96,8 +156,50 @@ impl AppView {
         self.library();
     }
 
-    pub(super) fn macro_label(&self, target: i64) -> String {
-        self.place(target)
+    pub(crate) fn refresh_macro_library(&mut self, cx: &mut Context<Self>) {
+        let before = self.library().macros().to_vec();
+        self.library().refresh();
+        let edited: Vec<_> = self.library().macros().iter().filter(|m| before.iter().any(|b| b.id == m.id && b.body != m.body)).cloned().collect();
+        for m in edited {
+            self.update_places(m.id, &m.body, cx);
+        }
+        let older_ran = self.library().take_older_ran();
+        for (place, body) in self.outdated_places() {
+            if older_ran || !self.update_place(&place, &body, cx) {
+                self.library().set_used(&place, None);
+            }
+        }
+        cx.notify();
+    }
+
+    fn outdated_places(&mut self) -> Vec<(String, TakeoverMacro)> {
+        let used: Vec<_> = self.library().used().map(|(place, m)| (place.clone(), m.body.clone())).collect();
+        used.into_iter().filter(|(place, body)| self.stored_copy(place).is_some_and(|copy| copy != *body)).collect()
+    }
+
+    fn stored_copy(&mut self, place: &str) -> Option<TakeoverMacro> {
+        if let Some((game, device, control)) = split_place(place) {
+            let mut macros = match game {
+                Some(game) => self.profile_for(game, device)?.button_macros,
+                None => crate::macro_runner::global(&self.hid_service()).device_macros(device),
+            };
+            if let Some(copy) = macros.remove(&control) {
+                return Some(copy);
+            }
+        }
+        crate::macro_runner::triggers::toggle_body(place)
+    }
+
+    fn macro_profile(&self) -> Option<(String, String)> {
+        self.editing_profile().or_else(|| {
+            let key = self.devices.open.clone()?;
+            let own = self.host_readout(&key)?.tabs.macros.as_ref()?;
+            (!own.takeover).then(|| (HOST_PROFILE.to_string(), key))
+        })
+    }
+
+    pub(super) fn macro_label(&self, spec: &MacroPanel, target: i64) -> String {
+        self.place(spec, target)
             .and_then(|place| {
                 let lib = self.macros.lib.as_ref()?;
                 lib.name_on(&place)
@@ -108,7 +210,7 @@ impl AppView {
 
     pub(super) fn has_takeover_macro(&self, target: i64) -> bool {
         let Ok(target) = u16::try_from(target) else { return false };
-        if let Some((game, device)) = self.editing_profile() {
+        if let Some((game, device)) = self.macro_profile() {
             return self.profile_for(&game, &device).is_some_and(|p| p.button_macros.contains_key(&target));
         }
         let Some(key) = self.devices.open.as_ref() else { return false };
@@ -160,7 +262,7 @@ impl AppView {
                         cx.notify();
                     }))),
             )
-            .child(self.render_macro_tab(&spec, target, false, cx));
+            .child(self.render_macro_tab(&spec, target, cx));
         Some(
             div()
                 .id("macro-modal-backdrop")
@@ -179,7 +281,7 @@ impl AppView {
 
     fn takeover_load(&mut self, control: i64, cx: &mut Context<Self>) {
         let Ok(control) = u16::try_from(control) else { return };
-        let saved = if let Some((game, device)) = self.editing_profile() {
+        let saved = if let Some((game, device)) = self.macro_profile() {
             self.profile_for(&game, &device).and_then(|mut p| p.button_macros.remove(&control))
         } else {
             let Some(key) = self.devices.open.clone() else { return };
@@ -201,12 +303,16 @@ impl AppView {
     fn takeover_put(&mut self, control: i64, saved: Option<TakeoverMacro>, cx: &mut Context<Self>) {
         let Ok(control) = u16::try_from(control) else { return };
         let removed = saved.is_none();
-        if let Some((game, device)) = self.editing_profile() {
+        if let Some((game, device)) = self.macro_profile() {
             self.edit_profile(&game, &device, |p| match saved {
                 Some(m) => drop(p.button_macros.insert(control, m)),
                 None => drop(p.button_macros.remove(&control)),
             }, cx);
-            self.sync_game_macros();
+            let in_host = self.host_readout(&device).is_some_and(|r| r.mode.as_deref() == Some("Host"));
+            if game == HOST_PROFILE && in_host {
+                self.remember_host(&device, "mode", &json!("Host"));
+            }
+            self.sync_game_macros(cx);
         } else {
             let Some(key) = self.devices.open.clone() else { return };
             crate::macro_runner::global(&self.hid_service()).set_device_macro(&key, control, saved);
@@ -216,51 +322,114 @@ impl AppView {
         cx.notify();
     }
 
-    fn place(&self, target: i64) -> Option<String> {
-        match self.editing_profile() {
-            Some((game, device)) => Some(format!("{game}/{device}/{target}")),
-            None => self.devices.open.as_ref().map(|key| format!("{key}/{target}")),
+    fn place(&self, spec: &MacroPanel, target: i64) -> Option<String> {
+        if let Some((game, device)) = self.editing_profile() {
+            return Some(format!("{game}/{device}/{target}"));
+        }
+        if !spec.takeover {
+            return self.onboard_place(target);
+        }
+        if let Some((host, device)) = self.macro_profile() {
+            return Some(format!("{host}/{device}/{target}"));
+        }
+        self.devices.open.as_ref().map(|key| format!("{key}/{target}"))
+    }
+
+    pub(super) fn running_onboard(&self) -> Option<&crate::hid::OnboardProfile> {
+        self.onboard()?.profiles.iter().find(|p| p.is_current)
+    }
+
+    pub(super) fn onboard_place(&self, target: i64) -> Option<String> {
+        Some(format!("{}/{}/{target}", self.devices.onboard_key.as_ref()?, self.running_onboard()?.sector))
+    }
+
+    fn macro_on(&self, spec: &MacroPanel, target: i64) -> Option<u64> {
+        let place = self.place(spec, target)?;
+        let on_button = if spec.takeover {
+            self.has_takeover_macro(target)
+        } else {
+            self.running_onboard()?.button_assignments.get(usize::try_from(target).ok()?)?["action"] == "Macro"
+        };
+        self.macros.lib.as_ref()?.used_on(&place).filter(|_| on_button)
+    }
+
+    fn update_place(&mut self, place: &str, body: &TakeoverMacro, cx: &mut Context<Self>) -> bool {
+        if body.mode == Mode::Toggle && crate::macro_runner::triggers::toggle_change(place, body) {
+            return true;
+        }
+        let Some((game, device, control)) = split_place(place) else { return false };
+        if let Some(game) = game {
+            let holds = self.profile_for(game, device).is_some_and(|p| p.button_macros.contains_key(&control));
+            if holds {
+                self.edit_profile(game, device, |p| drop(p.button_macros.insert(control, body.clone())), cx);
+                self.sync_game_macros(cx);
+            }
+            return holds;
+        }
+        let runner = crate::macro_runner::global(&self.hid_service());
+        let holds = runner.device_macros(device).contains_key(&control);
+        if holds {
+            runner.set_device_macro(device, control, Some(body.clone()));
+        }
+        holds
+    }
+
+    fn update_places(&mut self, id: u64, body: &TakeoverMacro, cx: &mut Context<Self>) {
+        for place in self.library().places(id) {
+            if !self.update_place(&place, body, cx) {
+                self.library().set_used(&place, None);
+            }
         }
     }
 
-    fn library(&mut self) -> &mut Library {
+    pub(super) fn library(&mut self) -> &mut Library {
         self.macros.lib.get_or_insert_with(Library::load)
     }
 
     fn use_macro(&mut self, spec: &MacroPanel, target: i64, id: u64, cx: &mut Context<Self>) {
         let Some(body) = self.library().get(id).map(|m| m.body.clone()) else { return };
-        let place = self.place(target);
+        let Some(place) = self.place(spec, target) else { return };
         if spec.takeover {
             self.takeover_put(target, Some(body), cx);
-            if let Some(place) = place {
-                self.library().set_used(&place, Some(id));
-            }
+            self.library().set_used(&place, Some(id));
         } else {
-            let Some(device) = self.devices.open.clone() else { return };
-            let body = if body.mode == Mode::Toggle {
-                let Some(key) = crate::macro_runner::triggers::toggle_on(&device, target, body) else {
+            use crate::macro_runner::triggers;
+            let Some(device) = self.devices.open.clone().filter(|_| !self.macros.busy) else { return };
+            let Some(sector) = self.running_onboard().map(|p| p.sector) else { return };
+            let (body, toggle) = if body.mode == Mode::Toggle {
+                let Some(key) = triggers::toggle_key(&place) else {
                     self.macros.error = Some(crate::i18n::tf(
                         "All {n} toggle keys are in use. Remove a Toggle macro from another button first.",
-                        &[("n", &crate::macro_runner::triggers::KEYS.to_string())],
+                        &[("n", &triggers::KEYS.to_string())],
                     ));
                     cx.notify();
                     return;
                 };
-                trigger_macro(key)
+                (trigger_macro(key), Some((key, body)))
             } else {
-                crate::macro_runner::triggers::toggle_off(&device, target);
-                body
+                (body, None)
             };
-            self.macros.pending_use = place.map(|p| (p, id));
             let args = json!({
                 "slot": self.macros.slot,
+                "sector": sector,
                 "button": target,
                 "steps": body.steps,
                 "kind": body.mode,
                 "hold": body.hold,
                 "release": body.release,
             });
-            self.macro_run("save", args, cx);
+            let done = move |v: &mut Self, stored: bool| {
+                match toggle {
+                    Some((key, _)) if !stored => triggers::toggle_failed(key),
+                    Some((key, body)) => triggers::toggle_on(&device, &place, key, body),
+                    None if stored => triggers::toggle_off(&device, &place),
+                    None => {}
+                }
+                if stored {
+                    v.library().set_used(&place, Some(id));
+                }
+            };
+            self.macro_run("save", args, done, cx);
         }
     }
 
@@ -325,11 +494,10 @@ impl AppView {
         let name = if typed.is_empty() { "Macro".to_string() } else { typed };
         let editing = self.macros.editing.take();
         self.macros.naming = None;
-        let place = self.place(target);
-        let lib = self.library();
-        let id = lib.put(editing.flatten(), &name, body);
-        let used_here = place.and_then(|p| lib.used_on(&p)) == Some(id);
-        if editing == Some(None) || used_here {
+        let used_here = editing.flatten().is_some_and(|id| self.macro_on(spec, target) == Some(id));
+        let id = self.library().put(editing.flatten(), &name, body.clone());
+        self.update_places(id, &body, cx);
+        if used_here {
             self.use_macro(spec, target, id, cx);
         } else {
             self.show_toast("Macro saved.", false, cx);
@@ -337,16 +505,12 @@ impl AppView {
         cx.notify();
     }
 
-    pub(super) fn render_macro_tab(&self, spec: &MacroPanel, target: i64, onboard_macro: bool, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_macro_tab(&self, spec: &MacroPanel, target: i64, cx: &mut Context<Self>) -> AnyElement {
         if self.macros.editing.is_some() {
             return self.render_library_editor(spec, target, cx);
         }
         let (fg, muted, accent) = (cx.theme().foreground, cx.theme().muted_foreground, cx.theme().primary);
-        let on_button = if spec.takeover { self.has_takeover_macro(target) } else { onboard_macro };
-        let used = self
-            .place(target)
-            .and_then(|p| self.macros.lib.as_ref()?.used_on(&p))
-            .filter(|_| on_button);
+        let used = self.macro_on(spec, target);
         let mut col = div()
             .flex()
             .flex_col()
@@ -421,12 +585,13 @@ impl AppView {
                 .label(crate::i18n::t("+ New macro"))
                 .on_click(cx.listener(|this, _, window, cx| this.edit_library_macro(None, window, cx))),
         );
-        if spec.takeover && on_button {
+        if spec.takeover && self.has_takeover_macro(target) {
+            let spec = spec.clone();
             footer = footer.child(Button::new("macro-unassign").compact().ghost().label(crate::i18n::t("Remove from this button")).on_click(cx.listener(
                 move |this, _, _, cx| {
                     this.macros.steps.clear();
                     this.takeover_save(target, cx);
-                    if let Some(place) = this.place(target) {
+                    if let Some(place) = this.place(&spec, target) {
                         this.library().set_used(&place, None);
                     }
                 },
@@ -475,7 +640,7 @@ impl AppView {
         col.child(self.render_macro_body(spec, Some(target), cx)).into_any_element()
     }
 
-    fn macro_run(&mut self, op: &'static str, args: Value, cx: &mut Context<Self>) {
+    fn macro_run(&mut self, op: &'static str, args: Value, done: impl FnOnce(&mut Self, bool) + 'static, cx: &mut Context<Self>) {
         let Some(key) = self.devices.open.clone() else { return };
         if self.macros.busy {
             return;
@@ -489,6 +654,7 @@ impl AppView {
         cx.spawn(async move |view, cx| {
             let answer = service.macros(&key, op, args).await;
             let _ = view.update(cx, |v: &mut Self, cx| {
+                done(v, matches!(answer, Ok(Ok(_))));
                 if v.macros.round != round {
                     return;
                 }
@@ -503,9 +669,6 @@ impl AppView {
                     },
                     Ok(Ok(_)) => {
                         v.show_toast("Macro saved.", false, cx);
-                        if let Some((place, id)) = v.macros.pending_use.take() {
-                            v.library().set_used(&place, Some(id));
-                        }
                         let in_tab = std::mem::take(&mut v.macros.tab);
                         if in_tab {
                             v.devices.expanded = None;
@@ -514,10 +677,7 @@ impl AppView {
                             v.load_onboard_profiles(cx);
                         }
                     }
-                    Ok(Err(error)) => {
-                        v.macros.pending_use = None;
-                        v.macros.error = Some(crate::write_safety::problem(&error));
-                    }
+                    Ok(Err(error)) => v.macros.error = Some(crate::write_safety::problem(&error)),
                     Err(_) => v.macros.error = Some("device runtime stopped".to_string()),
                 }
                 cx.notify();
@@ -600,16 +760,18 @@ impl AppView {
 
         let mut delays = segmented(cx);
         for ms in DELAYS {
-            delays = delays.child(self.chip(format!("macro-delay-{ms}"), format!("{ms} ms"), self.macros.delay() == ms, cx, move |this, cx| {
+            let text = if ms == 0 { crate::i18n::t("None").to_string() } else { format!("{ms} ms") };
+            delays = delays.child(self.chip(format!("macro-delay-{ms}"), text, self.macros.delay() == ms, cx, move |this, cx| {
                 this.macros.delay = Some(ms);
                 cx.notify();
             }));
         }
         card = card.child(label("Delay for new steps")).child(h_flex().child(delays));
 
-        let (most, modifiers) = (spec.max_steps, spec.modifiers);
+        let modifiers = spec.modifiers;
         if let Some(handle) = self.macros.recorder.clone() {
             let focus = handle.clone();
+            let spec = spec.clone();
             card = card.child(
                 div()
                     .id("macro-recorder")
@@ -627,13 +789,16 @@ impl AppView {
                     .on_click(cx.listener(move |_, _, window, cx| window.focus(&focus, cx)))
                     .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
                         cx.stop_propagation();
+                        if event.is_held {
+                            return;
+                        }
                         let Some(text) = super::receiver_panel::combination(&event.keystroke) else { return };
                         let mut parts: Vec<&str> = text.trim_start_matches("Keyboard: ").split('+').collect();
                         let Some(key) = parts.pop() else { return };
                         if !modifiers && !parts.is_empty() {
                             this.macros.error = Some("This mouse's macros can't hold Ctrl, Shift, Alt or Win.".to_string());
                         } else {
-                            this.macros.record(key, &parts, most);
+                            this.macros.record(key, &parts, &spec);
                         }
                         cx.notify();
                     })),
@@ -642,8 +807,9 @@ impl AppView {
         if spec.mouse {
             let mut clicks = h_flex().gap_1().flex_wrap();
             for name in ["Left", "Right", "Middle", "Back", "Forward"] {
+                let spec = spec.clone();
                 clicks = clicks.child(self.chip(format!("macro-click-{name}"), crate::i18n::tf("+ {name} click", &[("name", crate::i18n::t(name))]), false, cx, move |this, cx| {
-                    this.macros.record(&format!("Mouse {name}"), &[], most);
+                    this.macros.record(&format!("Mouse {name}"), &[], &spec);
                     cx.notify();
                 }));
             }
@@ -652,37 +818,118 @@ impl AppView {
 
         let mut steps = h_flex().gap_1().flex_wrap();
         let editing_step = self.macros.step_edit.as_ref().map(|(index, _, _)| *index);
+        let dragging = cx.has_active_drag();
+        if !self.macros.steps.is_empty() && !self.macros.steps.first().is_some_and(is_pause) {
+            let start = div()
+                .id("macro-wait-start")
+                .rounded_md()
+                .drag_over::<DelayDrag>(move |style, _, _, _| style.bg(Hsla { a: 0.35, ..accent }).border_color(accent))
+                .on_drop(cx.listener(|this, drag: &DelayDrag, _, cx| {
+                    this.macros.move_delay(drag.from, None);
+                    cx.notify();
+                }));
+            steps = steps.child(if dragging {
+                start.w(px(32.)).h(px(20.)).border_1().border_dashed().border_color(Hsla { a: 0.6, ..muted })
+            } else {
+                start.h(px(20.))
+            });
+        }
         for (index, step) in self.macros.steps.iter().enumerate() {
             let arrow = if step.down { "↓" } else { "↑" };
             let picked = editing_step == Some(index);
-            steps = steps.child(
-                div()
-                    .id(SharedString::from(format!("macro-step-{index}")))
+            let target = (!is_pause(step)).then_some(index);
+            if target.is_some() {
+                steps = steps.child(
+                    div()
+                        .id(SharedString::from(format!("macro-step-{index}")))
+                        .cursor_pointer()
+                        .border_1()
+                        .border_color(if picked { accent } else { Hsla { a: 0.0, ..accent } })
+                        .hover(move |style| style.border_color(Hsla { a: 0.6, ..accent }))
+                        .on_click(cx.listener(move |this, _, window, cx| this.edit_step(index, window, cx)))
+                        .drag_over::<DelayDrag>(move |style, _, _, _| style.border_color(accent))
+                        .on_drop(cx.listener(move |this, drag: &DelayDrag, _, cx| {
+                            this.macros.move_delay(drag.from, Some(index));
+                            cx.notify();
+                        }))
+                        .px_2()
+                        .py_0p5()
+                        .rounded_md()
+                        .bg(Hsla { a: 0.08, ..fg })
+                        .text_xs()
+                        .child(format!("{arrow} {}", crate::macro_runner::keymap::layout_label(&step.key))),
+                );
+            }
+            let ms = step.delay;
+            let wait = div()
+                .id(SharedString::from(format!("macro-wait-{index}")))
+                .rounded_md()
+                .text_xs()
+                .drag_over::<DelayDrag>(move |style, _, _, _| style.bg(Hsla { a: 0.35, ..accent }).border_color(accent))
+                .on_drop(cx.listener(move |this, drag: &DelayDrag, _, cx| {
+                    this.macros.move_delay(drag.from, target);
+                    cx.notify();
+                }));
+            steps = steps.child(if ms == 0 && dragging {
+                wait.w(px(32.)).h(px(20.)).border_1().border_dashed().border_color(Hsla { a: 0.6, ..muted })
+            } else if ms == 0 {
+                wait.w(px(4.)).h(px(20.))
+            } else {
+                wait.px_2()
+                    .py_0p5()
                     .cursor_pointer()
                     .border_1()
-                    .border_color(if picked { accent } else { Hsla { a: 0.0, ..accent } })
-                    .hover(move |style| style.border_color(Hsla { a: 0.6, ..accent }))
+                    .border_color(if picked { accent } else { Hsla { a: 0.3, ..fg } })
+                    .text_color(muted)
                     .on_click(cx.listener(move |this, _, window, cx| this.edit_step(index, window, cx)))
-                    .px_2()
-                    .py_0p5()
-                    .rounded_md()
-                    .bg(Hsla { a: 0.08, ..fg })
-                    .text_xs()
-                    .child(format!("{arrow} {} · {} ms", step.key, step.delay)),
-            );
+                    .on_drag(DelayDrag { from: index, ms }, |drag, grabbed, _, cx| cx.new(|_| DelayPreview { ms: drag.ms, grabbed }))
+                    .child(format!("{ms} ms"))
+            });
         }
-        card = card.child(note(crate::i18n::tf("{n} of {most} steps", &[("n", &self.macros.steps.len().to_string()), ("most", &most.to_string())]))).child(steps);
+        card = card.child(note(crate::i18n::tf("{n} of {most} steps", &[("n", &self.macros.count(spec).to_string()), ("most", &spec.max_steps.to_string())]))).child(steps);
         if let Some((index, input, _)) = &self.macros.step_edit {
             if let Some(step) = self.macros.steps.get(*index) {
                 let index = *index;
+                let lead = self.macros.steps.first().is_some_and(is_pause);
+                let earlier = if is_pause(step) || step.delay == 0 {
+                    None
+                } else if index == 0 || (index == 1 && lead) {
+                    Some(None)
+                } else {
+                    Some(Some(index - 1))
+                };
+                let later = (step.delay > 0 && index + 1 < self.macros.steps.len()).then_some(index + 1);
+                let what = if is_pause(step) {
+                    crate::i18n::t("Wait at the start").to_string()
+                } else {
+                    crate::i18n::tf("Wait after {arrow} {key}", &[("arrow", if step.down { "↓" } else { "↑" }), ("key", &crate::macro_runner::keymap::layout_label(&step.key))])
+                };
                 card = card.child(
                     h_flex()
                         .gap_2()
                         .items_center()
                         .flex_wrap()
-                        .child(note(crate::i18n::tf("Wait before {arrow} {key}", &[("arrow", if step.down { "↓" } else { "↑" }), ("key", &step.key)])))
+                        .child(note(what))
                         .child(div().w(px(90.)).child(Input::new(input)))
                         .child(note("ms".to_string()))
+                        .child(Button::new("macro-step-earlier").compact().ghost().label(crate::i18n::t("← Earlier")).disabled(earlier.is_none()).on_click(cx.listener(move |this, _, window, cx| {
+                            if let Some(at) = earlier.and_then(|to| this.macros.move_delay(index, to)) {
+                                this.edit_step(at, window, cx);
+                            }
+                        })))
+                        .child(Button::new("macro-step-later").compact().ghost().label(crate::i18n::t("Later →")).disabled(later.is_none()).on_click(cx.listener(move |this, _, window, cx| {
+                            if let Some(at) = later.and_then(|to| this.macros.move_delay(index, Some(to))) {
+                                this.edit_step(at, window, cx);
+                            }
+                        })))
+                        .child(Button::new("macro-step-none").compact().ghost().label(crate::i18n::t("Remove delay")).on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(step) = this.macros.steps.get_mut(index) {
+                                step.delay = 0;
+                            }
+                            this.macros.steps.retain(|step| !is_pause(step) || step.delay > 0);
+                            this.macros.step_edit = None;
+                            cx.notify();
+                        })))
                         .child(Button::new("macro-step-all").compact().ghost().label(crate::i18n::t("Use for all steps")).on_click(cx.listener(move |this, _, _, cx| {
                             if let Some(delay) = this.macros.steps.get(index).map(|s| s.delay) {
                                 this.macros.steps.iter_mut().for_each(|s| s.delay = delay);
@@ -696,10 +943,7 @@ impl AppView {
                 );
             }
         } else if !self.macros.steps.is_empty() {
-            card = card.child(note("Click a step to change its time.".to_string()));
-        }
-        if in_library && !takeover && self.macros.mode() != Mode::Toggle && !self.macros.steps.is_empty() {
-            card = card.child(note("Stored on the mouse, only the time before a key press (↓) counts.".to_string()));
+            card = card.child(note("Click a key to set the wait after it. Drag a delay to a gap between keys to move it.".to_string()));
         }
 
         let empty = self.macros.steps.is_empty();
@@ -733,7 +977,7 @@ impl AppView {
                 if takeover {
                     this.takeover_load(button, cx);
                 } else {
-                    this.macro_run("read", json!({ "slot": slot, "button": button }), cx)
+                    this.macro_run("read", json!({ "slot": slot, "button": button }), |_, _| {}, cx)
                 }
             })));
         }
@@ -755,7 +999,7 @@ impl AppView {
                         cx.notify();
                     } else {
                         let args = json!({ "slot": slot, "button": button, "steps": this.macros.steps });
-                        this.macro_run("save", args, cx);
+                        this.macro_run("save", args, |_, _| {}, cx);
                     }
                 })),
         );
@@ -779,6 +1023,12 @@ const KINDS: [(Mode, &str); 4] =
 
 const PARTS: [&str; 3] = ["On press", "While holding", "On release"];
 
+fn split_place(place: &str) -> Option<(Option<&str>, &str, u16)> {
+    let (rest, control) = place.rsplit_once('/')?;
+    let (game, device) = rest.rsplit_once('/').map_or((None, rest), |(game, device)| (Some(game), device));
+    device.contains(':').then_some((game, device, control.parse().ok()?))
+}
+
 fn trigger_macro(key: u8) -> TakeoverMacro {
     let name = format!("F{}", key - 0x68 + 13);
     let steps = vec![Step { key: name.clone(), down: true, delay: 0 }, Step { key: name, down: false, delay: 20 }];
@@ -797,7 +1047,7 @@ fn summary(body: &TakeoverMacro) -> String {
         .into_iter()
         .flatten()
         .filter(|s| s.down)
-        .map(|s| s.key.as_str())
+        .map(|s| crate::macro_runner::keymap::layout_label(&s.key))
         .collect::<Vec<_>>()
         .join(", ");
     let keys = if keys.chars().count() > 40 { format!("{}…", keys.chars().take(40).collect::<String>()) } else { keys };
@@ -876,6 +1126,124 @@ mod tests {
             game_buttons: vec![],
             inline: false,
         }
+    }
+
+    fn onboard_view(sector: u32, actions: &[&str]) -> super::AppView {
+        let profile = |n: u32| {
+            let buttons: Vec<_> = actions.iter().map(|a| super::json!({ "action": a })).collect();
+            super::json!({ "sector": n, "enabled": true, "isCurrent": n == sector, "crcValid": true, "buttonAssignments": buttons })
+        };
+        let status = super::json!({ "brand": "Logitech", "deviceMode": "Onboard", "onboardProfileFormat": { "supported": true, "writable": true } });
+        let mut view = super::AppView::new();
+        view.devices.tiles = vec![super::Tile {
+            keyboard: false,
+            key: "046d:c54f".into(),
+            name: String::new(),
+            default_name: String::new(),
+            brand: "Logitech".into(),
+            display_brand: "Logitech".into(),
+            art: None,
+            stock_art: None,
+            status: super::TileStatus::Connected(super::DeviceReadout::from_status(&status, None, Default::default())),
+        }];
+        view.devices.open = Some("046d:c54f".into());
+        view.devices.onboard_key = Some("046d:c54f".into());
+        view.devices.onboard = serde_json::from_value(super::json!({ "profiles": [profile(1), profile(2)], "actions": [] })).ok();
+        view.macros.lib = Some(super::Library::read(None));
+        view
+    }
+
+    #[test]
+    fn a_macro_counts_as_on_a_button_only_in_its_profile_and_while_the_button_holds_one() {
+        let spec = spec(false);
+        let mut view = onboard_view(2, &["Left click", "Right click", "Middle click", "Macro"]);
+        let place = view.place(&spec, 3).unwrap();
+        assert_eq!(place, "046d:c54f/2/3");
+        view.library().set_used(&place, Some(7));
+        assert_eq!(view.macro_on(&spec, 3), Some(7));
+        view.devices.onboard.as_mut().unwrap().profiles.iter_mut().for_each(|p| p.is_current = p.sector == 1);
+        assert_eq!(view.macro_on(&spec, 3), None);
+        let mut view = onboard_view(2, &["Left click", "Right click", "Middle click", "Back"]);
+        view.library().set_used(&place, Some(7));
+        assert_eq!(view.macro_on(&spec, 3), None);
+    }
+
+    #[test]
+    fn a_macro_edited_while_the_app_was_closed_still_reaches_its_buttons() {
+        let path = std::env::temp_dir().join(format!("openmouse-outdated-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let (old, new) = (super::trigger_macro(0x68), super::trigger_macro(0x69));
+        let mut lib = super::Library::read(Some(path.clone()));
+        let id = lib.put(None, "Macro 2", new.clone());
+        for place in ["game/046d:c54f/8", "@host/046d:c54f/16", "gone/046d:c54f/8"] {
+            lib.set_used(place, Some(id));
+        }
+        let mut view = onboard_view(2, &["Left click"]);
+        view.macros.lib = Some(lib);
+        let holding = |control: u16, body: &super::TakeoverMacro| crate::profiles::GameProfile { button_macros: [(control, body.clone())].into(), ..Default::default() };
+        view.profiles.set("game", "046d:c54f", holding(8, &old), false);
+        view.profiles.set(super::HOST_PROFILE, "046d:c54f", holding(16, &new), false);
+        assert_eq!(view.outdated_places(), [("game/046d:c54f/8".to_string(), new)]);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn in_host_mode_back_and_forward_take_macros_the_app_plays() {
+        let panel = |takeover: bool| super::json!({
+            "slots": [], "buttons": [{ "value": 3, "label": "Button 4" }], "maxSteps": 10, "modifiers": true, "mouse": false, "readable": false, "warning": null,
+            "note": "Stored on the mouse.", "takeover": takeover, "inline": true, "gameButtons": [{ "value": 8, "label": "Back" }, { "value": 16, "label": "Forward" }],
+        });
+        let mut view = onboard_view(2, &["Left click", "Right click", "Middle click", "Back"]);
+        let set = |view: &mut super::AppView, mode: &str, takeover: bool| {
+            let super::TileStatus::Connected(r) = &mut view.devices.tiles[0].status else { unreachable!() };
+            r.mode = Some(mode.into());
+            r.tabs.macros = serde_json::from_value(panel(takeover)).ok();
+            r.clone()
+        };
+        let r = set(&mut view, "Onboard", false);
+        let spec = view.button_macro_spec(&r).unwrap();
+        assert!(!spec.takeover);
+        assert_eq!(view.place(&spec, 3).as_deref(), Some("046d:c54f/2/3"));
+        let r = set(&mut view, "Host", false);
+        let spec = view.button_macro_spec(&r).unwrap();
+        assert_eq!((spec.takeover, spec.note.as_str()), (true, "Plays while OpenMouse is running."));
+        assert_eq!([2, 3, 4].map(|row| row_target(&spec, row)), [None, Some(8), Some(16)]);
+        assert_eq!(view.place(&spec, 8).as_deref(), Some("@host/046d:c54f/8"));
+        assert!(!view.has_takeover_macro(8));
+        let body = super::trigger_macro(0x68);
+        let host = crate::profiles::GameProfile { button_macros: [(8, body)].into(), ..Default::default() };
+        view.profiles.set(super::HOST_PROFILE, "046d:c54f", host, false);
+        assert!(view.has_takeover_macro(8) && !view.has_takeover_macro(16));
+        assert_eq!(super::split_place("@host/046d:c54f/8"), Some((Some("@host"), "046d:c54f", 8)));
+        let r = set(&mut view, "Host", true);
+        let spec = view.button_macro_spec(&r).unwrap();
+        assert_eq!(view.place(&spec, 195).as_deref(), Some("046d:c54f/195"));
+        assert!(!view.has_takeover_macro(8));
+    }
+
+    #[test]
+    fn a_place_tells_the_game_and_take_over_buttons_from_the_ones_on_the_mouse() {
+        assert_eq!(super::split_place("steam-730/046d:c54f/8"), Some((Some("steam-730"), "046d:c54f", 8)));
+        assert_eq!(super::split_place("046d:b034/195"), Some((None, "046d:b034", 195)));
+        assert_eq!(super::split_place("046d:c54f/1/3"), None);
+    }
+
+    #[test]
+    fn a_wait_at_the_start_takes_no_step_and_both_parts_on_the_mouse_share_the_limit() {
+        let spec = |takeover| MacroPanel { max_steps: 4, ..spec(takeover) };
+        let wait = || crate::macro_runner::player::Step { key: super::PAUSE.into(), down: false, delay: 300 };
+        let mut editor = MacroEditor { steps: vec![wait()], mode: Some(Mode::Sequence), ..Default::default() };
+        editor.record("A", &[], &spec(false));
+        editor.record("B", &[], &spec(false));
+        assert_eq!((editor.count(&spec(false)), editor.steps.len()), (4, 5));
+        assert!(editor.error.is_none());
+        editor.parts[0] = std::mem::take(&mut editor.steps);
+        editor.part = 2;
+        assert_eq!((editor.count(&spec(false)), editor.count(&spec(true))), (4, 0));
+        editor.record("C", &[], &spec(false));
+        assert!(editor.error.is_some() && editor.steps.is_empty());
+        editor.record("C", &[], &spec(true));
+        assert!(editor.error.is_none());
     }
 
     #[test]
@@ -992,7 +1360,7 @@ mod tests {
     #[test]
     fn a_recorded_combination_wraps_the_key_in_its_modifiers() {
         let mut editor = MacroEditor::default();
-        editor.record("C", &["Ctrl", "Shift"], 30);
+        editor.record("C", &["Ctrl", "Shift"], &spec(true));
         let shape: Vec<(String, bool)> = editor.steps.iter().map(|s| (s.key.clone(), s.down)).collect();
         let want = [("Ctrl", true), ("Shift", true), ("C", true), ("C", false), ("Shift", false), ("Ctrl", false)];
         assert_eq!(shape, want.map(|(k, d)| (k.to_string(), d)));
@@ -1000,10 +1368,34 @@ mod tests {
     }
 
     #[test]
+    fn a_dragged_delay_moves_after_the_key_it_lands_on_and_adds_to_its_wait() {
+        let mut editor = MacroEditor::default();
+        editor.delay = Some(0);
+        editor.record("A", &[], &spec(true));
+        editor.record("B", &[], &spec(true));
+        editor.steps[1].delay = 100;
+        editor.steps[2].delay = 5;
+        assert_eq!(editor.move_delay(1, Some(2)), Some(2));
+        assert_eq!(editor.steps.iter().map(|s| s.delay).collect::<Vec<_>>(), [0, 0, 105, 0]);
+        assert_eq!(editor.move_delay(2, Some(0)), Some(0));
+        assert_eq!(editor.steps.iter().map(|s| s.delay).collect::<Vec<_>>(), [105, 0, 0, 0]);
+        assert_eq!(editor.move_delay(0, Some(9)), None);
+        assert_eq!(editor.steps[0].delay, 105);
+        assert_eq!(editor.move_delay(0, None), Some(0));
+        assert!(super::is_pause(&editor.steps[0]));
+        assert_eq!(editor.steps.iter().map(|s| s.delay).collect::<Vec<_>>(), [105, 0, 0, 0, 0]);
+        assert_eq!(editor.move_delay(0, None), None);
+        assert_eq!(editor.move_delay(0, Some(2)), Some(1));
+        let left: Vec<(&str, u32)> = editor.steps.iter().map(|s| (s.key.as_str(), s.delay)).collect();
+        assert_eq!(left, [("A", 0), ("A", 105), ("B", 0), ("B", 0)]);
+    }
+
+    #[test]
     fn a_full_macro_refuses_more_rather_than_cutting_a_key_in_half() {
         let mut editor = MacroEditor::default();
-        editor.record("A", &[], 3);
-        editor.record("B", &[], 3);
+        let small = MacroPanel { max_steps: 3, ..spec(true) };
+        editor.record("A", &[], &small);
+        editor.record("B", &[], &small);
         assert_eq!(editor.steps.len(), 2);
         assert!(editor.error.is_some());
     }

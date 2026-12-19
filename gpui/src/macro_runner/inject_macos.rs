@@ -1,15 +1,25 @@
-use super::inject::KeyEvent;
+use super::inject::{KeyEvent, BACK, FORWARD};
 use super::keymap::{mac_key, usage_of_mac_key};
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicPtr, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 type EventRef = *mut c_void;
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Point {
+    x: f64,
+    y: f64,
+}
 type TapCallback = extern "C" fn(*mut c_void, u32, EventRef, *mut c_void) -> EventRef;
 
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
     fn CGEventCreateKeyboardEvent(source: *const c_void, keycode: u16, down: bool) -> EventRef;
+    fn CGEventCreate(source: *const c_void) -> EventRef;
+    fn CGEventGetLocation(event: EventRef) -> Point;
+    fn CGEventCreateMouseEvent(source: *const c_void, kind: u32, position: Point, button: u32) -> EventRef;
+    fn CGEventSetIntegerValueField(event: EventRef, field: u32, value: i64);
     fn CGEventSetFlags(event: EventRef, flags: u64);
     fn CGEventPost(tap: u32, event: EventRef);
     fn CGEventGetIntegerValueField(event: EventRef, field: u32) -> i64;
@@ -45,6 +55,10 @@ const HID_TAP: u32 = 0;
 const SESSION_TAP: u32 = 1;
 const KEY_DOWN: u32 = 10;
 const KEY_UP: u32 = 11;
+const OTHER_MOUSE_DOWN: u32 = 25;
+const OTHER_MOUSE_UP: u32 = 26;
+const CENTER_BUTTON: u32 = 2;
+const BUTTON_FIELD: u32 = 3;
 const TAP_DISABLED_BY_TIMEOUT: u32 = 0xffff_fffe;
 const TAP_DISABLED_BY_INPUT: u32 = 0xffff_ffff;
 const KEYCODE_FIELD: u32 = 9;
@@ -64,14 +78,38 @@ fn modifier_flag(usage: u8) -> u64 {
     }
 }
 
+fn click_side(button: i64, down: bool) {
+    unsafe {
+        let here = CGEventCreate(std::ptr::null());
+        if here.is_null() {
+            return;
+        }
+        let position = CGEventGetLocation(here);
+        CFRelease(here);
+        let kind = if down { OTHER_MOUSE_DOWN } else { OTHER_MOUSE_UP };
+        let click = CGEventCreateMouseEvent(std::ptr::null(), kind, position, CENTER_BUTTON);
+        if click.is_null() {
+            return;
+        }
+        CGEventSetIntegerValueField(click, BUTTON_FIELD, button);
+        CGEventPost(HID_TAP, click);
+        CFRelease(click);
+    }
+}
+
 pub fn send(event: KeyEvent) {
-    let Some(code) = mac_key(event.usage) else {
+    match event.usage {
+        BACK => return click_side(3, event.down),
+        FORWARD => return click_side(4, event.down),
+        _ => {}
+    }
+    let Some((usage, code)) = u8::try_from(event.usage).ok().and_then(|usage| Some((usage, mac_key(usage)?))) else {
         crate::logging::log(&format!("[macros] key 0x{:02x} cannot be pressed on macOS", event.usage));
         return;
     };
     let flags = {
         let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
-        let flag = modifier_flag(event.usage);
+        let flag = modifier_flag(usage);
         if event.down {
             *held |= flag;
         } else {

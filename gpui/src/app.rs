@@ -169,6 +169,7 @@ pub struct AppView {
     profile_editor: Option<String>,
     /// One per (game, device) whose profile is currently in control.
     profile_overrides: Vec<ProfileOverride>,
+    lent_to_game: std::collections::BTreeMap<String, String>,
     focused_game: Option<String>,
     /// Bumped on every focus change; a debounced focus settle only applies
     /// while its generation is still current (see `set_focused_game`).
@@ -370,6 +371,7 @@ impl AppView {
             profiles: Default::default(),
             profile_editor: None,
             profile_overrides: Vec::new(),
+            lent_to_game: Default::default(),
             focused_game: None,
             focus_gen: 0,
             profile_inflight: Vec::new(),
@@ -479,6 +481,7 @@ impl AppView {
         view.watch_devices(cx);
         view.watch_battery(cx);
         view.watch_wakes(cx);
+        view.refresh_macro_library(cx);
         cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
             let Ok(()) = this.update(cx, |v: &mut Self, cx| {
@@ -584,6 +587,7 @@ impl AppView {
             crate::activity::ACTIVITY.set_active(active);
             this.devices.button_mods = Default::default();
             if active {
+                this.refresh_macro_library(cx);
                 this.scan_devices(cx);
             }
         }));
@@ -631,6 +635,7 @@ impl Default for AppView {
             profiles: Default::default(),
             profile_editor: None,
             profile_overrides: Vec::new(),
+            lent_to_game: Default::default(),
             focused_game: None,
             focus_gen: 0,
             profile_inflight: Vec::new(),
