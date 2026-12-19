@@ -15,8 +15,8 @@ name: Nightly
 # <gpui/Cargo.toml version>-nightly.<BUILD>.
 #
 # Triggers:
-#   schedule (03:00 UTC) build only if `main` differs from the commit in the
-#                        published latest.json (nothing new = no build).
+#   schedule (01:00 UTC / 6 PM MST) build only if `main` differs from the commit
+#                        in the published latest.json (nothing new = no build).
 #   manual              always builds; `force` is accepted for symmetry and
 #                       makes the intent explicit.
 #
@@ -25,7 +25,7 @@ name: Nightly
 # the newest stable release.
 on:
   schedule:
-    - cron: "0 3 * * *"
+    - cron: "0 1 * * *"
   workflow_dispatch:
     inputs:
       force:
