@@ -233,10 +233,16 @@ fn show_kind(
         let _ = old.update(cx, |_, window, _| window.remove_window());
     }
 
-    // Off macOS the position comes from the display's visible bounds (which
-    // exclude the taskbar); on macOS `configure_overlay` places it after opening.
-    let origin = cx
-        .primary_display()
+    // Off macOS the position comes from the active window's display (falling
+    // back to the primary display) so the toast opens directly on the monitor
+    // the user is on — important for mixed-DPI multi-monitor setups on Windows
+    // and X11/Wayland on Linux.
+    let display = cx
+        .active_window()
+        .and_then(|handle| handle.update(cx, |_, window, cx| window.display(cx)).ok().flatten())
+        .or_else(|| cx.primary_display());
+    let display_id = display.as_ref().map(|d| d.id());
+    let origin = display
         .map(|display| {
             let area = display.visible_bounds();
             let (w, h) = (px(WIDTH), px(HEIGHT));
@@ -258,6 +264,7 @@ fn show_kind(
             origin,
             size: size(px(WIDTH), px(HEIGHT)),
         })),
+        display_id,
         titlebar: None,
         focus: false,
         show: true,
