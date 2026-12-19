@@ -155,6 +155,14 @@ struct StoredSettings {
     /// Percentage at or below which a low-battery alert fires.
     #[serde(default = "default_low_battery_threshold")]
     low_battery_threshold: u8,
+    #[serde(default)]
+    battery_autopilot_enabled: bool,
+    #[serde(default = "default_autopilot_threshold")]
+    autopilot_low_battery_threshold: u8,
+    #[serde(default = "default_autopilot_saver_hz")]
+    autopilot_saver_polling_hz: u32,
+    #[serde(default = "default_true")]
+    autopilot_notifications: bool,
     /// Check for new releases automatically at startup and every 6 hours.
     #[serde(default = "default_true")]
     auto_check_updates: bool,
@@ -183,6 +191,14 @@ fn default_tray_battery_theme() -> String {
 }
 fn default_low_battery_threshold() -> u8 {
     20
+}
+
+fn default_autopilot_threshold() -> u8 {
+    20
+}
+
+fn default_autopilot_saver_hz() -> u32 {
+    500
 }
 fn default_obs_theme() -> String {
     "card".to_string()
@@ -247,6 +263,10 @@ impl Default for StoredSettings {
             low_battery_alert: true,
             full_charge_alert: true,
             low_battery_threshold: default_low_battery_threshold(),
+            battery_autopilot_enabled: false,
+            autopilot_low_battery_threshold: default_autopilot_threshold(),
+            autopilot_saver_polling_hz: default_autopilot_saver_hz(),
+            autopilot_notifications: true,
             auto_check_updates: true,
             plugins: BTreeMap::new(),
             rescue_hotkey: true,
@@ -306,6 +326,10 @@ pub struct Settings {
     pub low_battery_alert: bool,
     pub full_charge_alert: bool,
     pub low_battery_threshold: u8,
+    pub battery_autopilot_enabled: bool,
+    pub autopilot_low_battery_threshold: u8,
+    pub autopilot_saver_polling_hz: u32,
+    pub autopilot_notifications: bool,
     pub auto_check_updates: bool,
     pub plugins: BTreeMap<String, crate::plugins::PluginConfig>,
     pub rescue_hotkey: bool,
@@ -421,6 +445,10 @@ impl Settings {
             low_battery_alert: stored.low_battery_alert,
             full_charge_alert: stored.full_charge_alert,
             low_battery_threshold: stored.low_battery_threshold.clamp(5, 50),
+            battery_autopilot_enabled: stored.battery_autopilot_enabled,
+            autopilot_low_battery_threshold: stored.autopilot_low_battery_threshold.clamp(10, 40),
+            autopilot_saver_polling_hz: stored.autopilot_saver_polling_hz.clamp(125, 1000),
+            autopilot_notifications: stored.autopilot_notifications,
             auto_check_updates: stored.auto_check_updates,
             plugins,
             rescue_hotkey: stored.rescue_hotkey,
@@ -485,6 +513,10 @@ impl Settings {
             low_battery_alert: self.low_battery_alert,
             full_charge_alert: self.full_charge_alert,
             low_battery_threshold: self.low_battery_threshold,
+            battery_autopilot_enabled: self.battery_autopilot_enabled,
+            autopilot_low_battery_threshold: self.autopilot_low_battery_threshold,
+            autopilot_saver_polling_hz: self.autopilot_saver_polling_hz,
+            autopilot_notifications: self.autopilot_notifications,
             auto_check_updates: self.auto_check_updates,
             plugins: self.plugins.clone(),
             rescue_hotkey: self.rescue_hotkey,

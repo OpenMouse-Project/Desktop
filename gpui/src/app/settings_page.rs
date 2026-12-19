@@ -179,6 +179,17 @@ impl AppView {
                     this.refresh_tray_battery();
                 } else if switch_id == "tray-estimate-switch" {
                     this.settings.tray_battery_estimate = *enabled;
+                } else if switch_id == "autopilot-switch" {
+                    this.settings.battery_autopilot_enabled = *enabled;
+                    this.settings.save();
+                    this.reconcile_battery_autopilot(cx);
+                    cx.notify();
+                    return;
+                } else if switch_id == "autopilot-notify-switch" {
+                    this.settings.autopilot_notifications = *enabled;
+                    if *enabled {
+                        this.notify_autopilot("Battery Autopilot notifications are on.".to_string(), cx);
+                    }
                     this.refresh_tray_battery();
                 } else if switch_id == "tray-pin-switch" {
                     this.settings.tray_pinned = *enabled;
@@ -601,18 +612,160 @@ impl AppView {
             self.settings.rescue_hotkey,
             cx,
         );
-        settings_card(cx).child(self.render_switch_row(
-            "instant-apply-switch",
-            IconName::Zap,
-            "Apply changes instantly",
-            "On: every change is written to the mouse as you make it. Off: changes are held until you press Apply Changes in the bar at the bottom.",
-            self.settings.instant_apply,
-            cx,
-        ))
-        .child(settings_divider(cx))
-        .child(sound)
-        .child(settings_divider(cx))
-        .child(rescue)
+        let behavior_card = settings_card(cx)
+            .child(self.render_switch_row(
+                "instant-apply-switch",
+                IconName::Zap,
+                "Apply changes instantly",
+                "On: every change is written to the mouse as you make it. Off: changes are held until you press Apply Changes in the bar at the bottom.",
+                self.settings.instant_apply,
+                cx,
+            ))
+            .child(settings_divider(cx))
+            .child(sound)
+            .child(settings_divider(cx))
+            .child(rescue);
+
+        let reset_btn = self.settings.battery_autopilot_enabled.then(|| {
+            Button::new("autopilot-reset")
+                .ghost()
+                .compact()
+                .icon(IconName::RotateCcw)
+                .tooltip(crate::i18n::t("Reset to recommended defaults"))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.auto_configure_autopilot(cx);
+                }))
+        });
+
+        let mut autopilot_card = settings_card(cx).child(
+            settings_row(
+                IconName::BatteryCharging,
+                "Battery Autopilot",
+                "Automatically step down polling rate on low battery, then restore once charging or recharged.",
+                cx,
+            )
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap_2()
+                    .children(reset_btn)
+                    .child(
+                        Switch::new("autopilot-switch")
+                            .checked(self.settings.battery_autopilot_enabled)
+                            .on_change(cx.listener(|this, enabled: &bool, _, cx| {
+                                if *enabled {
+                                    this.auto_configure_autopilot(cx);
+                                } else {
+                                    this.settings.battery_autopilot_enabled = false;
+                                    this.settings.save();
+                                    this.reconcile_battery_autopilot(cx);
+                                    cx.notify();
+                                }
+                            })),
+                    ),
+            ),
+        );
+
+        if self.settings.battery_autopilot_enabled {
+            let mut threshold_chips = segmented(cx);
+            for level in [15u8, 20, 25, 30] {
+                threshold_chips = threshold_chips.child(self.chip(
+                    format!("autopilot-thresh-{level}"),
+                    format!("{level}%"),
+                    self.settings.autopilot_low_battery_threshold == level,
+                    cx,
+                    move |this, cx| {
+                        this.settings.autopilot_low_battery_threshold = level;
+                        this.settings.save();
+                        this.reconcile_battery_autopilot(cx);
+                        cx.notify();
+                    },
+                ));
+            }
+
+            let mut saver_chips = segmented(cx);
+            for hz in [250u32, 500, 1000] {
+                saver_chips = saver_chips.child(self.chip(
+                    format!("autopilot-saver-{hz}"),
+                    format!("{hz} Hz"),
+                    self.settings.autopilot_saver_polling_hz == hz,
+                    cx,
+                    move |this, cx| {
+                        this.settings.autopilot_saver_polling_hz = hz;
+                        this.settings.save();
+                        this.reconcile_battery_autopilot(cx);
+                        cx.notify();
+                    },
+                ));
+            }
+
+            let test_btn = Button::new("test-autopilot-notify")
+                .compact()
+                .label(crate::i18n::t("Test"))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    let name = this
+                        .active_battery_mouse_name()
+                        .unwrap_or_else(|| crate::i18n::t("Wireless Mouse").to_string());
+                    let hz = this.settings.autopilot_saver_polling_hz;
+                    let pct = this.settings.autopilot_low_battery_threshold;
+                    this.notify_autopilot(format!("Battery Autopilot · {name} → {hz} Hz ({pct}%)"), cx);
+                }));
+
+            autopilot_card = autopilot_card
+                .child(settings_divider(cx))
+                .child(settings_row(
+                    IconName::BatteryLow,
+                    "Low-battery trigger",
+                    "Step down to the power-saver polling rate when battery drops to or below this level.",
+                    cx,
+                ))
+                .child(h_flex().pl(px(ROW_INDENT)).child(threshold_chips))
+                .child(settings_divider(cx))
+                .child(settings_row(
+                    IconName::Gauge,
+                    "Power-saver polling rate",
+                    "Polling rate used while in low-battery power saver mode.",
+                    cx,
+                ))
+                .child(h_flex().pl(px(ROW_INDENT)).child(saver_chips))
+                .child(settings_divider(cx))
+                .child(
+                    settings_row(
+                        IconName::Bell,
+                        "Autopilot notifications",
+                        "Show an on-screen toast whenever Battery Autopilot changes or restores polling rate.",
+                        cx,
+                    )
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap_2()
+                            .child(test_btn)
+                            .child(
+                                Switch::new("autopilot-notify-switch")
+                                    .checked(self.settings.autopilot_notifications)
+                                    .on_change(cx.listener(|this, enabled: &bool, _, cx| {
+                                        this.settings.autopilot_notifications = *enabled;
+                                        this.settings.save();
+                                        if *enabled {
+                                            this.notify_autopilot(
+                                                "Battery Autopilot notifications are on.".to_string(),
+                                                cx,
+                                            );
+                                        }
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
+                );
+        }
+
+        div()
+            .flex()
+            .flex_col()
+            .gap_5()
+            .child(settings_group("Device behavior", behavior_card, cx))
+            .child(settings_group("Battery Autopilot", autopilot_card, cx))
     }
 
     fn render_notifications_card(&self, cx: &mut Context<Self>) -> Div {
@@ -874,6 +1027,7 @@ impl AppView {
             (2, IconName::Zap, "Apply changes instantly", "Write changes to the mouse as you make them.", "instant save staged"),
             (2, IconName::Volume2, "Sound when a change is saved", "Play a quiet chime once your mouse accepts a change.", "audio chime"),
             (2, IconName::RotateCcw, "Left-click rescue shortcut", "Global shortcut to give a remapped left button its click back.", "hotkey unbind recover"),
+            (2, IconName::BatteryCharging, "Battery Autopilot", "Automatically step down polling rate on desktop or low battery.", "autopilot power saver throttle polling hz auto configure"),
             (3, IconName::BatteryMedium, "Show battery in system tray", "Display the active wireless mouse's battery in the tray.", "taskbar icon"),
             (3, IconName::Pin, "Keep the icon on the taskbar", "Show the tray icon next to the clock.", "pin taskbar windows"),
             (3, IconName::Clock, "Show time left in the battery tooltip", "Add hours of use left or time until full to the tooltip.", "estimate eta"),
