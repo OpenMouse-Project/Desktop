@@ -45,6 +45,96 @@ pub(super) fn themed_discord(color: Hsla) -> std::sync::Arc<Image> {
     image
 }
 
+/// Cached starry crescent-moon SVG for the top-right of the sidebar on Nightly
+/// builds, tinted to the active theme's foreground and accent colours.
+fn nightly_sky_svg(fg: Hsla, accent: Hsla) -> std::sync::Arc<Image> {
+    static CACHE: std::sync::Mutex<Vec<((u32, u32), std::sync::Arc<Image>)>> =
+        std::sync::Mutex::new(Vec::new());
+    let to_hex = |c: Hsla| -> u32 {
+        let rgba: Rgba = c.into();
+        ((rgba.r * 255.0).round() as u32) << 16
+            | ((rgba.g * 255.0).round() as u32) << 8
+            | ((rgba.b * 255.0).round() as u32)
+    };
+    let key = (to_hex(fg), to_hex(accent));
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, image)) = cache.iter().find(|(k, _)| *k == key) {
+        return image.clone();
+    }
+    let fg_hex = format!("#{:06X}", key.0);
+    let ac_hex = format!("#{:06X}", key.1);
+    let svg = format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 220 64" fill="none">
+  <defs>
+    <radialGradient id="glow" cx="88%" cy="22%" r="65%">
+      <stop offset="0%" stop-color="{ac}" stop-opacity="0.30"/>
+      <stop offset="55%" stop-color="{ac}" stop-opacity="0.09"/>
+      <stop offset="100%" stop-color="{ac}" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="moonGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="{fg}" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="{fg}" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="220" height="64" fill="url(#glow)"/>
+  <circle cx="196" cy="20" r="16" fill="url(#moonGlow)"/>
+  <path d="M201.5 13.8a7.4 7.4 0 1 0 3.7 11.4 6.1 6.1 0 0 1-3.7-11.4Z" fill="{fg}" fill-opacity="0.58"/>
+  <path d="M178 13l.9 2.4 2.4.9-2.4.9-.9 2.4-.9-2.4-2.4-.9 2.4-.9.9-2.4Z" fill="{fg}" fill-opacity="0.50"/>
+  <path d="M153 26l.65 1.7 1.7.65-1.7.65-.65 1.7-.65-1.7-1.7-.65 1.7-.65.65-1.7Z" fill="{ac}" fill-opacity="0.65"/>
+  <path d="M188 38l.55 1.4 1.4.55-1.4.55-.55 1.4-.55-1.4-1.4-.55 1.4-.55.55-1.4Z" fill="{fg}" fill-opacity="0.34"/>
+  <circle cx="166" cy="11" r="0.9" fill="{fg}" fill-opacity="0.42"/>
+  <circle cx="141" cy="14" r="0.8" fill="{fg}" fill-opacity="0.28"/>
+  <circle cx="122" cy="18" r="0.7" fill="{fg}" fill-opacity="0.20"/>
+  <circle cx="102" cy="11" r="0.65" fill="{fg}" fill-opacity="0.14"/>
+  <circle cx="171" cy="29" r="0.85" fill="{fg}" fill-opacity="0.30"/>
+  <circle cx="132" cy="34" r="0.7" fill="{fg}" fill-opacity="0.18"/>
+  <circle cx="160" cy="43" r="0.65" fill="{fg}" fill-opacity="0.16"/>
+  <circle cx="209" cy="34" r="0.8" fill="{ac}" fill-opacity="0.48"/>
+  <circle cx="185" cy="9" r="0.75" fill="{fg}" fill-opacity="0.35"/>
+  <circle cx="211" cy="10" r="0.65" fill="{fg}" fill-opacity="0.25"/>
+</svg>"##,
+        fg = fg_hex,
+        ac = ac_hex,
+    );
+    let image = std::sync::Arc::new(Image::from_bytes(ImageFormat::Svg, svg.into_bytes()));
+    cache.push((key, image.clone()));
+    image
+}
+
+/// Subtle starry night-sky header overlay rendered at the top of the sidebar
+/// backdrop on Nightly builds.
+pub(super) fn render_nightly_sidebar_sky(
+    collapsed: bool,
+    fg: Hsla,
+    accent: Hsla,
+) -> Option<AnyElement> {
+    if !crate::channel::is_nightly() {
+        return None;
+    }
+    let sky = div()
+        .absolute()
+        .top(px(0.))
+        .left(px(0.))
+        .right(px(0.))
+        .h(px(64.))
+        .bg(linear_gradient(
+            180.,
+            linear_color_stop(Hsla { a: 0.14, ..accent }, 0.0),
+            linear_color_stop(Hsla { a: 0.0, ..accent }, 1.0),
+        ))
+        .when(!collapsed, |el| {
+            el.child(
+                img(ImageSource::Image(nightly_sky_svg(fg, accent)))
+                    .absolute()
+                    .top(px(0.))
+                    .right(px(0.))
+                    .w(px(220.))
+                    .h(px(64.)),
+            )
+        });
+    Some(sky.into_any_element())
+}
+
 impl AppView {
     /// One nav row: icon and label, styled according to the theme's `nav_style`.
     pub(super) fn nav_row(&self, id: &'static str, icon: IconName, label: &str, active: bool, collapsed: bool, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -315,10 +405,6 @@ impl AppView {
     }
 
     pub(super) fn render_titlebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        // Badge fade mirrors the theme-transition feel: 380ms in `App.css`
-        // is the full-theme swap; a hover reveal reads better faster.
-        const BADGE_FADE: Duration = Duration::from_millis(160);
-        let hovered = self.badge_hovered;
         let collapsed = self.sidebar_collapsed;
         // The sidebar toggle lives here, just after the window buttons.
         let toggle = Button::new("toggle-sidebar")
@@ -331,66 +417,18 @@ impl AppView {
                 this.sidebar_collapsed = !this.sidebar_collapsed;
                 cx.notify();
             }));
-        let badge_label = match release_stage(APP_VERSION) {
-            "Public" => format!("v{APP_VERSION}"),
-            "Nightly" => format!("v{APP_VERSION} · {}", crate::i18n::t("Nightly").to_uppercase()),
-            stage => crate::i18n::tf("v{version} · {stage}", &[("version", APP_VERSION), ("stage", crate::i18n::t(stage))]),
-        };
         let fg = cx.theme().foreground;
-        let border = cx.theme().border;
-        let nightly = crate::channel::is_nightly();
-        let badge_base = div()
-            .text_xs()
-            .px_1p5()
-            .py_0p5()
-            .rounded_full()
-            .border_1()
-            .child(badge_label);
-        // A Nightly build says so at all times (amber, not hover-only), so it is
-        // never mistaken for a Stable install in a screenshot or bug report.
-        let badge: AnyElement = if nightly {
-            let amber = nightly_tone();
-            badge_base
-                .font_weight(FontWeight::SEMIBOLD)
-                .border_color(Hsla { a: 0.55, ..amber })
-                .bg(Hsla { a: 0.16, ..amber })
-                .text_color(fg)
-                .into_any_element()
-        } else {
-            badge_base
-                .border_color(Hsla { a: 0.35, ..border })
-                .bg(Hsla { a: 0.08, ..fg })
-                .text_color(cx.theme().muted_foreground)
-                .when(!hovered, |this| this.invisible())
-                .with_animation(
-                    ElementId::NamedInteger("title-badge".into(), hovered as u64),
-                    Animation::new(BADGE_FADE).with_easing(gpui_kit::base::animation::ease_out_cubic),
-                    move |this, delta| {
-                        // Fade + slight rise on enter, reversed on exit
-                        // via the keyed id retargeting the animation.
-                        let progress = if hovered { delta } else { 1.0 - delta };
-                        this.opacity(progress).top(px(-4.0 * (1.0 - progress)))
-                    },
-                )
-                .into_any_element()
-        };
         let brand = h_flex()
             .id("title-brand")
             .items_center()
-            .gap_2()
             .px_1()
-            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                this.badge_hovered = *hovered;
-                cx.notify();
-            }))
             .child(
                 div()
                     .text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(fg)
                     .child("OpenMouse Desktop"),
-            )
-            .child(badge);
+            );
         // The kit's bar is a Windows caption (drag) region, which turns clicks
         // into window moves; occluding it makes the toggle a normal client hit.
         // Collapsed, the sidebar strip is narrower than the name, so the text
