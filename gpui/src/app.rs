@@ -196,6 +196,9 @@ pub struct AppView {
     macros: macro_panel::MacroEditor,
     text_controls: text_controls::TextControls,
     battery: battery::BatteryLog,
+    /// Original polling rate (Hz) saved per device key before Battery Autopilot
+    /// stepped it down, so it can be restored when charging or entering a game.
+    autopilot_saved_polling: std::collections::HashMap<String, u32>,
     usb_map: usb_map_page::UsbMapState,
     conflicting_apps: Vec<crate::conflict_apps::ConflictingApp>,
     conflict_alert_dismissed: bool,
@@ -387,6 +390,7 @@ impl AppView {
             macros: Default::default(),
             text_controls: Default::default(),
             battery: battery::BatteryLog::load(),
+            autopilot_saved_polling: std::collections::HashMap::new(),
             usb_map: Default::default(),
             conflicting_apps: Vec::new(),
             conflict_alert_dismissed: false,
@@ -647,6 +651,7 @@ impl Default for AppView {
             macros: Default::default(),
             text_controls: Default::default(),
             battery: battery::BatteryLog::load(),
+            autopilot_saved_polling: std::collections::HashMap::new(),
             usb_map: Default::default(),
             conflicting_apps: Vec::new(),
             conflict_alert_dismissed: false,

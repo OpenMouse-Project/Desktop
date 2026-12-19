@@ -45,6 +45,8 @@ pub(super) struct BatterySample {
     pub(super) full: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) used: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) polling_hz: Option<u32>,
 }
 
 #[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
@@ -244,6 +246,29 @@ impl BatteryLog {
     /// Keeps a reading if the level moved, charging or full changed, the device
     /// just woke from sleep, or the last reading is old. Says whether it was kept.
     #[allow(clippy::too_many_arguments)]
+    /// Records a battery sample and tags the latest entry with `polling_hz`
+    /// when known, enabling per-polling-rate drain breakdowns.
+    pub(super) fn record_sample_with_polling(
+        &mut self,
+        key: &str,
+        at: u64,
+        percent: f64,
+        charging: bool,
+        full: bool,
+        after_sleep: bool,
+        used_total: Option<u64>,
+        polling_hz: Option<u32>,
+    ) -> bool {
+        let recorded = self.record_sample(key, at, percent, charging, full, after_sleep, used_total);
+        if recorded && polling_hz.is_some() {
+            if let Some(last) = self.samples.get_mut(key).and_then(|q| q.back_mut()) {
+                last.polling_hz = polling_hz;
+            }
+            self.save();
+        }
+        recorded
+    }
+
     pub(super) fn record_sample(
         &mut self,
         key: &str,
@@ -282,6 +307,7 @@ impl BatteryLog {
                 after_sleep,
                 full,
                 used: used.map(|secs| u32::try_from(secs).unwrap_or(u32::MAX)),
+                polling_hz: None,
             });
             while history.len() > MAX_SAMPLES {
                 history.pop_front();
@@ -775,6 +801,44 @@ fn band_secs(bands: &[Option<f64>; 10], band: usize) -> Option<f64> {
 
 /// Computes drain/charge rates, estimated time remaining or to full, and
 /// last-charged time from recorded samples.
+/// Computes average drain rate (`%/hr`) per polling rate from consecutive
+/// discharging samples tagged with the same `polling_hz`. Requires at least
+/// 15 minutes and 1% total drop per rate so noisy bursts are ignored.
+fn drain_by_polling_rate(samples: &[BatterySample]) -> Vec<(u32, f64)> {
+    let mut totals: std::collections::BTreeMap<u32, (f64, f64)> = std::collections::BTreeMap::new();
+    for pair in samples.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        if a.charging || b.charging || a.full || b.full || b.after_sleep {
+            continue;
+        }
+        let (Some(ha), Some(hb)) = (a.polling_hz, b.polling_hz) else { continue };
+        if ha != hb {
+            continue;
+        }
+        let dt = b.at.saturating_sub(a.at);
+        if dt == 0 || dt > 3600 {
+            continue;
+        }
+        let drop = a.percent - b.percent;
+        if drop < 0.0 || drop > 25.0 {
+            continue;
+        }
+        let entry = totals.entry(ha).or_insert((0.0, 0.0));
+        entry.0 += drop;
+        entry.1 += dt as f64;
+    }
+    totals
+        .into_iter()
+        .filter_map(|(hz, (drop, secs))| {
+            if secs >= 900.0 && drop >= 1.0 {
+                Some((hz, drop / (secs / 3600.0)))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
 fn compute_battery_insights(
     samples: &[BatterySample],
     now: u64,
@@ -1044,6 +1108,168 @@ impl AppView {
                 self.notify_low_battery(&name, percent, cx);
             }
         }
+        self.reconcile_battery_autopilot(cx);
+    }
+
+    /// Shows an on-screen notification for a Battery Autopilot transition.
+    pub(super) fn notify_autopilot(&mut self, message: String, cx: &mut Context<Self>) {
+        if !self.settings.autopilot_notifications {
+            return;
+        }
+        self.overlay = crate::overlay::show(
+            cx,
+            self.overlay.take(),
+            message.into(),
+            false,
+            self.settings.overlay_corner,
+        );
+        if self.settings.overlay_sound {
+            crate::audio::play(crate::audio::Chime::Success);
+        }
+    }
+
+    /// Applies recommended Battery Autopilot defaults (500 Hz low-battery
+    /// saver at 20%, notifications enabled) and reconciles immediately.
+    pub(super) fn auto_configure_autopilot(&mut self, cx: &mut Context<Self>) {
+        self.settings.battery_autopilot_enabled = true;
+        self.settings.autopilot_low_battery_threshold = 20;
+        self.settings.autopilot_saver_polling_hz = 500;
+        self.settings.autopilot_notifications = true;
+        self.settings.save();
+
+        self.notify_autopilot("Battery Autopilot enabled (500 Hz ≤ 20%)".to_string(), cx);
+        self.reconcile_battery_autopilot(cx);
+        cx.notify();
+    }
+
+    /// Evaluates Battery Autopilot for every connected wireless mouse:
+    /// - Steps down polling rate on low battery (when not charging)
+    /// - Restores the saved polling rate when charging or recovered above threshold + 5%
+    pub(super) fn reconcile_battery_autopilot(&mut self, cx: &mut Context<Self>) {
+        if self.devices.writing.is_some() {
+            return;
+        }
+        let enabled = self.settings.battery_autopilot_enabled;
+        let threshold = self.settings.autopilot_low_battery_threshold;
+        let saver_hz = self.settings.autopilot_saver_polling_hz;
+
+        struct Plan {
+            key: String,
+            brand: String,
+            target_hz: u32,
+            save_original: Option<u32>,
+            clear_saved: bool,
+            notice: String,
+        }
+
+        let mut plans: Vec<Plan> = Vec::new();
+        for tile in &self.devices.tiles {
+            if tile.keyboard {
+                continue;
+            }
+            let TileStatus::Connected(r) = &tile.status else { continue };
+            if r.polling_read_only || r.polling_rates.is_empty() {
+                continue;
+            }
+            let Some(battery) = r.battery else { continue };
+            let percent = battery.round().clamp(0.0, 100.0) as u8;
+            let Some(current_hz) = r.polling_hz.map(|v| v.round() as u32) else { continue };
+            let saved = self.autopilot_saved_polling.get(&tile.key).copied();
+
+            let pick_rate = |cap: u32| -> Option<u32> {
+                r.polling_rates
+                    .iter()
+                    .map(|&v| v as u32)
+                    .filter(|&v| v <= cap)
+                    .max()
+                    .or_else(|| r.polling_rates.iter().map(|&v| v as u32).min())
+            };
+
+            if !enabled {
+                if let Some(orig) = saved {
+                    if current_hz != orig {
+                        plans.push(Plan {
+                            key: tile.key.clone(),
+                            brand: tile.brand.clone(),
+                            target_hz: orig,
+                            save_original: None,
+                            clear_saved: true,
+                            notice: format!("Battery Autopilot · {} restored to {} Hz", tile.name, orig),
+                        });
+                    } else {
+                        self.autopilot_saved_polling.remove(&tile.key);
+                    }
+                }
+                continue;
+            }
+
+            let low_battery = !r.charging && percent <= threshold;
+
+            if low_battery {
+                if let Some(target) = pick_rate(saver_hz) {
+                    if current_hz > target {
+                        plans.push(Plan {
+                            key: tile.key.clone(),
+                            brand: tile.brand.clone(),
+                            target_hz: target,
+                            save_original: saved.is_none().then_some(current_hz),
+                            clear_saved: false,
+                            notice: format!("Battery Autopilot · {} → {} Hz ({}%)", tile.name, target, percent),
+                        });
+                    }
+                }
+            } else if let Some(orig) = saved {
+                // Restore when charging or recovered above threshold + 5% hysteresis.
+                let recovered = r.charging || percent >= threshold.saturating_add(5);
+                if recovered {
+                    if current_hz != orig {
+                        plans.push(Plan {
+                            key: tile.key.clone(),
+                            brand: tile.brand.clone(),
+                            target_hz: orig,
+                            save_original: None,
+                            clear_saved: true,
+                            notice: format!("Battery Autopilot · {} restored to {} Hz", tile.name, orig),
+                        });
+                    } else {
+                        self.autopilot_saved_polling.remove(&tile.key);
+                    }
+                }
+            }
+        }
+
+        if plans.is_empty() {
+            return;
+        }
+        let service = self.hid_service();
+        for plan in plans {
+            if let Some(orig) = plan.save_original {
+                self.autopilot_saved_polling.insert(plan.key.clone(), orig);
+            }
+            if plan.clear_saved {
+                self.autopilot_saved_polling.remove(&plan.key);
+            }
+            let rx = service.write(&plan.key, &plan.brand, "pollingRate", serde_json::json!(plan.target_hz));
+            let key = plan.key;
+            let target_hz = plan.target_hz;
+            let notice = plan.notice;
+            cx.spawn(async move |view, cx| {
+                if let Ok(Ok(_)) = rx.await {
+                    let _ = view.update(cx, |v: &mut Self, cx| {
+                        for tile in &mut v.devices.tiles {
+                            if tile.key == key {
+                                if let TileStatus::Connected(r) = &mut tile.status {
+                                    r.polling_hz = Some(target_hz as f64);
+                                }
+                            }
+                        }
+                        v.notify_autopilot(notice, cx);
+                        cx.notify();
+                    });
+                }
+            })
+            .detach();
+        }
     }
 
     /// Logs the level a device's readout holds now.
@@ -1052,9 +1278,21 @@ impl AppView {
             .connected_devices()
             .into_iter()
             .find(|(k, _)| k == key)
-            .and_then(|(_, r)| r.battery.map(|level| (level, r.charging, r.full)));
-        if let Some((level, charging, full)) = reading {
-            self.battery.record_sample(key, now_unix(), level, charging, full, after_sleep, crate::active_mouse::used_secs(key));
+            .and_then(|(_, r)| {
+                r.battery
+                    .map(|level| (level, r.charging, r.full, r.polling_hz.map(|hz| hz.round() as u32)))
+            });
+        if let Some((level, charging, full, polling_hz)) = reading {
+            self.battery.record_sample_with_polling(
+                key,
+                now_unix(),
+                level,
+                charging,
+                full,
+                after_sleep,
+                crate::active_mouse::used_secs(key),
+                polling_hz,
+            );
         }
     }
 
@@ -1343,6 +1581,44 @@ impl AppView {
             (None, None) => String::new(),
         };
 
+        let autopilot_banner = self.autopilot_saved_polling.get(key).copied().map(|saved_hz| {
+            h_flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .px_3()
+                .py_1p5()
+                .rounded_md()
+                .border_1()
+                .border_color(Hsla { a: 0.35, ..accent })
+                .bg(Hsla { a: 0.10, ..accent })
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap_1p5()
+                        .child(Icon::new(IconName::BatteryCharging).size(px(14.)).text_color(accent))
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(fg)
+                                .child(format!("Battery Autopilot active · saved {saved_hz} Hz")),
+                        ),
+                )
+                .child(
+                    Button::new("autopilot-restore-now")
+                        .ghost()
+                        .compact()
+                        .label(crate::i18n::t("Restore"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.settings.battery_autopilot_enabled = false;
+                            this.settings.save();
+                            this.reconcile_battery_autopilot(cx);
+                            cx.notify();
+                        })),
+                )
+        });
+
         let header = h_flex()
             .justify_between()
             .items_center()
@@ -1390,21 +1666,38 @@ impl AppView {
                         ),
                 )
             } else {
+                let charge_samples = full_samples.iter().filter(|s| s.charging && !s.full).count();
+                let hint = if charge_samples < 2 {
+                    format!("Estimating ({charge_samples}/2 readings)")
+                } else {
+                    "Estimating · waiting for % increase".to_string()
+                };
                 Some(
                     div().flex().flex_col()
                         .gap(px(2.))
                         .child(div().text_xs().text_color(muted).child(crate::i18n::t("Status")))
                         .child(
-                            div()
-                                .text_lg()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(green)
-                                .child(crate::i18n::t("Charging")),
+                            h_flex()
+                                .items_baseline()
+                                .gap_1p5()
+                                .child(
+                                    div()
+                                        .text_lg()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(green)
+                                        .child(crate::i18n::t("Charging")),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(muted)
+                                        .child(hint),
+                                ),
                         ),
                 )
             }
-        } else {
-            insights.est_remaining_secs.map(|rem| {
+        } else if let Some(rem) = insights.est_remaining_secs {
+            Some(
                 div().flex().flex_col()
                     .gap(px(2.))
                     .child(div().text_xs().text_color(muted).child(crate::i18n::t("Est. remaining")))
@@ -1420,11 +1713,57 @@ impl AppView {
                                     .child(format_use_hours(rem, USE_SHORT)),
                             )
                             .child(div().text_xs().text_color(muted).child(crate::i18n::t("of use"))),
-                    )
-            })
+                    ),
+            )
+        } else {
+            let discharge_samples = full_samples.iter().filter(|s| !s.charging && !s.full).count();
+            let hint = if discharge_samples < 4 {
+                format!("{discharge_samples}/4 readings")
+            } else {
+                "Waiting for battery drop".to_string()
+            };
+            Some(
+                div().flex().flex_col()
+                    .gap(px(2.))
+                    .child(div().text_xs().text_color(muted).child(crate::i18n::t("Est. remaining")))
+                    .child(
+                        h_flex()
+                            .items_baseline()
+                            .gap_1p5()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(fg)
+                                    .child(crate::i18n::t("Calculating…")),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(muted)
+                                    .child(hint),
+                            ),
+                    ),
+            )
         };
 
         let mut secondary_stats: Vec<Div> = Vec::new();
+        for (hz, rate) in drain_by_polling_rate(&full_samples).into_iter().rev().take(2) {
+            secondary_stats.push(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(div().text_xs().text_color(muted).child(format!("{hz} Hz drain")))
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(fg)
+                            .child(format!("~{rate:.1}% / hr")),
+                    ),
+            );
+        }
         if charging && !is_full {
             if let Some(rate) = insights.charge_per_hour {
                 let label = if rate >= 10.0 {
@@ -1505,7 +1844,7 @@ impl AppView {
             None
         };
 
-        let mut card = panel(cx).child(header);
+        let mut card = panel(cx).child(header).children(autopilot_banner);
         if let Some(strip) = summary_strip {
             card = card.child(strip);
         }
@@ -1694,7 +2033,7 @@ mod tests {
     }
 
     fn sample(at: u64, percent: f64, charging: bool) -> BatterySample {
-        BatterySample { at, percent, charging, after_sleep: false, full: false, used: None }
+        BatterySample { at, percent, charging, after_sleep: false, full: false, used: None, polling_hz: None }
     }
 
     fn used_sample(at: u64, percent: f64, used: u32) -> BatterySample {
