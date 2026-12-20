@@ -357,19 +357,30 @@ impl AppView {
     }
 
     fn retry_receiver(&mut self, key: String, cx: &mut Context<Self>) {
+        enum Retry { Stop, Wait, Probe }
         let service = self.hid_service();
         cx.spawn(async move |view, cx| {
             let executor = cx.background_executor().clone();
             loop {
                 crate::activity::ACTIVITY.sleep(&executor, Duration::from_secs(5), Duration::from_secs(15)).await;
-                let still = view.update(cx, |v: &mut Self, _| {
-                    v.devices.ignored_keys.contains(&key)
-                        && !v.devices.tiles.iter().any(|t| {
-                            t.key == format!("{key}/keyboard") && matches!(t.status, TileStatus::Connected(_))
-                        })
+                let state = view.update(cx, |v: &mut Self, _| {
+                    if !v.devices.ignored_keys.contains(&key) {
+                        return Retry::Stop;
+                    }
+                    // A connected keyboard means the remaining HID function is
+                    // not a mouse right now; keep watching in case this
+                    // receiver key changes role later.
+                    if v.devices.tiles.iter().any(|t| {
+                        t.key == format!("{key}/keyboard") && matches!(t.status, TileStatus::Connected(_))
+                    }) {
+                        return Retry::Wait;
+                    }
+                    Retry::Probe
                 });
-                if !matches!(still, Ok(true)) {
-                    return;
+                match state {
+                    Ok(Retry::Probe) => {}
+                    Ok(Retry::Wait) => continue,
+                    _ => return,
                 }
                 match service.connect(&key).await {
                     Ok(Ok(_)) => {

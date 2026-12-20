@@ -113,6 +113,28 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
         console.error("listing keyboards failed:", String(error));
         return [];
       });
+      const keyboardReceivers = new Set(
+        keyboards
+          .map((keyboard) => (keyboard.info as { receiverKey?: string }).receiverKey)
+          .filter((key): key is string => typeof key === "string"),
+      );
+      // A multi-function receiver exposes one HID++ function per peripheral;
+      // the mouse driver still claims the keyboard's function, so drop that
+      // phantom mouse candidate once another function of the same device is
+      // already listed as a mouse. Single-function shared receivers keep both.
+      const miceOnly = candidates.filter((candidate) => {
+        if (!keyboardReceivers.has(candidate.info.key)) return true;
+        return !candidates.some(
+          (other) =>
+            other !== candidate &&
+            other.info.vendorId === candidate.info.vendorId &&
+            other.info.productId === candidate.info.productId &&
+            other.info.key !== candidate.info.key &&
+            !keyboardReceivers.has(other.info.key),
+        );
+      });
+      candidates.length = 0;
+      candidates.push(...miceOnly);
       candidates.push(...(keyboards as any[]));
     }
     candidates.push(...(mockCandidates(mockWanted()) as any[]));

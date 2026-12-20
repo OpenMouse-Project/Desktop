@@ -40,8 +40,28 @@ impl AppView {
         if order.is_empty() {
             return;
         }
+        let mut mouse_connected = self
+            .devices
+            .tiles
+            .iter()
+            .any(|t| !t.keyboard && matches!(t.status, TileStatus::Connected(_)));
+        let mut keyboard_connected = self
+            .devices
+            .tiles
+            .iter()
+            .any(|t| t.keyboard && matches!(t.status, TileStatus::Connected(_)));
         cx.spawn(async move |view, cx| {
             for key in order {
+                let kind = view.update(cx, |v: &mut Self, _| {
+                    v.devices.tiles.iter().find(|t| t.key == key).map(|t| t.keyboard)
+                });
+                let Ok(Some(keyboard)) = kind else { return };
+                // A receiver can present both a mouse and a keyboard. One
+                // connection of each kind is the whole setup; other idle mice
+                // must not take the turn meant for the missing keyboard.
+                if (keyboard && keyboard_connected) || (!keyboard && mouse_connected) {
+                    continue;
+                }
                 let attempt = view.update(cx, |v: &mut Self, cx| {
                     if v.devices.open.is_some() {
                         return None;
@@ -50,21 +70,17 @@ impl AppView {
                 });
                 let Ok(Some(attempt)) = attempt else { return };
                 if attempt.await {
-                    // One connection is not the whole setup: a receiver can
-                    // present both a mouse and a keyboard, and stopping here
-                    // left the keyboard idle.
+                    if keyboard {
+                        keyboard_connected = true;
+                    } else {
+                        mouse_connected = true;
+                    }
                     let more = view.update(cx, |v: &mut Self, _| {
-                        let idle_keyboard = v
-                            .devices
-                            .tiles
-                            .iter()
-                            .any(|t| t.keyboard && matches!(t.status, TileStatus::Idle));
-                        let idle_mouse = v
-                            .devices
-                            .tiles
-                            .iter()
-                            .any(|t| !t.keyboard && matches!(t.status, TileStatus::Idle));
-                        idle_keyboard && idle_mouse
+                        v.devices.tiles.iter().any(|t| {
+                            matches!(t.status, TileStatus::Idle)
+                                && ((t.keyboard && !keyboard_connected)
+                                    || (!t.keyboard && !mouse_connected))
+                        })
                     });
                     if !matches!(more, Ok(true)) {
                         return;

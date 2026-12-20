@@ -586,7 +586,7 @@ fn path_family(path: &str) -> Option<String> {
 }
 
 /// Distinct composite-function families carrying a Logitech HID++ vendor
-/// collection (0xFF00), sorted so key numbering stays stable.
+/// collection (0xFF00), sorted for a stable listing order.
 fn hidpp_families(infos: &[&hidapi::DeviceInfo]) -> Vec<String> {
     let mut families: Vec<String> = infos
         .iter()
@@ -596,6 +596,38 @@ fn hidpp_families(infos: &[&hidapi::DeviceInfo]) -> Vec<String> {
     families.sort();
     families.dedup();
     families
+}
+
+/// Which key each composite-function family of a receiver was given, so a
+/// family keeps its key when a sibling function arrives or disappears. The
+/// first family ever seen for a (vendor, product) keeps the plain key; every
+/// later family gets `base#<family>`.
+static FAMILY_BINDINGS: LazyLock<Mutex<HashMap<(u16, u16), HashMap<String, String>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn bind_family_keys(
+    vendor_id: u16,
+    product_id: u16,
+    families: &[String],
+) -> Vec<(String, String)> {
+    let base = interface_key(vendor_id, product_id);
+    let mut all = FAMILY_BINDINGS.lock();
+    let entry = all.entry((vendor_id, product_id)).or_default();
+    for family in families {
+        if !entry.contains_key(family) {
+            let plain_taken = entry.values().any(|key| key == &base);
+            let key = if plain_taken {
+                format!("{base}#{family}")
+            } else {
+                base.clone()
+            };
+            entry.insert(family.clone(), key);
+        }
+    }
+    families
+        .iter()
+        .filter_map(|family| entry.get(family).map(|key| (family.clone(), key.clone())))
+        .collect()
 }
 
 /// The one message the frontend reads as "someone else is using this device,
@@ -1028,10 +1060,17 @@ pub fn hid_list_interfaces(
             } else {
                 Vec::new()
             };
-            let partitions: Vec<(Option<String>, Vec<&hidapi::DeviceInfo>)> = if families.len() > 1 {
-                families
+            let bindings = if families.is_empty() {
+                Vec::new()
+            } else {
+                bind_family_keys(vendor_id, product_id, &families)
+            };
+            let separate = families.len() > 1
+                || bindings.iter().any(|(_, key)| key != &interface_key(vendor_id, product_id));
+            let partitions: Vec<(Option<String>, String, Vec<&hidapi::DeviceInfo>)> = if separate {
+                bindings
                     .into_iter()
-                    .map(|family| {
+                    .map(|(family, key)| {
                         let members: Vec<&hidapi::DeviceInfo> = infos
                             .iter()
                             .copied()
@@ -1040,13 +1079,13 @@ pub fn hid_list_interfaces(
                                     == Some(family.as_str())
                             })
                             .collect();
-                        (Some(family), members)
+                        (Some(family), key, members)
                     })
                     .collect()
             } else {
-                vec![(None, infos.clone())]
+                vec![(None, interface_key(vendor_id, product_id), infos.clone())]
             };
-            for (family_index, (family, members)) in partitions.into_iter().enumerate() {
+            for (family, key, members) in partitions {
                 let part_product_string = members
                     .iter()
                     .find_map(|info| info.product_string())
@@ -1075,12 +1114,7 @@ pub fn hid_list_interfaces(
                     })
                     .cloned()
                     .collect();
-                let key = if family_index == 0 {
-                    interface_key(vendor_id, product_id)
-                } else {
-                    format!("{}#{}", interface_key(vendor_id, product_id), family_index + 1)
-                };
-                if family_index > 0 {
+                if key != interface_key(vendor_id, product_id) {
                     applog!(
                         "[hid] {vendor_id:04x}:{product_id:04x}: separate composite function keyed {key}"
                     );
@@ -1113,14 +1147,14 @@ pub fn hid_open(
     preferred_usage_page: Option<u16>,
     preferred_usage: Option<u16>,
 ) -> Result<(), String> {
-    let group_key = key
-        .map(str::to_string)
-        .unwrap_or_else(|| interface_key(vendor_id, product_id));
-    let family_index: Option<usize> = key
-        .and_then(|value| value.strip_prefix(&interface_key(vendor_id, product_id)))
+    let base_key = interface_key(vendor_id, product_id);
+    let group_key = key.map(str::to_string).unwrap_or_else(|| base_key.clone());
+    let physical_key = group_key.split('/').next().unwrap_or(group_key.as_str());
+    let family_token = physical_key
+        .strip_prefix(&base_key)
         .and_then(|suffix| suffix.strip_prefix('#'))
-        .and_then(|suffix| suffix.split('/').next())
-        .and_then(|number| number.parse::<usize>().ok());
+        .filter(|token| !token.is_empty())
+        .map(str::to_string);
     applog!("[hid] hid_open start {vendor_id:04x}:{product_id:04x} key={group_key}");
     {
         let mut map = registry.0.lock();
@@ -1168,17 +1202,37 @@ pub fn hid_open(
                     && info.product_id() == product_id
             })
             .collect();
-        let families = hidpp_families(&infos);
-        let selected_family: Option<String> = if families.len() > 1 {
-            match family_index {
-                Some(number) => number
-                    .checked_sub(1)
-                    .and_then(|index| families.get(index))
-                    .cloned(),
-                None => families.first().cloned(),
+        let families = if vendor_id == LOGITECH_VENDOR_ID {
+            hidpp_families(&infos)
+        } else {
+            Vec::new()
+        };
+        let selected_family: Option<String> = if families.is_empty() {
+            None
+        } else if let Some(token) = family_token.as_deref() {
+            match families.iter().find(|family| family.as_str() == token) {
+                Some(family) => Some(family.clone()),
+                None => {
+                    return Err(format!("The HID interface {physical_key} is no longer connected."));
+                }
+            }
+        } else if families.len() == 1 {
+            // A lone family keeps the old merged-interface path unless its
+            // bound key is a numbered sibling (its plain-key sibling vanished).
+            let bindings = bind_family_keys(vendor_id, product_id, &families);
+            if bindings[0].1 == physical_key {
+                None
+            } else {
+                return Err(format!("The HID interface {physical_key} is no longer connected."));
             }
         } else {
-            None
+            let bindings = bind_family_keys(vendor_id, product_id, &families);
+            match bindings.iter().find(|(_, assigned)| assigned == physical_key) {
+                Some((family, _)) => Some(family.clone()),
+                None => {
+                    return Err(format!("The HID interface {physical_key} is no longer connected."));
+                }
+            }
         };
         if let Some(family) = selected_family.as_deref() {
             infos.retain(|info| {
@@ -2591,6 +2645,21 @@ mod tests {
         assert_ne!(path_family(g705_col1), path_family(pro_x_col1));
         assert_eq!(path_family("/dev/hidraw0"), None);
         assert_eq!(path_family(""), None);
+    }
+
+    #[test]
+    fn family_keys_stay_bound_when_families_come_and_go() {
+        let (vendor, product) = (0x9991, 0x0001);
+        let key_of = |pairs: &[(String, String)], family: &str| {
+            pairs.iter().find(|(f, _)| f == family).map(|(_, k)| k.clone())
+        };
+        let one = bind_family_keys(vendor, product, &["fam_b".to_string()]);
+        assert_eq!(one, vec![("fam_b".into(), "9991:0001".into())]);
+        let two = bind_family_keys(vendor, product, &["fam_a".to_string(), "fam_b".to_string()]);
+        assert_eq!(key_of(&two, "fam_b").as_deref(), Some("9991:0001"));
+        assert_eq!(key_of(&two, "fam_a").as_deref(), Some("9991:0001#fam_a"));
+        let back = bind_family_keys(vendor, product, &["fam_a".to_string()]);
+        assert_eq!(key_of(&back, "fam_a").as_deref(), Some("9991:0001#fam_a"));
     }
 
     #[test]

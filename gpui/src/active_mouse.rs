@@ -33,8 +33,26 @@ fn note_activity() -> u64 {
 
 static USED: LazyLock<Mutex<HashMap<String, (u64, u64)>>> = LazyLock::new(Default::default);
 
+/// The raw-input monitor identifies a mouse by VID:PID, while a receiver
+/// function tile carries a `#<family>` suffix. Logical `/keyboard` keys never
+/// match a mouse.
+pub fn key_matches_active(tile_key: &str, active_key: &str) -> bool {
+    if tile_key == active_key {
+        return true;
+    }
+    if tile_key.contains("/keyboard") {
+        return false;
+    }
+    tile_key.split_once('#').is_some_and(|(base, _)| base == active_key)
+}
+
 pub fn used_secs(key: &str) -> Option<u64> {
-    USED.lock().ok()?.get(key).map(|&(_, minutes)| minutes * 60)
+    let used = USED.lock().ok()?;
+    let entry = used.get(key).or_else(|| {
+        let base = key.split(['#', '/']).next()?;
+        used.get(base)
+    })?;
+    Some(entry.1 * 60)
 }
 
 #[cfg(any(windows, target_os = "linux", test))]
@@ -367,6 +385,14 @@ mod win {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn active_key_matches_receiver_family_suffix_but_not_keyboard() {
+        assert!(key_matches_active("046d:c547", "046d:c547"));
+        assert!(key_matches_active("046d:c547#8&160c9d34", "046d:c547"));
+        assert!(!key_matches_active("046d:c547#8&235a1e6b/keyboard", "046d:c547"));
+        assert!(!key_matches_active("046d:c548#8&160c9d34", "046d:c547"));
+    }
+
     #[test]
     fn quiet_only_after_the_idle_window_and_when_never_active() {
         assert!(quiet_for_ms(0, 10_000, 600));

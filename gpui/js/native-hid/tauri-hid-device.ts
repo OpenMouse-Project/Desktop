@@ -43,6 +43,8 @@ export interface HidInterfaceInfo {
   collections: HIDCollectionInfo[];
   /** Physical connection fingerprint from Rust `hid_list_interfaces` (sorted OS paths + serials). */
   connectionToken?: string;
+  /** Physical receiver key of a shared-receiver keyboard (its `key` is the logical `/keyboard` one). */
+  receiverKey?: string;
 }
 
 interface HidInputReportPayload {
@@ -104,7 +106,9 @@ export class TauriHidDevice implements HIDDevice {
     this.productId = info.productId;
     this.productName = info.productString;
     this.collections = info.collections ?? [];
-    this.infoKey = info.key;
+    // Native commands and input reports are keyed by the physical interface;
+    // shared-receiver keyboards keep their logical `/keyboard` key for tiles.
+    this.infoKey = info.receiverKey ?? info.key;
     this.preferred = preferred;
   }
 

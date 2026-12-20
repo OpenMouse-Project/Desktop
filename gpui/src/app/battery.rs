@@ -988,7 +988,9 @@ fn choose_tray_battery(
     follows: bool,
 ) -> Option<usize> {
     if let Some(active_key) = active.filter(|key| follows && !key.is_empty()) {
-        return tiles.iter().position(|&(key, connected, has_battery)| connected && has_battery && key == active_key);
+        return tiles.iter().position(|&(key, connected, has_battery)| {
+            connected && has_battery && crate::active_mouse::key_matches_active(key, active_key)
+        });
     }
     let with_battery = |wanted: Option<&str>| {
         tiles.iter().position(|(key, connected, has_battery)| *connected && *has_battery && Some(*key) == wanted)
@@ -2246,6 +2248,17 @@ mod tests {
         // An active mouse that is unknown, unread or not connected never borrows another mouse's battery.
         assert_eq!(choose_tray_battery(&tiles, Some("other"), None, true), None);
         assert_eq!(choose_tray_battery(&tiles, Some("other"), Some("slx"), true), None);
+        // A split receiver function keeps its #family key but the active
+        // monitor only knows VID:PID; a keyboard key must not match.
+        let split = [
+            ("046d:c547#8&160c9d34", true, true),
+            ("046d:c547#8&235a1e6b/keyboard", true, true),
+        ];
+        assert_eq!(choose_tray_battery(&split, Some("046d:c547"), None, true), Some(0));
+        assert_eq!(
+            choose_tray_battery(&[("046d:c547#8&235a1e6b/keyboard", true, true)], Some("046d:c547"), None, true),
+            None
+        );
         let idle = [("moving", false, false), ("idle", true, true)];
         assert_eq!(choose_tray_battery(&idle, Some("moving"), Some("idle"), true), None);
         assert_eq!(choose_tray_battery(&tiles, Some(""), Some("ulx"), true), Some(2));
