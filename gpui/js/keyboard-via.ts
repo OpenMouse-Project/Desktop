@@ -104,17 +104,25 @@ async function readKeys(client: any, info: HidInterfaceInfo, wanted: number) {
   };
 }
 
+const LEFT_MOD = /MOD_L(?:CTL|SFT|ALT|GUI)|\b(?:L(?:CTL|SFT|ALT|GUI)|[CSAG]|MEH|HYPR)\(/i;
+const RIGHT_MOD = /MOD_R(?:CTL|SFT|ALT|GUI)|\bR(?:CTL|SFT|ALT|GUI)\(/i;
+
+function targetLayer(code: number, protocolVersion: number): number {
+  if (code >= 0x4000 && code <= 0x4fff) return (code >> 8) & 0x0f;
+  return Number(/^(?:TO|MO|DF|TG|OSL|TT)\((\d+)\)$/.exec(viaKeycodeToLayoutName(code, protocolVersion))?.[1] ?? -1);
+}
+
 export function viaWantedCode(args: any, via: { protocolVersion: number; layerCount: number }): number {
   let code = args.code;
   if (typeof args.text === "string") {
     code = viaKeycodeFromLayoutName(args.text, via.protocolVersion);
-    if (code === null) throw new RangeError("That is not a keycode VIA knows.");
+    if (code === null || (LEFT_MOD.test(args.text) && RIGHT_MOD.test(args.text))) throw new RangeError("That is not a keycode VIA knows.");
   } else if (args.hold) {
     if (!Number.isInteger(code) || code < 4 || code > 0xff) throw new RangeError("Only ordinary keys can do something else when held.");
     const { layer, mods } = args.hold;
     code = viaComposeKeycode(layer === undefined ? { kind: "modTap", mods, key: code } : { kind: "layerTap", layer, key: code }, via.protocolVersion);
   }
-  if (code >= 0x4000 && code <= 0x4fff && ((code >> 8) & 0x0f) >= via.layerCount) throw new RangeError("The keyboard doesn't have that layer.");
+  if (Number.isInteger(code) && targetLayer(code, via.protocolVersion) >= via.layerCount) throw new RangeError("The keyboard doesn't have that layer.");
   return code;
 }
 

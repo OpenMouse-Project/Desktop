@@ -23,6 +23,16 @@ test("a typed keycode is read the way VIA writes it", () => {
 test("keycodes the keyboard cannot use are refused", () => {
   assert.throws(() => viaWantedCode({ text: "LT(banana)" }, via), /not a keycode/);
   assert.throws(() => viaWantedCode({ text: "LT(7,KC_A)" }, via), /doesn't have that layer/);
+  for (const name of ["TO", "MO", "DF", "TG", "OSL", "TT"]) {
+    for (const protocolVersion of [9, 12]) {
+      assert.throws(() => viaWantedCode({ text: `${name}(7)` }, { ...via, protocolVersion }), /doesn't have that layer/, `${name} ${protocolVersion}`);
+      assert.ok(viaWantedCode({ text: `${name}(3)` }, { ...via, protocolVersion }) > 0xff, `${name} ${protocolVersion}`);
+    }
+  }
+  assert.throws(() => viaWantedCode({ text: "0x5227" }, via), /doesn't have that layer/);
+  for (const text of ["MT(MOD_LCTL | MOD_RSFT,KC_A)", "LCTL(RSFT(KC_A))", "C(RSFT(KC_A))"]) assert.throws(() => viaWantedCode({ text }, via), /not a keycode/, text);
+  assert.equal(viaWantedCode({ text: "MT(MOD_RCTL | MOD_RSFT,KC_A)" }, via), 0x3304);
+  assert.equal(viaWantedCode({ text: "LCTL(KC_RSFT)" }, via), 0x01e5);
   assert.throws(() => viaWantedCode({ code: 4, hold: { layer: 4 } }, via), /doesn't have that layer/);
   assert.throws(() => viaWantedCode({ code: 0x5101, hold: { layer: 1 } }, via), /Only ordinary keys/);
   assert.throws(() => viaWantedCode({ code: 1, hold: { layer: 1 } }, via), /Only ordinary keys/);
