@@ -158,6 +158,44 @@ impl AppView {
         cx.notify();
     }
 
+    /// Reload the active CSS theme from disk (`--apply-theme`) and repaint
+    /// only if it actually changed. `repaint_theme` prefers the cached
+    /// entry in `installed_themes` over re-reading the file, so load just
+    /// the active theme and swap that one cached entry; the other installed
+    /// themes keep their cached copies until their next refresh. With no
+    /// custom theme selected (built-in preset) there is nothing to reload.
+    pub fn reload_custom_theme(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.settings.custom_theme.as_deref() else {
+            return;
+        };
+        let Some(fresh) = crate::marketplace::load_installed_entry(id) else {
+            crate::logging::log(&format!(
+                "[theme] --apply-theme: could not load active theme {id} (missing or invalid)"
+            ));
+            return;
+        };
+        // A cache miss is not fatal: `repaint_theme` falls back to loading
+        // the theme from disk, so just repaint below in that case.
+        if let Some(slot) = self.installed_themes.iter_mut().find(|t| t.theme.id == id) {
+            if slot.theme == fresh.theme {
+                return;
+            }
+            *slot = fresh;
+        }
+        // A marketplace preview paints over the custom theme; the new
+        // theme is picked up when it clears, with nothing to repaint in
+        // the meantime.
+        if self.marketplace_preview.is_some() {
+            cx.notify();
+            return;
+        }
+        let previous = cx.theme().colors;
+        self.repaint_theme(None, cx);
+        self.theme_seq += 1;
+        crate::theme::crossfade_colors(previous, cx.theme().colors, cx);
+        cx.notify();
+    }
+
     /// Temporarily preview a CSS theme without persisting it to settings.
     pub fn set_preview_theme(
         &mut self,

@@ -544,7 +544,7 @@ impl Default for BackdropThemeConfig {
 }
 
 /// Parsed CSS theme ready to paint onto the live GPUI [`Theme`](gpui_kit::component::Theme).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct CssTheme {
     pub id: String,
     pub name: String,
@@ -1805,12 +1805,18 @@ fn list_installed_themes_in(dir: &Path) -> Vec<InstalledTheme> {
     found
 }
 
-/// Loads one installed theme by its sanitized id.
-pub fn load_installed_theme(id: &str) -> Option<CssTheme> {
+/// Loads one installed theme by its sanitized id, with its file path.
+pub fn load_installed_entry(id: &str) -> Option<InstalledTheme> {
     let dir = themes_dir()?;
     let path = dir.join(format!("{}.css", sanitize_id(id)));
     let css = std::fs::read_to_string(&path).ok()?;
-    parse_css_theme(id, &css).ok()
+    let theme = parse_css_theme(id, &css).ok()?;
+    Some(InstalledTheme { theme, path })
+}
+
+/// Loads one installed theme by its sanitized id.
+pub fn load_installed_theme(id: &str) -> Option<CssTheme> {
+    load_installed_entry(id).map(|entry| entry.theme)
 }
 
 /// Validates and saves a `.css` theme into `<config_dir>/openmouse/themes/<id>.css`.

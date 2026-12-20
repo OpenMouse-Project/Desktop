@@ -19,13 +19,26 @@ fn main() {
     // opening a second window; a login autostart that finds one running just
     // leaves quietly. This comes after the installer's headless mode above,
     // which must keep working while the app is open.
+    let apply_theme =
+        openmouse_gpui::single_instance::is_apply_theme_request(std::env::args().skip(1));
+    // `--apply-theme` asks the running copy to re-read its theme from disk
+    // instead of just showing the window.
+    let message = if apply_theme {
+        openmouse_gpui::single_instance::APPLY_THEME
+    } else {
+        openmouse_gpui::single_instance::SHOW
+    };
     let instance = match openmouse_gpui::single_instance::acquire() {
         Ok(Launch::Primary(primary)) => Some(primary),
         Ok(Launch::Secondary) => {
             if openmouse_gpui::autostart::launched_by_os()
-                || openmouse_gpui::single_instance::forward(openmouse_gpui::single_instance::SHOW)
+                || openmouse_gpui::single_instance::forward(message)
             {
                 return;
+            }
+            if apply_theme {
+                openmouse_gpui::logging::log("[app] --apply-theme: no running instance");
+                std::process::exit(1);
             }
             // Nobody answered: the owner most likely just died and Windows has
             // not released its lock yet (it can lag). Try once more before
@@ -49,17 +62,27 @@ fn main() {
             None
         }
     };
+    // A reload request with nobody running must not launch the app; hand the
+    // lock back and exit nonzero. A lock error yields `None` above, which
+    // still starts a normal launch as before; a reload request never does.
+    if apply_theme {
+        drop(instance);
+        openmouse_gpui::logging::log("[app] --apply-theme: no running instance or lock unavailable");
+        std::process::exit(1);
+    }
     // Later launches (see `single_instance`) and, on macOS, a Dock or Finder
     // reopen of the running app all queue a wake that shows the main window.
     // The listener opens now, before the (possibly slow) window setup, so a
     // launch made during startup is not turned away; its wake waits in the
     // queue until the window exists.
-    let (wake, mut wakes) = futures::channel::mpsc::unbounded::<()>();
+    let (wake, mut wakes) = futures::channel::mpsc::unbounded::<String>();
     if let Some(instance) = instance {
         let listener_wake = wake.clone();
         let listening = instance.listen(move |message| {
-            if message == openmouse_gpui::single_instance::SHOW {
-                let _ = listener_wake.unbounded_send(());
+            if message == openmouse_gpui::single_instance::SHOW
+                || message == openmouse_gpui::single_instance::APPLY_THEME
+            {
+                let _ = listener_wake.unbounded_send(message);
             }
         });
         match listening {
@@ -76,7 +99,7 @@ fn main() {
     }
     let app = application().with_assets(assets::AllAssets);
     app.on_reopen(move |_| {
-        let _ = wake.unbounded_send(());
+        let _ = wake.unbounded_send(openmouse_gpui::single_instance::SHOW.to_owned());
     });
     app.run(move |cx| {
         init(cx);
@@ -121,30 +144,36 @@ fn main() {
             openmouse_gpui::tray::set_show_in_dock(false);
         }
 
-        // Drains wakes queued since the listener opened, then keeps serving.
+        // Drains requests queued since the listener opened, then keeps serving.
         // Runs after this closure returns, so an autostart's hide below comes
         // first and an explicit launch during startup still shows the window.
         // On Linux the tray owns the main window (it may be closed), so it
-        // reopens or raises it.
+        // reopens or raises it. `--apply-theme` reloads the theme in place
+        // without raising the window.
         #[cfg(target_os = "linux")]
-        cx.spawn(async move |_| {
+        let theme_view = Some(app_view.clone());
+        #[cfg(not(target_os = "linux"))]
+        let theme_view = initial_window.as_ref().map(|(_, view)| view.clone());
+        #[cfg(not(target_os = "linux"))]
+        let show_handle = initial_window.as_ref().map(|(handle, _)| *handle);
+        cx.spawn(async move |cx| {
             use futures::StreamExt as _;
-            while wakes.next().await.is_some() {
-                openmouse_gpui::tray::request_show();
+            while let Some(message) = wakes.next().await {
+                if message == openmouse_gpui::single_instance::APPLY_THEME {
+                    if let Some(view) = &theme_view {
+                        let _ = view.update(cx, |view, cx| view.reload_custom_theme(cx));
+                    }
+                } else {
+                    #[cfg(target_os = "linux")]
+                    openmouse_gpui::tray::request_show();
+                    #[cfg(not(target_os = "linux"))]
+                    if let Some(handle) = show_handle {
+                        openmouse_gpui::tray::show(cx, handle);
+                    }
+                }
             }
         })
         .detach();
-        #[cfg(not(target_os = "linux"))]
-        if let Some((handle, _)) = &initial_window {
-            let handle = *handle;
-            cx.spawn(async move |cx| {
-                use futures::StreamExt as _;
-                while wakes.next().await.is_some() {
-                    openmouse_gpui::tray::show(cx, handle);
-                }
-            })
-            .detach();
-        }
 
         match initial_window {
             Some((handle, view)) => {
