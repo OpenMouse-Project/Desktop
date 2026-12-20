@@ -47,6 +47,10 @@ globalThis.__fakeInterfaces = [
     .map(([pid, name]) => ({ key: "046d:" + pid.toString(16), vendorId: 0x046d,
       productId: pid, productString: name, manufacturerString: "Logitech",
       collections: [collection(0xff00, 1)], connectionToken: pid.toString(16) })),
+  ...[[0x502d, "X68HE"], [0x4015, "K85"], [0x4026, "Fantech mouse"]]
+    .map(([pid, name]) => ({ key: "3151:" + pid.toString(16), vendorId: 0x3151,
+      productId: pid, productString: name, manufacturerString: "",
+      collections: [collection(1, 6), collection(0xffff, 2)], connectionToken: pid.toString(16) })),
 ];
 "#;
 
@@ -151,6 +155,18 @@ fn logitech_keyboards_are_listed_as_keyboards() {
     for key in ["046d:c08b", "046d:c541"] {
         assert_ne!(candidate(key)["kind"], "keyboard", "{key} must remain a mouse candidate");
     }
+}
+
+#[test]
+fn attack_shark_keyboards_are_not_taken_by_the_fantech_mouse_driver() {
+    let candidates = list_candidates();
+    let kind = |key: &str| {
+        let found = candidates.as_array().unwrap().iter().find(|c| c["info"]["key"] == key);
+        found.unwrap_or_else(|| panic!("{key} is not listed"))["kind"].clone()
+    };
+    assert_eq!(kind("3151:502d"), "keyboard");
+    assert_eq!(kind("3151:4015"), "keyboard");
+    assert_ne!(kind("3151:4026"), "keyboard");
 }
 
 // The stub answers only identity reads on a synthetic paired keyboard and

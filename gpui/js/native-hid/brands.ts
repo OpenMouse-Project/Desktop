@@ -12,6 +12,8 @@
 // the library's registry is authoritative here. A brand or protocol added
 // upstream now arrives in this app with no change at all.
 
+import { AttackSharkR82HEKeyboardHidClient } from "@openmouse/keyboard-protocol/drivers/attackshark/hid";
+import { AttackSharkK85KeyboardHidClient } from "@openmouse/keyboard-protocol/drivers/attackshark/k85-hid";
 import { AulaKeyboardHidClient } from "@openmouse/keyboard-protocol/drivers/aula/hid";
 import { LogitechKeyboardHidClient } from "@openmouse/keyboard-protocol/drivers/logitech/hid";
 import { LOGITECH_KEYBOARD_PRODUCTS } from "@openmouse/keyboard-protocol/logitech";
@@ -143,6 +145,7 @@ export function candidatesForDevice(info: HidInterfaceInfo): BrandedCandidate[] 
   // The HERO 68 XS config interface also exposes FF00:01, which the
   // Bytech mouse driver claims. Give the catalogued keyboard its own driver.
   if (AulaKeyboardHidClient.isSupported(probe)) return [];
+  if (AttackSharkR82HEKeyboardHidClient.isSupported(probe) || AttackSharkK85KeyboardHidClient.isSupported(probe)) return [];
   // A dedicated Logitech keyboard also speaks HID++; leave shared receiver IDs
   // on the mouse path so the receiver's paired device can still be resolved.
   if (LOGITECH_KEYBOARD_PRODUCTS.has(info.productId) && LogitechKeyboardHidClient.isSupported(probe)) return [];
