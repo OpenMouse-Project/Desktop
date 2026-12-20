@@ -80,9 +80,10 @@ async function sharedReceiverKeyboard(info: HidInterfaceInfo, listed: string | u
         ? await client.identify()
         : await client.readStatus().then((status: any) => ({ productId: status.logitech?.productId, name: status.name }));
       // C541's validated G915 can report any of its three transport IDs.
+      // C547 carries the G915 X TKL (0x40b6) and the PRO X TKL (0xb382, 0x40b0, 0xc352).
       const supported = info.productId === 0xc541
         ? [0xb354, 0x407c, 0xc33e].includes(identity?.productId)
-        : identity?.productId === 0x40b6;
+        : [0xb382, 0x40b0, 0xc352, 0x40b6].includes(identity?.productId);
       return supported ? identity.name as string : undefined;
     });
     if (name) receiverKeyboards.set(info.key, { name, at: Date.now(), connectionToken: info.connectionToken });

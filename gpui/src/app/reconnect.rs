@@ -50,7 +50,25 @@ impl AppView {
                 });
                 let Ok(Some(attempt)) = attempt else { return };
                 if attempt.await {
-                    return;
+                    // One connection is not the whole setup: a receiver can
+                    // present both a mouse and a keyboard, and stopping here
+                    // left the keyboard idle.
+                    let more = view.update(cx, |v: &mut Self, _| {
+                        let idle_keyboard = v
+                            .devices
+                            .tiles
+                            .iter()
+                            .any(|t| t.keyboard && matches!(t.status, TileStatus::Idle));
+                        let idle_mouse = v
+                            .devices
+                            .tiles
+                            .iter()
+                            .any(|t| !t.keyboard && matches!(t.status, TileStatus::Idle));
+                        idle_keyboard && idle_mouse
+                    });
+                    if !matches!(more, Ok(true)) {
+                        return;
+                    }
                 }
             }
             // Nothing answered: leave the last-used mouse selected.

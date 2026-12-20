@@ -362,7 +362,12 @@ impl AppView {
             let executor = cx.background_executor().clone();
             loop {
                 crate::activity::ACTIVITY.sleep(&executor, Duration::from_secs(5), Duration::from_secs(15)).await;
-                let still = view.update(cx, |v: &mut Self, _| v.devices.ignored_keys.contains(&key));
+                let still = view.update(cx, |v: &mut Self, _| {
+                    v.devices.ignored_keys.contains(&key)
+                        && !v.devices.tiles.iter().any(|t| {
+                            t.key == format!("{key}/keyboard") && matches!(t.status, TileStatus::Connected(_))
+                        })
+                });
                 if !matches!(still, Ok(true)) {
                     return;
                 }
