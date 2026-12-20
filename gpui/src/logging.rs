@@ -1,10 +1,11 @@
 //! Log files and crash reports. Both stay on this computer: nothing here sends
 //! anything anywhere.
 //!
-//! `<local data dir>/openmouse/logs` holds `openmouse.log`, the previous one
-//! (`openmouse.old.log`) and `crash-*.txt` reports. A report the user has not
-//! been told about yet is announced on the next launch (see `app/crash.rs`);
-//! once shown or dismissed it is renamed to `crash-*.seen.txt`.
+//! `<local data dir>/openmouse/logs` holds one `openmouse-<version>.log` per app
+//! version, the part that rolled over (`openmouse-<version>.old.log`) and
+//! `crash-*.txt` reports. A report the user has not been told about yet is
+//! announced on the next launch (see `app/crash.rs`); once shown or dismissed it
+//! is renamed to `crash-*.seen.txt`.
 //!
 //! Every line goes through [`redact`] before it is written.
 
@@ -15,6 +16,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Size at which the log rolls over; with the old file, at most twice this.
 const MAX_LOG_BYTES: u64 = 1024 * 1024;
+const MAX_LOG_FILES: usize = 10;
 const MAX_CRASH_REPORTS: usize = 10;
 /// Log lines copied into a crash report.
 const REPORT_TAIL_LINES: usize = 100;
@@ -34,6 +36,29 @@ pub fn dir() -> Option<PathBuf> {
     dirs::data_local_dir().map(|dir| dir.join("openmouse").join("logs"))
 }
 
+fn version() -> String {
+    crate::channel::display_version(env!("CARGO_PKG_VERSION"))
+}
+
+fn log_path(dir: &Path) -> PathBuf {
+    dir.join(format!("openmouse-{}.log", version()))
+}
+
+fn prune_logs(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let mut logs: Vec<(SystemTime, PathBuf)> = entries
+        .flatten()
+        .filter(|entry| {
+            entry.file_name().to_str().is_some_and(|name| name.starts_with("openmouse") && name.ends_with(".log"))
+        })
+        .filter_map(|entry| Some((entry.metadata().ok()?.modified().ok()?, entry.path())))
+        .collect();
+    logs.sort();
+    for (_, old) in &logs[..logs.len().saturating_sub(MAX_LOG_FILES)] {
+        let _ = std::fs::remove_file(old);
+    }
+}
+
 /// Starts logging to disk, takes over the shared crates' diagnostics and
 /// installs the crash handler. Until this runs (tests, examples) lines only go
 /// to stderr.
@@ -47,7 +72,8 @@ pub fn init() {
     }
     let _ = openmouse_hid::LOG_SINK.set(device_line);
     let _ = openmouse_presence::LOG_SINK.set(|line| log(&line));
-    log(&format!("[app] OpenMouse Desktop {} on {}", env!("CARGO_PKG_VERSION"), system()));
+    log(&format!("[app] OpenMouse Desktop {} on {}", version(), system()));
+    prune_logs(&dir);
 
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -114,9 +140,9 @@ fn is_device_event(line: &str) -> bool {
 }
 
 fn append(dir: &Path, text: &str) {
-    let path = dir.join("openmouse.log");
+    let path = log_path(dir);
     if std::fs::metadata(&path).is_ok_and(|m| m.len() + text.len() as u64 > MAX_LOG_BYTES) {
-        let _ = std::fs::rename(&path, dir.join("openmouse.old.log"));
+        let _ = std::fs::rename(&path, path.with_extension("old.log"));
     }
     if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
         let _ = file.write_all(text.as_bytes());
@@ -124,7 +150,7 @@ fn append(dir: &Path, text: &str) {
 }
 
 fn write_report(dir: &Path, thread: &str, location: &str, message: &str, backtrace: &str) {
-    let tail = std::fs::read_to_string(dir.join("openmouse.log")).unwrap_or_default();
+    let tail = std::fs::read_to_string(log_path(dir)).unwrap_or_default();
     let lines: Vec<&str> = tail.lines().collect();
     let tail = lines[lines.len().saturating_sub(REPORT_TAIL_LINES)..].join("\n");
     let report = format!(
@@ -138,7 +164,7 @@ fn write_report(dir: &Path, thread: &str, location: &str, message: &str, backtra
          Message:  {}\n\n\
          Backtrace:\n{}\n\n\
          Recent log:\n{tail}\n",
-        env!("CARGO_PKG_VERSION"),
+        version(),
         system(),
         timestamp(),
         redact(location),
@@ -348,14 +374,37 @@ mod tests {
     }
 
     #[test]
+    fn only_the_newest_version_logs_are_kept() {
+        let dir = std::env::temp_dir().join(format!("openmouse-prune-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let touch = |name: &str, age: u64| {
+            let file = std::fs::File::create(dir.join(name)).unwrap();
+            file.set_modified(UNIX_EPOCH + std::time::Duration::from_secs(1_000_000 - age)).unwrap();
+        };
+        touch("openmouse.log", 500);
+        touch("crash-1.txt", 900);
+        touch("settings.json", 900);
+        for n in 0..MAX_LOG_FILES as u64 {
+            touch(&format!("openmouse-1.{n}.0.log"), n);
+        }
+        prune_logs(&dir);
+        assert!(!dir.join("openmouse.log").exists());
+        assert!(dir.join("crash-1.txt").exists() && dir.join("settings.json").exists());
+        assert!((0..MAX_LOG_FILES).all(|n| dir.join(format!("openmouse-1.{n}.0.log")).exists()));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn log_rolls_over_and_reports_are_announced_once() {
         let dir = std::env::temp_dir().join(format!("openmouse-log-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let big = "x".repeat(MAX_LOG_BYTES as usize);
         append(&dir, &big);
         append(&dir, "next\n");
-        assert_eq!(std::fs::read_to_string(dir.join("openmouse.log")).unwrap(), "next\n");
-        assert!(dir.join("openmouse.old.log").is_file());
+        let path = log_path(&dir);
+        assert!(path.to_string_lossy().ends_with(&format!("openmouse-{}.log", version())), "{}", path.display());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "next\n");
+        assert!(dir.join(format!("openmouse-{}.old.log", version())).is_file());
 
         write_report(&dir, "main", "src/a.rs:1:1", "boom serial=AB12", "0: frame");
         let report = newest_unseen(&dir).expect("a new report");
