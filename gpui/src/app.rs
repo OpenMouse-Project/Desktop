@@ -1350,6 +1350,7 @@ impl Render for AppView {
         self.ensure_receiver_panel(window, cx);
         self.ensure_keyboard_colour(window, cx);
         self.ensure_key_paint_picker(window, cx);
+        self.ensure_keycode_input(window, cx);
         self.ensure_travel(window, cx);
         self.watch_twins(cx);
         // Kit's Root paints the translucent semantic background once.
