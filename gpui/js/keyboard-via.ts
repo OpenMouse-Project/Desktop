@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import {
   decodeViaMacro, describeViaKeycode, encodeViaMacro, evaluateViaCondition, joinViaMacros, normalizeRawViaDefinition, parseViaDefinition, parseViaMacroExpression,
-  parseViaMenus, viaActiveKeys, viaKeycodeFromLayoutName, viaKeycodePicker, viaKeycodeToLayoutName, viaLayoutChoices, viaMacroToExpression,
+  parseViaMenus, viaActiveKeys, viaComposeKeycode, viaKeycodeFromLayoutName, viaKeycodePicker, viaKeycodeToLayoutName, viaLayoutChoices, viaMacroToExpression,
   viaNumberToBytes, viaPackLayoutChoices, viaValueToNumber, VIA_MACRO_DELAY_PROTOCOL, VIA_MACRO_MAX_DELAY_MS, type ViaDefinition, type ViaKeycodeGroupId,
   type ViaMacroAction, type ViaMenuItem,
 } from "@openmouse/keyboard-protocol/via";
@@ -95,6 +95,7 @@ async function readKeys(client: any, info: HidInterfaceInfo, wanted: number) {
   return {
     layer,
     layers: via.layerCount,
+    compose: true,
     width: Math.max(definition.width, encoders.length * 2.25),
     keys,
     categories: groups
@@ -103,9 +104,24 @@ async function readKeys(client: any, info: HidInterfaceInfo, wanted: number) {
   };
 }
 
+export function viaWantedCode(args: any, via: { protocolVersion: number; layerCount: number }): number {
+  let code = args.code;
+  if (typeof args.text === "string") {
+    code = viaKeycodeFromLayoutName(args.text, via.protocolVersion);
+    if (code === null) throw new RangeError("That is not a keycode VIA knows.");
+  } else if (args.hold) {
+    if (!Number.isInteger(code) || code < 4 || code > 0xff) throw new RangeError("Only ordinary keys can do something else when held.");
+    const { layer, mods } = args.hold;
+    code = viaComposeKeycode(layer === undefined ? { kind: "modTap", mods, key: code } : { kind: "layerTap", layer, key: code }, via.protocolVersion);
+  }
+  if (code >= 0x4000 && code <= 0x4fff && ((code >> 8) & 0x0f) >= via.layerCount) throw new RangeError("The keyboard doesn't have that layer.");
+  return code;
+}
+
 async function setKey(client: any, info: HidInterfaceInfo, args: any) {
-  const { layer, row, col, code } = args;
+  const { layer, row, col } = args;
   const { via, definition, label } = await context(client, info);
+  const code = viaWantedCode(args, via);
   if (![layer, row, col, code].every(Number.isInteger) || layer < 0 || layer >= via.layerCount || code < 0 || code > 0xffff) {
     throw new RangeError("That key can't be assigned.");
   }

@@ -7,6 +7,7 @@ use super::widgets::panel;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use gpui_kit::component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The colour painted on keys until another is picked.
@@ -100,6 +101,8 @@ pub(super) struct Board {
     /// Changes are in the keyboard as soon as they are made, so nothing needs saving.
     #[serde(default)]
     stored: bool,
+    #[serde(default)]
+    compose: bool,
     #[serde(default, rename = "modeTitle")]
     mode_title: Option<String>,
     #[serde(default, rename = "modeHint")]
@@ -193,6 +196,20 @@ pub(super) struct KeyboardPanel {
     paint_picker: Option<(Entity<ColorPickerState>, Subscription)>,
     pending_rgb: Option<[u8; 3]>,
     via_definition: bool,
+    hold_layer: Option<u8>,
+    hold_mods: u8,
+    keycode: Option<(Entity<InputState>, Subscription)>,
+}
+
+const HOLD_MODS: [(u8, &str); 4] = [(0x01, "Ctrl"), (0x02, "Shift"), (0x04, "Alt"), (0x08, "Win")];
+const HOLD_RIGHT: u8 = 0x10;
+
+fn hold_args(layer: Option<u8>, mods: u8) -> Option<Value> {
+    match layer {
+        Some(layer) => Some(json!({ "layer": layer })),
+        None if mods & 0x0f != 0 => Some(json!({ "mods": mods })),
+        None => None,
+    }
 }
 
 impl KeyboardPanel {
@@ -477,8 +494,48 @@ impl AppView {
     }
 
     pub(super) fn write_key(&mut self, row: u8, col: u8, code: u32, confirmed: bool, cx: &mut Context<Self>) {
+        self.send_key(row, col, code, json!({ "code": code, "confirmed": confirmed }), cx);
+    }
+
+    fn pick_key(&mut self, row: u8, col: u8, code: u32, cx: &mut Context<Self>) {
+        match hold_args(self.keyboard.hold_layer, self.keyboard.hold_mods) {
+            Some(hold) => self.send_key(row, col, code, json!({ "code": code, "hold": hold }), cx),
+            None => self.assign_key(row, col, code, cx),
+        }
+    }
+
+    fn assign_keycode(&mut self, cx: &mut Context<Self>) {
+        let Some((input, _)) = &self.keyboard.keycode else { return };
+        let text = input.read(cx).value().trim().to_string();
+        let mut selected = self.keyboard.selected.iter().copied();
+        let (Some((row, col)), None) = (selected.next(), selected.next()) else { return };
+        if !text.is_empty() {
+            self.send_key(row, col, 0, json!({ "text": text }), cx);
+        }
+    }
+
+    pub(super) fn ensure_keycode_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.keyboard.board.as_ref().is_some_and(|b| b.compose) {
+            self.keyboard.keycode = None;
+            return;
+        }
+        if self.keyboard.keycode.is_some() {
+            return;
+        }
+        let state = cx.new(|cx| InputState::new(window, cx).placeholder("LT(1,KC_A)"));
+        let entered = cx.subscribe(&state, |this: &mut Self, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                this.assign_keycode(cx);
+            }
+        });
+        self.keyboard.keycode = Some((state, entered));
+    }
+
+    fn send_key(&mut self, row: u8, col: u8, code: u32, mut args: Value, cx: &mut Context<Self>) {
         let Some(layer) = self.keyboard.board.as_ref().map(|b| b.layer) else { return };
-        let args = json!({ "layer": layer, "row": row, "col": col, "code": code, "confirmed": confirmed });
+        args["layer"] = json!(layer);
+        args["row"] = json!(row);
+        args["col"] = json!(col);
         self.keyboard_run("setKey", args, cx, move |v, value, cx| {
             if let Some(warnings) = value.get("warnings").and_then(|w| serde_json::from_value::<Vec<String>>(w.clone()).ok()) {
                 v.ask_before_key(row, col, code, warnings, cx);
@@ -917,7 +974,7 @@ impl AppView {
             let code = choice.code;
             choices = choices.child(
                 self.chip(format!("kb-code-{code}"), choice.label.clone(), code == now, cx, move |this, cx| {
-                    this.assign_key(row, col, code, cx)
+                    this.pick_key(row, col, code, cx)
                 })
                 .bg(Hsla { a: if code == now { 0.22 } else { 0.06 }, ..if code == now { cx.theme().primary } else { cx.theme().foreground } }),
             );
@@ -941,9 +998,50 @@ impl AppView {
                             .on_click(cx.listener(move |this, _, _, cx| this.assign_key(row, col, standard, cx))),
                     )),
             )
+            .when(board.compose, |panel| panel.child(self.hold_row(board, cx)))
             .child(h_flex().child(groups))
-            .child(choices);
+            .child(choices)
+            .when_some(self.keyboard.keycode.as_ref(), |panel, (input, _)| {
+                panel
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .child(div().text_sm().child(crate::i18n::t("Keycode")))
+                            .child(div().w(px(240.)).child(Input::new(input).small()))
+                            .child(
+                                Button::new("kb-keycode")
+                                    .compact()
+                                    .label(crate::i18n::t("Assign"))
+                                    .disabled(self.keyboard.busy)
+                                    .on_click(cx.listener(|this, _, _, cx| this.assign_keycode(cx))),
+                            ),
+                    )
+                    .child(div().text_xs().text_color(muted).child(crate::i18n::t("Layers count from 0 in a keycode, so LT(1,KC_A) is A when tapped and Layer 2 when held.")))
+            });
         [keys, picker].into_iter().chain(save(self, cx)).collect()
+    }
+
+    fn hold_row(&self, board: &Board, cx: &mut Context<Self>) -> Div {
+        let (layer, mods) = (self.keyboard.hold_layer, self.keyboard.hold_mods);
+        let held = mods & 0x0f != 0;
+        let mut options = vec![("none".to_string(), "Nothing".to_string(), layer.is_none() && !held, None, 0)];
+        options.extend((0..board.layers.min(16)).map(|n| {
+            (format!("layer-{n}"), crate::i18n::tf("Layer {n}", &[("n", &(n + 1).to_string())]), layer == Some(n), Some(n), 0)
+        }));
+        options.extend(HOLD_MODS.map(|(bit, name)| (name.to_string(), name.to_string(), mods & bit != 0, None, mods ^ bit)));
+        if held {
+            options.push(("right".into(), "Right side".into(), mods & HOLD_RIGHT != 0, None, mods ^ HOLD_RIGHT));
+        }
+        let mut row = h_flex().flex_wrap().gap_1().items_center().child(div().mr_1().text_sm().child(crate::i18n::t("When held")));
+        for (id, label, selected, layer, mods) in options {
+            row = row.child(self.chip(format!("kb-hold-{id}"), label, selected, cx, move |this, cx| {
+                this.keyboard.hold_layer = layer;
+                this.keyboard.hold_mods = mods;
+                cx.notify();
+            }));
+        }
+        row
     }
 
     /// − value + for one of the backlight's numbers.
@@ -1209,7 +1307,7 @@ mod tests {
     #[test]
     fn a_selection_shows_a_value_only_when_it_agrees() {
         let key = |col: u8, travel: f64| Key { col, actuation: Some(BTreeMap::from([("travel".to_string(), travel)])), ..Default::default() };
-        let board = Board { layer: 0, layers: 4, width: 15.0, keys: vec![key(0, 1.5), key(1, 1.5), key(2, 0.4)], categories: Vec::new(), fields: Vec::new(), modes: Vec::new(), layer_names: Vec::new(), stored: false, mode_title: None, mode_hint: None };
+        let board = Board { layer: 0, layers: 4, width: 15.0, keys: vec![key(0, 1.5), key(1, 1.5), key(2, 0.4)], categories: Vec::new(), fields: Vec::new(), modes: Vec::new(), layer_names: Vec::new(), compose: false, stored: false, mode_title: None, mode_hint: None };
         let mut panel = KeyboardPanel { board: Some(board), selected: BTreeSet::from([(0, 0), (0, 1)]), ..Default::default() };
         assert_eq!(panel.shared("travel"), Some(1.5));
         panel.selected.insert((0, 2));
@@ -1261,5 +1359,14 @@ mod tests {
         .unwrap();
         assert_eq!(board.keys[0].colour, Some([0, 255, 0]));
         assert_eq!(board.keys[1].colour, None, "a Wuque key has none");
+    }
+
+    #[test]
+    fn holding_sends_a_layer_or_modifiers_and_never_the_right_side_alone() {
+        use super::{hold_args, HOLD_RIGHT};
+        assert_eq!(hold_args(None, 0), None);
+        assert_eq!(hold_args(None, HOLD_RIGHT), None);
+        assert_eq!(hold_args(Some(1), 0), Some(serde_json::json!({ "layer": 1 })));
+        assert_eq!(hold_args(None, HOLD_RIGHT | 0x02), Some(serde_json::json!({ "mods": 0x12 })));
     }
 }
