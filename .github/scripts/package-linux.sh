@@ -58,7 +58,7 @@ HID permissions (udev rule):
   "Copy command" fallback for your terminal.
 
 Logs are written to:
-  ~/.local/share/openmouse/logs/openmouse.log
+  ~/.local/share/openmouse/logs/openmouse-<version>.log
 EOF
 
 tar -C "$stage" -czf "$out" openmouse-desktop
