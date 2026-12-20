@@ -47,6 +47,16 @@ globalThis.__fakeInterfaces = [
     .map(([pid, name]) => ({ key: "046d:" + pid.toString(16), vendorId: 0x046d,
       productId: pid, productString: name, manufacturerString: "Logitech",
       collections: [collection(0xff00, 1)], connectionToken: pid.toString(16) })),
+  ...[
+    [0x3151, 0x502d, "X68HE", [[1, 6], [0xffff, 2]]],
+    [0x3151, 0x4015, "K85", [[1, 6], [0xffff, 2]]],
+    [0x3151, 0x4026, "Fantech mouse", [[1, 2], [0xffff, 2]]],
+    [0x3434, 0xd026, "Keychron mouse", [[1, 2], [0x8c, 1], [0xff60, 0x61]]],
+  ].map(([vendorId, productId, productString, usages]) => {
+    const key = [vendorId, productId].map((id) => id.toString(16).padStart(4, "0")).join(":");
+    return { key, vendorId, productId, productString, manufacturerString: "",
+      collections: usages.map(([page, usage]) => collection(page, usage)), connectionToken: key };
+  }),
 ];
 "#;
 
@@ -150,6 +160,21 @@ fn logitech_keyboards_are_listed_as_keyboards() {
     }
     for key in ["046d:c08b", "046d:c541"] {
         assert_ne!(candidate(key)["kind"], "keyboard", "{key} must remain a mouse candidate");
+    }
+}
+
+#[test]
+fn keyboards_go_to_their_driver_and_mice_stay_mice() {
+    let candidates = list_candidates();
+    let kind = |key: &str| {
+        let found = candidates.as_array().unwrap().iter().find(|c| c["info"]["key"] == key);
+        found.unwrap_or_else(|| panic!("{key} is not listed"))["kind"].clone()
+    };
+    for key in ["3151:502d", "3151:4015"] {
+        assert_eq!(kind(key), "keyboard", "{key} has a keyboard driver");
+    }
+    for key in ["3151:4026", "3434:d026"] {
+        assert_ne!(kind(key), "keyboard", "{key} must remain a mouse candidate");
     }
 }
 
