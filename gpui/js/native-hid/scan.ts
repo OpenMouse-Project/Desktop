@@ -20,6 +20,7 @@ import { allKnownVendorIds, candidatesForDevice, createCandidateClient, pruneRet
 import { listHidInterfaces, type HidInterfaceInfo } from "./tauri-hid-device";
 import { withHidOpenLock } from "./hid-open-lock";
 import { silentKeychronReceiverError } from "./keychron-receiver";
+import { watchDpi } from "../dpi-watch";
 
 // `open()` never touches the wire (see TauriHidDevice.open()/LogitechHidppClient.open())
 // - it just claims the HID handle and registers a listener - so it has no
@@ -244,7 +245,7 @@ async function connectToInterfaceLocked(info: HidInterfaceInfo, configuration: b
       const silentReceiver = silentKeychronReceiverError(info, status);
       if (silentReceiver) throw new Error(silentReceiver);
       if (candidate.brand !== "Logitech") Object.assign(status, { dpiOptions: dpiOptionsOf(client) });
-      await client.close().catch(() => undefined);
+      if (!watchDpi(info.key, client, status.dpiStages)) await client.close().catch(() => undefined);
       return { key: info.key, brand: candidate.brand, status, driver: name };
     } catch (error) {
       await client.close().catch(() => undefined);
