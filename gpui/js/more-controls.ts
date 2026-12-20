@@ -472,7 +472,7 @@ export async function writeMore(info: HidInterfaceInfo, s: any, id: string, valu
       throw new Error("This custom binding cannot be re-applied from here.");
     }
     const action = decodeRazerAction(encoded);
-    const updated = await callClientMethod(info, "setButtonAction", buttonId, action, { profile: 1 }) as any;
+    const updated = await callClientMethod(info, "setButtonAction", buttonId, action) as any;
     if (Array.isArray(s.razerLayoutButtons)) {
       s.razerLayoutButtons = s.razerLayoutButtons.map((entry: any) =>
         entry.control?.id === buttonId

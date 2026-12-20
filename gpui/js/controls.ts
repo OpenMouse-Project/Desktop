@@ -850,6 +850,7 @@ function withCurrent(steps: readonly number[], current: number | null | undefine
 const ANGLE_TUNING_WRITERS = new Set(["MCHOSE", "Pulsar", "WLMouse"]);
 
 function canWriteAngleTuning(brand: string, status: any): boolean {
+  if (status.ui?.angleTuningWritable === false) return false;
   return ANGLE_TUNING_WRITERS.has(brand) || status.mockAngleTuningWritable === true
     // Anything else whose driver has the setter, as the web app decides.
     || (status.methods ?? []).includes("setAngleTuning");

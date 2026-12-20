@@ -285,7 +285,6 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
       (device.status as any).razerLayoutButtons = await genericCall(
         candidate.info,
         "readLayoutButtonActions",
-        { profile: 1 },
       ).catch(() => null);
     }
     // A light battery re-read skips the per-brand extra reads above; don't let
