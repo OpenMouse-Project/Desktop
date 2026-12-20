@@ -6,7 +6,7 @@ import {
   type ViaMacroAction, type ViaMenuItem,
 } from "@openmouse/keyboard-protocol/via";
 import { hidUsage } from "./keys";
-import { MODIFIERS, nameOf, numbered, type MacroStep } from "./macros";
+import { MODIFIERS, nameOf, numbered, PAUSE, type MacroStep } from "./macros";
 import type { HidInterfaceInfo } from "./native-hid/tauri-hid-device";
 
 export const VIA_FEATURES = { remap: true, noSave: true };
@@ -357,7 +357,7 @@ function toSteps(actions: ViaMacroAction[]): MacroStep[] {
   };
   for (const action of actions) {
     if (action.type === "delay") {
-      if (!steps.length) throw new Error("This macro starts with a pause, which this editor can't keep. Edit it in VIA so a key comes first.");
+      if (!steps.length) steps.push({ key: PAUSE, down: false, delay: 0 });
       steps[steps.length - 1]!.delay += action.ms;
     } else if (action.type === "tap") {
       press(action.keycode, true);
@@ -398,7 +398,7 @@ export async function viaMacroOp(client: any, op: string, args: any): Promise<un
   if (!delays && steps.some((step) => step.delay > 0)) throw new RangeError("This keyboard's firmware can't store pauses. Set every delay to 0.");
   const actions: ViaMacroAction[] = [];
   for (const step of steps) {
-    actions.push({ type: step.down ? "down" : "up", keycode: usageOf(step.key) });
+    if (step.key !== PAUSE) actions.push({ type: step.down ? "down" : "up", keycode: usageOf(step.key) });
     for (let left = step.delay; left > 0; left -= VIA_MACRO_MAX_DELAY_MS) actions.push({ type: "delay", ms: Math.min(VIA_MACRO_MAX_DELAY_MS, left) });
   }
   const next = macros.macros.map((bytes: number[]) => [...bytes]);

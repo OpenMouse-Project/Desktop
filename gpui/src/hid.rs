@@ -354,6 +354,8 @@ pub struct TakeoverEvent {
     pub down: bool,
     #[serde(rename = "ageMs")]
     pub age_ms: u64,
+    #[serde(default)]
+    pub stored: Option<[u8; 4]>,
 }
 
 /// A Logitech onboard profile, as decoded by the shared protocol library.

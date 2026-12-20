@@ -6,11 +6,12 @@
 // protocol driver's own method.
 
 import { capabilitiesForFormat } from "@openmouse/protocol/drivers/logitech/onboard-profiles";
-import { XIAOMI_BUTTON_NAMES, XIAOMI_KEY_COMBOS } from "@openmouse/protocol/xiaomi";
+import { XIAOMI_BUTTON_NAMES, XIAOMI_KEY_CODES, XIAOMI_KEY_COMBOS } from "@openmouse/protocol/xiaomi";
 import { callClientMethod } from "./generic-write";
 import { withLogitechClient } from "./native-hid/logitech-actions";
 import { SWATCHES, rgbOf } from "./extra-controls";
-import { hidUsage, parseShortcut } from "./keys";
+import { hidUsage, isShortcut, parseShortcut } from "./keys";
+import { nameOf } from "./macros";
 import type { Control, Section } from "./controls";
 import type { HidInterfaceInfo } from "./native-hid/tauri-hid-device";
 
@@ -402,12 +403,23 @@ export function moreControls(s: any, written: Record<string, unknown>): Tabs {
       title: "Keyboard shortcuts",
       controls: SHORTCUT_BUTTONS.map((button): Control => ({
         id: `x.xm.key/${button}`, label: `${button} button`, kind: "shortcut",
-        current: s.buttonMappings?.[button] ?? null,
+        current: xiaomiShortcut(s.buttonMappings?.[button] ?? null),
       })),
     });
   }
   out.buttons.push(...mapSections(s, written));
   return out;
+}
+
+export function xiaomiShortcut(label: string | null): string | null {
+  const parts = /^Custom \((.+)\)$/.exec(label ?? "")?.[1]?.split("+") ?? [];
+  const usage = (XIAOMI_KEY_CODES as Record<string, number>)[(parts.pop() ?? "").replace(/ /g, "_")];
+  try {
+    const text = `Keyboard: ${[...parts, nameOf(usage!)].join("+")}`;
+    return isShortcut(text) ? text : label;
+  } catch {
+    return label;
+  }
 }
 
 export const isMoreControl = (id: string) => /^x\.(lg|fmp|prox|xm|map|rzbtn)\./.test(id);
@@ -460,7 +472,7 @@ export async function writeMore(info: HidInterfaceInfo, s: any, id: string, valu
       throw new Error("This custom binding cannot be re-applied from here.");
     }
     const action = decodeRazerAction(encoded);
-    const updated = await callClientMethod(info, "setButtonAction", buttonId, action, { profile: 1 }) as any;
+    const updated = await callClientMethod(info, "setButtonAction", buttonId, action) as any;
     if (Array.isArray(s.razerLayoutButtons)) {
       s.razerLayoutButtons = s.razerLayoutButtons.map((entry: any) =>
         entry.control?.id === buttonId

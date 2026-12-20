@@ -354,7 +354,7 @@ impl AppView {
         };
         let (fg, muted, accent) = (cx.theme().foreground, cx.theme().muted_foreground, cx.theme().primary);
         let heard = self.text_controls.heard.as_ref().filter(|(at, _)| *at == key).map(|(_, text)| text.clone());
-        let shown = heard.as_deref().or(c.current.as_str()).map(|s| crate::i18n::lookup(s).unwrap_or(s)).unwrap_or_else(|| crate::i18n::t("Click, then press keys")).to_string();
+        let shown = heard.as_deref().or(c.current.as_str()).map(|s| crate::i18n::lookup(s).map(str::to_string).unwrap_or_else(|| crate::macro_runner::keymap::shortcut_label(s))).unwrap_or_else(|| crate::i18n::t("Click, then press keys").to_string());
         let focus = handle.clone();
         let boxed = div()
             .id(SharedString::from(format!("listen-{key}")))

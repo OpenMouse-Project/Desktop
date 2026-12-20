@@ -190,9 +190,18 @@ fn save_json(path: Option<PathBuf>, value: &impl Serialize) {
 
 static RESTORES: std::sync::Mutex<Option<BTreeMap<String, GameProfile>>> = std::sync::Mutex::new(None);
 
+pub const HOST_PROFILE: &str = "@host";
+
 pub fn restores() -> BTreeMap<String, GameProfile> {
     let mut held = RESTORES.lock().unwrap_or_else(|e| e.into_inner());
-    held.get_or_insert_with(|| restores_path().and_then(|p| crate::settings::read_json(&p)).unwrap_or_default()).clone()
+    held.get_or_insert_with(|| restorable(restores_path().and_then(|p| crate::settings::read_json(&p)).unwrap_or_default())).clone()
+}
+
+fn restorable(mut all: BTreeMap<String, GameProfile>) -> BTreeMap<String, GameProfile> {
+    for restore in all.values_mut() {
+        restore.controls.retain(|id, value| !(id.starts_with("logi.button.") && matches!(value.as_str(), Some("Macro" | "Custom"))));
+    }
+    all
 }
 
 pub fn set_restore(device: &str, restore: Option<GameProfile>) {
@@ -271,6 +280,10 @@ impl Profiles {
         self.0.get(game_id).is_some_and(|per| per.values().any(GameProfile::is_meaningful))
     }
 
+    pub fn has_macros(&self) -> bool {
+        self.0.values().flat_map(BTreeMap::values).any(|p| !p.button_macros.is_empty())
+    }
+
     /// True if any device's profile for the game applies on launch.
     pub fn any_auto(&self, game_id: &str) -> bool {
         self.0.get(game_id).is_some_and(|per| per.values().any(|p| p.auto_apply && p.is_meaningful()))
@@ -321,6 +334,14 @@ mod tests {
 
     fn dpi(v: f64) -> GameProfile {
         GameProfile { dpi: Some(v), ..Default::default() }
+    }
+
+    #[test]
+    fn a_saved_button_that_only_says_macro_is_dropped_so_it_cannot_block_the_rest() {
+        let stored = r#"{"m":{"controls":{"logi.button.primary.3":"Macro","logi.button.primary.4":"Custom","logi.button.primary.2":"Back","logi.button.primary.5":{"sector":1,"raw":[0,6,0,0]}}},"n":{"controls":{"logi.button.primary.3":"Macro"}}}"#;
+        let all = restorable(serde_json::from_str(stored).unwrap());
+        assert_eq!(all["m"].controls.keys().collect::<Vec<_>>(), ["logi.button.primary.2", "logi.button.primary.5"]);
+        assert!(!all["n"].is_meaningful());
     }
 
     #[test]
