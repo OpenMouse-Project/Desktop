@@ -64,24 +64,28 @@ function driverFor(info: HidInterfaceInfo): DeviceDriver | undefined {
 
 /** How long a keyboard found on a shared receiver stays listed before it is asked again. */
 const RECEIVER_KEYBOARD_TTL_MS = 60000;
-const receiverKeyboards = new Map<string, { name: string; at: number }>();
+const receiverKeyboards = new Map<string, { name: string; at: number; connectionToken?: string }>();
 
 /**
- * Names the G915 X TKL paired to a shared receiver. Listing runs on every
+ * Names the supported G915 keyboard paired to a receiver. Listing runs on every
  * rescan, so a recent answer is reused and a new one reads the identity only.
  */
 async function sharedReceiverKeyboard(info: HidInterfaceInfo, listed: string | undefined): Promise<string | undefined> {
   const known = receiverKeyboards.get(info.key);
-  if (listed && known && Date.now() - known.at < RECEIVER_KEYBOARD_TTL_MS) return known.name;
+  if (known && known.connectionToken === info.connectionToken && Date.now() - known.at < RECEIVER_KEYBOARD_TTL_MS) return known.name;
   try {
     const name = await withKeyboard(info, async client => {
       // Drivers older than identify() can only answer with a full status read.
       const identity = typeof client.identify === "function"
         ? await client.identify()
         : await client.readStatus().then((status: any) => ({ productId: status.logitech?.productId, name: status.name }));
-      return identity?.productId === 0x40b6 ? identity.name as string : undefined;
+      // C541's validated G915 can report any of its three transport IDs.
+      const supported = info.productId === 0xc541
+        ? [0xb354, 0x407c, 0xc33e].includes(identity?.productId)
+        : identity?.productId === 0x40b6;
+      return supported ? identity.name as string : undefined;
     });
-    if (name) receiverKeyboards.set(info.key, { name, at: Date.now() });
+    if (name) receiverKeyboards.set(info.key, { name, at: Date.now(), connectionToken: info.connectionToken });
     else receiverKeyboards.delete(info.key);
     return name;
   } catch (error) {
@@ -92,16 +96,31 @@ async function sharedReceiverKeyboard(info: HidInterfaceInfo, listed: string | u
   }
 }
 
+const isC541Receiver = (info: HidInterfaceInfo) => info.vendorId === 0x046d && info.productId === 0xc541;
+
+/** Try C541's keyboard identity only after its mouse driver rejects an answering non-mouse. */
+export async function discoverKeyboardReceiver(info: HidInterfaceInfo, error: unknown): Promise<boolean> {
+  return isC541Receiver(info) && String(error).toLowerCase().includes("is not a mouse")
+    && Boolean(await sharedReceiverKeyboard(info, undefined));
+}
+
 /** Lists keyboards, including the keyboard endpoint of a shared receiver. */
 export async function listKeyboards(taken: Set<string>, previous: ReadonlyMap<string, { info: HidInterfaceInfo }>): Promise<KeyboardCandidate[]> {
   const via = await invoke<number[]>("hid_vendors_with_usage", { usagePage: VIA_USAGE_PAGE, usage: VIA_USAGE });
   const vendors = [...new Set([...filters.flatMap((f) => (f.vendorId === undefined ? [] : [f.vendorId])), ...via])];
   const found: KeyboardCandidate[] = [];
-  for (const info of await listHidInterfaces(vendors)) {
+  const interfaces = await listHidInterfaces(vendors);
+  for (const key of receiverKeyboards.keys()) {
+    if (!interfaces.some(info => info.key === key)) receiverKeyboards.delete(key);
+  }
+  for (const info of interfaces) {
     if (taken.has(info.key)) {
-      if (info.vendorId === 0x046d && info.productId === 0xc547) {
+      const known = receiverKeyboards.get(info.key);
+      if (info.vendorId === 0x046d && (info.productId === 0xc547 ||
+          (info.productId === 0xc541 && known && known.connectionToken === info.connectionToken))) {
         const key = `${info.key}/keyboard`;
-        const name = await sharedReceiverKeyboard(info, previous.get(key)?.info.productString);
+        const prior = previous.get(key)?.info;
+        const name = await sharedReceiverKeyboard(info, prior?.connectionToken === info.connectionToken ? prior?.productString : undefined);
         if (name) {
           found.push({ info: { ...info, key, receiverKey: info.key, productString: name },
             brands: ["Logitech"], kind: "keyboard" });
@@ -258,6 +277,14 @@ export function describeKeyboard(key: string, brand: string, status: any) {
 export async function connectKeyboard(info: KeyboardInterface) {
   return withKeyboard(info, async (client, brand) => {
     const status = await client.readStatus();
+    // C541 has read-only hardware validation; settings writes need a verified
+    // target before they can be offered through this receiver.
+    if (isC541Receiver(info)) {
+      return describeKeyboard(info.key, brand, {
+        ...status, supportedPollingRates: [],
+        ui: { ...status.ui, settingsReady: false, statusNote: "Keyboard detected. Settings changes through this receiver are not supported yet." },
+      });
+    }
     const rates = sharedRates(status) ?? await polling(client);
     const brandSections = status.logitech?.onboardMemory
       ? await logitechKeyboardSections(client, info.key, status.logitech)
@@ -308,6 +335,7 @@ export async function keyboardOp(info: HidInterfaceInfo, op: string, args: any):
 
 /** Writes a keyboard setting and resolves to what the board then reports. */
 export async function writeKeyboard(info: KeyboardInterface, action: string, value: unknown): Promise<unknown> {
+  if (isC541Receiver(info)) throw new Error("Keyboard settings through this receiver are read-only.");
   if (isLogitechKeyboardControl(action)) {
     return withKeyboard(info, async (client, brand) => {
       if (brand !== "Logitech") throw new Error("This control requires a Logitech keyboard.");

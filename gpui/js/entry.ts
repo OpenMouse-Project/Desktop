@@ -7,7 +7,7 @@ import "./globals";
 import "./wlmouse-apply";
 import { macroOp } from "./macros";
 import { callClientMethod as genericCall } from "./generic-write";
-import { connectKeyboard, describeKeyboard, listKeyboards, keyboardMacroOp, keyboardOp, writeKeyboard } from "./keyboards";
+import { connectKeyboard, describeKeyboard, discoverKeyboardReceiver, listKeyboards, keyboardMacroOp, keyboardOp, writeKeyboard } from "./keyboards";
 import { DepthStream, openTravel } from "./depth-stream";
 import { napeEditedLayer, readNapeLayer } from "./nape-controls";
 import { ALL_STAGE_SUPPORT, driverSetters, stageSupport } from "./dpi-stages";
@@ -213,7 +213,17 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
       if (key === "mock:mchose") mocked.tabs.advanced.unshift(...(mockMchoseSections() as any[]));
       return JSON.stringify(mocked);
     }
-    const device = mock ? { key, brand: mockBrand(key), driver: "Mock", status: mockStatus(key) as any } : await connectToInterface(candidate.info, light ? { configuration: false } : undefined);
+    const device = mock ? { key, brand: mockBrand(key), driver: "Mock", status: mockStatus(key) as any }
+      : await connectToInterface(candidate.info, light ? { configuration: false } : undefined).catch(async (error: unknown) => {
+        if (await discoverKeyboardReceiver(candidate.info, error)) {
+          const listed = lastList.get(`${key}/keyboard`)?.info;
+          if (!listed || listed.connectionToken !== candidate.info.connectionToken) {
+            const message = error instanceof Error ? error.message : String(error);
+            throw new Error(`${message}\nKeyboard discovered; rescan needed.`);
+          }
+        }
+        throw error;
+      });
     const caps = mock ? ({ sleepTimeouts: null, lowPowerThresholds: null, debounceMaxMs: null, debounceOptions: null, dpiMax: 26000 } as any) : deviceCapabilities(candidate.info);
     // Fallback DPI limits and presets per brand, as DevicePerformanceTab.tsx has
     // them: the device's own limits win (dpiBounds), these cover drivers that

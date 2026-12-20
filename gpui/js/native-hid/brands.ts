@@ -13,6 +13,8 @@
 // upstream now arrives in this app with no change at all.
 
 import { AulaKeyboardHidClient } from "@openmouse/keyboard-protocol/drivers/aula/hid";
+import { LogitechKeyboardHidClient } from "@openmouse/keyboard-protocol/drivers/logitech/hid";
+import { LOGITECH_KEYBOARD_PRODUCTS } from "@openmouse/keyboard-protocol/logitech";
 import { DEVICE_DRIVERS } from "@openmouse/protocol/drivers/registry";
 import { SUPPORTED_HID_FILTERS, VENDOR_ID } from "@openmouse/protocol/drivers/vendors";
 import { BITMOUSE_PRODUCTS, BITMOUSE_USAGE, BITMOUSE_USAGE_PAGE } from "@openmouse/protocol/bitmouse";
@@ -141,6 +143,9 @@ export function candidatesForDevice(info: HidInterfaceInfo): BrandedCandidate[] 
   // The HERO 68 XS config interface also exposes FF00:01, which the
   // Bytech mouse driver claims. Give the catalogued keyboard its own driver.
   if (AulaKeyboardHidClient.isSupported(probe)) return [];
+  // A dedicated Logitech keyboard also speaks HID++; leave shared receiver IDs
+  // on the mouse path so the receiver's paired device can still be resolved.
+  if (LOGITECH_KEYBOARD_PRODUCTS.has(info.productId) && LogitechKeyboardHidClient.isSupported(probe)) return [];
   // WebHID exposes each USB HID interface as its own HIDDevice, whereas
   // openmouse-hid merges every interface of a (vendorId, productId) into one
   // HidInterface. Drivers that expect a single-collection interface (such as

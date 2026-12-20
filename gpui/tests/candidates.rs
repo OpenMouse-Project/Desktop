@@ -22,7 +22,7 @@ globalThis.__host = {
     const args = JSON.parse(argsJson || "{}");
     if (command === "hid_list_interfaces") {
       const ids = args.vendorIds || [];
-      return Promise.resolve(ids.includes(0x373b) ? JSON.stringify(globalThis.__fakeInterfaces) : "[]");
+      return Promise.resolve(JSON.stringify(globalThis.__fakeInterfaces.filter(info => ids.includes(info.vendorId))));
     }
     if (command === "hid_vendors_with_usage") return Promise.resolve("[]");
     return Promise.resolve("");
@@ -41,6 +41,12 @@ globalThis.__fakeInterfaces = [
   iface("373b:9999", 0x9999, "Mystery ATK", [collection(0xff05, 0x0001)]),
   // Control: a BITMOUSE pid whose descriptor did list report 8 (the browser shape).
   iface("373b:1154", 0x1154, "ATK ZERO", [collection(0xff05, 0x0001, [{ reportId: 8, items: [{ reportSize: 8, reportCount: 63 }] }])]),
+  // HID++ is shared by mice, keyboards and receivers. Dedicated keyboard IDs
+  // should take the keyboard route while receivers remain eligible as mice.
+  ...[[0xc33e, "G915"], [0xc356, "G915 X LIGHTSPEED"], [0xc08b, "G502 HERO"], [0xc541, "LIGHTSPEED receiver"]]
+    .map(([pid, name]) => ({ key: "046d:" + pid.toString(16), vendorId: 0x046d,
+      productId: pid, productString: name, manufacturerString: "Logitech",
+      collections: [collection(0xff00, 1)], connectionToken: pid.toString(16) })),
 ];
 "#;
 
@@ -126,4 +132,142 @@ fn atk_a9_plus_2_0_artwork_resolves_by_key_and_by_driver_name() {
     // The plain A9 Plus is a different revision and keeps the placeholder path.
     let plain = art(r#"JSON.stringify([null, "ATK A9 Plus"])"#);
     assert_ne!(plain["filename"], "atk-a9-plus-2-0.png");
+}
+
+#[test]
+fn logitech_keyboards_are_listed_as_keyboards() {
+    let candidates = list_candidates();
+    let candidate = |key: &str| {
+        candidates
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["info"]["key"] == key)
+            .unwrap()
+    };
+    for key in ["046d:c33e", "046d:c356"] {
+        assert_eq!(candidate(key)["kind"], "keyboard", "{key} must use the keyboard driver");
+    }
+    for key in ["046d:c08b", "046d:c541"] {
+        assert_ne!(candidate(key)["kind"], "keyboard", "{key} must remain a mouse candidate");
+    }
+}
+
+// The stub answers only identity reads on a synthetic paired keyboard and
+// rejects mouse sensor feature lookups. No real device is opened.
+const C541_DISCOVERY: &str = r#"
+(async () => {
+  const originalInvoke = __host.invoke;
+  let requests = 0;
+  let opens = 0;
+  let modelIds = [0xb3, 0x54, 0x40, 0x7c, 0xc3, 0x3e];
+  __host.invoke = (command, argsJson) => {
+    const args = JSON.parse(argsJson || "{}");
+    if (command === "hid_open") { opens++; return Promise.resolve(""); }
+    if (command === "hid_close") return Promise.resolve("");
+    if (command !== "hid_send_report") return originalInvoke(command, argsJson);
+    requests++;
+    const [slot, feature, fn, hi, lo] = args.data;
+    const method = fn >> 4;
+    let reply;
+    if (slot !== 1) reply = [slot, 0x8f, feature, fn, 2, 0];
+    else if (feature === 0 && method === 0) {
+      const index = hi === 0 && lo === 3 ? 1 : hi === 0x80 && lo === 0x40 ? 2 : 0;
+      reply = [slot, feature, fn, index, 0, 0];
+    } else if (feature === 1 && method === 0) {
+      reply = [slot, feature, fn, 0, 0, 0, 0, 0, 0, 4, ...modelIds, 0, 0, 0];
+    } else if (feature === 1 && method === 1) {
+      reply = [slot, feature, fn, 0, 0, 0, 0, 0, 0];
+    } else if (feature === 2 && method === 0) {
+      reply = [slot, feature, fn, 0, 100, 10, 0, 0, 0, 0];
+    } else if (feature === 2 && method === 1) {
+      reply = [slot, feature, fn, 0, 45, 0];
+    } else throw new Error("Unexpected synthetic write or request");
+    while (reply.length < 19) reply.push(0);
+    __dispatch("hid-input-report", JSON.stringify({
+      key: "046d:" + args.productId.toString(16), reportId: args.reportId, data: reply,
+    }));
+    return Promise.resolve("");
+  };
+  const receiver = (pid, token) => ({
+    key: "046d:" + pid.toString(16), vendorId: 0x046d, productId: pid,
+    productString: "USB Receiver", manufacturerString: "Logitech",
+    collections: [collection(0xff00, 1), collection(0xff00, 2)], connectionToken: token,
+  });
+  const list = async () => JSON.parse(await __api.listCandidates());
+  const keyboard = (rows, key) => rows.find(c => c.info.key === key + "/keyboard");
+  const connect = async () => {
+    try { await __api.connect("046d:c541"); return ""; }
+    catch (error) { return String(error); }
+  };
+  globalThis.__fakeInterfaces = [receiver(0xc541, "first")];
+  const initial = await list();
+  const initialRequests = requests;
+  const error = await connect();
+  const found = keyboard(await list(), "046d:c541");
+  const afterConnectRequests = requests;
+  const cached = keyboard(await list(), "046d:c541");
+  const cachedRequests = requests;
+  const repeatedError = await connect();
+  const readout = JSON.parse(await __api.connect("046d:c541/keyboard"));
+  const beforeWrite = { requests, opens };
+  let writeError = "";
+  try {
+    await __api.writeOnce(JSON.stringify({
+      key: "046d:c541/keyboard", brand: "Logitech", action: "control:kb.shared.brightness", value: 50,
+    }));
+  } catch (error) { writeError = String(error); }
+  const afterWrite = { requests, opens };
+  // A new physical connection with the same USB ID must not inherit the card.
+  globalThis.__fakeInterfaces = [receiver(0xc541, "second")];
+  const replaced = keyboard(await list(), "046d:c541");
+  globalThis.__fakeInterfaces = [];
+  await list();
+  globalThis.__fakeInterfaces = [receiver(0xc541, "first")];
+  const reconnected = keyboard(await list(), "046d:c541");
+  modelIds = [0x12, 0x34, 0, 0, 0, 0];
+  const unknownError = await connect();
+  const unknown = keyboard(await list(), "046d:c541");
+  // C547's existing shared-keyboard path still works without a prior rejection.
+  modelIds = [0x40, 0xb6, 0, 0, 0, 0];
+  globalThis.__fakeInterfaces = [receiver(0xc547, "shared")];
+  const shared = keyboard(await list(), "046d:c547");
+  return JSON.stringify({
+    initial, initialRequests, error, found, cached, afterConnectRequests,
+    cachedRequests, repeatedError, readout, beforeWrite, afterWrite, writeError,
+    replaced: !!replaced, reconnected: !!reconnected, unknownError, unknown: !!unknown, shared,
+  });
+})()
+"#;
+
+#[test]
+fn c541_g915_is_discovered_only_after_the_mouse_driver_rejects_it() {
+    let result: serde_json::Value = serde_json::from_str(&evaluate(C541_DISCOVERY)).unwrap();
+    assert_eq!(result["initial"].as_array().unwrap().len(), 1);
+    assert_eq!(result["initialRequests"], 0);
+    let error = result["error"].as_str().unwrap();
+    assert!(error.contains("is not a mouse"));
+    assert!(error.contains("Keyboard discovered; rescan needed."));
+    assert_eq!(result["found"]["kind"], "keyboard");
+    assert_eq!(result["found"]["info"]["productString"], "G915");
+    assert_eq!(result["found"]["info"]["receiverKey"], "046d:c541");
+    assert_eq!(result["cached"], result["found"]);
+    assert_eq!(result["cachedRequests"], result["afterConnectRequests"]);
+    assert!(!result["repeatedError"].as_str().unwrap().contains("Keyboard discovered; rescan needed."));
+    assert_eq!(result["readout"]["status"]["name"], "G915");
+    assert_eq!(result["readout"]["status"]["brightness"]["value"], 45);
+    assert_eq!(result["readout"]["status"]["ui"]["settingsReady"], false);
+    assert!(result["readout"]["tabs"]["advanced"].as_array().unwrap().iter().all(|section| {
+        section["controls"].as_array().unwrap().iter().all(|control| control["kind"] == "info")
+    }));
+    assert!(result["writeError"].as_str().unwrap().contains("read-only"));
+    assert_eq!(result["afterWrite"], result["beforeWrite"]);
+    assert_eq!(result["replaced"], false);
+    assert_eq!(result["reconnected"], false);
+    let unknown_error = result["unknownError"].as_str().unwrap();
+    assert!(unknown_error.contains("is not a mouse"));
+    assert!(!unknown_error.contains("Keyboard discovered; rescan needed."));
+    assert_eq!(result["unknown"], false);
+    assert_eq!(result["shared"]["kind"], "keyboard");
+    assert_eq!(result["shared"]["info"]["receiverKey"], "046d:c547");
 }
