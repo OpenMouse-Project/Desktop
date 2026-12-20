@@ -12,11 +12,8 @@
 // the library's registry is authoritative here. A brand or protocol added
 // upstream now arrives in this app with no change at all.
 
-import { AttackSharkR82HEKeyboardHidClient } from "@openmouse/keyboard-protocol/drivers/attackshark/hid";
-import { AttackSharkK85KeyboardHidClient } from "@openmouse/keyboard-protocol/drivers/attackshark/k85-hid";
-import { AulaKeyboardHidClient } from "@openmouse/keyboard-protocol/drivers/aula/hid";
-import { LogitechKeyboardHidClient } from "@openmouse/keyboard-protocol/drivers/logitech/hid";
-import { LOGITECH_KEYBOARD_PRODUCTS } from "@openmouse/keyboard-protocol/logitech";
+import { DEVICE_DRIVERS as KEYBOARD_DRIVERS } from "@openmouse/keyboard-protocol/drivers/registry";
+import { LOGITECH_RECEIVER_PRODUCTS } from "@openmouse/keyboard-protocol/logitech";
 import { DEVICE_DRIVERS } from "@openmouse/protocol/drivers/registry";
 import { SUPPORTED_HID_FILTERS, VENDOR_ID } from "@openmouse/protocol/drivers/vendors";
 import { BITMOUSE_PRODUCTS, BITMOUSE_USAGE, BITMOUSE_USAGE_PAGE } from "@openmouse/protocol/bitmouse";
@@ -122,6 +119,19 @@ export function candidatesForVendorId(vendorId: number, productId: number): Bran
   }));
 }
 
+function matches(driver: Pick<BrandedCandidate, "supports">, device: HIDDevice): boolean {
+  try {
+    return driver.supports(device);
+  } catch {
+    return false;
+  }
+}
+
+function isKeyboard(device: HIDDevice): boolean {
+  const sharedReceiver = device.vendorId === VENDOR_ID.logitech && LOGITECH_RECEIVER_PRODUCTS.has(device.productId);
+  return !sharedReceiver && KEYBOARD_DRIVERS.some((driver) => driver.brand !== "VIA" && matches(driver, device));
+}
+
 /**
  * The drivers to try for one interface, best first.
  *
@@ -142,13 +152,7 @@ export function candidatesForDevice(info: HidInterfaceInfo): BrandedCandidate[] 
   const all = candidatesForVendorId(info.vendorId, info.productId);
   // A driver whose predicate throws is one that cannot drive this device.
   const probe = new TauriHidDevice(info, all[0]?.preferredCollection);
-  // The HERO 68 XS config interface also exposes FF00:01, which the
-  // Bytech mouse driver claims. Give the catalogued keyboard its own driver.
-  if (AulaKeyboardHidClient.isSupported(probe)) return [];
-  if (AttackSharkR82HEKeyboardHidClient.isSupported(probe) || AttackSharkK85KeyboardHidClient.isSupported(probe)) return [];
-  // A dedicated Logitech keyboard also speaks HID++; leave shared receiver IDs
-  // on the mouse path so the receiver's paired device can still be resolved.
-  if (LOGITECH_KEYBOARD_PRODUCTS.has(info.productId) && LogitechKeyboardHidClient.isSupported(probe)) return [];
+  if (isKeyboard(probe)) return [];
   // WebHID exposes each USB HID interface as its own HIDDevice, whereas
   // openmouse-hid merges every interface of a (vendorId, productId) into one
   // HidInterface. Drivers that expect a single-collection interface (such as
@@ -163,13 +167,6 @@ export function candidatesForDevice(info: HidInterfaceInfo): BrandedCandidate[] 
         )
       : [];
   const probes = [probe, ...singleProbes];
-  const matches = (candidate: BrandedCandidate, target: TauriHidDevice): boolean => {
-    try {
-      return candidate.supports(target);
-    } catch {
-      return false;
-    }
-  };
   const claimed = all.filter((candidate) => probes.some((target) => matches(candidate, target)));
   // ATK's BITMOUSE driver is the one `isSupported` in the protocol that also
   // requires the collection to *list* output report 8 (a browser always
