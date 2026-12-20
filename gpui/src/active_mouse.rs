@@ -46,13 +46,24 @@ pub fn key_matches_active(tile_key: &str, active_key: &str) -> bool {
     tile_key.split_once('#').is_some_and(|(base, _)| base == active_key)
 }
 
+/// The tile the active mouse refers to, or `None` when the VID:PID matches
+/// more than one mouse receiver function (an ambiguous activity key must not
+/// borrow another function's data).
+pub fn pick_active(tiles: &[(&str, bool)], active_key: &str) -> Option<usize> {
+    let mut matched = None;
+    for (index, (key, _)) in tiles.iter().enumerate() {
+        if key_matches_active(key, active_key) {
+            if matched.is_some() {
+                return None;
+            }
+            matched = Some(index);
+        }
+    }
+    matched.filter(|&index| tiles[index].1)
+}
+
 pub fn used_secs(key: &str) -> Option<u64> {
-    let used = USED.lock().ok()?;
-    let entry = used.get(key).or_else(|| {
-        let base = key.split(['#', '/']).next()?;
-        used.get(base)
-    })?;
-    Some(entry.1 * 60)
+    USED.lock().ok()?.get(key).map(|&(_, minutes)| minutes * 60)
 }
 
 #[cfg(any(windows, target_os = "linux", test))]
@@ -391,6 +402,11 @@ mod tests {
         assert!(key_matches_active("046d:c547#8&160c9d34", "046d:c547"));
         assert!(!key_matches_active("046d:c547#8&235a1e6b/keyboard", "046d:c547"));
         assert!(!key_matches_active("046d:c548#8&160c9d34", "046d:c547"));
+        // A base key shared by two mouse functions is ambiguous: no match.
+        assert_eq!(pick_active(&[("046d:c547", true), ("046d:c547#8&160c9d34", true)], "046d:c547"), None);
+        assert_eq!(pick_active(&[("046d:c547#8&160c9d34", true)], "046d:c547"), Some(0));
+        assert_eq!(pick_active(&[("046d:c547#8&160c9d34", false)], "046d:c547"), None);
+        assert_eq!(pick_active(&[("046d:c547/keyboard", true)], "046d:c547"), None);
     }
 
     #[test]

@@ -367,12 +367,18 @@ impl AppView {
                     if !v.devices.ignored_keys.contains(&key) {
                         return Retry::Stop;
                     }
-                    // A connected keyboard means the remaining HID function is
-                    // not a mouse right now; keep watching in case this
-                    // receiver key changes role later.
-                    if v.devices.tiles.iter().any(|t| {
-                        t.key == format!("{key}/keyboard") && matches!(t.status, TileStatus::Connected(_))
-                    }) {
+                    // A mouse sharing this function with a connected keyboard
+                    // must still be probed so it recovers when it wakes. Wait
+                    // only for a phantom mouse candidate on a keyboard function
+                    // while another mouse of the same device already answers.
+                    let base = key.split(['#', '/']).next().unwrap_or(&key);
+                    let other_mouse = v.devices.tiles.iter().any(|t| {
+                        !t.keyboard
+                            && matches!(t.status, TileStatus::Connected(_))
+                            && t.key != key
+                            && t.key.split(['#', '/']).next() == Some(base)
+                    });
+                    if other_mouse {
                         return Retry::Wait;
                     }
                     Retry::Probe

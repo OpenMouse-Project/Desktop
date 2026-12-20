@@ -50,6 +50,7 @@ impl AppView {
             .tiles
             .iter()
             .any(|t| t.keyboard && matches!(t.status, TileStatus::Connected(_)));
+        let preferred_key = self.settings.last_device.clone();
         cx.spawn(async move |view, cx| {
             for key in order {
                 let kind = view.update(cx, |v: &mut Self, _| {
@@ -58,8 +59,10 @@ impl AppView {
                 let Ok(Some(keyboard)) = kind else { return };
                 // A receiver can present both a mouse and a keyboard. One
                 // connection of each kind is the whole setup; other idle mice
-                // must not take the turn meant for the missing keyboard.
-                if (keyboard && keyboard_connected) || (!keyboard && mouse_connected) {
+                // must not take the turn meant for the missing keyboard. The
+                // last-used device still gets its turn when it comes back.
+                let preferred = preferred_key.as_deref() == Some(key.as_str());
+                if !preferred && ((keyboard && keyboard_connected) || (!keyboard && mouse_connected)) {
                     continue;
                 }
                 let attempt = view.update(cx, |v: &mut Self, cx| {
@@ -83,8 +86,41 @@ impl AppView {
                         })
                     });
                     if !matches!(more, Ok(true)) {
-                        return;
+                        break;
                     }
+                }
+            }
+            // A keyboard function of a multi-function receiver still shows a
+            // mouse candidate. Probe it once the keyboard on that function is
+            // connected: a phantom is hidden by the not-a-mouse path, while a
+            // mouse sharing the function is connected (or left to retry).
+            let leftovers: Vec<String> = view
+                .update(cx, |v: &mut Self, _| {
+                    v.devices
+                        .tiles
+                        .iter()
+                        .filter(|t| {
+                            !t.keyboard
+                                && matches!(t.status, TileStatus::Idle)
+                                && v.devices.tiles.iter().any(|k| {
+                                    k.keyboard
+                                        && matches!(k.status, TileStatus::Connected(_))
+                                        && k.key == format!("{}/keyboard", t.key)
+                                })
+                        })
+                        .map(|t| t.key.clone())
+                        .collect()
+                })
+                .unwrap_or_default();
+            for key in leftovers {
+                let attempt = view.update(cx, |v: &mut Self, cx| {
+                    if v.devices.open.is_some() {
+                        return None;
+                    }
+                    v.connect_task(&key, true, cx)
+                });
+                if let Ok(Some(attempt)) = attempt {
+                    let _ = attempt.await;
                 }
             }
             // Nothing answered: leave the last-used mouse selected.

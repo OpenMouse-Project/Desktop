@@ -47,9 +47,7 @@ pub fn choose_presence_device(
     let ready = |wanted: Option<&str>| tiles.iter().position(|(key, ok)| *ok && Some(*key) == wanted);
     if follows {
         if let Some(active_key) = active {
-            return tiles
-                .iter()
-                .position(|(key, ok)| *ok && crate::active_mouse::key_matches_active(key, active_key));
+            return crate::active_mouse::pick_active(tiles, active_key);
         }
     }
     ready(open).or_else(|| tiles.iter().position(|(_, ok)| *ok))

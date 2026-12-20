@@ -988,9 +988,11 @@ fn choose_tray_battery(
     follows: bool,
 ) -> Option<usize> {
     if let Some(active_key) = active.filter(|key| follows && !key.is_empty()) {
-        return tiles.iter().position(|&(key, connected, has_battery)| {
-            connected && has_battery && crate::active_mouse::key_matches_active(key, active_key)
-        });
+        let ready: Vec<(&str, bool)> = tiles
+            .iter()
+            .map(|&(key, connected, has_battery)| (key, connected && has_battery))
+            .collect();
+        return crate::active_mouse::pick_active(&ready, active_key);
     }
     let with_battery = |wanted: Option<&str>| {
         tiles.iter().position(|(key, connected, has_battery)| *connected && *has_battery && Some(*key) == wanted)
@@ -2257,6 +2259,15 @@ mod tests {
         assert_eq!(choose_tray_battery(&split, Some("046d:c547"), None, true), Some(0));
         assert_eq!(
             choose_tray_battery(&[("046d:c547#8&235a1e6b/keyboard", true, true)], Some("046d:c547"), None, true),
+            None
+        );
+        assert_eq!(
+            choose_tray_battery(
+                &[("046d:c547", true, true), ("046d:c547#8&160c9d34", true, true)],
+                Some("046d:c547"),
+                None,
+                true
+            ),
             None
         );
         let idle = [("moving", false, false), ("idle", true, true)];

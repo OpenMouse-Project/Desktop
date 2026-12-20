@@ -506,6 +506,9 @@ impl Drop for WriterLock<'_> {
 
 struct OpenGroup {
     splits: Vec<Arc<OpenSplit>>,
+    /// The receiver function this group was opened for; `None` when opened in
+    /// the merged (single-family) view.
+    family: Option<String>,
     readers: Vec<JoinHandle<()>>,
     /// Set by any reader thread that observes a hardware disconnect error
     /// (e.g. Windows `0x0000048F` "The device is not connected"), so `hid_open`
@@ -1170,7 +1173,13 @@ pub fn hid_open(
             // itself is gone - treating partial death as staleness reopened the
             // device on nearly every request, which is the churn holding the
             // link is meant to remove.
-            if !existing.disconnected.load(Ordering::Relaxed)
+            let now_split = FAMILY_BINDINGS
+                .lock()
+                .get(&(vendor_id, product_id))
+                .is_some_and(|families| families.len() > 1);
+            let family_stale = existing.family.is_none() && now_split;
+            if !family_stale
+                && !existing.disconnected.load(Ordering::Relaxed)
                 && existing.readers.iter().any(|reader| !reader.is_finished())
             {
                 applog!("[hid] hid_open: already open and alive, returning");
@@ -1208,6 +1217,9 @@ pub fn hid_open(
             Vec::new()
         };
         let selected_family: Option<String> = if families.is_empty() {
+            if family_token.is_some() {
+                return Err(format!("The HID interface {physical_key} is no longer connected."));
+            }
             None
         } else if let Some(token) = family_token.as_deref() {
             match families.iter().find(|family| family.as_str() == token) {
@@ -1353,8 +1365,9 @@ pub fn hid_open(
             return Err(last_error.unwrap_or_else(|| "No HID interface could be opened.".into()));
         }
         applog!("[hid] hid_open: opened {} split(s)", opened.len());
-        Ok(opened)
+        Ok((opened, selected_family))
     })?;
+    let (devices, family) = devices;
 
     let key = group_key.clone();
     // Shared across every split's reader thread for this group - see
@@ -1411,6 +1424,7 @@ pub fn hid_open(
         group_key,
         Arc::new(OpenGroup {
             splits,
+            family,
             readers,
             disconnected,
             routes: Mutex::new(HashMap::new()),

@@ -47,9 +47,7 @@ pub fn choose_obs_device(
     let ready = |wanted: Option<&str>| tiles.iter().position(|(key, ready)| *ready && Some(*key) == wanted);
     if follows {
         match active {
-            Some(active_key) => tiles
-                .iter()
-                .position(|(key, ready)| *ready && crate::active_mouse::key_matches_active(key, active_key)),
+            Some(active_key) => crate::active_mouse::pick_active(tiles, active_key),
             None => None,
         }
     } else {
