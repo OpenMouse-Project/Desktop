@@ -147,6 +147,7 @@ const SIDEBAR_COLLAPSED_W: f32 = 72.0;
 pub struct AppView {
     page: Page,
     settings_tab: usize,
+    settings_search: Option<(Entity<InputState>, Subscription)>,
     sidebar_collapsed: bool,
     settings: Settings,
     games: Vec<Game>,
@@ -196,6 +197,9 @@ pub struct AppView {
     macros: macro_panel::MacroEditor,
     text_controls: text_controls::TextControls,
     battery: battery::BatteryLog,
+    /// Original polling rate (Hz) saved per device key before Battery Autopilot
+    /// stepped it down, so it can be restored when charging or entering a game.
+    autopilot_saved_polling: std::collections::HashMap<String, u32>,
     usb_map: usb_map_page::UsbMapState,
     conflicting_apps: Vec<crate::conflict_apps::ConflictingApp>,
     conflict_alert_dismissed: bool,
@@ -351,6 +355,7 @@ impl AppView {
         let mut view = Self {
             page: Page::Overview,
             settings_tab: 0,
+            settings_search: None,
             sidebar_collapsed: false,
             settings,
             games,
@@ -387,6 +392,7 @@ impl AppView {
             macros: Default::default(),
             text_controls: Default::default(),
             battery: battery::BatteryLog::load(),
+            autopilot_saved_polling: std::collections::HashMap::new(),
             usb_map: Default::default(),
             conflicting_apps: Vec::new(),
             conflict_alert_dismissed: false,
@@ -535,6 +541,7 @@ impl AppView {
         self.rebind_name_editor(window, cx);
         self.rebind_device_name_editor(window, cx);
         self.rebind_supported_search(window, cx);
+        self.rebind_settings_search(window, cx);
         self.rebind_marketplace_search(window, cx);
         self.rebind_curve_editor(window, cx);
 
@@ -603,6 +610,7 @@ impl Default for AppView {
         Self {
             page: Page::Overview,
             settings_tab: 0,
+            settings_search: None,
             control_sliders: Default::default(),
             slider_live: Default::default(),
             stage_sliders: Default::default(),
@@ -648,6 +656,7 @@ impl Default for AppView {
             macros: Default::default(),
             text_controls: Default::default(),
             battery: battery::BatteryLog::load(),
+            autopilot_saved_polling: std::collections::HashMap::new(),
             usb_map: Default::default(),
             conflicting_apps: Vec::new(),
             conflict_alert_dismissed: false,
@@ -1384,9 +1393,15 @@ impl Render for AppView {
             .left(px(0.))
             .h_full()
             .w(px(sidebar_w))
+            .overflow_hidden()
             .border_r(px(style.border_width()))
             .border_color(style.border_color(cx.theme().border, 0.7))
-            .bg(Hsla { a: style.sidebar_opacity(), ..cx.theme().sidebar });
+            .bg(Hsla { a: style.sidebar_opacity(), ..cx.theme().sidebar })
+            .children(chrome::render_nightly_sidebar_sky(
+                self.sidebar_collapsed,
+                cx.theme().foreground,
+                cx.theme().primary,
+            ));
         let titlebar_bg = style
             .titlebar_bg
             .map(|c| Hsla { a: style.sidebar_opacity().max(0.45), ..c })

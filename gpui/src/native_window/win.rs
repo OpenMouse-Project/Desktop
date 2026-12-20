@@ -123,13 +123,20 @@ pub fn configure_overlay_hwnd(hwnd: isize, width: f64, height: f64, corner: Over
         };
         let flags = SWP_NOACTIVATE | SWP_SHOWWINDOW;
         if have_area {
-            let (mut outer, mut inner, mut origin) = (Rect::default(), Rect::default(), Point::default());
-            GetWindowRect(hwnd, &mut outer);
-            GetClientRect(hwnd, &mut inner);
-            ClientToScreen(hwnd, &mut origin);
-            let (l, t) = (origin.x - outer.left, origin.y - outer.top);
-            let (r, b) = (outer.right - origin.x - inner.right, outer.bottom - origin.y - inner.bottom);
-            SetWindowPos(hwnd, HWND_TOPMOST, x - l, y - t, w + l + r, h + t + b, flags);
+            // Moving across monitors with different DPI scales triggers
+            // WM_DPICHANGED, which causes GPUI's WndProc to resize/reposition
+            // the window with Windows' suggested rect. Position once to cross
+            // onto the target monitor and settle its DPI, then re-measure the
+            // frame insets and snap to the exact target corner and size.
+            for _ in 0..2 {
+                let (mut outer, mut inner, mut origin) = (Rect::default(), Rect::default(), Point::default());
+                GetWindowRect(hwnd, &mut outer);
+                GetClientRect(hwnd, &mut inner);
+                ClientToScreen(hwnd, &mut origin);
+                let (l, t) = (origin.x - outer.left, origin.y - outer.top);
+                let (r, b) = (outer.right - origin.x - inner.right, outer.bottom - origin.y - inner.bottom);
+                SetWindowPos(hwnd, HWND_TOPMOST, x - l, y - t, w + l + r, h + t + b, flags);
+            }
         }
     }
 }

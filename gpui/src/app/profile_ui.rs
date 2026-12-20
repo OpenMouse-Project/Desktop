@@ -563,7 +563,9 @@ impl AppView {
 
     fn apply_focus_settle(&mut self, focused: Option<String>, cx: &mut Context<Self>) {
         let Some(left) = std::mem::replace(&mut self.focused_game, focused) else {
-            return self.sync_profiles(None, cx);
+            self.sync_profiles(None, cx);
+            self.reconcile_battery_autopilot(cx);
+            return;
         };
         let gone: Vec<String> = self
             .profile_overrides
@@ -574,6 +576,7 @@ impl AppView {
         self.profile_overrides.retain(|o| !(o.game_id == left && gone.contains(&o.device)));
         let name = self.game_name(&left);
         self.sync_profiles((!gone.is_empty()).then_some((name.as_str(), "in background")), cx);
+        self.reconcile_battery_autopilot(cx);
     }
 
     fn sync_profiles(&mut self, closed: Option<(&str, &str)>, cx: &mut Context<Self>) {

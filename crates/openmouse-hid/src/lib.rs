@@ -1394,6 +1394,15 @@ fn is_wedged_io_error(message: &str) -> bool {
     lower.contains("0x000003e5") || lower.contains("overlapped i/o")
 }
 
+fn is_access_denied_error(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    lower.contains("0x00000005")
+        || lower.contains("access is denied")
+        || lower.contains("access denied")
+        || lower.contains("permission denied")
+        || lower.contains("eacces")
+}
+
 fn is_disconnected_error(message: &str) -> bool {
     let lower = message.to_ascii_lowercase();
     lower.contains("0x0000048f")
@@ -1413,8 +1422,10 @@ fn spawn_reader(
     disconnected: Arc<AtomicBool>,
 ) -> JoinHandle<()> {
     thread::spawn(move || {
+        const CONSECUTIVE_DATA_BURST: u32 = 8;
         let mut buffer = [0u8; 64];
         let mut read_errors: u32 = 0;
+        let mut consecutive_data: u32 = 0;
         while !split.stop.load(Ordering::Relaxed) {
             // try_lock, not lock: a query/response exchange (hid_send_report
             // / hid_get_feature_report, called from the JS driver's own
@@ -1572,6 +1583,15 @@ fn spawn_reader(
                         split.stop.store(true, Ordering::Relaxed);
                         break;
                     }
+                    // A HID collection that refuses ReadFile with ERROR_ACCESS_DENIED
+                    // (e.g. a system-protected boot/input collection on Windows) will
+                    // fail forever on this handle. Stop this split's reader cleanly
+                    // without marking the whole device disconnected (#125).
+                    if is_access_denied_error(&message) {
+                        applog!("[hid] reader {key}: read access denied, stopping split reader: {message}");
+                        split.stop.store(true, Ordering::Relaxed);
+                        break;
+                    }
                     // Not always transient: a collection Windows will not let
                     // this process read fails forever. Back off so a broken
                     // split cannot spin at the normal cadence, and report the
@@ -1587,11 +1607,21 @@ fn spawn_reader(
                     thread::sleep(Duration::from_millis(backoff));
                 }
             }
-            // Only sleep between polls when a writer is waiting or no report
-            // arrived; back-to-back replies drain immediately without a 5 ms stall.
+            // Only sleep between polls when a writer is waiting, no report
+            // arrived, or a chatty stream has exceeded the short burst budget
+            // (so request/reply walks stay instant while a continuous 1-8 kHz
+            // stream can never peg a CPU core at 100%).
             if split.writers_waiting.load(Ordering::Acquire) > 0 {
+                consecutive_data = 0;
                 thread::sleep(Duration::from_millis(1));
-            } else if !got_data {
+            } else if got_data {
+                consecutive_data = consecutive_data.saturating_add(1);
+                if consecutive_data >= CONSECUTIVE_DATA_BURST {
+                    consecutive_data = 0;
+                    thread::sleep(Duration::from_millis(1));
+                }
+            } else {
+                consecutive_data = 0;
                 thread::sleep(Duration::from_millis(READ_IDLE_GAP_MS));
                 // Quiet for a while: wait longer, still with no lock held. A request
                 // unparks this (see `wake_readers`); see `IDLE_BACKOFF`.

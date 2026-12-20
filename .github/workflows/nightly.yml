@@ -1,6 +1,6 @@
 name: Nightly
 
-# Publishes the rolling "nightly" prerelease from the `nightly` branch. Each run
+# Publishes the rolling "nightly" prerelease from `main`. Each run
 # produces build-unique asset names, so a download can always be traced to a
 # build, and republishes the single `nightly` GitHub prerelease:
 #
@@ -10,14 +10,13 @@ name: Nightly
 #   latest.json                                                  what the app's
 #       Nightly update check reads (releases/download/nightly/latest.json)
 #
-# <BUILD> is the UTC commit time of the branch tip (YYYYMMDDHHMM), so a newer
+# <BUILD> is the UTC commit time of `main`'s tip (YYYYMMDDHHMM), so a newer
 # commit always has a larger build number. The version is
 # <gpui/Cargo.toml version>-nightly.<BUILD>.
 #
 # Triggers:
-#   push to `nightly`   build and publish that commit.
-#   schedule (03:00 UTC) build only if the branch tip differs from the commit in
-#                        the published latest.json (nothing new = no build).
+#   schedule (01:00 UTC / 6 PM MST) build only if `main` differs from the commit
+#                        in the published latest.json (nothing new = no build).
 #   manual              always builds; `force` is accepted for symmetry and
 #                       makes the intent explicit.
 #
@@ -25,14 +24,12 @@ name: Nightly
 # prerelease and is never marked latest, so releases/latest still resolves to
 # the newest stable release.
 on:
-  push:
-    branches: [nightly]
   schedule:
-    - cron: "0 3 * * *"
+    - cron: "0 1 * * *"
   workflow_dispatch:
     inputs:
       force:
-        description: "Build even if the nightly branch has not changed since the last nightly"
+        description: "Build even if main has not changed since the last nightly"
         type: boolean
         required: false
         default: false
@@ -56,11 +53,9 @@ jobs:
       version: ${{ steps.meta.outputs.version }}
       prev_commit: ${{ steps.meta.outputs.prev_commit }}
     steps:
-      # Fully qualified: a `nightly` tag is force-updated on every publish, and
-      # a bare `nightly` would be ambiguous between the branch and that tag.
       - uses: actions/checkout@v4
         with:
-          ref: refs/heads/nightly
+          ref: refs/heads/main
           fetch-depth: 0
 
       - name: Compute build metadata
@@ -93,7 +88,7 @@ jobs:
           should_build=true
           if [ "$EVENT" = "schedule" ] && [ "$FORCE" != "true" ] && [ "$prev" = "$sha" ]; then
             should_build=false
-            echo "Nightly branch is still at $sha, which is already published; skipping."
+            echo "main is still at $sha, which is already published; skipping."
           fi
 
           {
