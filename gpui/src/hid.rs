@@ -204,9 +204,11 @@ impl DeviceArt {
             // fall back to img.openmouse.app if an unlisted override appears.
             let download_url: std::borrow::Cow<'_, str> = if url.starts_with("/devices/") {
                 if let Some(bytes) = bundled_device_art(filename) {
-                    if std::fs::write(&target, bytes).is_ok() {
+                    let tmp = dir.join(format!("{filename}.part"));
+                    if std::fs::write(&tmp, bytes).is_ok() && std::fs::rename(&tmp, &target).is_ok() {
                         return Some((target, filename));
                     }
+                    let _ = std::fs::remove_file(&tmp);
                 }
                 let rel = std::path::Path::new(url.trim_start_matches('/'));
                 if rel.components().all(|c| matches!(c, std::path::Component::Normal(_))) {
