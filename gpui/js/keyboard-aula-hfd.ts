@@ -100,6 +100,16 @@ function hidLabel(usage: number): string {
   return HID_LABELS.get(usage) ?? `0x${usage.toString(16).toUpperCase()}`;
 }
 
+function formatModLabel(modMask: number, usage: number): string {
+  const parts: string[] = [];
+  if (modMask & 0x11) parts.push("Ctrl");
+  if (modMask & 0x22) parts.push("Shift");
+  if (modMask & 0x44) parts.push("Alt");
+  if (modMask & 0x88) parts.push("Win");
+  parts.push(hidLabel(usage));
+  return parts.join("+");
+}
+
 function keyCategories() {
   return [
     {
@@ -124,16 +134,22 @@ function isAssignableUsage(code: number): boolean {
 function describeBinding(
   binding: AulaHfdKeyBinding | undefined,
   defaultLabel: string,
-  defaultUsage: number,
+  defaultCode: number,
 ): { code: number; label: string } {
   if (!binding || binding.kind === "default") {
-    return { code: defaultUsage || CODE_DEFAULT, label: defaultLabel };
+    return { code: defaultCode, label: defaultLabel };
   }
   switch (binding.kind) {
     case "disabled":
       return { code: CODE_DISABLED, label: "Disabled" };
-    case "keyboard":
-      return { code: binding.hidUsage, label: hidLabel(binding.hidUsage) };
+    case "keyboard": {
+      const modMask = binding.modMask & 0xff;
+      const usage = binding.hidUsage & 0xff;
+      return {
+        code: modMask ? (modMask << 8) | usage : usage,
+        label: modMask ? formatModLabel(modMask, usage) : hidLabel(usage),
+      };
+    }
     case "socd":
       return {
         code: CODE_SOCD | ((binding.mode & 0xff) << 16) | ((binding.hidKey1 & 0xff) << 8) | (binding.hidKey2 & 0xff),
@@ -193,6 +209,16 @@ async function readLights(client: any) {
   return describeHfdLighting(lighting, String(client.device.productId));
 }
 
+function quantizeBrightness(wantedPct: number, currentLevel?: number): number {
+  const max = AULA_HFD_LIGHTING_MAX_BRIGHTNESS;
+  const scaled = (wantedPct / 100) * max;
+  if (currentLevel === undefined) return Math.round(scaled);
+  const currentPct = Math.round((currentLevel / max) * 100);
+  if (wantedPct < currentPct) return Math.max(0, Math.min(currentLevel - 1, Math.floor(scaled)));
+  if (wantedPct > currentPct) return Math.min(max, Math.max(currentLevel + 1, Math.ceil(scaled)));
+  return currentLevel;
+}
+
 async function setLights(client: any, wanted: any) {
   const rgb: unknown[] = Array.isArray(wanted.rgb) ? wanted.rgb : [];
   const effect = Number(wanted.effect);
@@ -207,7 +233,8 @@ async function setLights(client: any, wanted: any) {
   }
   const [red, green, blue] = rgb as number[];
   const memory = String(client.device.productId);
-  const brightness = Math.round((wanted.brightness / 100) * AULA_HFD_LIGHTING_MAX_BRIGHTNESS);
+  const status = await client.readStatus();
+  const brightness = quantizeBrightness(wanted.brightness, status.aulaHfd?.lighting?.brightness);
   const confirmed: AulaHfdLightingState = await client.setLighting({
     mode: wanted.on ? effect : 0,
     randomColor: wanted.rainbow,
@@ -317,7 +344,9 @@ async function readKeys(client: any, layerArg?: unknown) {
     modes: MODES,
     categories: keyCategories(),
     keys: LAYOUT.map((key) => {
-      const described = describeBinding(bindingMap.get(key.slot), key.label, key.defaultHidUsage);
+      const standardCode = layer === 1 ? CODE_DEFAULT : (key.defaultHidUsage || CODE_DEFAULT);
+      const standardLabel = layer === 1 ? "Default" : key.label;
+      const described = describeBinding(bindingMap.get(key.slot), standardLabel, standardCode);
       return {
         row: key.row,
         col: key.slot,
@@ -326,8 +355,8 @@ async function readKeys(client: any, layerArg?: unknown) {
         w: key.width,
         code: described.code,
         label: described.label,
-        standard: key.defaultHidUsage || CODE_DEFAULT,
-        standardLabel: key.label,
+        standard: standardCode,
+        standardLabel,
         actuation: packHfdActuation(rtMap.get(key.slot)),
       };
     }),
@@ -337,23 +366,28 @@ async function readKeys(client: any, layerArg?: unknown) {
 async function setKey(client: any, args: any) {
   const { layer, col, code } = args;
   const key = Number.isInteger(col) ? LAYOUT_BY_SLOT.get(col) : undefined;
+  const isKeyboardCode = Number.isInteger(code) && (code & ~0xffff) === 0 && isAssignableUsage(code & 0xff);
   if (
     !Number.isInteger(layer) || layer < 0 || layer >= LAYERS.length
     || !key
-    || !Number.isInteger(code) || (code !== CODE_DEFAULT && code !== CODE_DISABLED && !isAssignableUsage(code))
+    || !Number.isInteger(code) || (code !== CODE_DEFAULT && code !== CODE_DISABLED && !isKeyboardCode)
   ) {
     throw new RangeError("That key can't be assigned.");
   }
+  const modMask = isKeyboardCode ? (code >> 8) & 0xff : 0;
+  const hidUsage = isKeyboardCode ? code & 0xff : 0;
   const binding: AulaHfdKeyBinding =
-    code === CODE_DEFAULT || (layer === 0 && key.defaultHidUsage > 0 && code === key.defaultHidUsage)
+    code === CODE_DEFAULT || (layer === 0 && modMask === 0 && key.defaultHidUsage > 0 && hidUsage === key.defaultHidUsage)
       ? { slot: key.slot, kind: "default" }
       : code === CODE_DISABLED
         ? { slot: key.slot, kind: "disabled" }
-        : { slot: key.slot, kind: "keyboard", hidUsage: code, modMask: 0 };
+        : { slot: key.slot, kind: "keyboard", hidUsage, modMask };
 
   const confirmed: AulaHfdKeyBinding[] = await client.setKeyMatrix([binding], layer === 1 ? "fn" : "main");
   const actual = confirmed.find((entry) => entry.slot === key.slot) ?? binding;
-  const described = describeBinding(actual, key.label, key.defaultHidUsage);
+  const standardCode = layer === 1 ? CODE_DEFAULT : (key.defaultHidUsage || CODE_DEFAULT);
+  const standardLabel = layer === 1 ? "Default" : key.label;
+  const described = describeBinding(actual, standardLabel, standardCode);
   return { row: args.row ?? key.row, col: key.slot, code: described.code, label: described.label };
 }
 
@@ -472,11 +506,19 @@ function pairSocdMode(
 ): number {
   const bySlot = new Map(matrix.map((entry) => [entry.slot, entry] as const));
   const first = bySlot.get(pair.slot1);
-  if (first?.kind !== "socd" || first.mode < 1 || first.mode > 4) return 0;
-  const matches =
-    (first.hidKey1 === pair.hidKey1 && first.hidKey2 === pair.hidKey2)
-    || (first.hidKey1 === pair.hidKey2 && first.hidKey2 === pair.hidKey1);
-  return matches ? first.mode : 0;
+  const second = bySlot.get(pair.slot2);
+  if (
+    first?.kind !== "socd" || second?.kind !== "socd"
+    || first.mode !== second.mode
+    || first.hidKey1 !== second.hidKey1 || first.hidKey2 !== second.hidKey2
+    || first.mode < 1 || first.mode > 4
+  ) return 0;
+  const reversed = first.hidKey1 === pair.hidKey2 && first.hidKey2 === pair.hidKey1;
+  const matches = reversed || (first.hidKey1 === pair.hidKey1 && first.hidKey2 === pair.hidKey2);
+  if (!matches) return 0;
+  if (reversed && first.mode === AULA_HFD_SOCD_MODES.key1Priority) return AULA_HFD_SOCD_MODES.key2Priority;
+  if (reversed && first.mode === AULA_HFD_SOCD_MODES.key2Priority) return AULA_HFD_SOCD_MODES.key1Priority;
+  return first.mode;
 }
 
 export async function aulaHfdSections(client: any, status: any) {
@@ -545,10 +587,16 @@ export async function writeAulaHfdKeyboard(client: any, action: string, value: u
       throw new RangeError("Pick how the pair behaves.");
     }
     if (value === 0) {
-      await client.setKeyMatrix(
-        [{ slot: pair.slot1, kind: "default" }, { slot: pair.slot2, kind: "default" }],
-        "main",
-      );
+      const matrix: AulaHfdKeyBinding[] = await client.readKeyMatrix("main");
+      const toClear = matrix
+        .filter((entry) =>
+          (entry.slot === pair.slot1 || entry.slot === pair.slot2)
+          && entry.kind === "socd"
+          && ((entry.hidKey1 === pair.hidKey1 && entry.hidKey2 === pair.hidKey2)
+            || (entry.hidKey1 === pair.hidKey2 && entry.hidKey2 === pair.hidKey1)),
+        )
+        .map((entry) => ({ slot: entry.slot, kind: "default" as const }));
+      if (toClear.length > 0) await client.setKeyMatrix(toClear, "main");
       return;
     }
     await client.setSocdPair({

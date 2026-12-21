@@ -248,3 +248,85 @@ test("aulaHfdSections and writeAulaHfdKeyboard isolate SOCD pairs and update gam
   await assert.rejects(() => writeAulaHfdKeyboard(client, "control:aula.hfd.sleep", 99), RangeError);
   await assert.rejects(() => writeAulaHfdKeyboard(client, "control:aula.hfd.topDeadzone", 2), RangeError);
 });
+
+test("brightness stepping is directional across the 5 hardware levels", async () => {
+  const client = createFakeHfdClient();
+  // Initial brightness is level 3 (60%); stepping to 50% must dim to level 2 (40%).
+  const dimmed = await aulaHfdOp(client, "setLighting", {
+    on: true, effect: 3, brightness: 50, speed: 2, rainbow: false, rgb: [255, 100, 50],
+  }) as any;
+  assert.equal(dimmed.brightness, 40);
+
+  // Unchanged percentage keeps the current hardware level.
+  const same = await aulaHfdOp(client, "setLighting", {
+    on: true, effect: 3, brightness: 40, speed: 2, rainbow: false, rgb: [255, 100, 50],
+  }) as any;
+  assert.equal(same.brightness, 40);
+
+  // Stepping from 40% to 50% must brighten to level 3 (60%).
+  const brighter = await aulaHfdOp(client, "setLighting", {
+    on: true, effect: 3, brightness: 50, speed: 2, rainbow: false, rgb: [255, 100, 50],
+  }) as any;
+  assert.equal(brighter.brightness, 60);
+});
+
+test("modifier-bearing bindings and Fn-layer defaults preserve identity", async () => {
+  const client = createFakeHfdClient();
+  // Store Ctrl+C on C (slot 67, default usage 0x06).
+  await client.setKeyMatrix([{ slot: 67, kind: "keyboard", hidUsage: 0x06, modMask: 0x01 }], "main");
+  const mainBoard = await aulaHfdOp(client, "keys", { layer: 0 }) as any;
+  const keyC = mainBoard.keys.find((k: any) => k.col === 67);
+  assert.equal(keyC.label, "Ctrl+C");
+  assert.equal(keyC.code, 0x0106);
+  assert.notEqual(keyC.code, keyC.standard);
+
+  // Writing back a modifier-bearing code keeps modMask intact.
+  const writtenMod = await aulaHfdOp(client, "setKey", { layer: 0, row: 3, col: 67, code: 0x0106 }) as any;
+  assert.equal(writtenMod.label, "Ctrl+C");
+  assert.equal(writtenMod.code, 0x0106);
+
+  // On Fn layer, `standard` is CODE_DEFAULT (0), so binding Fn+A to 0x04 differs from standard
+  // and resetting with code 0 stores kind "default".
+  const fnRemap = await aulaHfdOp(client, "setKey", { layer: 1, row: 2, col: 49, code: 0x04 }) as any;
+  assert.equal(fnRemap.label, "A");
+  const fnBoard = await aulaHfdOp(client, "keys", { layer: 1 }) as any;
+  const fnA = fnBoard.keys.find((k: any) => k.col === 49);
+  assert.equal(fnA.standard, 0);
+  assert.notEqual(fnA.code, fnA.standard);
+
+  const fnReset = await aulaHfdOp(client, "setKey", { layer: 1, row: 2, col: 49, code: 0 }) as any;
+  assert.equal(fnReset.code, 0);
+  assert.equal(fnReset.label, "Default");
+  const fnMatrix = await client.readKeyMatrix("fn");
+  assert.deepEqual(fnMatrix.find((b) => b.slot === 49), { slot: 49, kind: "default" });
+});
+
+test("SOCD display validates both slots, swaps reversed priority, and preserves unrelated remaps on Off", async () => {
+  const client = createFakeHfdClient();
+  // Partial SOCD (only slot 49, slot 51 remapped to E) must report Off (0).
+  await client.setKeyMatrix([
+    { slot: 49, kind: "socd", mode: AULA_HFD_SOCD_MODES.lastInputPriority, hidKey1: 0x04, hidKey2: 0x07 },
+    { slot: 51, kind: "keyboard", hidUsage: 0x08, modMask: 0 },
+  ], "main");
+  let sections = await aulaHfdSections(client, await client.readStatus());
+  let byId = new Map(sections.flatMap((s: any) => s.controls.map((c: any) => [c.id, c] as const)));
+  assert.equal(byId.get("aula.hfd.pair.ad")?.current, 0);
+
+  // Reversed pair with key1Priority (D wins) must display key2Priority (second key D wins).
+  await client.setKeyMatrix([
+    { slot: 49, kind: "socd", mode: AULA_HFD_SOCD_MODES.key1Priority, hidKey1: 0x07, hidKey2: 0x04 },
+    { slot: 51, kind: "socd", mode: AULA_HFD_SOCD_MODES.key1Priority, hidKey1: 0x07, hidKey2: 0x04 },
+  ], "main");
+  sections = await aulaHfdSections(client, await client.readStatus());
+  byId = new Map(sections.flatMap((s: any) => s.controls.map((c: any) => [c.id, c] as const)));
+  assert.equal(byId.get("aula.hfd.pair.ad")?.current, AULA_HFD_SOCD_MODES.key2Priority);
+
+  // Turning SOCD Off when slot 49 is an ordinary remap A->B must leave slot 49 intact.
+  await client.setKeyMatrix([
+    { slot: 49, kind: "keyboard", hidUsage: 0x05, modMask: 0 },
+    { slot: 51, kind: "default" },
+  ], "main");
+  await writeAulaHfdKeyboard(client, "control:aula.hfd.pair.ad", 0);
+  const matrix = await client.readKeyMatrix("main");
+  assert.deepEqual(matrix.find((b) => b.slot === 49), { slot: 49, kind: "keyboard", hidUsage: 0x05, modMask: 0 });
+});
