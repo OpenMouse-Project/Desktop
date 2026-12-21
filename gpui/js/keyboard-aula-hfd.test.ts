@@ -1,0 +1,250 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  AULA_HFD_CUSTOM_LIGHTING_MODE,
+  AULA_HFD_MINI60_HE_MAX_KEYS,
+  AULA_HFD_SOCD_MODES,
+  type AulaHfdCustomLedEntry,
+  type AulaHfdGameModePatch,
+  type AulaHfdGameModeSettings,
+  type AulaHfdKeyBinding,
+  type AulaHfdLightingPatch,
+  type AulaHfdLightingState,
+  type AulaHfdMagneticRtEntry,
+  type AulaHfdMagneticRtPatch,
+  type AulaHfdSocdPair,
+} from "@openmouse/keyboard-protocol/aula";
+import {
+  AULA_HFD_FEATURES,
+  aulaHfdOp,
+  aulaHfdSections,
+  isAulaHfdClient,
+  isAulaHfdKeyboardControl,
+  writeAulaHfdKeyboard,
+} from "./keyboard-aula-hfd.ts";
+
+function createFakeHfdClient() {
+  let lighting: AulaHfdLightingState = {
+    mode: 3,
+    red: 255,
+    green: 100,
+    blue: 50,
+    secondaryRed: 0,
+    secondaryGreen: 0,
+    secondaryBlue: 0,
+    randomColor: false,
+    brightness: 3,
+    speed: 2,
+    direction: 0,
+  };
+  let gameMode: AulaHfdGameModeSettings = {
+    disableWinKey: false,
+    disableAltTab: false,
+    disableAltF4: false,
+    sleepMinutes: 5,
+    pollingRateHz: 1000,
+    systemMode: "windows",
+    topDeadzoneMm: 0.1,
+    bottomDeadzoneMm: 0.1,
+    stabilityMode: false,
+    autoCalibration: true,
+    nkroEnabled: true,
+    raw: new Uint8Array(56),
+  };
+  const customLed = new Map<number, AulaHfdCustomLedEntry>(
+    AULA_HFD_MINI60_HE_MAX_KEYS.map((key) => [key.slot, { slot: key.slot, red: 255, green: 255, blue: 255 }]),
+  );
+  const rt = new Map<number, AulaHfdMagneticRtEntry>(
+    AULA_HFD_MINI60_HE_MAX_KEYS.map((key) => [key.slot, {
+      slot: key.slot,
+      axisType: 5,
+      actuationMm: 1.5,
+      rapidTriggerEnabled: false,
+      pressRtMm: 0,
+      releaseRtMm: 0,
+      continuousRt: false,
+      rampageMode: false,
+    }]),
+  );
+  const mainMatrix = new Map<number, AulaHfdKeyBinding>(
+    AULA_HFD_MINI60_HE_MAX_KEYS.map((key) => [key.slot, { slot: key.slot, kind: "default" }]),
+  );
+  const fnMatrix = new Map<number, AulaHfdKeyBinding>(
+    AULA_HFD_MINI60_HE_MAX_KEYS.map((key) => [key.slot, { slot: key.slot, kind: "default" }]),
+  );
+
+  const matrixFor = (layer: "main" | "fn" = "main") => (layer === "fn" ? fnMatrix : mainMatrix);
+
+  return {
+    device: { vendorId: 0x0c45, productId: 0xfefc },
+    async readStatus() {
+      return {
+        aulaHfd: {
+          gameMode: { ...gameMode },
+          lighting: { ...lighting },
+          verified: true,
+        },
+      };
+    },
+    async setLighting(patch: AulaHfdLightingPatch) {
+      lighting = { ...lighting, ...patch };
+      return { ...lighting };
+    },
+    async readCustomLed() {
+      return [...customLed.values()];
+    },
+    async setCustomLed(entries: readonly AulaHfdCustomLedEntry[]) {
+      for (const entry of entries) customLed.set(entry.slot, { ...entry });
+      lighting = { ...lighting, mode: AULA_HFD_CUSTOM_LIGHTING_MODE };
+      return entries.map((e) => ({ ...e }));
+    },
+    async readMagneticRt() {
+      return [...rt.values()];
+    },
+    async setMagneticRt(updates: readonly AulaHfdMagneticRtPatch[]) {
+      for (const u of updates) {
+        const prev = rt.get(u.slot)!;
+        const rapidTriggerEnabled = u.rapidTriggerEnabled ?? prev.rapidTriggerEnabled;
+        rt.set(u.slot, {
+          ...prev,
+          actuationMm: u.actuationMm ?? prev.actuationMm,
+          rapidTriggerEnabled,
+          pressRtMm: rapidTriggerEnabled ? (u.pressRtMm ?? prev.pressRtMm) : 0,
+          releaseRtMm: rapidTriggerEnabled ? (u.releaseRtMm ?? prev.releaseRtMm) : 0,
+          continuousRt: rapidTriggerEnabled ? (u.continuousRt ?? prev.continuousRt) : false,
+        });
+      }
+      return [...rt.values()];
+    },
+    async readKeyMatrix(layer: "main" | "fn" = "main") {
+      return [...matrixFor(layer).values()];
+    },
+    async setKeyMatrix(bindings: readonly AulaHfdKeyBinding[], layer: "main" | "fn" = "main") {
+      const m = matrixFor(layer);
+      for (const b of bindings) m.set(b.slot, b);
+      return [...m.values()];
+    },
+    async setSocdPair(pair: AulaHfdSocdPair) {
+      mainMatrix.set(pair.slot1, { slot: pair.slot1, kind: "socd", mode: pair.mode, hidKey1: pair.hidKey1, hidKey2: pair.hidKey2 });
+      mainMatrix.set(pair.slot2, { slot: pair.slot2, kind: "socd", mode: pair.mode, hidKey1: pair.hidKey1, hidKey2: pair.hidKey2 });
+      return [...mainMatrix.values()];
+    },
+    async setGameMode(patch: AulaHfdGameModePatch) {
+      gameMode = { ...gameMode, ...patch };
+      return { ...gameMode };
+    },
+  };
+}
+
+test("isAulaHfdClient distinguishes HFD clients from HERO 68 XS clients", () => {
+  assert.equal(isAulaHfdClient(createFakeHfdClient()), true);
+  assert.equal(isAulaHfdClient({ readKeymap() {}, readPerKeyRgb() {} }), false);
+  assert.deepEqual(AULA_HFD_FEATURES, { actuation: true, remap: true, lighting: true });
+  assert.equal(isAulaHfdKeyboardControl("control:aula.hfd.system"), true);
+  assert.equal(isAulaHfdKeyboardControl("control:aula.kb.system"), false);
+});
+
+test("lighting reads, toggles off/on remembering previous effect, and validates input", async () => {
+  const client = createFakeHfdClient();
+  const initial = await aulaHfdOp(client, "lighting", {}) as any;
+  assert.equal(initial.on, true);
+  assert.equal(initial.effect, 3);
+  assert.equal(initial.brightness, 60);
+  assert.equal(initial.speedMax, 5);
+  assert.deepEqual(initial.rgb, [255, 100, 50]);
+  assert.equal(initial.effects.length, 20);
+
+  const off = await aulaHfdOp(client, "setLighting", {
+    on: false,
+    effect: 5,
+    brightness: 100,
+    speed: 4,
+    rainbow: true,
+    rgb: [10, 20, 30],
+  }) as any;
+  assert.equal(off.on, false);
+  assert.equal(off.effect, 5);
+  assert.equal(off.brightness, 100);
+  assert.equal(off.rainbow, true);
+
+  await assert.rejects(
+    () => aulaHfdOp(client, "setLighting", { on: true, effect: 99, brightness: 50, speed: 1, rainbow: false, rgb: [0, 0, 0] }),
+    RangeError,
+  );
+});
+
+test("per-key RGB reads all 61 keys and switches lighting to Custom mode on write", async () => {
+  const client = createFakeHfdClient();
+  const colours = await aulaHfdOp(client, "keyColours", {}) as any;
+  assert.equal(colours.keys.length, 61);
+  assert.equal(await aulaHfdOp(client, "save", {}), true);
+
+  const res = await aulaHfdOp(client, "setKeyColours", { keys: [49, 51], rgb: [255, 0, 0] }) as any;
+  assert.deepEqual(res.keys, [{ col: 49, colour: [255, 0, 0] }, { col: 51, colour: [255, 0, 0] }]);
+  assert.equal(res.lights.effect, AULA_HFD_CUSTOM_LIGHTING_MODE);
+
+  await assert.rejects(
+    () => aulaHfdOp(client, "setKeyColours", { keys: [999], rgb: [255, 0, 0] }),
+    RangeError,
+  );
+});
+
+test("keys, remapping, and magnetic actuation / rapid trigger / continuous RT work end to end", async () => {
+  const client = createFakeHfdClient();
+  const board = await aulaHfdOp(client, "keys", { layer: 0 }) as any;
+  assert.equal(board.keys.length, 61);
+  assert.deepEqual(board.layerNames, ["Normal", "Fn"]);
+  assert.equal(board.stored, true);
+
+  const remapped = await aulaHfdOp(client, "setKey", { layer: 0, row: 2, col: 49, code: 0x05 }) as any;
+  assert.equal(remapped.label, "B");
+  const disabled = await aulaHfdOp(client, "setKey", { layer: 1, row: 2, col: 49, code: 0x01000000 }) as any;
+  assert.equal(disabled.label, "Disabled");
+
+  await assert.rejects(
+    () => aulaHfdOp(client, "setActuation", { keys: [[2, 49]], patch: { rtPress: 0.1 } }),
+    /Rapid trigger mode/,
+  );
+
+  const updated = await aulaHfdOp(client, "setActuation", {
+    keys: [[2, 49]],
+    patch: { travel: 0.4, mode: 2, rtPress: 0.08, rtRelease: 0.12 },
+  }) as any[];
+  assert.deepEqual(updated[0].actuation, { travel: 0.4, rtPress: 0.08, rtRelease: 0.12, mode: 2 });
+
+  const reset = await aulaHfdOp(client, "setActuation", {
+    keys: [[2, 49]],
+    patch: { mode: 0 },
+  }) as any[];
+  assert.equal(reset[0].actuation.mode, 0);
+  assert.equal(reset[0].actuation.rtPress, 0);
+});
+
+test("aulaHfdSections and writeAulaHfdKeyboard isolate SOCD pairs and update game-mode settings", async () => {
+  const client = createFakeHfdClient();
+  await writeAulaHfdKeyboard(client, "control:aula.hfd.pair.ad", AULA_HFD_SOCD_MODES.lastInputPriority);
+  await writeAulaHfdKeyboard(client, "control:aula.hfd.pair.ws", AULA_HFD_SOCD_MODES.cancel);
+  await writeAulaHfdKeyboard(client, "control:aula.hfd.system", 1);
+  await writeAulaHfdKeyboard(client, "control:aula.hfd.topDeadzone", 0.25);
+  await writeAulaHfdKeyboard(client, "control:aula.hfd.sleep", 10);
+  await writeAulaHfdKeyboard(client, "control:aula.hfd.lockWin", true);
+
+  let sections = await aulaHfdSections(client, await client.readStatus());
+  const byId = new Map(sections.flatMap((s: any) => s.controls.map((c: any) => [c.id, c] as const)));
+  assert.equal(byId.get("aula.hfd.pair.ad")?.current, AULA_HFD_SOCD_MODES.lastInputPriority);
+  assert.equal(byId.get("aula.hfd.pair.ws")?.current, AULA_HFD_SOCD_MODES.cancel);
+  assert.equal(byId.get("aula.hfd.system")?.current, 1);
+  assert.equal(byId.get("aula.hfd.topDeadzone")?.current, 0.25);
+  assert.equal(byId.get("aula.hfd.sleep")?.current, 10);
+  assert.equal(byId.get("aula.hfd.lockWin")?.current, true);
+
+  // Turning off A/D leaves W/S untouched.
+  await writeAulaHfdKeyboard(client, "control:aula.hfd.pair.ad", 0);
+  sections = await aulaHfdSections(client, await client.readStatus());
+  const after = new Map(sections.flatMap((s: any) => s.controls.map((c: any) => [c.id, c] as const)));
+  assert.equal(after.get("aula.hfd.pair.ad")?.current, 0);
+  assert.equal(after.get("aula.hfd.pair.ws")?.current, AULA_HFD_SOCD_MODES.cancel);
+
+  await assert.rejects(() => writeAulaHfdKeyboard(client, "control:aula.hfd.sleep", 99), RangeError);
+  await assert.rejects(() => writeAulaHfdKeyboard(client, "control:aula.hfd.topDeadzone", 2), RangeError);
+});

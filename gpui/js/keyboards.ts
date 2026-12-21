@@ -12,6 +12,7 @@ import { WUQUE_FEATURES, wuqueOp } from "./keyboard-wuque";
 import { VIA_FEATURES, viaMacroOp, viaMacroPanel, viaOp, viaSections, viaWrite } from "./keyboard-via";
 import { isMchoseKeyboardControl, MCHOSE_FEATURES, mchoseOp, mchoseSections, writeMchoseKeyboard } from "./keyboard-mchose";
 import { AULA_FEATURES, aulaLightingSections, aulaOp, aulaSections, isAulaKeyboardControl, writeAulaKeyboard } from "./keyboard-aula";
+import { AULA_HFD_FEATURES, aulaHfdOp, aulaHfdSections, isAulaHfdClient, isAulaHfdKeyboardControl, writeAulaHfdKeyboard } from "./keyboard-aula-hfd";
 import { DEVICE_DRIVERS, type DeviceDriver } from "@openmouse/keyboard-protocol/drivers/registry";
 import { SUPPORTED_HID_FILTERS } from "@openmouse/keyboard-protocol/drivers/vendors";
 import { listHidInterfaces, TauriHidDevice, type HidInterfaceInfo } from "./native-hid/tauri-hid-device";
@@ -261,7 +262,7 @@ export function describeKeyboard(key: string, brand: string, status: any) {
         batteryPercent: status.aula.battery.percent,
         batteryState: status.aula.battery.full ? "Full" : status.aula.battery.charging ? "Charging" : "Discharging",
       } : {}),
-      keyboardFeatures: brand === "Wuque Studio" ? WUQUE_FEATURES : brand === "VIA" ? VIA_FEATURES : brand === "MCHOSE" ? MCHOSE_FEATURES : brand === "AULA" ? AULA_FEATURES : brand === "Keychron" ? KEYCHRON_FEATURES : brand === "SteelSeries" ? steelseriesFeatures(status) : brand === "Wooting" ? wootingFeatures(status) : null,
+      keyboardFeatures: brand === "Wuque Studio" ? WUQUE_FEATURES : brand === "VIA" ? VIA_FEATURES : brand === "MCHOSE" ? MCHOSE_FEATURES : brand === "AULA" ? (status.aulaHfd ? AULA_HFD_FEATURES : status.aula ? AULA_FEATURES : null) : brand === "Keychron" ? KEYCHRON_FEATURES : brand === "SteelSeries" ? steelseriesFeatures(status) : brand === "Wooting" ? wootingFeatures(status) : null,
     },
     controls: null,
     tabs: {
@@ -289,7 +290,7 @@ export async function connectKeyboard(info: KeyboardInterface) {
     const brandSections = status.logitech?.onboardMemory
       ? await logitechKeyboardSections(client, info.key, status.logitech)
       : brand === "MCHOSE" ? await mchoseSections(client)
-      : brand === "AULA" ? aulaSections(status) : [];
+      : brand === "AULA" ? (status.aulaHfd ? await aulaHfdSections(client, status) : aulaSections(status)) : [];
     const sections = brandSections.length || brand === "VIA" ? brandSections : await genericSections(client, brand, status, connectionScope(info));
     const readout = describeKeyboard(info.key, brand, {
       ...status, pollingRateHz: rates.pollingRateHz, supportedPollingRates: rates.supportedPollingRates,
@@ -298,7 +299,7 @@ export async function connectKeyboard(info: KeyboardInterface) {
         : status.ui,
     });
     readout.tabs.advanced.unshift(...sections);
-    if (brand === "AULA") {
+    if (brand === "AULA" && status.aula) {
       (readout.tabs as any).keyboardLighting = aulaLightingSections(status);
     }
     if (brand === "VIA") {
@@ -325,7 +326,7 @@ export async function keyboardOp(info: HidInterfaceInfo, op: string, args: any):
     if (brand === "VIA") return viaOp(client, info, op, args);
     if (brand === "Wuque Studio") return wuqueOp(client, op, args);
     if (brand === "MCHOSE") return mchoseOp(client, op, args);
-    if (brand === "AULA") return aulaOp(client, op, args);
+    if (brand === "AULA") return isAulaHfdClient(client) ? aulaHfdOp(client, op, args) : aulaOp(client, op, args);
     if (brand === "Keychron") return keychronOp(client, op, args, connectionScope(info));
     if (brand === "SteelSeries") return steelseriesOp(client, op, args, connectionScope(info));
     if (brand === "Wooting") return wootingOp(client, op, args);
@@ -363,6 +364,20 @@ export async function writeKeyboard(info: KeyboardInterface, action: string, val
       const status = await client.readStatus();
       const readout = describeKeyboard(info.key, brand, status);
       return { tabs: { ...readout.tabs, advanced: [...await mchoseSections(client), ...readout.tabs.advanced] } };
+    });
+  }
+  if (isAulaHfdKeyboardControl(action)) {
+    return withKeyboard(info, async (client, brand) => {
+      if (brand !== "AULA" || !isAulaHfdClient(client)) throw new Error("This control requires an AULA HFD keyboard.");
+      await writeAulaHfdKeyboard(client, action, value);
+      const status = await client.readStatus();
+      const readout = describeKeyboard(info.key, brand, status);
+      return {
+        tabs: {
+          ...readout.tabs,
+          advanced: [...await aulaHfdSections(client, status), ...readout.tabs.advanced],
+        },
+      };
     });
   }
   if (isAulaKeyboardControl(action)) {
