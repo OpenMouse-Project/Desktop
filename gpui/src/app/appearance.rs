@@ -158,9 +158,9 @@ impl AppView {
         cx.notify();
     }
 
-    /// Reload the active CSS theme from disk (`--apply-theme`) and repaint
-    /// only if it changed; other installed themes keep their cached copies.
-    /// With no custom theme selected there is nothing to reload.
+    /// Reload the active CSS theme from disk (`--apply-theme`), crossfading
+    /// only if the painted palette changed; other installed themes keep
+    /// their cached copies. No custom theme selected means nothing to reload.
     pub fn reload_custom_theme(&mut self, cx: &mut Context<Self>) {
         let Some(id) = self.settings.custom_theme.as_deref() else {
             return;
@@ -173,9 +173,6 @@ impl AppView {
         };
         // A cache miss is not fatal: `repaint_theme` loads from disk itself.
         if let Some(slot) = self.installed_themes.iter_mut().find(|t| t.theme.id == id) {
-            if slot.theme == fresh.theme {
-                return;
-            }
             *slot = fresh;
         }
         // A marketplace preview paints over the custom theme; the new theme
@@ -186,8 +183,13 @@ impl AppView {
         }
         let previous = cx.theme().colors;
         self.repaint_theme(None, cx);
-        self.theme_seq += 1;
-        crate::theme::crossfade_colors(previous, cx.theme().colors, cx);
+        // Compare against what is painted, not the cached slot: a
+        // marketplace refresh may already have updated the slot from disk
+        // without repainting, leaving the old palette on screen.
+        if cx.theme().colors != previous {
+            self.theme_seq += 1;
+            crate::theme::crossfade_colors(previous, cx.theme().colors, cx);
+        }
         cx.notify();
     }
 

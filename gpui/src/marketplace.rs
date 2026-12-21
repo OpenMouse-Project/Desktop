@@ -544,7 +544,7 @@ impl Default for BackdropThemeConfig {
 }
 
 /// Parsed CSS theme ready to paint onto the live GPUI [`Theme`](gpui_kit::component::Theme).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct CssTheme {
     pub id: String,
     pub name: String,
