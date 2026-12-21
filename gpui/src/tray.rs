@@ -121,6 +121,11 @@ pub(crate) fn render_battery_rgba(
     }
 }
 
+/// Linux only: whether the app theme is light, set by
+/// `linux_imp::set_taskbar_mode`; drives tray battery ink contrast.
+#[cfg(target_os = "linux")]
+static THEME_LIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 #[cfg(windows)]
 pub fn light_taskbar() -> bool {
     use winreg::enums::HKEY_CURRENT_USER;
@@ -130,7 +135,12 @@ pub fn light_taskbar() -> bool {
         .is_ok_and(|value| value == 1)
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+pub fn light_taskbar() -> bool {
+    THEME_LIGHT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn light_taskbar() -> bool {
     false
 }
@@ -505,6 +515,7 @@ mod linux_imp {
 
     use futures::channel::mpsc;
     use futures::StreamExt as _;
+    use gpui_kit::component::ThemeMode;
     use gpui_kit::{AnyWindowHandle, App, AppContext as _, Entity, QuitMode, Window};
     use ksni::TrayMethods as _;
 
@@ -520,6 +531,8 @@ mod linux_imp {
         Battery(Option<BatteryStatus>),
         /// Rebuild the menu/tooltip after a language switch.
         RefreshLabels,
+        /// App theme switched light/dark; re-read the icon pixmap.
+        Theme,
         /// The StatusNotifierWatcher (the panel's tray host) went away or came back.
         TrayHost(bool),
     }
@@ -538,7 +551,7 @@ mod linux_imp {
                         status.charging,
                         status.theme,
                         status.alert_threshold,
-                        status.light_taskbar,
+                        super::light_taskbar(),
                     ),
                     32,
                     32,
@@ -667,6 +680,18 @@ mod linux_imp {
         }
     }
 
+    /// Record the app theme's mode and nudge the host to re-read the icon
+    /// pixmap. Unchanged values are dropped (per vibrancy-tick applies).
+    pub fn set_taskbar_mode(mode: ThemeMode) {
+        let light = !mode.is_dark();
+        if super::THEME_LIGHT.swap(light, std::sync::atomic::Ordering::Relaxed) == light {
+            return;
+        }
+        if let Some(commands) = COMMANDS.get() {
+            let _ = commands.unbounded_send(Command::Theme);
+        }
+    }
+
     /// Shows the main window, reopening it if it was closed to the tray.
     /// For a later launch of the app (see `single_instance`).
     pub fn request_show() {
@@ -771,6 +796,11 @@ mod linux_imp {
                         }
                     }
                     Command::RefreshLabels => {
+                        if let Some(handle) = &handle {
+                            let _ = handle.update(|_| {}).await;
+                        }
+                    }
+                    Command::Theme => {
                         if let Some(handle) = &handle {
                             let _ = handle.update(|_| {}).await;
                         }
@@ -1123,7 +1153,7 @@ mod imp {
 pub use imp::{hide, install, refresh_labels, set_battery, show};
 
 #[cfg(target_os = "linux")]
-pub use linux_imp::{hide, install, refresh_labels, request_show, set_battery};
+pub use linux_imp::{hide, install, refresh_labels, request_show, set_battery, set_taskbar_mode};
 
 #[cfg(target_os = "macos")]
 pub fn set_show_in_dock(show: bool) {
@@ -1151,6 +1181,9 @@ pub fn show(cx: &mut gpui_kit::AsyncApp, window: gpui_kit::AnyWindowHandle) {
 
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub fn set_battery(_status: Option<BatteryStatus>) {}
+
+#[cfg(not(target_os = "linux"))]
+pub fn set_taskbar_mode(_mode: gpui_kit::component::ThemeMode) {}
 
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub fn refresh_labels() {}
@@ -1230,6 +1263,15 @@ mod tests {
         assert_eq!(px_at(&p_warn, 4, 6), [250, 204, 21, 255]);
         let p_alert = render_battery_rgba(20, false, TrayBatteryTheme::Percent, 20, false);
         assert_eq!(px_at(&p_alert, 4, 6), [239, 68, 68, 255]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn taskbar_mode_tracks_set_taskbar_mode() {
+        set_taskbar_mode(gpui_kit::component::ThemeMode::Light);
+        assert!(light_taskbar());
+        set_taskbar_mode(gpui_kit::component::ThemeMode::Dark);
+        assert!(!light_taskbar());
     }
 
     #[test]
