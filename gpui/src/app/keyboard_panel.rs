@@ -315,10 +315,20 @@ impl AppView {
                     Err(_) => Err("device runtime stopped".to_string()),
                 };
                 if let Err(error) = result {
-                    if op == "setActuation" {
-                        if let Some(layer) = v.keyboard.board.as_ref().map(|b| b.layer) {
-                            v.load_layer(layer, cx);
+                    match op {
+                        "setActuation" => {
+                            if let Some(layer) = v.keyboard.board.as_ref().map(|b| b.layer) {
+                                v.load_layer(layer, cx);
+                            }
                         }
+                        // The per-key colour write can succeed before the follow-up read
+                        // fails, so the cached colours and lighting may be stale. Reload both.
+                        "setKeyColours" => {
+                            v.keyboard.lights = None;
+                            v.keyboard.colours = None;
+                            v.load_keyboard_tab(DeviceTab::Lighting, cx);
+                        }
+                        _ => {}
                     }
                     v.keyboard.error = Some(error);
                 }
