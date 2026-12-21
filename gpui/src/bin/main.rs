@@ -62,9 +62,8 @@ fn main() {
             None
         }
     };
-    // A reload request with nobody running must not launch the app; hand the
-    // lock back and exit nonzero. A lock error yields `None` above, which
-    // still starts a normal launch as before; a reload request never does.
+    // A reload request must never launch the app: hand the lock back and exit
+    // nonzero. (A lock error yields `None` above and still starts a normal launch.)
     if apply_theme {
         drop(instance);
         openmouse_gpui::logging::log("[app] --apply-theme: no running instance or lock unavailable");
@@ -163,7 +162,7 @@ fn main() {
                     if let Some(view) = &theme_view {
                         let _ = view.update(cx, |view, cx| view.reload_custom_theme(cx));
                     }
-                } else {
+                } else if message == openmouse_gpui::single_instance::SHOW {
                     #[cfg(target_os = "linux")]
                     openmouse_gpui::tray::request_show();
                     #[cfg(not(target_os = "linux"))]

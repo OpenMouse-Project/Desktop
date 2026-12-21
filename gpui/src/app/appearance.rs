@@ -159,11 +159,8 @@ impl AppView {
     }
 
     /// Reload the active CSS theme from disk (`--apply-theme`) and repaint
-    /// only if it actually changed. `repaint_theme` prefers the cached
-    /// entry in `installed_themes` over re-reading the file, so load just
-    /// the active theme and swap that one cached entry; the other installed
-    /// themes keep their cached copies until their next refresh. With no
-    /// custom theme selected (built-in preset) there is nothing to reload.
+    /// only if it changed; other installed themes keep their cached copies.
+    /// With no custom theme selected there is nothing to reload.
     pub fn reload_custom_theme(&mut self, cx: &mut Context<Self>) {
         let Some(id) = self.settings.custom_theme.as_deref() else {
             return;
@@ -174,17 +171,15 @@ impl AppView {
             ));
             return;
         };
-        // A cache miss is not fatal: `repaint_theme` falls back to loading
-        // the theme from disk, so just repaint below in that case.
+        // A cache miss is not fatal: `repaint_theme` loads from disk itself.
         if let Some(slot) = self.installed_themes.iter_mut().find(|t| t.theme.id == id) {
             if slot.theme == fresh.theme {
                 return;
             }
             *slot = fresh;
         }
-        // A marketplace preview paints over the custom theme; the new
-        // theme is picked up when it clears, with nothing to repaint in
-        // the meantime.
+        // A marketplace preview paints over the custom theme; the new theme
+        // is picked up when it clears.
         if self.marketplace_preview.is_some() {
             cx.notify();
             return;

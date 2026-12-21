@@ -121,12 +121,8 @@ pub(crate) fn render_battery_rgba(
     }
 }
 
-/// Whether the app theme is currently the light variant. On Linux — where
-/// the panel follows the same palette and offers no OS API to ask — this is
-/// set from `theme::apply_choice`/`apply_custom_theme` (via
-/// `linux_imp::set_taskbar_mode`) so tray battery icons (Minimal/Percent/
-/// Badge) render ink that contrasts with the panel. Defaults to dark,
-/// matching the default Matt dark theme.
+/// Linux only: whether the app theme is light, set by
+/// `linux_imp::set_taskbar_mode`; drives tray battery ink contrast.
 #[cfg(target_os = "linux")]
 static THEME_LIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -684,10 +680,8 @@ mod linux_imp {
         }
     }
 
-    /// Record the taskbar mode implied by the app theme and nudge the host to
-    /// re-read the icon pixmap so light-aware battery variants
-    /// (Minimal/Percent/Badge) flip their ink. Unchanged values are dropped
-    /// (theme apply runs per vibrancy-slider tick).
+    /// Record the app theme's mode and nudge the host to re-read the icon
+    /// pixmap. Unchanged values are dropped (per vibrancy-tick applies).
     pub fn set_taskbar_mode(mode: ThemeMode) {
         let light = !mode.is_dark();
         if super::THEME_LIGHT.swap(light, std::sync::atomic::Ordering::Relaxed) == light {
