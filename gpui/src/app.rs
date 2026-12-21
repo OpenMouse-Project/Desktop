@@ -269,6 +269,10 @@ pub struct AppView {
     supported_refreshed: bool,
     /// The on-screen game overlay while one is up.
     overlay: Option<AnyWindowHandle>,
+    /// The held-button ring window, once opened; it hides itself when idle.
+    ring: Option<AnyWindowHandle>,
+    /// Which ring-menu slot's action list is unfolded in Settings.
+    ring_editor_open: Option<usize>,
     /// Last failure from the Launch-on-startup switch, shown under it.
     startup_error: Option<String>,
     badge_hovered: bool,
@@ -443,6 +447,8 @@ impl AppView {
             supported_catalog: crate::supported_catalog::load(),
             supported_refreshed: false,
             overlay: None,
+            ring: None,
+            ring_editor_open: None,
             startup_error: None,
             badge_hovered: false,
             opacity_slider: Some(opacity_slider),
@@ -497,6 +503,7 @@ impl AppView {
         .detach();
         cx.on_app_quit(|_: &mut Self, _| async move { openmouse_goxlr::shutdown() }).detach();
         view.watch_active_mouse(cx);
+        view.watch_button_ring(cx);
         view.reconcile_update_channel(cx);
         view
     }
@@ -707,6 +714,8 @@ impl Default for AppView {
             supported_catalog: crate::supported_catalog::load(),
             supported_refreshed: false,
             overlay: None,
+            ring: None,
+            ring_editor_open: None,
             startup_error: None,
             badge_hovered: false,
             opacity_slider: None,
@@ -859,6 +868,135 @@ impl AppView {
             }
         })
         .detach();
+    }
+
+    /// Opens the held-button ring the first time a button with an assignment
+    /// is held; the ring window keeps itself placed after that.
+    fn watch_button_ring(&mut self, cx: &mut Context<Self>) {
+        use futures::StreamExt as _;
+        // OPENMOUSE_RING_PREVIEW=1 holds a sample button for eight seconds, so
+        // the ring can be looked at without hardware. Deferred: the main window
+        // is still being created here.
+        if std::env::var_os("OPENMOUSE_RING_PREVIEW").is_some() {
+            crate::hold_ring::preview();
+            cx.spawn(async move |view, cx| {
+                cx.background_executor().timer(std::time::Duration::from_millis(800)).await;
+                let _ = view.update(cx, |v: &mut Self, cx| {
+                    if v.settings.hold_ring {
+                        v.ring = crate::hold_ring::show(cx);
+                    }
+                });
+                cx.background_executor().timer(std::time::Duration::from_secs(20)).await;
+                crate::hold_ring::clear("preview");
+            })
+            .detach();
+        }
+        // Device actions picked in the radial menu come back here.
+        let (commands, mut received) = futures::channel::mpsc::unbounded();
+        crate::hold_ring::set_command_sender(commands);
+        cx.spawn(async move |view, cx| {
+            while let Some(command) = received.next().await {
+                let _ = view.update(cx, |v: &mut Self, cx| v.run_ring_command(command, cx));
+            }
+        })
+        .detach();
+        let mut rx = crate::hold_ring::subscribe();
+        cx.spawn(async move |view, cx| {
+            while rx.next().await.is_some() {
+                let updated = view.update(cx, |v: &mut Self, cx| {
+                    if v.settings.hold_ring && v.ring.is_none() && crate::hold_ring::any_held() {
+                        v.ring = crate::hold_ring::show(cx);
+                    }
+                    v.open_ring_menu(cx);
+                });
+                if updated.is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Opens the radial menu when its trigger button goes down, fixed where
+    /// the pointer was at that moment.
+    fn open_ring_menu(&mut self, cx: &mut Context<Self>) {
+        if !self.settings.ring_menu || crate::hold_ring::menu_trigger().is_some() {
+            return;
+        }
+        let trigger = self.settings.ring_trigger;
+        let Some(device) = crate::hold_ring::held_device_with(trigger) else { return };
+        let Some(center) = crate::cursor::position() else { return };
+        if self.ring.is_none() {
+            self.ring = crate::hold_ring::show(cx);
+        }
+        if self.ring.is_some() {
+            let slots = self.menu_slots();
+            crate::hold_ring::open_menu(&device, trigger, center, slots);
+        }
+    }
+
+    /// The ring menu's slots, with macro ids resolved to their names.
+    fn menu_slots(&mut self) -> Vec<crate::hold_ring::MenuSlot> {
+        let actions = self.settings.ring_actions();
+        let mut library = None;
+        actions
+            .into_iter()
+            .map(|action| {
+                let label = if let Some(id) = action.strip_prefix("Macro:") {
+                    let library = library.get_or_insert_with(|| crate::macro_runner::library::Library::load());
+                    id.parse()
+                        .ok()
+                        .and_then(|id| library.get(id))
+                        .map(|saved| saved.name.clone())
+                        .unwrap_or_else(|| "Macro".to_string())
+                } else if action.is_empty() {
+                    "Off".to_string()
+                } else {
+                    action.clone()
+                };
+                crate::hold_ring::MenuSlot { action, label }
+            })
+            .collect()
+    }
+
+    /// Runs a device action picked in the ring menu.
+    fn run_ring_command(&mut self, command: crate::hold_ring::RingCommand, cx: &mut Context<Self>) {
+        use crate::hold_ring::RingCommand;
+        match command {
+            RingCommand::DpiUp | RingCommand::DpiDown => {
+                let up = command == RingCommand::DpiUp;
+                let next = {
+                    let Some(tile) = self.devices.tiles.get(self.devices.selected) else { return };
+                    let TileStatus::Connected(readout) = &tile.status else { return };
+                    let Some(controls) = &readout.controls else { return };
+                    let mut presets = controls.dpi_presets.clone();
+                    presets.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                    let current = readout.dpi.unwrap_or(0.0);
+                    if up {
+                        presets.iter().copied().find(|p| *p > current + 0.5).or_else(|| presets.last().copied())
+                    } else {
+                        presets.iter().copied().rev().find(|p| *p < current - 0.5).or_else(|| presets.first().copied())
+                    }
+                };
+                if let Some(next) = next {
+                    self.write_setting("dpi", serde_json::json!(next), cx);
+                }
+            }
+            RingCommand::NextProfile | RingCommand::PreviousProfile => {
+                let forward = command == RingCommand::NextProfile;
+                let target = {
+                    let Some(list) = self.onboard() else { return };
+                    let sectors: Vec<u32> = list.profiles.iter().filter(|p| p.enabled).map(|p| p.sector).collect();
+                    let Some(current) = list.profiles.iter().find(|p| p.is_current).map(|p| p.sector) else { return };
+                    let Some(index) = sectors.iter().position(|sector| *sector == current) else { return };
+                    let next = if forward { (index + 1) % sectors.len() } else { (index + sectors.len() - 1) % sectors.len() };
+                    sectors[next]
+                };
+                if let Some(key) = self.selected_key() {
+                    self.onboard_action_for(key, "useProfile", serde_json::json!(target), cx);
+                }
+            }
+        }
     }
 
     /// Writes or removes the OS launch-on-login entry and reflects the real

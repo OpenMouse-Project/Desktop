@@ -106,6 +106,11 @@ impl AppView {
                     })
                     .collect();
                 v.reselect(keep);
+                // Anything left in `old` is gone: no more reports from it, so
+                // release what it held on the ring.
+                for gone in &old {
+                    crate::hold_ring::clear(&gone.key);
+                }
                 v.devices.scanning = false;
                 let after: Vec<String> = v.devices.tiles.iter().map(|t| t.key.clone()).collect();
                 let refreshed = v.follow_wired_twin(cx);
@@ -578,6 +583,7 @@ impl AppView {
                     Ok(Ok(list)) => {
                         v.devices.onboard = Some(list);
                         v.devices.onboard_key = Some(key.clone());
+                        v.publish_hold_labels(&key);
                         if v.stage_seq == v.stage_sent && v.devices.writing.as_deref() != Some("stages") {
                             v.devices.stage_draft = None;
                         }
@@ -806,6 +812,7 @@ impl AppView {
                                     slot["action"] = value.clone();
                                 }
                             }
+                            v.publish_hold_labels(&key);
                         }
                         if let Some(tile) = v.devices.tiles.iter_mut().find(|t| t.key == key).filter(|_| !confirmed_tabs) {
                             if let TileStatus::Connected(r) = &mut tile.status {

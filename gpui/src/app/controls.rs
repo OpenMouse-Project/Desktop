@@ -126,6 +126,28 @@ impl AppView {
         }
         commands
     }
+
+    /// Publishes the running profile's assignments for the held-button ring:
+    /// HID button usage (1-based) to the name the Buttons card shows. Stock
+    /// assignments and disabled buttons are left out - the ring is for buttons
+    /// the user set.
+    pub(super) fn publish_hold_labels(&self, key: &str) {
+        let Some(read) = self.devices.onboard.as_ref().filter(|_| self.devices.onboard_key.as_deref() == Some(key)) else {
+            return;
+        };
+        let Some(running) = read.profiles.iter().find(|p| p.is_current) else { return };
+        let mut labels = std::collections::BTreeMap::new();
+        for (n, current) in button_commands(running).iter().enumerate() {
+            if current == "Disabled" || BUTTON_DEFAULTS.get(n).is_some_and(|default| default == current) {
+                continue;
+            }
+            let label = command_label(read, current);
+            if !label.is_empty() {
+                labels.insert((n + 1) as u16, label);
+            }
+        }
+        crate::hold_ring::set_labels(key, labels);
+    }
 }
 
 pub(super) fn hex_color(hex: &str) -> Hsla {

@@ -174,6 +174,18 @@ impl AppView {
                     } else if let Some(open) = this.overlay.take() {
                         let _ = open.update(cx, |_, window, _| window.remove_window());
                     }
+                } else if switch_id == "ring-menu-switch" {
+                    this.settings.ring_menu = *enabled;
+                    if !*enabled {
+                        this.ring_editor_open = None;
+                    }
+                } else if switch_id == "hold-ring-switch" {
+                    this.settings.hold_ring = *enabled;
+                    if !*enabled {
+                        if let Some(ring) = this.ring.take() {
+                            let _ = ring.update(cx, |_, window, _| window.remove_window());
+                        }
+                    }
                 } else if switch_id == "tray-battery-switch" {
                     this.settings.tray_battery_enabled = *enabled;
                     this.refresh_tray_battery();
@@ -906,6 +918,16 @@ impl AppView {
             self.settings.overlay_enabled,
             cx,
         ));
+        overlay_card = overlay_card
+            .child(settings_divider(cx))
+            .child(self.render_switch_row(
+                "hold-ring-switch",
+                IconName::Mouse,
+                "Button hold ring",
+                "Show a ring next to the pointer with what a button is set to while you hold it.",
+                self.settings.hold_ring,
+                cx,
+            ));
 
         if self.settings.overlay_enabled || self.settings.low_battery_alert || self.settings.full_charge_alert {
             let mut corners = segmented(cx);
@@ -959,6 +981,182 @@ impl AppView {
             .child(settings_group("System tray", tray_card, cx))
             .child(settings_group("Battery alerts", battery_card, cx))
             .child(settings_group("On-screen notifications", overlay_card, cx))
+            .child(settings_group("Ring menu", self.render_ring_menu_card(cx), cx))
+    }
+
+    /// The radial menu: what opens it, how many slots, and what each runs.
+    fn render_ring_menu_card(&self, cx: &mut Context<Self>) -> Div {
+        let mut card = settings_card(cx).child(self.render_switch_row(
+            "ring-menu-switch",
+            IconName::Mouse,
+            "Ring menu",
+            "Hold a button to open a radial menu, aim at a slot and release to run it.",
+            self.settings.ring_menu,
+            cx,
+        ));
+        if !self.settings.ring_menu {
+            return card;
+        }
+
+        let mut triggers = segmented(cx).justify_end();
+        for (usage, name) in [(3u16, "Middle"), (4, "Back"), (5, "Forward"), (6, "Button 6"), (7, "Button 7"), (8, "Button 8")] {
+            triggers = triggers.child(self.chip(
+                format!("ring-trigger-{usage}"),
+                crate::i18n::t(name).to_string(),
+                self.settings.ring_trigger == usage,
+                cx,
+                move |this, cx| {
+                    this.settings.ring_trigger = usage;
+                    this.settings.save();
+                    cx.notify();
+                },
+            ));
+        }
+        card = card
+            .child(settings_divider(cx))
+            .child(settings_row(IconName::Mouse, "Opened by", "Which button opens the ring.", cx))
+            .child(h_flex().pl(px(ROW_INDENT)).child(triggers))
+            .child(
+                div()
+                    .pl(px(ROW_INDENT))
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(crate::i18n::t(
+                        "If the button also does its own action, set it to Disabled on the mouse's Buttons page.",
+                    )),
+            );
+
+        let mut counts = segmented(cx).justify_end();
+        for count in 4..=8usize {
+            counts = counts.child(self.chip(
+                format!("ring-count-{count}"),
+                count.to_string(),
+                self.settings.ring_count == count,
+                cx,
+                move |this, cx| {
+                    this.settings.ring_count = count;
+                    this.settings.save();
+                    cx.notify();
+                },
+            ));
+        }
+        card = card
+            .child(settings_divider(cx))
+            .child(settings_row(IconName::Mouse, "Slots", "How many actions the ring shows.", cx))
+            .child(h_flex().pl(px(ROW_INDENT)).child(counts));
+
+        for (index, action) in self.settings.ring_actions().into_iter().enumerate() {
+            card = card.child(settings_divider(cx)).child(self.render_ring_slot(index, &action, cx));
+        }
+        card
+    }
+
+    /// One ring slot: what it runs now, and (unfolded) everything it could.
+    fn render_ring_slot(&self, index: usize, action: &str, cx: &mut Context<Self>) -> Div {
+        let open = self.ring_editor_open == Some(index);
+        let (fg, muted) = (cx.theme().foreground, cx.theme().muted_foreground);
+        let hover = Hsla { a: 0.06, ..fg };
+        let row = h_flex()
+            .id(SharedString::from(format!("ring-slot-{index}")))
+            .justify_between()
+            .items_center()
+            .gap_4()
+            .px_2()
+            .py_1p5()
+            .rounded_lg()
+            .cursor_pointer()
+            .hover(move |style| style.bg(hover))
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .size(px(18.))
+                            .rounded_full()
+                            .border_1()
+                            .border_color(cx.theme().border)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_xs()
+                            .text_color(muted)
+                            .child((index + 1).to_string()),
+                    )
+                    .child(div().text_sm().text_color(fg).child(self.ring_action_label(action))),
+            )
+            .child(div().text_sm().text_color(muted).child(if open { "▴" } else { "▾" }))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.ring_editor_open = if this.ring_editor_open == Some(index) { None } else { Some(index) };
+                cx.notify();
+            }));
+        let mut column = div().flex().flex_col().gap_2().child(row);
+        if open {
+            let mut options = segmented(cx).justify_end();
+            let mut choose = |options: Div, value: String, label: String| {
+                let selected = action == value.as_str();
+                options.child(self.chip(
+                    format!("ring-slot-{index}-{label}"),
+                    label,
+                    selected,
+                    cx,
+                    move |this, cx| {
+                        this.set_ring_slot(index, &value);
+                        cx.notify();
+                    },
+                ))
+            };
+            options = choose(options, String::new(), crate::i18n::t("Off").to_string());
+            for name in [
+                "DPI up",
+                "DPI down",
+                "Next profile",
+                "Previous profile",
+                "Play/Pause",
+                "Next track",
+                "Previous track",
+                "Volume up",
+                "Volume down",
+                "Mute",
+            ] {
+                options = choose(options, name.to_string(), crate::i18n::t(name).to_string());
+            }
+            for saved in crate::macro_runner::library::Library::load().macros() {
+                options = choose(options, format!("Macro:{}", saved.id), saved.name.clone());
+            }
+            column = column.child(h_flex().pl(px(ROW_INDENT)).child(options));
+        }
+        column
+    }
+
+    /// Stores one ring slot's action, padding the list to the shown count.
+    fn set_ring_slot(&mut self, index: usize, action: &str) {
+        let count = self.settings.ring_count.clamp(4, 8);
+        if index >= count {
+            return;
+        }
+        if self.settings.ring_items.len() < count {
+            self.settings.ring_items.resize(count, String::new());
+        }
+        self.settings.ring_items[index] = action.to_string();
+        self.settings.save();
+    }
+
+    /// What a ring slot shows for an action value.
+    fn ring_action_label(&self, action: &str) -> String {
+        if action.is_empty() {
+            return crate::i18n::t("Off").to_string();
+        }
+        if let Some(id) = action.strip_prefix("Macro:") {
+            let library = crate::macro_runner::library::Library::load();
+            return id
+                .parse()
+                .ok()
+                .and_then(|id| library.get(id))
+                .map(|saved| saved.name.clone())
+                .unwrap_or_else(|| crate::i18n::t("Macro").to_string());
+        }
+        crate::i18n::lookup(action).map(str::to_string).unwrap_or_else(|| action.to_string())
     }
 
     /// The logs folder, with a button that opens it.

@@ -238,6 +238,40 @@ fn player_for(m: &TakeoverMacro) -> Player {
     }
 }
 
+/// Plays a macro once, on its own: for actions not tied to a held button (the
+/// ring menu). Steps run in order with their delays; any key left down is
+/// released at the end.
+pub fn play_once(body: &TakeoverMacro) {
+    let all: Vec<(KeyEvent, u32)> = events(&body.steps)
+        .into_iter()
+        .chain(events(&body.hold))
+        .chain(events(&body.release))
+        .collect();
+    if all.is_empty() {
+        return;
+    }
+    let spawned = std::thread::Builder::new().name("openmouse-macro-once".into()).spawn(move || {
+        let mut held: Vec<u16> = Vec::new();
+        for (event, delay) in all {
+            if event.usage != 0 {
+                if event.down {
+                    held.push(event.usage);
+                } else {
+                    held.retain(|usage| *usage != event.usage);
+                }
+                inject::send(event);
+            }
+            std::thread::sleep(Duration::from_millis(u64::from(delay)));
+        }
+        for usage in held {
+            inject::send(KeyEvent { usage, down: false });
+        }
+    });
+    if let Err(error) = spawned {
+        crate::logging::log(&format!("[macros] could not run a ring action: {error}"));
+    }
+}
+
 fn events(steps: &[Step]) -> Vec<(KeyEvent, u32)> {
     steps
         .iter()
@@ -475,6 +509,16 @@ fn play(
             }
             Ok(Msg::Event(device, event)) => {
                 let Some(((macros, _), players)) = applied.get(&device).zip(players.get_mut(&device)) else { continue };
+                // The held-button ring: only buttons with an assignment ring,
+                // and only side buttons carry a HID usage (macro controls use
+                // HID++ control ids).
+                crate::hold_ring::note_takeover(
+                    &device,
+                    event.control,
+                    event.down,
+                    HOST_BUTTONS.contains(&event.control),
+                    macros.contains_key(&event.control),
+                );
                 if !macros.contains_key(&event.control) {
                     for up in players.remove(&event.control).map_or_else(Vec::new, |mut held| held.stop()) {
                         link.send(up);

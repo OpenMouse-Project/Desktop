@@ -837,6 +837,11 @@ async fn run(
     let sink_listeners = input_listeners.clone();
     let sink: core::ReportSink = Arc::new(move |payload| {
         crate::logitech_wake::note(&payload.key, payload.report_id, &payload.data);
+        // The held-button ring reads every report, listener or not. Reports
+        // with no button fields (vendor traffic) say nothing about buttons.
+        if let Some(mask) = payload.buttons {
+            crate::hold_ring::note_buttons(&payload.key, mask);
+        }
         if sink_listeners.load(Ordering::Relaxed) == 0 {
             return;
         }
@@ -1294,6 +1299,8 @@ fn dispatch(
         "hid_close" => {
             let (v, p) = ids()?;
             core::hid_close(registry, v, p)?;
+            // No more reports will come from it: release anything it held.
+            crate::hold_ring::clear(&format!("{v:04x}:{p:04x}"));
             Ok(String::new())
         }
         "hid_send_report" => {

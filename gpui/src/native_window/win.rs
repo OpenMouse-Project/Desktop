@@ -39,6 +39,7 @@ extern "system" {
     fn IsWindow(hwnd: isize) -> i32;
     fn GetForegroundWindow() -> isize;
     fn MonitorFromWindow(hwnd: isize, flags: u32) -> isize;
+    fn MonitorFromPoint(point: Point, flags: u32) -> isize;
     fn GetMonitorInfoW(monitor: isize, info: *mut MonitorInfo) -> i32;
     fn GetWindowLongPtrW(hwnd: isize, index: i32) -> isize;
     fn SetWindowLongPtrW(hwnd: isize, index: i32, value: isize) -> isize;
@@ -66,6 +67,7 @@ const WS_EX_TOOLWINDOW: isize = 0x0000_0080;
 const WS_EX_LAYERED: isize = 0x0008_0000;
 const WS_EX_NOACTIVATE: isize = 0x0800_0000;
 const HWND_TOPMOST: isize = -1;
+const SWP_NOSIZE: u32 = 0x0001;
 const SWP_NOACTIVATE: u32 = 0x0010;
 const SWP_SHOWWINDOW: u32 = 0x0040;
 const MONITOR_DEFAULTTONEAREST: u32 = 2;
@@ -73,6 +75,53 @@ const MDT_EFFECTIVE_DPI: i32 = 0;
 const LWA_ALPHA: u32 = 0x2;
 const DWMWA_NCRENDERING_POLICY: u32 = 2;
 const DWMNCRP_DISABLED: u32 = 1;
+
+/// Styles the ring window like the game toast - click-through, layered,
+/// non-activating, topmost, no taskbar button, no DWM frame - without moving
+/// it. Call once, right after opening it hidden.
+pub fn configure_ring_hwnd(hwnd: isize) {
+    unsafe {
+        if IsWindow(hwnd) == 0 {
+            return;
+        }
+        let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        SetWindowLongPtrW(
+            hwnd,
+            GWL_EXSTYLE,
+            style | WS_EX_TRANSPARENT | WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+        );
+        SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
+        DwmSetWindowAttribute(hwnd, DWMWA_NCRENDERING_POLICY, &DWMNCRP_DISABLED, 4);
+    }
+}
+
+/// Moves the ring window so its (`anchor`, `anchor`) point - logical, like
+/// `width` - sits at (x, y), physical screen pixels as GetCursorPos reports,
+/// kept inside the work area of the monitor under the pointer. Returns where
+/// the point ended up, in physical pixels.
+pub fn place_ring_hwnd(hwnd: isize, x: i32, y: i32, anchor: f64, width: f64) -> (i32, i32) {
+    unsafe {
+        if IsWindow(hwnd) == 0 {
+            return (x, y);
+        }
+        let mut outer = Rect::default();
+        GetWindowRect(hwnd, &mut outer);
+        let (w, h) = (outer.right - outer.left, outer.bottom - outer.top);
+        // The anchor offset is logical; the cursor and window are physical.
+        let scale = if width > 0.0 { f64::from(w) / width } else { 1.0 };
+        let offset = (anchor * scale).round() as i32;
+        let (mut left, mut top) = (x - offset, y - offset);
+        let monitor = MonitorFromPoint(Point { x, y }, MONITOR_DEFAULTTONEAREST);
+        let mut info = MonitorInfo { size: std::mem::size_of::<MonitorInfo>() as u32, ..Default::default() };
+        if monitor != 0 && GetMonitorInfoW(monitor, &mut info) != 0 {
+            let work = info.work;
+            left = left.clamp(work.left, (work.right - w).max(work.left));
+            top = top.clamp(work.top, (work.bottom - h).max(work.top));
+        }
+        SetWindowPos(hwnd, HWND_TOPMOST, left, top, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        (left + offset, top + offset)
+    }
+}
 
 /// Makes the (already open) overlay window click-through and non-activating,
 /// keeps it topmost, and moves it into `corner` of the work area of the monitor

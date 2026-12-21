@@ -97,11 +97,56 @@ fn click_side(button: i64, down: bool) {
     }
 }
 
+/// Presses or releases a media key. macOS has no key code for these: they are
+/// `NX_SYSDEFINED` events - the ones a keyboard's media keys produce -
+/// carrying an IOKit `NX_KEYTYPE_*` id.
+fn post_media(usage: u8, down: bool) {
+    let key: isize = match usage {
+        0xe2 => 7,  // mute
+        0xe9 => 0,  // volume up
+        0xea => 1,  // volume down
+        0xcd => 16, // play/pause
+        0xb5 => 17, // next track
+        0xb6 => 18, // previous track
+        _ => return,
+    };
+    use cocoa::base::nil;
+    use objc::{class, msg_send, sel, sel_impl};
+    // The flags field carries the key state: 0xa down, 0xb up.
+    let flags: isize = if down { 0xa00 } else { 0xb00 };
+    unsafe {
+        let event: *mut objc::runtime::Object = msg_send![class!(NSEvent),
+            otherEventWithType: 14_usize
+            location: cocoa::foundation::NSPoint::new(0., 0.)
+            modifierFlags: flags as usize
+            timestamp: 0.0f64
+            windowNumber: 0_isize
+            context: nil
+            subtype: 8_i16
+            data1: (key << 16) | flags
+            data2: -1_isize];
+        if event.is_null() {
+            return;
+        }
+        // Borrowed, not owned: no CFRelease.
+        let cg_event: *mut objc::runtime::Object = msg_send![event, CGEvent];
+        if !cg_event.is_null() {
+            CGEventPost(HID_TAP, cg_event as *mut c_void);
+        }
+    }
+}
+
 pub fn send(event: KeyEvent) {
     match event.usage {
         BACK => return click_side(3, event.down),
         FORWARD => return click_side(4, event.down),
         _ => {}
+    }
+    if event.usage & super::inject::MEDIA == super::inject::MEDIA {
+        if let Ok(usage) = u8::try_from(event.usage - super::inject::MEDIA) {
+            post_media(usage, event.down);
+        }
+        return;
     }
     let Some((usage, code)) = u8::try_from(event.usage).ok().and_then(|usage| Some((usage, mac_key(usage)?))) else {
         crate::logging::log(&format!("[macros] key 0x{:02x} cannot be pressed on macOS", event.usage));

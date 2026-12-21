@@ -35,6 +35,8 @@ resvg = { version = "0.46", default-features = false, features = ["text", "syste
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
+# The ring window's X11 id, for moving it with the pointer.
+raw-window-handle = "0.6"
 ksni = { version = "0.3", default-features = false, features = ["async-io"] }
 # The left-click rescue shortcut, through the desktop portal (same ashpd as gpui).
 ashpd = { version = "0.13", default-features = false, features = ["async-io", "global_shortcuts"] }

@@ -76,6 +76,21 @@ struct StoredSettings {
     /// Show the on-screen game toast at all.
     #[serde(default = "default_true")]
     overlay_enabled: bool,
+    /// Show a ring next to the pointer while a button with an assignment is held.
+    #[serde(default = "default_true")]
+    hold_ring: bool,
+    /// The held-button ring menu: a radial action menu opened by a button.
+    #[serde(default)]
+    ring_menu: bool,
+    /// HID button usage that opens it (4 = Back).
+    #[serde(default = "default_ring_trigger")]
+    ring_trigger: u16,
+    /// How many slots the ring shows (4-8).
+    #[serde(default = "default_ring_count")]
+    ring_count: usize,
+    /// What each slot runs: empty, a device action name, or `Macro:<id>`.
+    #[serde(default)]
+    ring_items: Vec<String>,
     /// A short chime with each game notification.
     #[serde(default = "default_true")]
     overlay_sound: bool,
@@ -209,6 +224,12 @@ fn default_language() -> String {
 fn default_true() -> bool {
     true
 }
+fn default_ring_trigger() -> u16 {
+    4
+}
+fn default_ring_count() -> usize {
+    6
+}
 fn default_corner() -> String {
     OverlayCorner::default().as_str().to_string()
 }
@@ -233,6 +254,11 @@ impl Default for StoredSettings {
             discord_show_stats: false,
             instant_apply: false,
             overlay_enabled: true,
+            hold_ring: true,
+            ring_menu: false,
+            ring_trigger: default_ring_trigger(),
+            ring_count: default_ring_count(),
+            ring_items: Vec::new(),
             overlay_sound: true,
             save_sound: true,
             overlay_corner: default_corner(),
@@ -294,6 +320,11 @@ pub struct Settings {
     /// See `StoredSettings::instant_apply`.
     pub instant_apply: bool,
     pub overlay_enabled: bool,
+    pub hold_ring: bool,
+    pub ring_menu: bool,
+    pub ring_trigger: u16,
+    pub ring_count: usize,
+    pub ring_items: Vec<String>,
     pub overlay_sound: bool,
     pub save_sound: bool,
     pub overlay_corner: OverlayCorner,
@@ -399,6 +430,13 @@ fn settings_path() -> Option<PathBuf> {
 }
 
 impl Settings {
+    /// The ring menu's slot actions, padded to its count (kept 4-8).
+    pub fn ring_actions(&self) -> Vec<String> {
+        (0..self.ring_count.clamp(4, 8))
+            .map(|i| self.ring_items.get(i).cloned().unwrap_or_default())
+            .collect()
+    }
+
     pub fn load() -> Self {
         let mut stored: StoredSettings = settings_path()
             .and_then(|path| read_json(&path))
@@ -416,6 +454,11 @@ impl Settings {
             discord_show_stats: stored.discord_show_stats,
             instant_apply: stored.instant_apply,
             overlay_enabled: stored.overlay_enabled,
+            hold_ring: stored.hold_ring,
+            ring_menu: stored.ring_menu,
+            ring_trigger: stored.ring_trigger,
+            ring_count: stored.ring_count,
+            ring_items: stored.ring_items,
             overlay_sound: stored.overlay_sound,
             save_sound: stored.save_sound,
             overlay_corner: OverlayCorner::parse(&stored.overlay_corner),
@@ -484,6 +527,11 @@ impl Settings {
             discord_show_stats: discord_cfg.get_bool(crate::plugins::discord::SETTING_SHOW_STATS, false),
             instant_apply: self.instant_apply,
             overlay_enabled: self.overlay_enabled,
+            hold_ring: self.hold_ring,
+            ring_menu: self.ring_menu,
+            ring_trigger: self.ring_trigger,
+            ring_count: self.ring_count,
+            ring_items: self.ring_items.clone(),
             overlay_sound: self.overlay_sound,
             save_sound: self.save_sound,
             overlay_corner: self.overlay_corner.as_str().to_string(),

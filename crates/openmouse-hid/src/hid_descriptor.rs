@@ -48,6 +48,15 @@ pub struct ReportItem {
     pub report_count: u32,
 }
 
+/// One button field of an input report: which Button-page usage it carries
+/// and where it sits in the report payload (after the report id byte).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ButtonField {
+    pub usage: u16,
+    pub bit: usize,
+    pub size: u32,
+}
+
 /// Total bits declared per report id on one interface, per direction. Used to
 /// size a feature-report read (the protocol drivers hand back no length) and to
 /// tell which interface a report id belongs to.
@@ -56,6 +65,7 @@ pub struct ReportLayout {
     feature_bits: HashMap<u8, usize>,
     input_bits: HashMap<u8, usize>,
     output_bits: HashMap<u8, usize>,
+    input_buttons: HashMap<u8, Vec<ButtonField>>,
 }
 
 impl ReportLayout {
@@ -93,6 +103,39 @@ impl ReportLayout {
     pub fn declares_input(&self, report_id: u8) -> bool {
         self.input_bits.contains_key(&report_id)
     }
+
+    /// The Button-page fields of an input report, in descriptor order.
+    pub fn input_buttons(&self, report_id: u8) -> &[ButtonField] {
+        self.input_buttons.get(&report_id).map(Vec::as_slice).unwrap_or(&[])
+    }
+
+    /// The Button-page usages held in one input report payload (the report id
+    /// already stripped), as a bitmask: bit `usage - 1`, for usages 1..=32.
+    /// Usages above 32 are dropped - no mouse has that many buttons.
+    pub fn held_buttons(&self, report_id: u8, data: &[u8]) -> u32 {
+        let mut held = 0u32;
+        for field in self.input_buttons(report_id) {
+            if !(1..=32).contains(&field.usage) {
+                continue;
+            }
+            if field_value(data, field.bit, field.size) != 0 {
+                held |= 1 << (field.usage - 1);
+            }
+        }
+        held
+    }
+}
+
+/// The value of a bit field, little-endian, as HID packs it.
+fn field_value(data: &[u8], bit: usize, size: u32) -> u64 {
+    let mut value = 0u64;
+    for i in 0..size.min(64) as usize {
+        let at = bit + i;
+        if data.get(at / 8).is_some_and(|byte| byte & (1 << (at % 8)) != 0) {
+            value |= 1 << i;
+        }
+    }
+    value
 }
 
 /// hidapi's own descriptor ceiling; larger reports are rejected as malformed
@@ -148,8 +191,14 @@ pub fn parse_report_descriptor(bytes: &[u8]) -> Result<(Vec<CollectionInfo>, Rep
     let mut globals = GlobalState::default();
     let mut global_stack = Vec::new();
     let mut usages = Vec::<u32>::new();
+    let mut usage_min: Option<u32> = None;
+    let mut usage_max: Option<u32> = None;
     let mut nodes = Vec::<CollectionNode>::new();
     let mut collections = Vec::<usize>::new();
+    // The (usage page, usage) of each open collection, innermost last: a
+    // button only counts inside the standard mouse collection, never in a
+    // vendor report where the same bits mean something else.
+    let mut collection_usages = Vec::<(u16, u16)>::new();
     let mut roots = Vec::<usize>::new();
     let mut layout = ReportLayout::default();
     let mut offset = 0;
@@ -202,6 +251,16 @@ pub fn parse_report_descriptor(bytes: &[u8]) -> Result<(Vec<CollectionInfo>, Rep
             } else {
                 (u32::from(globals.usage_page) << 16) | (value & 0xffff)
             }),
+            (2, 1) => usage_min = Some(if size == 4 && value > u16::MAX as u32 {
+                value
+            } else {
+                (u32::from(globals.usage_page) << 16) | (value & 0xffff)
+            }),
+            (2, 2) => usage_max = Some(if size == 4 && value > u16::MAX as u32 {
+                value
+            } else {
+                (u32::from(globals.usage_page) << 16) | (value & 0xffff)
+            }),
             (0, 10) => {
                 // Collection start.
                 // If the descriptor set Usage Minimum/Maximum instead of Usage
@@ -224,15 +283,21 @@ pub fn parse_report_descriptor(bytes: &[u8]) -> Result<(Vec<CollectionInfo>, Rep
                 if parent.is_none() {
                     roots.push(index);
                 }
+                collection_usages.push((usage_page, usage));
                 collections.push(index);
                 usages.clear();
+                usage_min = None;
+                usage_max = None;
             }
             (0, 12) => {
                 // Collection end.
                 collections
                     .pop()
                     .ok_or_else(|| "HID descriptor closed an unopened collection".to_owned())?;
+                collection_usages.pop();
                 usages.clear();
+                usage_min = None;
+                usage_max = None;
             }
             (0, 8 | 9 | 11) => {
                 // Input (8), Output (9), Feature (11).
@@ -247,6 +312,36 @@ pub fn parse_report_descriptor(bytes: &[u8]) -> Result<(Vec<CollectionInfo>, Rep
                         _ => &mut nodes[collection].info.feature_reports,
                     };
                     append_report(reports, globals.report_id, item);
+                    // Buttons are the one field the app decodes from raw
+                    // reports itself: remember where each Button-page usage
+                    // sits (in bits, after the report id byte) so held-button
+                    // feedback does not need per-brand report parsing. Only
+                    // inside the standard mouse collection - vendor reports
+                    // use the Button page for their own data.
+                    let mouse = collection_usages.iter().any(|&(page, usage)| page == 0x0001 && usage == 0x0002);
+                    if tag == 8 && mouse {
+                        let offset = layout.input_bits.get(&globals.report_id).copied().unwrap_or(0);
+                        let size = globals.report_size;
+                        let fields = layout.input_buttons.entry(globals.report_id).or_default();
+                        for i in 0..globals.report_count as usize {
+                            let usage = match (usage_min, usage_max) {
+                                (Some(min), Some(max)) => min.saturating_add(i as u32).min(max),
+                                (Some(min), None) => min.saturating_add(i as u32),
+                                _ => match usages.get(i) {
+                                    Some(usage) => *usage,
+                                    None => continue,
+                                },
+                            };
+                            if usage >> 16 != 0x09 {
+                                continue;
+                            }
+                            fields.push(ButtonField {
+                                usage: usage as u16,
+                                bit: offset + i.saturating_mul(size as usize),
+                                size,
+                            });
+                        }
+                    }
                     let bits = usize::try_from(globals.report_size)
                         .unwrap_or(usize::MAX)
                         .saturating_mul(usize::try_from(globals.report_count).unwrap_or(usize::MAX));
@@ -259,8 +354,14 @@ pub fn parse_report_descriptor(bytes: &[u8]) -> Result<(Vec<CollectionInfo>, Rep
                     *total = total.saturating_add(bits);
                 }
                 usages.clear();
+                usage_min = None;
+                usage_max = None;
             }
-            (0, _) => usages.clear(),
+            (0, _) => {
+                usages.clear();
+                usage_min = None;
+                usage_max = None;
+            }
             _ => {}
         }
     }
@@ -326,6 +427,72 @@ mod tests {
         // declare a report id must be recognisable as unable to answer it.
         assert_eq!(layout.feature_buffer_len(9), None);
         assert!(!layout.declares(9, true));
+    }
+
+    // A plain five-button mouse with a report id: buttons first, then padding,
+    // then X/Y/wheel - the shape almost every mouse interface uses.
+    fn mouse_descriptor() -> Vec<u8> {
+        vec![
+            0x05, 0x01, // Usage Page (Generic Desktop)
+            0x09, 0x02, // Usage (Mouse)
+            0xa1, 0x01, // Collection (Application)
+            0x85, 0x01, // Report ID (1)
+            0x09, 0x01, // Usage (Pointer)
+            0xa1, 0x00, // Collection (Physical)
+            0x05, 0x09, // Usage Page (Button)
+            0x19, 0x01, // Usage Minimum (1)
+            0x29, 0x05, // Usage Maximum (5)
+            0x15, 0x00, // Logical Minimum (0)
+            0x25, 0x01, // Logical Maximum (1)
+            0x95, 0x05, // Report Count (5)
+            0x75, 0x01, // Report Size (1)
+            0x81, 0x02, // Input (Data,Var,Abs)
+            0x95, 0x01, // Report Count (1)
+            0x75, 0x03, // Report Size (3)
+            0x81, 0x01, // Input (Const)
+            0x05, 0x01, // Usage Page (Generic Desktop)
+            0x09, 0x30, // Usage (X)
+            0x09, 0x31, // Usage (Y)
+            0x09, 0x38, // Usage (Wheel)
+            0x15, 0x81, // Logical Minimum (-127)
+            0x25, 0x7f, // Logical Maximum (127)
+            0x75, 0x08, // Report Size (8)
+            0x95, 0x03, // Report Count (3)
+            0x81, 0x06, // Input (Data,Var,Rel)
+            0xc0, 0xc0,
+        ]
+    }
+
+    #[test]
+    fn button_fields_are_located_in_the_report() {
+        let (_, layout) = parse_report_descriptor(&mouse_descriptor()).unwrap();
+        let fields = layout.input_buttons(1);
+        assert_eq!(fields.len(), 5);
+        assert_eq!((fields[0].usage, fields[0].bit, fields[0].size), (1, 0, 1));
+        assert_eq!((fields[4].usage, fields[4].bit), (5, 4));
+        // The X/Y/wheel bytes after the padding are not buttons.
+        assert_eq!(layout.held_buttons(1, &[0, 0, 0, 0]), 0);
+        assert_eq!(layout.held_buttons(1, &[0b1_0101, 0, 0, 0]), 0b1_0101);
+        assert_eq!(layout.held_buttons(1, &[0b1_0000, 0, 0, 0]), 0b1_0000);
+        // A report id the descriptor does not declare has no buttons.
+        assert_eq!(layout.held_buttons(9, &[0xff]), 0);
+    }
+
+    #[test]
+    fn buttons_declared_one_usage_at_a_time_still_land() {
+        let descriptor = [
+            0x05, 0x01, 0x09, 0x02, 0xa1, 0x01, // Mouse application
+            0x05, 0x09, // Usage Page (Button)
+            0x09, 0x01, 0x09, 0x02, // Usage (1), Usage (2)
+            0x95, 0x02, 0x75, 0x01, // Count 2, Size 1
+            0x81, 0x02, // Input (Data,Var,Abs)
+            0xc0,
+        ];
+        let (_, layout) = parse_report_descriptor(&descriptor).unwrap();
+        let fields = layout.input_buttons(0);
+        assert_eq!((fields[0].usage, fields[0].bit), (1, 0));
+        assert_eq!((fields[1].usage, fields[1].bit), (2, 1));
+        assert_eq!(layout.held_buttons(0, &[0b10]), 0b10);
     }
 
     #[test]

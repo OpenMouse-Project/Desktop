@@ -463,6 +463,13 @@ pub struct HidInputReportPayload {
     #[serde(rename = "reportId")]
     pub report_id: u8,
     pub data: Vec<u8>,
+    /// Button-page usages held in this report, as a bitmask (bit `usage - 1`),
+    /// decoded from the interface's own report descriptor; `None` for a report
+    /// id that declares no button fields (vendor traffic), which consumers must
+    /// not read as "no buttons held". The JS side never reads it (serde skips
+    /// it); it exists for native consumers such as the held-button ring.
+    #[serde(skip)]
+    pub buttons: Option<u32>,
 }
 
 struct OpenSplit {
@@ -1569,10 +1576,13 @@ fn spawn_reader(
                             applog!("[hid] reader {key}: *** {decoded} ***");
                         }
                     }
+                    let buttons = (!split.layout.input_buttons(report_id).is_empty())
+                        .then(|| split.layout.held_buttons(report_id, &data));
                     sink(HidInputReportPayload {
                         key: key.clone(),
                         report_id,
                         data,
+                        buttons,
                     });
                 }
                 Err(error) => {
