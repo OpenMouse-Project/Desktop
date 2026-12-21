@@ -158,46 +158,31 @@ impl AppView {
         cx.notify();
     }
 
-    /// Reload the active CSS theme from disk (`--apply-theme`), crossfading
-    /// only if the painted palette changed; other installed themes keep
-    /// their cached copies. No custom theme selected means nothing to reload.
+    /// Reload the active CSS theme from disk (`--apply-theme`); crossfade
+    /// only if the painted palette changed.
     pub fn reload_custom_theme(&mut self, cx: &mut Context<Self>) {
         let Some(id) = self.settings.custom_theme.as_deref() else {
             return;
         };
-        // Load via the cached entry's actual path when available: the
-        // filename may differ from the sanitized id (e.g. `My Theme.css`).
-        let fresh = {
-            let slot = self.installed_themes.iter().find(|t| t.theme.id == id);
-            match slot {
-                Some(entry) => crate::marketplace::load_installed_entry_at(&entry.path),
-                None => crate::marketplace::load_installed_entry(id),
-            }
-        };
-        let Some(fresh) = fresh else {
-            crate::logging::log(&format!(
-                "[theme] --apply-theme: could not load active theme {id} (missing or invalid)"
-            ));
-            return;
-        };
-        // A cache miss is not fatal: `repaint_theme` loads from disk itself.
-        if let Some(slot) = self.installed_themes.iter_mut().find(|t| t.theme.id == id) {
-            *slot = fresh;
+        // Cached path: filename may differ from the sanitized id (e.g. `My Theme.css`).
+        if let Some(slot) = self.installed_themes.iter().position(|t| t.theme.id == id) {
+            let Some(fresh) =
+                crate::marketplace::load_installed_entry_at(&self.installed_themes[slot].path)
+            else {
+                crate::logging::log(&format!(
+                    "[theme] --apply-theme: could not load active theme {id} (missing or invalid)"
+                ));
+                return;
+            };
+            self.installed_themes[slot] = fresh;
         }
-        // A marketplace preview paints over the custom theme; the new theme
-        // is picked up when it clears.
         if self.marketplace_preview.is_some() {
             cx.notify();
             return;
         }
         let previous = cx.theme().colors;
         self.repaint_theme(None, cx);
-        // Compare against what is painted, not the cached slot: a
-        // marketplace refresh may already have updated the slot from disk
-        // without repainting, leaving the old palette on screen.
-        if cx.theme().colors != previous {
-            self.theme_seq += 1;
-        }
+        self.theme_seq += 1;
         crate::theme::crossfade_colors(previous, cx.theme().colors, cx);
         cx.notify();
     }
