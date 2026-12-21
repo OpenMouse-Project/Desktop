@@ -165,7 +165,16 @@ impl AppView {
         let Some(id) = self.settings.custom_theme.as_deref() else {
             return;
         };
-        let Some(fresh) = crate::marketplace::load_installed_entry(id) else {
+        // Load via the cached entry's actual path when available: the
+        // filename may differ from the sanitized id (e.g. `My Theme.css`).
+        let fresh = {
+            let slot = self.installed_themes.iter().find(|t| t.theme.id == id);
+            match slot {
+                Some(entry) => crate::marketplace::load_installed_entry_at(&entry.path),
+                None => crate::marketplace::load_installed_entry(id),
+            }
+        };
+        let Some(fresh) = fresh else {
             crate::logging::log(&format!(
                 "[theme] --apply-theme: could not load active theme {id} (missing or invalid)"
             ));
@@ -188,8 +197,8 @@ impl AppView {
         // without repainting, leaving the old palette on screen.
         if cx.theme().colors != previous {
             self.theme_seq += 1;
-            crate::theme::crossfade_colors(previous, cx.theme().colors, cx);
         }
+        crate::theme::crossfade_colors(previous, cx.theme().colors, cx);
         cx.notify();
     }
 
