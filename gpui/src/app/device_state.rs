@@ -335,6 +335,22 @@ mod tests {
     }
 
     #[test]
+    fn readout_maps_keyboard_battery_fields() {
+        let r = DeviceReadout::from_status(
+            &serde_json::json!({
+                "batteryPercent": 2,
+                "batteryState": "Discharging",
+                "firmware": ["Firmware: 1.2.3"],
+            }),
+            None,
+            Default::default(),
+        );
+        assert_eq!(r.battery, Some(2.0));
+        assert!(!r.charging && !r.full);
+        assert_eq!(r.firmware, vec!["Firmware: 1.2.3".to_string()]);
+    }
+
+    #[test]
     fn readout_maps_full_and_almost_full() {
         let almost = readout("Almost full");
         assert!(almost.charging && !almost.full);
