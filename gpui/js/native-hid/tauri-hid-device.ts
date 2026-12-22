@@ -43,6 +43,8 @@ export interface HidInterfaceInfo {
   collections: HIDCollectionInfo[];
   /** Physical connection fingerprint from Rust `hid_list_interfaces` (sorted OS paths + serials). */
   connectionToken?: string;
+  /** Physical receiver key of a shared-receiver keyboard (its `key` is the logical `/keyboard` one). */
+  receiverKey?: string;
 }
 
 interface HidInputReportPayload {
@@ -52,10 +54,10 @@ interface HidInputReportPayload {
 }
 
 interface BinaryHidHost {
-  hidSendReport?: (vendorId: number, productId: number, reportId: number, data: Uint8Array) => Promise<void>;
-  hidSendFeatureReport?: (vendorId: number, productId: number, reportId: number, data: Uint8Array) => Promise<void>;
-  hidGetFeatureReport?: (vendorId: number, productId: number, reportId: number, length: number) => Promise<Uint8Array>;
-  hidGetInputReport?: (vendorId: number, productId: number, reportId: number, length: number) => Promise<Uint8Array>;
+  hidSendReport?: (key: string, vendorId: number, productId: number, reportId: number, data: Uint8Array) => Promise<void>;
+  hidSendFeatureReport?: (key: string, vendorId: number, productId: number, reportId: number, data: Uint8Array) => Promise<void>;
+  hidGetFeatureReport?: (key: string, vendorId: number, productId: number, reportId: number, length: number) => Promise<Uint8Array>;
+  hidGetInputReport?: (key: string, vendorId: number, productId: number, reportId: number, length: number) => Promise<Uint8Array>;
 }
 
 function binaryHost(): BinaryHidHost | undefined {
@@ -94,6 +96,7 @@ export class TauriHidDevice implements HIDDevice {
   readonly collections: readonly HIDCollectionInfo[];
   opened = false;
 
+  private readonly infoKey: string;
   private readonly listeners = new Set<(event: HIDInputReportEvent) => void>();
   private readonly preferred?: PreferredCollection;
   private unlisten: UnlistenFn | null = null;
@@ -103,12 +106,16 @@ export class TauriHidDevice implements HIDDevice {
     this.productId = info.productId;
     this.productName = info.productString;
     this.collections = info.collections ?? [];
+    // Native commands and input reports are keyed by the physical interface;
+    // shared-receiver keyboards keep their logical `/keyboard` key for tiles.
+    this.infoKey = info.receiverKey ?? info.key;
     this.preferred = preferred;
   }
 
   async open(): Promise<void> {
     if (this.opened) return;
     await invoke("hid_open", {
+      key: this.infoKey,
       vendorId: this.vendorId,
       productId: this.productId,
       preferredUsagePage: this.preferred?.usagePage,
@@ -136,7 +143,7 @@ export class TauriHidDevice implements HIDDevice {
     if (!this.opened) return;
     this.unlisten?.();
     this.unlisten = null;
-    await invoke("hid_close", { vendorId: this.vendorId, productId: this.productId });
+    await invoke("hid_close", { key: this.infoKey, vendorId: this.vendorId, productId: this.productId });
     this.opened = false;
   }
 
@@ -144,10 +151,11 @@ export class TauriHidDevice implements HIDDevice {
     const bytes = toBytes(data);
     const host = binaryHost();
     if (host?.hidSendReport) {
-      await host.hidSendReport(this.vendorId, this.productId, reportId, bytes);
+      await host.hidSendReport(this.infoKey, this.vendorId, this.productId, reportId, bytes);
       return;
     }
     await invoke("hid_send_report", {
+      key: this.infoKey,
       vendorId: this.vendorId,
       productId: this.productId,
       reportId,
@@ -159,10 +167,11 @@ export class TauriHidDevice implements HIDDevice {
     const bytes = toBytes(data);
     const host = binaryHost();
     if (host?.hidSendFeatureReport) {
-      await host.hidSendFeatureReport(this.vendorId, this.productId, reportId, bytes);
+      await host.hidSendFeatureReport(this.infoKey, this.vendorId, this.productId, reportId, bytes);
       return;
     }
     await invoke("hid_send_feature_report", {
+      key: this.infoKey,
       vendorId: this.vendorId,
       productId: this.productId,
       reportId,
@@ -179,10 +188,11 @@ export class TauriHidDevice implements HIDDevice {
     // brands' shorter reports simply return fewer bytes, which is fine.
     const host = binaryHost();
     if (host?.hidGetFeatureReport) {
-      const bytes = await host.hidGetFeatureReport(this.vendorId, this.productId, reportId, 90);
+      const bytes = await host.hidGetFeatureReport(this.infoKey, this.vendorId, this.productId, reportId, 90);
       return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     }
     const bytes = await invoke<number[]>("hid_get_feature_report", {
+      key: this.infoKey,
       vendorId: this.vendorId,
       productId: this.productId,
       reportId,
@@ -203,10 +213,11 @@ export class TauriHidDevice implements HIDDevice {
     }
     const host = binaryHost();
     if (host?.hidGetInputReport) {
-      const bytes = await host.hidGetInputReport(this.vendorId, this.productId, reportId, 90);
+      const bytes = await host.hidGetInputReport(this.infoKey, this.vendorId, this.productId, reportId, 90);
       return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     }
     const bytes = await invoke<number[]>("hid_get_input_report", {
+      key: this.infoKey,
       vendorId: this.vendorId,
       productId: this.productId,
       reportId,
@@ -226,8 +237,6 @@ export class TauriHidDevice implements HIDDevice {
   }
 
   private key(): string {
-    const vendor = this.vendorId.toString(16).padStart(4, "0");
-    const product = this.productId.toString(16).padStart(4, "0");
-    return `${vendor}:${product}`;
+    return this.infoKey;
   }
 }

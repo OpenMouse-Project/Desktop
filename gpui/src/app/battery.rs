@@ -988,7 +988,11 @@ fn choose_tray_battery(
     follows: bool,
 ) -> Option<usize> {
     if let Some(active_key) = active.filter(|key| follows && !key.is_empty()) {
-        return tiles.iter().position(|&(key, connected, has_battery)| connected && has_battery && key == active_key);
+        let ready: Vec<(&str, bool)> = tiles
+            .iter()
+            .map(|&(key, connected, has_battery)| (key, connected && has_battery))
+            .collect();
+        return crate::active_mouse::pick_active(&ready, active_key);
     }
     let with_battery = |wanted: Option<&str>| {
         tiles.iter().position(|(key, connected, has_battery)| *connected && *has_battery && Some(*key) == wanted)
@@ -1071,7 +1075,7 @@ impl AppView {
         }
     }
 
-    /// Fires a one-shot alert for any connected wireless mouse at or below the
+    /// Fires a one-shot alert for any connected wireless device at or below the
     /// configured low-battery threshold.
     pub(super) fn notify_full_charge(&mut self, name: &str, cx: &mut Context<Self>) {
         self.overlay = crate::overlay::show_charged(cx, self.overlay.take(), name.to_string(), self.settings.overlay_corner);
@@ -1088,9 +1092,6 @@ impl AppView {
             .iter()
             .filter_map(|t| {
                 let TileStatus::Connected(r) = &t.status else { return None };
-                if t.keyboard {
-                    return None;
-                }
                 let percent = r.battery?.round().clamp(0.0, 100.0) as u8;
                 Some((t.key.clone(), t.name.clone(), percent, r.charging))
             })
@@ -1275,7 +1276,7 @@ impl AppView {
     /// Logs the level a device's readout holds now.
     pub(super) fn sample_battery(&mut self, key: &str, after_sleep: bool) {
         let reading = self
-            .connected_devices()
+            .connected_battery_devices()
             .into_iter()
             .find(|(k, _)| k == key)
             .and_then(|(_, r)| {
@@ -1299,7 +1300,7 @@ impl AppView {
     pub(super) fn recheck_battery(&self, before: &[String], after: &[String], skip: Option<&str>) {
         let vendors = changed_vendors(before, after);
         let Some(due) = self.battery_due.as_ref().filter(|_| !vendors.is_empty()) else { return };
-        for (key, readout) in self.connected_devices() {
+        for (key, readout) in self.connected_battery_devices() {
             if readout.battery.is_some()
                 && Some(key.as_str()) != skip
                 && key.split(':').next().is_some_and(|vendor| vendors.iter().any(|v| v == vendor))
@@ -1309,8 +1310,8 @@ impl AppView {
         }
     }
 
-    /// Reads connected mice again from time to time: their level is otherwise
-    /// only as new as the last connect or write.
+    /// Reads connected wireless devices again from time to time: their level is
+    /// otherwise only as new as the last connect or write.
     pub(super) fn watch_battery(&mut self, cx: &mut Context<Self>) {
         use futures::future::{select, Either};
         use futures::StreamExt as _;
@@ -1357,10 +1358,10 @@ impl AppView {
                 let Ok(Some((service, keys, defer))) = view.update(cx, |v: &mut Self, _| {
                     let busy = v.devices.writing.is_some() || v.devices.tab == DeviceTab::Buttons && v.devices.open.is_some();
                     let in_game = v.focused_game.is_some() || !v.profile_overrides.is_empty();
-                    let mice = v.connected_devices();
-                    sleeping.retain(|key| mice.iter().any(|(k, _)| k == key));
-                    kicked.retain(|key| mice.iter().any(|(k, r)| k == key && r.battery.is_some()));
-                    let connected: Vec<String> = mice
+                    let devices = v.connected_battery_devices();
+                    sleeping.retain(|key| devices.iter().any(|(k, _)| k == key));
+                    kicked.retain(|key| devices.iter().any(|(k, r)| k == key && r.battery.is_some()));
+                    let connected: Vec<String> = devices
                         .into_iter()
                         .filter(|(key, r)| r.battery.is_some() || sleeping.contains(key))
                         .map(|(key, _)| key)
@@ -1425,9 +1426,11 @@ impl AppView {
                             let woke = readout.battery.is_some() && sleeping.remove(&key);
                             let missed_again = readout.battery.is_none() && !sleeping.insert(key.clone());
                             let updated = view.update(cx, |v: &mut Self, cx| {
-                                let Some(Tile { status: TileStatus::Connected(r), .. }) =
-                                    v.devices.tiles.iter_mut().find(|t| t.key == key)
-                                else {
+                                let Some(tile) = v.devices.tiles.iter_mut().find(|t| t.key == key) else {
+                                    return;
+                                };
+                                let keyboard = tile.keyboard;
+                                let TileStatus::Connected(r) = &mut tile.status else {
                                     return;
                                 };
                                 if readout.battery.is_none() && (!missed_again || r.battery.is_none()) {
@@ -1442,10 +1445,12 @@ impl AppView {
                                 v.notify_plugins();
                                 v.refresh_tray_battery();
                                 v.check_low_battery_alerts(cx);
-                                v.reapply_host(&key, Some(&device.status), cx);
-                                if woke {
-                                    v.mouse_is_back(&key, cx);
-                                    v.sync_running_profiles(cx);
+                                if !keyboard {
+                                    v.reapply_host(&key, Some(&device.status), cx);
+                                    if woke {
+                                        v.mouse_is_back(&key, cx);
+                                        v.sync_running_profiles(cx);
+                                    }
                                 }
                                 cx.notify();
                             });
@@ -1470,12 +1475,14 @@ impl AppView {
                             return;
                         }
                         // Stored in English on purpose: `is_sleep_timeout_error`
-                        // classifies this string to drive the sleeping-mouse
+                        // classifies this string to drive the sleeping-device
                         // retry, so it must not depend on the UI language.
                         // It is translated when displayed (see
                         // `device_io::display_failed_error`).
                         tile.status = TileStatus::Failed(if super::device_io::is_sleep_timeout_error(&error) {
                             error
+                        } else if tile.keyboard {
+                            format!("The keyboard did not answer: {error}")
                         } else {
                             format!("The mouse did not answer: {error}")
                         });
@@ -2246,6 +2253,26 @@ mod tests {
         // An active mouse that is unknown, unread or not connected never borrows another mouse's battery.
         assert_eq!(choose_tray_battery(&tiles, Some("other"), None, true), None);
         assert_eq!(choose_tray_battery(&tiles, Some("other"), Some("slx"), true), None);
+        // A split receiver function keeps its #family key but the active
+        // monitor only knows VID:PID; a keyboard key must not match.
+        let split = [
+            ("046d:c547#8&160c9d34", true, true),
+            ("046d:c547#8&235a1e6b/keyboard", true, true),
+        ];
+        assert_eq!(choose_tray_battery(&split, Some("046d:c547"), None, true), Some(0));
+        assert_eq!(
+            choose_tray_battery(&[("046d:c547#8&235a1e6b/keyboard", true, true)], Some("046d:c547"), None, true),
+            None
+        );
+        assert_eq!(
+            choose_tray_battery(
+                &[("046d:c547", true, true), ("046d:c547#8&160c9d34", true, true)],
+                Some("046d:c547"),
+                None,
+                true
+            ),
+            None
+        );
         let idle = [("moving", false, false), ("idle", true, true)];
         assert_eq!(choose_tray_battery(&idle, Some("moving"), Some("idle"), true), None);
         assert_eq!(choose_tray_battery(&tiles, Some(""), Some("ulx"), true), Some(2));

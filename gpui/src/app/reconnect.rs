@@ -3,14 +3,21 @@
 
 use super::*;
 
-/// The devices to try, in order. `devices` is each tile's key and whether it is
-/// connected; a device already connecting or connected is not tried again.
-/// While some mouse is connected, only the last-used one is worth going after.
-fn order(devices: &[(&str, bool)], last: Option<&str>) -> Vec<String> {
-    let anything_connected = devices.iter().any(|(_, connected)| *connected);
-    let waiting = devices.iter().filter(|(_, connected)| !connected).map(|(key, _)| *key);
-    let preferred = waiting.clone().filter(|key| Some(*key) == last);
-    let others = waiting.filter(|key| Some(*key) != last && !anything_connected);
+/// The devices to try, in order. `devices` is each tile's `(key, is_keyboard, connected)`.
+/// A device already connecting or connected is not tried again. While a mouse
+/// is connected, other idle mice are left alone unless one is the last-used
+/// device; likewise for keyboards, so a connected mouse does not prevent a
+/// receiver's keyboard from auto-connecting (and vice versa).
+fn order(devices: &[(&str, bool, bool)], last: Option<&str>) -> Vec<String> {
+    let mouse_connected = devices.iter().any(|&(_, keyboard, connected)| !keyboard && connected);
+    let keyboard_connected = devices.iter().any(|&(_, keyboard, connected)| keyboard && connected);
+    let waiting = devices.iter().filter(|&&(_, _, connected)| !connected);
+    let preferred = waiting.clone().filter(|&&(key, _, _)| Some(key) == last).map(|&(key, _, _)| key);
+    let others = waiting
+        .filter(|&&(key, keyboard, _)| {
+            Some(key) != last && ((keyboard && !keyboard_connected) || (!keyboard && !mouse_connected))
+        })
+        .map(|&(key, _, _)| key);
     preferred.chain(others).map(str::to_string).collect()
 }
 
@@ -41,19 +48,43 @@ impl AppView {
         if self.devices.open.is_some() {
             return;
         }
-        let devices: Vec<(&str, bool)> = self
+        let devices: Vec<(&str, bool, bool)> = self
             .devices
             .tiles
             .iter()
             .filter(|t| eligible(t.keyboard, &t.status))
-            .map(|t| (t.key.as_str(), matches!(t.status, TileStatus::Connected(_))))
+            .map(|t| (t.key.as_str(), t.keyboard, matches!(t.status, TileStatus::Connected(_))))
             .collect();
         let order = order(&devices, self.settings.last_device.as_deref());
         if order.is_empty() {
             return;
         }
+        let mut mouse_connected = self
+            .devices
+            .tiles
+            .iter()
+            .any(|t| !t.keyboard && matches!(t.status, TileStatus::Connected(_)));
+        let mut keyboard_connected = self
+            .devices
+            .tiles
+            .iter()
+            .any(|t| t.keyboard && matches!(t.status, TileStatus::Connected(_)));
+        let preferred_key = self.settings.last_device.clone();
         cx.spawn(async move |view, cx| {
+            let mut connected_any = false;
             for key in order {
+                let kind = view.update(cx, |v: &mut Self, _| {
+                    v.devices.tiles.iter().find(|t| t.key == key).map(|t| t.keyboard)
+                });
+                let Ok(Some(keyboard)) = kind else { return };
+                // A receiver can present both a mouse and a keyboard. One
+                // connection of each kind is the whole setup; other idle mice
+                // must not take the turn meant for the missing keyboard. The
+                // last-used device still gets its turn when it comes back.
+                let preferred = preferred_key.as_deref() == Some(key.as_str());
+                if !preferred && ((keyboard && keyboard_connected) || (!keyboard && mouse_connected)) {
+                    continue;
+                }
                 let attempt = view.update(cx, |v: &mut Self, cx| {
                     if v.devices.open.is_some() {
                         return None;
@@ -62,8 +93,61 @@ impl AppView {
                 });
                 let Ok(Some(attempt)) = attempt else { return };
                 if attempt.await {
-                    return;
+                    connected_any = true;
+                    if keyboard {
+                        keyboard_connected = true;
+                    } else {
+                        mouse_connected = true;
+                    }
+                    let more = view.update(cx, |v: &mut Self, _| {
+                        v.devices.tiles.iter().any(|t| {
+                            matches!(t.status, TileStatus::Idle)
+                                && ((t.keyboard && !keyboard_connected)
+                                    || (!t.keyboard && !mouse_connected))
+                        })
+                    });
+                    if !matches!(more, Ok(true)) {
+                        break;
+                    }
                 }
+            }
+            // A keyboard function of a multi-function receiver still shows a
+            // mouse candidate. Probe it once the keyboard on that function is
+            // connected: a phantom is hidden by the not-a-mouse path, while a
+            // mouse sharing the function is connected (or left to retry).
+            let leftovers: Vec<String> = view
+                .update(cx, |v: &mut Self, _| {
+                    v.devices
+                        .tiles
+                        .iter()
+                        .filter(|t| {
+                            !t.keyboard
+                                && matches!(t.status, TileStatus::Idle)
+                                && v.devices.tiles.iter().any(|k| {
+                                    k.keyboard
+                                        && matches!(k.status, TileStatus::Connected(_))
+                                        && k.key == format!("{}/keyboard", t.key)
+                                })
+                        })
+                        .map(|t| t.key.clone())
+                        .collect()
+                })
+                .unwrap_or_default();
+            for key in leftovers {
+                let attempt = view.update(cx, |v: &mut Self, cx| {
+                    if v.devices.open.is_some() {
+                        return None;
+                    }
+                    v.connect_task(&key, true, cx)
+                });
+                if let Ok(Some(attempt)) = attempt {
+                    if attempt.await {
+                        connected_any = true;
+                    }
+                }
+            }
+            if connected_any {
+                return;
             }
             // Nothing answered: leave the last-used mouse selected.
             let _ = view.update(cx, |v: &mut Self, cx| {
@@ -156,7 +240,7 @@ mod tests {
         assert_eq!(listed(None, &["Lamzu"], Some("CRDRAKO")), label("Listed", "CRDRAKO"));
     }
 
-    const IDLE: [(&str, bool); 3] = [("a", false), ("b", false), ("c", false)];
+    const IDLE: [(&str, bool, bool); 3] = [("a", false, false), ("b", false, false), ("c", false, false)];
 
     #[test]
     fn the_last_used_mouse_comes_first() {
@@ -168,10 +252,21 @@ mod tests {
 
     #[test]
     fn a_working_connection_is_left_unless_the_last_used_returns() {
-        let one_up = [("a", true), ("b", false), ("c", false)];
+        let one_up = [("a", false, true), ("b", false, false), ("c", false, false)];
         assert_eq!(order(&one_up, Some("c")), ["c"]);
         assert!(order(&one_up, Some("a")).is_empty());
         assert!(order(&one_up, None).is_empty());
+    }
+
+    #[test]
+    fn a_connected_mouse_still_allows_an_idle_keyboard_to_connect() {
+        let mixed = [
+            ("046d:c547#fam1", false, true),
+            ("046d:c547#fam2", false, false),
+            ("046d:c547#fam2/keyboard", true, false),
+        ];
+        assert_eq!(order(&mixed, Some("046d:c547#fam1")), ["046d:c547#fam2/keyboard"]);
+        assert_eq!(order(&mixed, None), ["046d:c547#fam2/keyboard"]);
     }
 
     #[test]

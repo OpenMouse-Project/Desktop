@@ -400,9 +400,11 @@ function resolveDeviceImageFilename(key: string | null | undefined, displayName:
   if (/\bg303\b/i.test(displayName)) return "logitech-g303.png";
   if (/\bg402\b/i.test(displayName)) return "logitech-g402.png";
   if (/\bg403\b/i.test(displayName)) return "logitech-g403.png";
+  if (/\bg705\b/i.test(displayName)) return "logitech-g705.png";
   if (/\bg903\b/i.test(displayName)) return "logitech-g903.png";
   if (/\bg30[45]\b/i.test(displayName)) return "logitech-g305.png";
   if (/\bg309\b/i.test(displayName)) return "logitech-g309.png";
+  if (/\bpro\s*x\s*tkl\b/i.test(displayName)) return "logitech-pro-x-tkl.png";
   if (/\bg\s*pro\s*2\b/i.test(displayName)) return "logitech-g-pro-2.png";
   if (/\bg\s*pro\b/i.test(displayName)) return "logitech-g-pro.png";
   if (/\bmx\s*anywhere\s*3\b/i.test(displayName)) return "logitech-mx-anywhere-3.png";
