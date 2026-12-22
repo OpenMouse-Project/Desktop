@@ -108,6 +108,8 @@ const DEVICE_IMAGES: ReadonlyMap<string, string> = new Map([
   // WALLHACK K-001 analog keyboard (both enumerated vendor ids).
   ["3879:0806", "wallhack-k-001.png"],
   ["1caa:0806", "wallhack-k-001.png"],
+  // Akko Midnight 5087S QMK (VIA/QMK board, fffe:000c).
+  ["fffe:000c", "akko-midnight-5087s.png"],
   // Logitech G203 family. G203 LIGHTSYNC / PRODIGY and G102 share the same shell.
   ["046d:c084", "logitech-g203.png"],
   ["046d:c089", "logitech-g203.png"],
