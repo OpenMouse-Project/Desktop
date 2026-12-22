@@ -108,6 +108,10 @@ struct StoredSettings {
     /// in `src/lib/update-check.ts`).
     #[serde(default)]
     last_notified_update_version: Option<String>,
+    /// User dismissed the one-time prompt to update an older mouse-only Linux
+    /// udev rule when no device is currently blocked.
+    #[serde(default)]
+    udev_update_dismissed: bool,
     /// The "Link left & right" toggle, shared by every device that has one;
     /// `None` until it is first touched (devices then start linked when their
     /// two sides already match).
@@ -245,6 +249,7 @@ impl Default for StoredSettings {
             panel_blur: 0.0,
             dynamic_vibrancy: default_vibrancy(),
             last_notified_update_version: None,
+            udev_update_dismissed: false,
             link_left_right: None,
             last_device: None,
             known_devices: BTreeMap::new(),
@@ -308,6 +313,7 @@ pub struct Settings {
     pub panel_blur: f32,
     pub dynamic_vibrancy: f32,
     pub last_notified_update_version: Option<String>,
+    pub udev_update_dismissed: bool,
     pub link_left_right: Option<bool>,
     pub last_device: Option<String>,
     pub known_devices: BTreeMap<String, KnownDevice>,
@@ -427,6 +433,7 @@ impl Settings {
             panel_blur: stored.panel_blur.clamp(0.0, MAX_BLUR),
             dynamic_vibrancy: stored.dynamic_vibrancy.clamp(0.0, MAX_VIBRANCY),
             last_notified_update_version: stored.last_notified_update_version,
+            udev_update_dismissed: stored.udev_update_dismissed,
             link_left_right: stored.link_left_right,
             last_device: stored.last_device,
             known_devices: stored.known_devices,
@@ -495,6 +502,7 @@ impl Settings {
             panel_blur: self.panel_blur,
             dynamic_vibrancy: self.dynamic_vibrancy,
             last_notified_update_version: self.last_notified_update_version.clone(),
+            udev_update_dismissed: self.udev_update_dismissed,
             link_left_right: self.link_left_right,
             last_device: self.last_device.clone(),
             known_devices: self.known_devices.clone(),

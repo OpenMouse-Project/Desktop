@@ -161,6 +161,9 @@ pub struct AppView {
     presence_open: (Option<String>, Option<&'static str>),
     /// Linux `/dev/hidraw*` mouse/keyboard nodes blocked by permissions (always empty off Linux).
     hid_blocked: Vec<String>,
+    /// True on Linux when an older mouse-only udev rule is installed without the keyboard helper.
+    udev_outdated: bool,
+    udev_prompt_dismissed: bool,
     udev_fix: UdevFix,
     hid: Option<crate::hid::HidService>,
     plugins: crate::plugins::PluginManager,
@@ -365,6 +368,8 @@ impl AppView {
             devices: Devices::default(),
             presence_open: (None, None),
             hid_blocked: Vec::new(),
+            udev_outdated: false,
+            udev_prompt_dismissed: false,
             udev_fix: UdevFix::Idle,
             hid: None,
             plugins: crate::plugins::PluginManager::new(),
@@ -629,6 +634,8 @@ impl Default for AppView {
             devices: Devices::default(),
             presence_open: (None, None),
             hid_blocked: Vec::new(),
+            udev_outdated: false,
+            udev_prompt_dismissed: false,
             udev_fix: UdevFix::Idle,
             hid: None,
             plugins: crate::plugins::PluginManager::new(),
@@ -1381,6 +1388,7 @@ impl Render for AppView {
         let crash_notice = self.render_crash_notice(cx);
         let confirm = self.render_confirm(cx);
         let app_picker = self.render_app_picker(window, cx);
+        let udev_prompt = self.render_udev_prompt(cx);
         let sidebar_w = if self.sidebar_collapsed {
             SIDEBAR_COLLAPSED_W
         } else {
@@ -1455,6 +1463,7 @@ impl Render for AppView {
         )
         .children(crash_notice)
         .children(app_picker)
+        .children(udev_prompt)
         // Last, so a message is never drawn underneath the page.
         .children(toast)
         .children(confirm)

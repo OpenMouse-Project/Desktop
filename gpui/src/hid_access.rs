@@ -650,6 +650,14 @@ mod imp {
             ),
         }
     }
+
+    /// Whether an existing OpenMouse udev rule predates keyboard support.
+    pub fn rule_needs_update() -> bool {
+        super::rule_needs_update_at(
+            Path::new(super::RULE_PATH),
+            Path::new(super::KEYBOARD_HELPER_PATH),
+        )
+    }
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -663,9 +671,24 @@ mod imp {
     pub fn install_rule() -> Result<()> {
         bail!("udev rules are Linux-only")
     }
+
+    pub fn rule_needs_update() -> bool {
+        false
+    }
 }
 
-pub use imp::{blocked_devices, install_rule};
+/// Whether an installed OpenMouse udev rule on disk predates keyboard access:
+/// the rule file exists (from an earlier install), but either the keyboard
+/// helper is missing or the rule does not reference it yet.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn rule_needs_update_at(rule_path: &Path, keyboard_helper: &Path) -> bool {
+    let Ok(installed) = fs::read_to_string(rule_path) else {
+        return false;
+    };
+    !keyboard_helper.is_file() || !installed.contains(KEYBOARD_HELPER_PATH)
+}
+
+pub use imp::{blocked_devices, install_rule, rule_needs_update};
 
 #[cfg(test)]
 mod tests {
@@ -829,5 +852,35 @@ mod tests {
             keyboard_report_ids(&[0x05, 0x01, 0x09, 0x02, 0xa1, 0x01, 0x85, 0x01, 0x81, 0x00, 0xc0]),
             None
         );
+    }
+
+    #[test]
+    fn rule_update_detection_distinguishes_missing_old_and_current_rules() {
+        let root = std::env::temp_dir().join(format!("openmouse-udev-update-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let rule_path = root.join("69-openmouse-desktop.rules");
+        let keyboard_helper = root.join("openmouse-desktop-is-keyboard");
+
+        // No rule installed yet: fresh installs / --no-udev should not be treated as outdated.
+        assert!(!rule_needs_update_at(&rule_path, &keyboard_helper));
+
+        // Pre-keyboard rule without the keyboard helper.
+        fs::write(&rule_path, format!(r#"SUBSYSTEM=="hidraw", PROGRAM="/bin/sh {HELPER_PATH} %S%p", TAG+="uaccess""#)).unwrap();
+        assert!(rule_needs_update_at(&rule_path, &keyboard_helper));
+
+        // Helper file exists, but the rule file still lacks the keyboard entry.
+        fs::write(&keyboard_helper, HELPER_KEYBOARD).unwrap();
+        assert!(rule_needs_update_at(&rule_path, &keyboard_helper));
+
+        // Rule file references the keyboard helper, and the helper exists -> up to date.
+        fs::write(&rule_path, rule_for(true, 1000)).unwrap();
+        assert!(!rule_needs_update_at(&rule_path, &keyboard_helper));
+
+        // Rule file references the keyboard helper, but the helper file is missing -> needs update.
+        fs::remove_file(&keyboard_helper).unwrap();
+        assert!(rule_needs_update_at(&rule_path, &keyboard_helper));
+
+        let _ = fs::remove_dir_all(&root);
     }
 }
