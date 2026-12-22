@@ -46,6 +46,8 @@ pub struct Interface {
 pub struct Candidate {
     pub info: Interface,
     pub brands: Vec<String>,
+    #[serde(default, rename = "displayBrand")]
+    pub display_brand: Option<String>,
     /// `keyboard`, or empty for a mouse.
     #[serde(default)]
     pub kind: String,

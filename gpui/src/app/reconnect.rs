@@ -80,7 +80,7 @@ impl AppView {
             key: key.to_string(),
             name,
             default_name,
-            display_brand: known.map_or_else(|| brand.clone(), |k| k.brand.clone()),
+            display_brand: known.map(|k| k.brand.clone()).or_else(|| candidate.display_brand.clone()).unwrap_or_else(|| brand.clone()),
             brand,
             art: None,
             stock_art: None,
