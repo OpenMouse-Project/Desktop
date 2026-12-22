@@ -22,6 +22,7 @@ pub mod native_window;
 pub mod obs;
 pub mod overlay;
 pub mod plugins;
+pub mod pointer_speed;
 pub mod presence_text;
 pub mod proc;
 pub mod tray;
