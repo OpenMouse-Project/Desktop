@@ -16,7 +16,7 @@
 // apply.mjs uses.
 
 import type { MouseStatus } from "@openmouse/protocol/drivers/mouse-types";
-import { allKnownVendorIds, candidatesForDevice, createCandidateClient, pruneRetainedClients, type SupportedClient } from "./brands";
+import { allKnownVendorIds, candidatesForDevice, createCandidateClient, displayBrand, pruneRetainedClients, type SupportedClient } from "./brands";
 import { listHidInterfaces, type HidInterfaceInfo } from "./tauri-hid-device";
 import { withHidOpenLock } from "./hid-open-lock";
 import { silentKeychronReceiverError } from "./keychron-receiver";
@@ -76,6 +76,7 @@ export interface CandidateInterface {
   info: HidInterfaceInfo;
   /** Brand(s) whose driver(s) might answer on this interface. */
   brands: string[];
+  displayBrand?: string;
 }
 
 export interface ConnectedDevice {
@@ -116,9 +117,10 @@ export async function listCandidateInterfaces(): Promise<CandidateInterface[]> {
   const matched: CandidateInterface[] = [];
   const unmatched: string[] = [];
   for (const info of interfaces) {
-    const brands = [...new Set(candidatesForDevice(info).map((candidate) => candidate.brand))];
-    if (brands.length > 0) {
-      matched.push({ info, brands });
+    const candidates = candidatesForDevice(info);
+    if (candidates.length > 0) {
+      const brands = [...new Set(candidates.map((candidate) => candidate.brand))];
+      matched.push({ info, brands, displayBrand: displayBrand(info, candidates[0]) });
     } else {
       const pages = (info.collections ?? [])
         .map((c) => `0x${c.usagePage.toString(16)}:0x${c.usage.toString(16)}`)
