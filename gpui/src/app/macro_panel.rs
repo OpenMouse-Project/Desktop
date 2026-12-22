@@ -804,6 +804,20 @@ impl AppView {
                     })),
             );
         }
+        #[cfg(target_os = "windows")]
+        if spec.takeover && spec.modifiers {
+            let spec = spec.clone();
+            card = card.child(h_flex().child(self.chip(
+                "macro-add-win-tab",
+                "+ Win + Tab".to_string(),
+                false,
+                cx,
+                move |this, cx| {
+                    this.macros.record("Tab", &["Win"], &spec);
+                    cx.notify();
+                },
+            )));
+        }
         if spec.mouse {
             let mut clicks = h_flex().gap_1().flex_wrap();
             for name in ["Left", "Right", "Middle", "Back", "Forward"] {
