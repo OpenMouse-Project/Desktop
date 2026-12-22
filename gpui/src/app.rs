@@ -176,6 +176,9 @@ pub struct AppView {
     focus_gen: u64,
     /// (game, device) pairs with a write in flight, so none is applied twice.
     profile_inflight: Vec<(String, String)>,
+    /// (game, device) pairs currently applying a Windows pointer-speed override
+    /// after saving their pre-game restore baseline.
+    pointer_speed_inflight: Vec<(String, String)>,
     host_tries: std::collections::HashMap<String, host_reapply::HostTry>,
     /// The device being edited on the profile screen (None: the first connected).
     profile_device: Option<String>,
@@ -375,6 +378,7 @@ impl AppView {
             focused_game: None,
             focus_gen: 0,
             profile_inflight: Vec::new(),
+            pointer_speed_inflight: Vec::new(),
             host_tries: Default::default(),
             profile_device: None,
             toast: None,
@@ -639,6 +643,7 @@ impl Default for AppView {
             focused_game: None,
             focus_gen: 0,
             profile_inflight: Vec::new(),
+            pointer_speed_inflight: Vec::new(),
             host_tries: Default::default(),
             profile_device: None,
             toast: None,
