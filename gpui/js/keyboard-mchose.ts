@@ -672,6 +672,9 @@ async function runCalibration(client: any, profile: number, step: number): Promi
     try {
       await running.calibrate("end");
       await running.setDebugMode(started, false);
+    } catch {
+      await client.calibrate("end");
+      await client.setDebugMode(started, false);
     } finally {
       endCalibrationSession();
     }
