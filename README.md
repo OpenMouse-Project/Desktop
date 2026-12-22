@@ -52,7 +52,7 @@ Download the disk image and drag **OpenMouse.app** to Applications:
 ### Linux
 `x86_64` portable build (compiled on Ubuntu 22.04 / `glibc 2.35`, compatible with Ubuntu 22.04+, Debian 12+, Fedora, Arch/CachyOS, and openSUSE).
 
-Run the interactive CLI installer - it detects your distro (`pacman`, `apt`, `dnf`, `zypper`), installs missing runtime libraries, verifies the SHA-256 checksum, sets up the mouse-only `udev` rule so no root is needed at runtime, and adds an app-menu launcher:
+Run the interactive CLI installer - it detects your distro (`pacman`, `apt`, `dnf`, `zypper`), installs missing runtime libraries, verifies the SHA-256 checksum, sets up the `udev` rules so mice and keyboards are accessible without root at runtime, and adds an app-menu launcher:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/OpenMouse-Project/Desktop/main/install-linux.sh | bash

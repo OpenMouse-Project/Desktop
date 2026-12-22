@@ -63,13 +63,35 @@ impl AppView {
         self.devices.error = None;
         cx.notify();
         let service = self.hid_service();
+        let udev_generation = self.udev_generation;
         cx.spawn(async move |view, cx| {
-            let blocked = crate::hid_access::blocked_devices();
-            let _ = view.update(cx, |v: &mut Self, _| {
+            let (blocked, outdated) = cx
+                .background_executor()
+                .spawn(async {
+                    (
+                        crate::hid_access::blocked_devices(),
+                        crate::hid_access::rule_needs_update(),
+                    )
+                })
+                .await;
+            let _ = view.update(cx, |v: &mut Self, cx| {
+                if v.udev_generation != udev_generation {
+                    return;
+                }
+                let newly_blocked =
+                    !blocked.is_empty() && blocked.iter().any(|b| !v.hid_blocked.contains(b));
                 v.hid_blocked = blocked;
-                if v.hid_blocked.is_empty() && matches!(v.udev_fix, UdevFix::Failed { .. }) {
+                v.udev_outdated = outdated;
+                if newly_blocked {
+                    v.udev_prompt_dismissed = false;
+                }
+                if v.hid_blocked.is_empty()
+                    && !v.udev_outdated
+                    && matches!(v.udev_fix, UdevFix::Failed { .. })
+                {
                     v.udev_fix = UdevFix::Idle;
                 }
+                cx.notify();
             });
             let listed = service.list_candidates().await;
             let candidates = match listed {
