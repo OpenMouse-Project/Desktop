@@ -22,6 +22,18 @@ fn eligible(keyboard: bool, status: &TileStatus) -> bool {
     }
 }
 
+fn listed_label(known: Option<&crate::settings::KnownDevice>, candidate: &crate::hid::Candidate) -> (String, String) {
+    let known = known.filter(|k| k.driver.is_empty() || candidate.brands.contains(&k.driver));
+    let name = known.map_or_else(|| candidate.info.product_string.clone(), |k| k.name.clone());
+    let brand = known
+        .filter(|k| !k.driver.is_empty())
+        .map(|k| k.brand.clone())
+        .or_else(|| candidate.display_brand.clone())
+        .or_else(|| candidate.brands.first().cloned())
+        .unwrap_or_default();
+    (name, brand)
+}
+
 impl AppView {
     /// Connects and selects a mouse without opening its page. Nothing happens
     /// while a device page is open, as the selection belongs to that page.
@@ -70,9 +82,7 @@ impl AppView {
     /// A tile for a device just found, under the name its mouse gave before.
     pub(super) fn new_tile(&self, candidate: &crate::hid::Candidate) -> Tile {
         let key = candidate.info.key.as_str();
-        let product = &candidate.info.product_string;
-        let known = self.settings.known_devices.get(key);
-        let default_name = known.map_or_else(|| product.clone(), |k| k.name.clone());
+        let (default_name, display_brand) = listed_label(self.settings.known_devices.get(key), candidate);
         let name = self.settings.device_overrides.get(key).and_then(|o| o.name.as_ref()).cloned().unwrap_or_else(|| default_name.clone());
         let brand = candidate.brands.first().cloned().unwrap_or_default();
         Tile {
@@ -80,7 +90,7 @@ impl AppView {
             key: key.to_string(),
             name,
             default_name,
-            display_brand: known.map(|k| k.brand.clone()).or_else(|| candidate.display_brand.clone()).unwrap_or_else(|| brand.clone()),
+            display_brand,
             brand,
             art: None,
             stock_art: None,
@@ -93,7 +103,7 @@ impl AppView {
         let Some(tile) = self.devices.tiles.iter().find(|t| t.key == key).filter(|t| !t.name.is_empty()) else {
             return;
         };
-        let known = crate::settings::KnownDevice { name: tile.default_name.clone(), brand: tile.display_brand.clone() };
+        let known = crate::settings::KnownDevice { name: tile.default_name.clone(), brand: tile.display_brand.clone(), driver: tile.brand.clone() };
         if self.settings.known_devices.get(key) != Some(&known) {
             self.settings.known_devices.insert(key.to_string(), known);
             self.settings.save();
@@ -111,7 +121,40 @@ impl AppView {
 
 #[cfg(test)]
 mod tests {
-    use super::{eligible, order, TileStatus};
+    use super::{eligible, listed_label, order, TileStatus};
+
+    fn listed(known: Option<&str>, brands: &[&str], display_brand: Option<&str>) -> (String, String) {
+        let known = known.map(|json| serde_json::from_str(json).unwrap());
+        let candidate = serde_json::from_value(serde_json::json!({
+            "info": { "key": "k", "vendorId": 1, "productId": 2, "productString": "Listed", "manufacturerString": "" },
+            "brands": brands,
+            "displayBrand": display_brand,
+        }))
+        .unwrap();
+        listed_label(known.as_ref(), &candidate)
+    }
+
+    fn label(name: &str, brand: &str) -> (String, String) {
+        (name.into(), brand.into())
+    }
+
+    #[test]
+    fn a_saved_label_counts_only_for_the_driver_that_gave_it() {
+        let koone = r#"{"name":"KO-ONE","brand":"CRDRAKO","driver":"Lamzu"}"#;
+        assert_eq!(listed(Some(koone), &["Lamzu"], None), label("KO-ONE", "CRDRAKO"));
+        assert_eq!(listed(Some(koone), &["Compx", "Lamzu"], None), label("KO-ONE", "CRDRAKO"));
+
+        let wrong = r#"{"name":"Fantech mouse","brand":"Fantech","driver":"Fantech"}"#;
+        assert_eq!(listed(Some(wrong), &["Attack Shark"], None), label("Listed", "Attack Shark"));
+    }
+
+    #[test]
+    fn a_label_saved_before_drivers_were_kept_gives_only_its_name() {
+        let old = r#"{"name":"X68HE","brand":"Fantech"}"#;
+        assert_eq!(listed(Some(old), &["Attack Shark"], None), label("X68HE", "Attack Shark"));
+        assert_eq!(listed(Some(old), &["Lamzu"], Some("CRDRAKO")), label("X68HE", "CRDRAKO"));
+        assert_eq!(listed(None, &["Lamzu"], Some("CRDRAKO")), label("Listed", "CRDRAKO"));
+    }
 
     const IDLE: [(&str, bool); 3] = [("a", false), ("b", false), ("c", false)];
 

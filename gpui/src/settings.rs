@@ -35,6 +35,8 @@ pub const MAX_VIBRANCY: f32 = 200.0;
 pub struct KnownDevice {
     pub name: String,
     pub brand: String,
+    #[serde(default)]
+    pub driver: String,
 }
 
 /// User-selected presentation for one HID device.
