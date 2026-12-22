@@ -988,11 +988,20 @@ fn choose_tray_battery(
     follows: bool,
 ) -> Option<usize> {
     if let Some(active_key) = active.filter(|key| follows && !key.is_empty()) {
-        let ready: Vec<(&str, bool)> = tiles
+        // Count only connected tiles for composite-key ambiguity so an idle or
+        // failed sibling does not hide a connected mouse's battery, while a
+        // connected battery-less mouse still blocks borrowing a sibling's.
+        let connected: Vec<(usize, &str, bool)> = tiles
             .iter()
-            .map(|&(key, connected, has_battery)| (key, connected && has_battery))
+            .enumerate()
+            .filter(|&(_, &(_, connected, _))| connected)
+            .map(|(i, &(key, _, has_battery))| (i, key, has_battery))
             .collect();
-        return crate::active_mouse::pick_active(&ready, active_key);
+        let ready: Vec<(&str, bool)> = connected
+            .iter()
+            .map(|&(_, key, has_battery)| (key, has_battery))
+            .collect();
+        return crate::active_mouse::pick_active(&ready, active_key).map(|idx| connected[idx].0);
     }
     let with_battery = |wanted: Option<&str>| {
         tiles.iter().position(|(key, connected, has_battery)| *connected && *has_battery && Some(*key) == wanted)
@@ -1439,6 +1448,34 @@ impl AppView {
                                 r.battery = readout.battery;
                                 r.charging = readout.charging;
                                 r.full = readout.full;
+                                if keyboard {
+                                    if let Some(fresh) = device.tabs.as_ref().and_then(|tabs| {
+                                        tabs.advanced
+                                            .iter()
+                                            .flat_map(|section| section.controls.iter())
+                                            .find(|control| control.label == "Battery")
+                                    }) {
+                                        let mut updated_control = false;
+                                        for section in &mut r.tabs.advanced {
+                                            for control in &mut section.controls {
+                                                if control.label == "Battery" {
+                                                    control.current = fresh.current.clone();
+                                                    updated_control = true;
+                                                }
+                                            }
+                                        }
+                                        if !updated_control {
+                                            if let Some(section) = r.tabs.advanced.iter_mut().find(|s| s.title == "Keyboard") {
+                                                section.controls.push(fresh.clone());
+                                            } else {
+                                                r.tabs.advanced.insert(0, crate::hid::Section {
+                                                    title: "Keyboard".into(),
+                                                    controls: vec![fresh.clone()],
+                                                });
+                                            }
+                                        }
+                                    }
+                                }
                                 if let Some(percent) = readout.battery {
                                     v.battery.record_sample(&key, now_unix(), percent, readout.charging, readout.full, woke, crate::active_mouse::used_secs(&key));
                                 }

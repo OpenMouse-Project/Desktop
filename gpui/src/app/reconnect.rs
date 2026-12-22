@@ -21,6 +21,31 @@ fn order(devices: &[(&str, bool, bool)], last: Option<&str>) -> Vec<String> {
     preferred.chain(others).map(str::to_string).collect()
 }
 
+/// Which tile should stay selected after reconnect attempts (including leftover
+/// probes) finish: the remembered device if it is connected, else the first
+/// device that connected during this pass, else any connected tile, else the
+/// remembered device even if nothing answered.
+fn preferred_selection(
+    tiles: &[(&str, bool)],
+    last: Option<&str>,
+    first_connected: Option<&str>,
+) -> Option<usize> {
+    if let Some(key) = last {
+        if let Some(i) = tiles.iter().position(|&(k, connected)| k == key && connected) {
+            return Some(i);
+        }
+    }
+    if let Some(key) = first_connected {
+        if let Some(i) = tiles.iter().position(|&(k, connected)| k == key && connected) {
+            return Some(i);
+        }
+    }
+    if let Some(i) = tiles.iter().position(|&(_, connected)| connected) {
+        return Some(i);
+    }
+    last.and_then(|key| tiles.iter().position(|&(k, _)| k == key))
+}
+
 fn eligible(keyboard: bool, status: &TileStatus) -> bool {
     match status {
         TileStatus::Connecting => false,
@@ -59,24 +84,25 @@ impl AppView {
         if order.is_empty() {
             return;
         }
-        let mut mouse_connected = self
-            .devices
-            .tiles
-            .iter()
-            .any(|t| !t.keyboard && matches!(t.status, TileStatus::Connected(_)));
-        let mut keyboard_connected = self
-            .devices
-            .tiles
-            .iter()
-            .any(|t| t.keyboard && matches!(t.status, TileStatus::Connected(_)));
         let preferred_key = self.settings.last_device.clone();
         cx.spawn(async move |view, cx| {
-            let mut connected_any = false;
+            let mut first_connected: Option<String> = None;
             for key in order {
-                let kind = view.update(cx, |v: &mut Self, _| {
-                    v.devices.tiles.iter().find(|t| t.key == key).map(|t| t.keyboard)
+                let state = view.update(cx, |v: &mut Self, _| {
+                    let keyboard = v.devices.tiles.iter().find(|t| t.key == key).map(|t| t.keyboard)?;
+                    let mouse_connected = v
+                        .devices
+                        .tiles
+                        .iter()
+                        .any(|t| !t.keyboard && matches!(t.status, TileStatus::Connected(_)));
+                    let keyboard_connected = v
+                        .devices
+                        .tiles
+                        .iter()
+                        .any(|t| t.keyboard && matches!(t.status, TileStatus::Connected(_)));
+                    Some((keyboard, mouse_connected, keyboard_connected))
                 });
-                let Ok(Some(keyboard)) = kind else { return };
+                let Ok(Some((keyboard, mouse_connected, keyboard_connected))) = state else { return };
                 // A receiver can present both a mouse and a keyboard. One
                 // connection of each kind is the whole setup; other idle mice
                 // must not take the turn meant for the missing keyboard. The
@@ -93,17 +119,24 @@ impl AppView {
                 });
                 let Ok(Some(attempt)) = attempt else { return };
                 if attempt.await {
-                    connected_any = true;
-                    if keyboard {
-                        keyboard_connected = true;
-                    } else {
-                        mouse_connected = true;
+                    if first_connected.is_none() {
+                        first_connected = Some(key.clone());
                     }
                     let more = view.update(cx, |v: &mut Self, _| {
+                        let mouse_up = v
+                            .devices
+                            .tiles
+                            .iter()
+                            .any(|t| !t.keyboard && matches!(t.status, TileStatus::Connected(_)));
+                        let kb_up = v
+                            .devices
+                            .tiles
+                            .iter()
+                            .any(|t| t.keyboard && matches!(t.status, TileStatus::Connected(_)));
                         v.devices.tiles.iter().any(|t| {
-                            matches!(t.status, TileStatus::Idle)
-                                && ((t.keyboard && !keyboard_connected)
-                                    || (!t.keyboard && !mouse_connected))
+                            eligible(t.keyboard, &t.status)
+                                && !matches!(t.status, TileStatus::Connected(_))
+                                && ((t.keyboard && !kb_up) || (!t.keyboard && !mouse_up))
                         })
                     });
                     if !matches!(more, Ok(true)) {
@@ -141,19 +174,31 @@ impl AppView {
                     v.connect_task(&key, true, cx)
                 });
                 if let Ok(Some(attempt)) = attempt {
-                    if attempt.await {
-                        connected_any = true;
+                    if attempt.await && first_connected.is_none() {
+                        first_connected = Some(key.clone());
                     }
                 }
             }
-            if connected_any {
-                return;
-            }
-            // Nothing answered: leave the last-used mouse selected.
+            // Each `connect_task` updates `devices.selected`, so a later failed
+            // keyboard attempt or leftover probe can leave a non-connected tile
+            // selected. Restore the preferred connected device (or fall back to
+            // the last-used device if nothing answered).
             let _ = view.update(cx, |v: &mut Self, cx| {
-                let last = v.settings.last_device.as_deref();
-                if let Some(i) = v.devices.tiles.iter().position(|t| Some(t.key.as_str()) == last) {
-                    if v.devices.open.is_none() {
+                if v.devices.open.is_some() {
+                    return;
+                }
+                let tiles: Vec<(&str, bool)> = v
+                    .devices
+                    .tiles
+                    .iter()
+                    .map(|t| (t.key.as_str(), matches!(t.status, TileStatus::Connected(_))))
+                    .collect();
+                if let Some(i) = preferred_selection(
+                    &tiles,
+                    v.settings.last_device.as_deref(),
+                    first_connected.as_deref(),
+                ) {
+                    if v.devices.selected != i {
                         v.devices.selected = i;
                         cx.notify();
                     }
@@ -205,7 +250,7 @@ impl AppView {
 
 #[cfg(test)]
 mod tests {
-    use super::{eligible, listed_label, order, TileStatus};
+    use super::{eligible, listed_label, order, preferred_selection, TileStatus};
 
     fn listed(known: Option<&str>, brands: &[&str], display_brand: Option<&str>) -> (String, String) {
         let known = known.map(|json| serde_json::from_str(json).unwrap());
@@ -279,5 +324,17 @@ mod tests {
         assert!(eligible(false, &TileStatus::Idle));
         assert!(!eligible(false, &TileStatus::Connecting));
         assert!(!eligible(true, &TileStatus::Connecting));
+    }
+
+    #[test]
+    fn preferred_selection_restores_connected_mouse_over_failed_keyboard() {
+        let tiles = [("mouse", true), ("keyboard", false)];
+        assert_eq!(preferred_selection(&tiles, Some("mouse"), Some("mouse")), Some(0));
+        assert_eq!(preferred_selection(&tiles, Some("other"), Some("mouse")), Some(0));
+
+        // Nothing connected: fall back to the remembered device.
+        let none_up = [("mouse", false), ("keyboard", false)];
+        assert_eq!(preferred_selection(&none_up, Some("mouse"), None), Some(0));
+        assert_eq!(preferred_selection(&none_up, None, None), None);
     }
 }
