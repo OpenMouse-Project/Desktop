@@ -173,6 +173,10 @@ pub(super) struct ProfileOverride {
     pub(super) device: String,
     /// Whether this applied override actually wrote Windows' global pointer speed.
     pub(super) pointer_speed: bool,
+    /// Pointer speed whose write was deferred because another device owned the
+    /// OS-global setting when this override landed; promoted once no sibling
+    /// holds ownership.
+    pub(super) pending_pointer_speed: Option<u8>,
 }
 
 const ART_RETRY_COOLDOWN: Duration = Duration::from_secs(60);
@@ -585,6 +589,33 @@ impl AppView {
         self.sync_game_macros(cx);
         let running: Vec<String> = self.games.iter().filter(|g| g.running).map(|g| g.id.clone()).collect();
         let devices: Vec<String> = self.connected_devices().into_iter().map(|(k, _)| k).collect();
+        // If an active override had its pointer-speed write deferred while
+        // another device owned the OS setting, promote it once no sibling holds
+        // ownership — before starting new applies or restoring defaults.
+        if let Some((idx, device, speed)) = self.next_deferred_pointer_speed(&running, &devices) {
+            let all_restores = crate::profiles::restores();
+            let mut entry = all_restores.get(&device).cloned().unwrap_or_default();
+            if entry.pointer_speed.is_none() {
+                entry.pointer_speed = all_restores
+                    .values()
+                    .find_map(|saved| saved.pointer_speed)
+                    .or_else(crate::pointer_speed::get);
+                if entry.is_meaningful() {
+                    crate::profiles::set_restore(&device, Some(entry));
+                }
+            }
+            match crate::pointer_speed::set(speed) {
+                Ok(_) => {
+                    self.profile_overrides[idx].pointer_speed = true;
+                    self.profile_overrides[idx].pending_pointer_speed = None;
+                }
+                Err(err) => {
+                    crate::logging::log(&format!(
+                        "[profiles] couldn't apply deferred Windows pointer speed {speed} on {device}: {err}"
+                    ));
+                }
+            }
+        }
         for game in running {
             for device in &devices {
                 let Some(profile) = self.profile_for(&game, device) else { continue };
@@ -648,6 +679,32 @@ impl AppView {
             self.profile_inflight.push((String::new(), device.clone()));
             self.apply_profile_inner("", closed.map_or("default", |(name, _)| name), &device, restore, None, Some(text), true, cx);
         }
+    }
+
+    /// Finds the first active override whose pointer speed was deferred while a
+    /// sibling owned the OS setting and is now eligible to claim it.
+    fn next_deferred_pointer_speed(&self, running: &[String], devices: &[String]) -> Option<(usize, String, u8)> {
+        for (idx, o) in self.profile_overrides.iter().enumerate() {
+            if o.pointer_speed || o.pending_pointer_speed.is_none() {
+                continue;
+            }
+            if !running.iter().any(|g| g == &o.game_id) || !devices.iter().any(|d| d == &o.device) {
+                continue;
+            }
+            if self.profile_inflight.iter().any(|(_, d)| d == &o.device) {
+                continue;
+            }
+            let Some(profile) = self.profile_for(&o.game_id, &o.device) else { continue };
+            if !profile.auto_apply || !self.in_force(&o.game_id, &profile) {
+                continue;
+            }
+            let Some(speed) = profile.pointer_speed else { continue };
+            if self.other_device_overrides_pointer_speed(&o.device) {
+                continue;
+            }
+            return Some((idx, o.device.clone(), speed));
+        }
+        None
     }
 
     /// True if another device holds an applied override that wrote Windows'
@@ -849,6 +906,7 @@ impl AppView {
                 game_name: name.clone(),
                 device: device.to_string(),
                 pointer_speed: profile.pointer_speed.is_some(),
+                pending_pointer_speed: None,
             })
         } else {
             None
@@ -933,22 +991,26 @@ impl AppView {
                 }
             }
             let mut applied_pointer_speed = false;
+            let mut deferred_pointer_speed = false;
             let mut pointer_speed_err: Option<String> = None;
             let result = if os_only {
                 let speed = profile.pointer_speed.unwrap();
-                let allow_speed = !overlay
-                    || view
-                        .update(cx, |v: &mut Self, _| {
-                            if game_id.is_empty() {
-                                crate::profiles::restores().get(&key).is_some()
-                                    && !v.profile_overrides.iter().any(|o| o.device == key)
-                                    && !v.other_device_overrides_pointer_speed(&key)
-                            } else {
-                                v.in_force(&game_id, &profile)
-                                    && !v.other_device_overrides_pointer_speed(&key)
-                            }
-                        })
-                        .unwrap_or(false);
+                let (allow_speed, suppressed_by_sibling) = if !overlay {
+                    (true, false)
+                } else {
+                    view.update(cx, |v: &mut Self, _| {
+                        let sibling = v.other_device_overrides_pointer_speed(&key);
+                        if game_id.is_empty() {
+                            let ok = crate::profiles::restores().get(&key).is_some()
+                                && !v.profile_overrides.iter().any(|o| o.device == key);
+                            (ok && !sibling, false)
+                        } else {
+                            let ok = v.in_force(&game_id, &profile);
+                            (ok && !sibling, ok && sibling)
+                        }
+                    })
+                    .unwrap_or((false, false))
+                };
                 if allow_speed {
                     match crate::pointer_speed::set(speed) {
                         Ok(_) => {
@@ -958,6 +1020,7 @@ impl AppView {
                         Err(err) => Ok(Err(err)),
                     }
                 } else {
+                    deferred_pointer_speed = suppressed_by_sibling;
                     Ok(Ok(serde_json::json!({})))
                 }
             } else {
@@ -967,25 +1030,30 @@ impl AppView {
                         // Revalidate immediately before touching Windows' global
                         // pointer speed: focus may have changed or a sibling
                         // device may have taken ownership during the HID await.
-                        let allow_speed = !overlay
-                            || view
-                                .update(cx, |v: &mut Self, _| {
-                                    if game_id.is_empty() {
-                                        crate::profiles::restores().get(&key).is_some()
-                                            && !v.profile_overrides.iter().any(|o| o.device == key)
-                                            && !v.other_device_overrides_pointer_speed(&key)
-                                    } else {
-                                        v.in_force(&game_id, &profile)
-                                            && !v.other_device_overrides_pointer_speed(&key)
-                                    }
-                                })
-                                .unwrap_or(false);
+                        let (allow_speed, suppressed_by_sibling) = if !overlay {
+                            (true, false)
+                        } else {
+                            view.update(cx, |v: &mut Self, _| {
+                                let sibling = v.other_device_overrides_pointer_speed(&key);
+                                if game_id.is_empty() {
+                                    let ok = crate::profiles::restores().get(&key).is_some()
+                                        && !v.profile_overrides.iter().any(|o| o.device == key);
+                                    (ok && !sibling, false)
+                                } else {
+                                    let ok = v.in_force(&game_id, &profile);
+                                    (ok && !sibling, ok && sibling)
+                                }
+                            })
+                            .unwrap_or((false, false))
+                        };
                         if allow_speed {
                             if let Err(err) = crate::pointer_speed::set(speed) {
                                 pointer_speed_err = Some(err);
                             } else {
                                 applied_pointer_speed = true;
                             }
+                        } else {
+                            deferred_pointer_speed = suppressed_by_sibling;
                         }
                     }
                 }
@@ -1000,7 +1068,8 @@ impl AppView {
                 let restoring = game_id.is_empty();
                 let running = v.in_force(&game_id, &profile);
                 let orphaned = override_.is_some() && !running;
-                let restored = restoring && matches!(result, Ok(Ok(_)));
+                let restored = restoring && matches!(result, Ok(Ok(_))) && pointer_speed_err.is_none();
+                let mut claim_deferred_speed = false;
                 let mut skip_read_back = os_only;
                 match result {
                     Ok(Ok(applied)) => {
@@ -1054,10 +1123,26 @@ impl AppView {
                         // Only take over once the write is confirmed to have landed.
                         if let Some(mut o) = override_.filter(|_| running) {
                             o.pointer_speed = applied_pointer_speed;
+                            o.pending_pointer_speed = profile
+                                .pointer_speed
+                                .filter(|_| deferred_pointer_speed);
+                            claim_deferred_speed = o.pending_pointer_speed.is_some()
+                                && !v.other_device_overrides_pointer_speed(&key);
                             v.profile_overrides.push(o);
                         }
                         if restoring {
-                            crate::profiles::set_restore(&key, None);
+                            if pointer_speed_err.is_some() {
+                                // HID fields were restored, but the OS pointer
+                                // speed write failed — keep only the pointer-speed
+                                // baseline so a subsequent sync can retry it.
+                                let remaining = crate::profiles::GameProfile {
+                                    pointer_speed: profile.pointer_speed,
+                                    ..Default::default()
+                                };
+                                crate::profiles::set_restore(&key, remaining.is_meaningful().then_some(remaining));
+                            } else {
+                                crate::profiles::set_restore(&key, None);
+                            }
                             v.forget_onboard(&key);
                         }
                         if let Some(err) = pointer_speed_err {
@@ -1070,7 +1155,7 @@ impl AppView {
                                 overlay,
                                 cx,
                             );
-                        } else if let Some(text) = success {
+                        } else if let Some(text) = success.filter(|_| !(os_only && deferred_pointer_speed)) {
                             v.announce(text, false, overlay, cx);
                         }
                         v.refresh_presence(cx);
@@ -1089,7 +1174,7 @@ impl AppView {
                         v.announce(crate::i18n::tf("Couldn't apply \"{name}\" profile. {problem}", &[("name", &name), ("problem", &problem)]), true, overlay, cx);
                     }
                 }
-                if orphaned || restored {
+                if orphaned || restored || claim_deferred_speed {
                     if key.starts_with("mock:") {
                         v.sync_running_profiles(cx);
                     } else if skip_read_back {
@@ -1491,6 +1576,7 @@ mod tests {
             game_name: "CS2".into(),
             device: "dev-a".into(),
             pointer_speed: false,
+            pending_pointer_speed: None,
         });
         assert!(!view.other_device_overrides_pointer_speed("dev-b"));
 
@@ -1510,6 +1596,52 @@ mod tests {
         view.pointer_speed_inflight.push(("cs2".into(), "dev-a".into()));
         assert!(view.other_device_overrides_pointer_speed("dev-b"));
         assert!(!view.other_device_overrides_pointer_speed("dev-a"));
+    }
+
+    #[test]
+    fn deferred_pointer_speed_promotes_when_sibling_owner_departs() {
+        let mut view = super::AppView::new();
+        view.games = vec![
+            Game { running: true, ..discovered_game("game-a", None, None) },
+            Game { running: true, ..discovered_game("game-b", None, None) },
+        ];
+        view.profiles.set(
+            "game-b",
+            "dev-b",
+            crate::profiles::GameProfile {
+                pointer_speed: Some(14),
+                auto_apply: true,
+                focus_only: false,
+                ..Default::default()
+            },
+            false,
+        );
+        view.profile_overrides.push(super::ProfileOverride {
+            game_id: "game-a".into(),
+            game_name: "Game A".into(),
+            device: "dev-a".into(),
+            pointer_speed: true,
+            pending_pointer_speed: None,
+        });
+        view.profile_overrides.push(super::ProfileOverride {
+            game_id: "game-b".into(),
+            game_name: "Game B".into(),
+            device: "dev-b".into(),
+            pointer_speed: false,
+            pending_pointer_speed: Some(14),
+        });
+        let running = vec!["game-a".to_string(), "game-b".to_string()];
+        let devices = vec!["dev-a".to_string(), "dev-b".to_string()];
+
+        // While dev-a still owns OS pointer speed, dev-b stays deferred.
+        assert_eq!(view.next_deferred_pointer_speed(&running, &devices), None);
+
+        // Once dev-a's override departs, dev-b is selected to claim pointer speed 14.
+        view.profile_overrides.remove(0);
+        assert_eq!(
+            view.next_deferred_pointer_speed(&running, &devices),
+            Some((0, "dev-b".to_string(), 14))
+        );
     }
 
     #[test]
