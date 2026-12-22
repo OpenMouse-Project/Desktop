@@ -808,7 +808,7 @@ impl AppView {
         if spec.takeover && spec.modifiers {
             let spec = spec.clone();
             card = card.child(h_flex().child(self.chip(
-                "macro-add-win-tab",
+                "macro-add-win-tab".to_string(),
                 "+ Win + Tab".to_string(),
                 false,
                 cx,
