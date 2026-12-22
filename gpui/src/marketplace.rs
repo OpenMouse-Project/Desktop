@@ -1806,12 +1806,24 @@ fn list_installed_themes_in(dir: &Path) -> Vec<InstalledTheme> {
     found
 }
 
+/// Loads one installed theme by its sanitized id, with its file path.
+pub fn load_installed_entry(id: &str) -> Option<InstalledTheme> {
+    let dir = themes_dir()?;
+    load_installed_entry_at(&dir.join(format!("{}.css", sanitize_id(id))))
+}
+
+/// Loads an installed theme from its actual file path (the filename may
+/// differ from its sanitized id, e.g. `My Theme.css`).
+pub fn load_installed_entry_at(path: &Path) -> Option<InstalledTheme> {
+    let stem = path.file_stem()?.to_str()?;
+    let css = std::fs::read_to_string(path).ok()?;
+    let theme = parse_css_theme(stem, &css).ok()?;
+    Some(InstalledTheme { theme, path: path.to_path_buf() })
+}
+
 /// Loads one installed theme by its sanitized id.
 pub fn load_installed_theme(id: &str) -> Option<CssTheme> {
-    let dir = themes_dir()?;
-    let path = dir.join(format!("{}.css", sanitize_id(id)));
-    let css = std::fs::read_to_string(&path).ok()?;
-    parse_css_theme(id, &css).ok()
+    load_installed_entry(id).map(|entry| entry.theme)
 }
 
 /// Validates and saves a `.css` theme into `<config_dir>/openmouse/themes/<id>.css`.
