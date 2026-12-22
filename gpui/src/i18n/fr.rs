@@ -696,7 +696,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Line out", "Sortie ligne"),
     ("Link X and Y", "Lier X et Y"),
     ("Linux blocks OpenMouse from pressing keys. Use Fix permissions on the Devices page.", "Linux empêche OpenMouse de simuler des touches. Utilisez Corriger les permissions sur la page Appareils."),
-    ("Linux needs a udev rule to let OpenMouse Desktop open supported mice and keyboards. Fixing it asks for your password once.", "Linux nécessite une règle udev pour permettre à OpenMouse Desktop d'accéder aux souris et aux claviers prises en charge. La correction demandera votre mot de passe une fois."),
+    ("Linux needs a udev rule to let OpenMouse Desktop open supported mice and keyboards. Fixing it asks for your password once.", "Linux nécessite une règle udev pour permettre à OpenMouse Desktop d'accéder aux souris et aux claviers pris en charge. La correction demandera votre mot de passe une fois."),
     ("Listen", "Écouter"),
     ("Listen here", "Écouter ici"),
     ("Live Port Map", "Carte des ports en direct"),
