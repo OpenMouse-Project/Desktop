@@ -512,11 +512,14 @@ want=$(($(cat "$dev/bNumInterfaces")))
 # Whether report descriptor $1 has a Generic Desktop Keyboard application
 # collection. Parses HID items, so a Report ID between the Usage Page and the
 # Usage, or a 2-byte Usage Page, still counts. Short usages take the Usage
-# Page in force at the main item; 4-byte usages carry their own.
+# Page in force at the main item; 4-byte usages carry their own. A Global
+# Push/Pop saves and restores that page, so a descriptor that switches to a
+# vendor page and pops back still finds the Keyboard collection.
 is_keyboard_descriptor() {
     set -- $(od -An -tu1 -v "$1")
     page=0
     usages=""
+    stack=""
     while [ "$#" -gt 0 ]; do
         prefix=$1
         shift
@@ -540,6 +543,13 @@ is_keyboard_descriptor() {
         kind=$(((prefix >> 2) & 3))
         case "$kind:$((prefix >> 4))" in
             1:0) page=$value ;;
+            1:10) stack="$stack $page" ;;
+            1:11)
+                if [ "$stack" ]; then
+                    page=${stack##* }
+                    stack=${stack% *}
+                fi
+                ;;
             2:0)
                 if [ "$size" -eq 4 ]; then usages="$usages $value"; else usages="$usages s$value"; fi
                 ;;
