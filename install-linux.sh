@@ -16,8 +16,9 @@
 #   2. Downloads the Linux release tarball of the latest stable release (or of
 #      --tag, which also takes the Arch dev prereleases), verifies its SHA-256
 #      checksum, and extracts it to the install dir.
-#   3. Installs the mouse-only hidraw udev rule + helper so mice are accessible
-#      without root (same rule the app's built-in "Fix permissions" prompt uses).
+#   3. Installs the hidraw udev rules + helpers so mice and keyboards are
+#      accessible without root (same rules the app's built-in "Fix permissions"
+#      prompt uses).
 #   4. Optionally registers login autostart (~/.config/autostart/openmouse.desktop,
 #      matching gpui/src/autostart.rs), unless --no-autostart.
 #   5. Installs a GNOME/KDE launcher entry
@@ -38,10 +39,12 @@ UNINSTALL=false
 ASSUME_YES=false
 PREVIEW=false
 
-# The hidraw udev rule and its helper. Kept byte-identical to RULE_TEMPLATE and
-# HELPER in gpui/src/hid_access.rs (a Rust unit test checks they match).
+# The hidraw udev rules and their helpers. Kept byte-identical to RULE_TEMPLATE,
+# HELPER and HELPER_KEYBOARD in gpui/src/hid_access.rs (a Rust unit test checks
+# they match).
 UDEV_RULE="/etc/udev/rules.d/69-openmouse-desktop.rules"
 UDEV_HELPER="/etc/udev/openmouse-desktop-is-mouse"
+UDEV_HELPER_KEYBOARD="/etc/udev/openmouse-desktop-is-keyboard"
 
 # Terminal styling (auto-disabled when stdout is not a TTY or NO_COLOR is set).
 if [ -z "${NO_COLOR:-}" ] && { [ -t 1 ] || [ "${FORCE_COLOR:-}" = "1" ]; }; then
@@ -378,11 +381,14 @@ write_udev_rule() {
         access="OWNER=\"$(id -u)\", MODE=\"0600\""
     fi
     sed "s|@ACCESS@|$access|" >"$1" <<'OPENMOUSE_UDEV_RULE'
-# OpenMouse Desktop: let the signed-in user reach mice over hidraw.
+# OpenMouse Desktop: let the signed-in user reach mice and keyboards over hidraw.
 # Installed by OpenMouse Desktop; safe to delete on uninstall.
 # Every hidraw node of a USB device with a mouse interface (a mouse or its
 # receiver), including the vendor interface its settings go through.
 SUBSYSTEM=="hidraw", SUBSYSTEMS=="usb", PROGRAM="/bin/sh /etc/udev/openmouse-desktop-is-mouse %S%p", @ACCESS@
+# Every hidraw node of a USB device with a keyboard interface, including the
+# vendor interface VIA/QMK remapping and lighting go through.
+SUBSYSTEM=="hidraw", SUBSYSTEMS=="usb", PROGRAM="/bin/sh /etc/udev/openmouse-desktop-is-keyboard %S%p", @ACCESS@
 # Macros: the virtual keyboard they press keys on, and the keyboard side of a
 # Logitech mouse, whose spare keys start and stop Toggle macros.
 KERNEL=="uinput", SUBSYSTEM=="misc", OPTIONS+="static_node=uinput", @ACCESS@
@@ -487,6 +493,102 @@ exit 1
 OPENMOUSE_UDEV_HELPER
 }
 
+write_udev_helper_keyboard() {
+    cat >"$1" <<'OPENMOUSE_UDEV_HELPER_KEYBOARD'
+#!/bin/sh
+# OpenMouse Desktop udev helper for /etc/udev/rules.d/69-openmouse-desktop.rules;
+# safe to delete with it. Succeeds when the hidraw device at sysfs path $1
+# belongs to a USB device with a keyboard interface: a boot-protocol keyboard,
+# or a HID interface whose report descriptor has a Generic Desktop Keyboard
+# collection. VIA/QMK boards expose that collection, so they count too.
+dev=$(readlink -f "$1/device") || exit 1
+while [ ! -f "$dev/bNumInterfaces" ]; do
+    [ "$dev" != / ] || exit 1
+    dev=$(dirname "$dev")
+done
+interfaces="$dev/${dev##*/}:"
+want=$(($(cat "$dev/bNumInterfaces")))
+
+# Whether report descriptor $1 has a Generic Desktop Keyboard application
+# collection. Parses HID items, so a Report ID between the Usage Page and the
+# Usage, or a 2-byte Usage Page, still counts. Short usages take the Usage
+# Page in force at the main item; 4-byte usages carry their own.
+is_keyboard_descriptor() {
+    set -- $(od -An -tu1 -v "$1")
+    page=0
+    usages=""
+    while [ "$#" -gt 0 ]; do
+        prefix=$1
+        shift
+        if [ "$prefix" -eq 254 ]; then
+            [ "$#" -ge 2 ] || return 1
+            skip=$(($1 + 2))
+            [ "$#" -ge "$skip" ] || return 1
+            shift "$skip"
+            continue
+        fi
+        size=$((prefix & 3))
+        [ "$size" -eq 3 ] && size=4
+        [ "$#" -ge "$size" ] || return 1
+        value=0
+        byte=0
+        while [ "$byte" -lt "$size" ]; do
+            value=$((value | ($1 << (8 * byte))))
+            shift
+            byte=$((byte + 1))
+        done
+        kind=$(((prefix >> 2) & 3))
+        case "$kind:$((prefix >> 4))" in
+            1:0) page=$value ;;
+            2:0)
+                if [ "$size" -eq 4 ]; then usages="$usages $value"; else usages="$usages s$value"; fi
+                ;;
+            0:10)
+                if [ "$value" -eq 1 ]; then
+                    for usage in $usages; do
+                        case "$usage" in s*) usage=$(((page << 16) | ${usage#s})) ;; esac
+                        [ "$usage" -eq 65542 ] && return 0
+                    done
+                fi
+                ;;
+        esac
+        [ "$kind" -eq 0 ] && usages=""
+    done
+    return 1
+}
+
+# On hotplug the interfaces, and the report descriptors under them, appear
+# one by one: wait (up to a second) until every interface and every HID
+# interface's descriptor is there.
+complete() {
+    count=0
+    for interface in "$interfaces"*; do
+        [ -e "$interface" ] || return 1
+        count=$((count + 1))
+        [ "$(cat "$interface/bInterfaceClass" 2>/dev/null)" = 03 ] || continue
+        for descriptor in "$interface"/*/report_descriptor; do
+            [ -e "$descriptor" ] || return 1
+        done
+    done
+    [ "$count" -ge "$want" ]
+}
+tries=0
+until complete || [ "$tries" -ge 10 ]; do
+    tries=$((tries + 1))
+    sleep 0.1
+done
+
+for interface in "$interfaces"*; do
+    [ "$(cat "$interface/bInterfaceClass" 2>/dev/null)" = 03 ] || continue
+    [ "$(cat "$interface/bInterfaceProtocol" 2>/dev/null)" = 01 ] && exit 0
+    for descriptor in "$interface"/*/report_descriptor; do
+        [ -r "$descriptor" ] && is_keyboard_descriptor "$descriptor" && exit 0
+    done
+done
+exit 1
+OPENMOUSE_UDEV_HELPER_KEYBOARD
+}
+
 missing_libs() {
     command -v ldd >/dev/null 2>&1 || return 0
     ldd "$1" 2>/dev/null | awk '/=> not found/ {print $1}' | tr '\n' ' '
@@ -539,11 +641,11 @@ do_uninstall() {
     $root rm -f "$link"
     $root rm -rf "$dir"
     rm -f "$desktop" "$launcher"
-    if [ -f "$rule" ] || [ -f "$UDEV_HELPER" ]; then
+    if [ -f "$rule" ] || [ -f "$UDEV_HELPER" ] || [ -f "$UDEV_HELPER_KEYBOARD" ]; then
         if [ "$sudo" = "none" ]; then
-            die "cannot remove $rule and $UDEV_HELPER without root; delete them manually"
+            die "cannot remove $rule and the udev helpers without root; delete them manually"
         fi
-        $sudo rm -f "$rule" "$UDEV_HELPER"
+        $sudo rm -f "$rule" "$UDEV_HELPER" "$UDEV_HELPER_KEYBOARD"
         $sudo udevadm control --reload-rules 2>/dev/null || true
     fi
     update_desktop_database
@@ -558,7 +660,7 @@ run_preview() {
         "pacman" \
         "${TAG:-latest stable}" \
         "~/.local/share/openmouse-desktop" \
-        "mouse-only hidraw udev rule (uses sudo)"
+        "hidraw udev rules for mice and keyboards (uses sudo)"
     info "Preview mode - no files or system settings will be modified."
 
     step 1 5 "Checking system dependencies"
@@ -589,10 +691,10 @@ run_preview() {
     ok "Linked command at ~/.local/bin/openmouse-desktop"
     ok "All shared libraries resolved (ldd clean)"
 
-    step 4 5 "Configuring hidraw mouse permissions (udev)"
-    note "Password may be requested via sudo to allow non-root mouse access"
+    step 4 5 "Configuring hidraw permissions (udev)"
+    note "Password may be requested via sudo to allow non-root mouse and keyboard access"
     ok "Installed /etc/udev/rules.d/69-openmouse-desktop.rules"
-    ok "Reloaded udev rules - replug your mouse if already connected"
+    ok "Reloaded udev rules - replug your mouse or keyboard if already connected"
 
     step 5 5 "Setting up desktop integration"
     ok "App menu launcher installed (~/.local/share/applications)"
@@ -654,7 +756,7 @@ main() {
     distro="$(detect_distro)"
     session="$(detect_session)"
     if [ "$WITH_UDEV" = true ]; then
-        perm_plan="mouse-only hidraw udev rule (uses sudo)"
+        perm_plan="hidraw udev rules for mice and keyboards (uses sudo)"
     else
         perm_plan="skipped (--no-udev; app uses pkexec)"
     fi
@@ -750,25 +852,27 @@ main() {
         ok "All shared libraries resolved (ldd clean)"
     fi
 
-    # 4. udev rule for non-root hidraw access.
-    step 4 5 "Configuring hidraw mouse permissions (udev)"
+    # 4. udev rules for non-root hidraw access.
+    step 4 5 "Configuring hidraw permissions (udev)"
     local udev_status="skipped (--no-udev)"
     if [ "$WITH_UDEV" = true ]; then
         if [ "$sudo" = "none" ]; then
             udev_status="will prompt via pkexec on launch"
             warn "skipping udev rule without root; OpenMouse Desktop will prompt via pkexec when opened."
         else
-            note "Password may be requested via sudo to allow non-root mouse access"
+            note "Password may be requested via sudo to allow non-root mouse and keyboard access"
             write_udev_helper "$tmp/openmouse-desktop-is-mouse"
+            write_udev_helper_keyboard "$tmp/openmouse-desktop-is-keyboard"
             write_udev_rule "$tmp/69-openmouse-desktop.rules"
             install_root_file "$tmp/openmouse-desktop-is-mouse" "$UDEV_HELPER" "$sudo" || die "could not install $UDEV_HELPER"
+            install_root_file "$tmp/openmouse-desktop-is-keyboard" "$UDEV_HELPER_KEYBOARD" "$sudo" || die "could not install $UDEV_HELPER_KEYBOARD"
             install_root_file "$tmp/69-openmouse-desktop.rules" "$UDEV_RULE" "$sudo" || die "could not install $UDEV_RULE"
             $sudo udevadm control --reload-rules 2>/dev/null || true
             $sudo udevadm trigger --subsystem-match=hidraw --subsystem-match=input --subsystem-match=misc --subsystem-match=usb --action=change 2>/dev/null || true
             $sudo udevadm settle --timeout=5 2>/dev/null || true
             udev_status="udev rule active (no root required)"
             ok "Installed $UDEV_RULE"
-            ok "Reloaded udev rules - replug your mouse if already connected"
+            ok "Reloaded udev rules - replug your mouse or keyboard if already connected"
         fi
     else
         info "Skipped (--no-udev)"

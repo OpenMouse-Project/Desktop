@@ -159,7 +159,7 @@ pub struct AppView {
     art_retries: ArtRetryTracker,
     devices: Devices,
     presence_open: (Option<String>, Option<&'static str>),
-    /// Linux `/dev/hidraw*` mouse nodes blocked by permissions (always empty off Linux).
+    /// Linux `/dev/hidraw*` mouse/keyboard nodes blocked by permissions (always empty off Linux).
     hid_blocked: Vec<String>,
     udev_fix: UdevFix,
     hid: Option<crate::hid::HidService>,

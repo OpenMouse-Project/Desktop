@@ -531,9 +531,10 @@ impl AppView {
             .into_any_element()
     }
 
-    /// Linux-only card shown when USB mice/receivers have root-only `/dev/hidraw*`
-    /// permissions: explains why, offers one-click `pkexec` install, and falls
-    /// back to copying the manual terminal command if `pkexec` fails.
+    /// Linux-only card shown when USB mice, keyboards or receivers have
+    /// root-only `/dev/hidraw*` permissions: explains why, offers one-click
+    /// `pkexec` install, and falls back to copying the manual terminal
+    /// command if `pkexec` fails.
     fn render_udev_card(&self, cx: &mut Context<Self>) -> AnyElement {
         let fg = cx.theme().foreground;
         let muted = cx.theme().muted_foreground;
@@ -558,7 +559,7 @@ impl AppView {
                             .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(fg)
-                            .child(crate::i18n::t("Mouse access is blocked")),
+                            .child(crate::i18n::t("Device access is blocked")),
                     )
                     .child(
                         Button::new("fix-hid-permissions")
@@ -571,7 +572,7 @@ impl AppView {
             )
             .child(
                 div().text_xs().text_color(muted).child(crate::i18n::t(
-                    "Linux needs a udev rule to let OpenMouse Desktop open supported mice. Fixing it asks for your password once.",
+                    "Linux needs a udev rule to let OpenMouse Desktop open supported mice and keyboards. Fixing it asks for your password once.",
                 )),
             );
         if let UdevFix::Failed { error, command } = &self.udev_fix {
@@ -625,7 +626,7 @@ impl AppView {
                     Ok(()) => {
                         v.udev_fix = UdevFix::Idle;
                         v.hid_blocked.clear();
-                        v.show_toast("Permissions updated - scanning for mice", false, cx);
+                        v.show_toast("Permissions updated - scanning for devices", false, cx);
                         v.scan_devices(cx);
                     }
                     Err((error, command)) => {
