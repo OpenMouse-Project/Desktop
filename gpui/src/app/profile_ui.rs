@@ -630,18 +630,28 @@ impl AppView {
                 self.apply_profile(&game, device, profile, true, cx);
             }
         }
-        let restores = crate::profiles::restores();
         let connected: BTreeSet<&str> = devices.iter().map(String::as_str).collect();
-        // Unplugging a mouse before its game exits or unfocuses must still
-        // restore Windows' global pointer speed right away, while keeping any
-        // HID-level restore fields for when the mouse reconnects.
-        for (device, mut restore) in restores.clone() {
-            if connected.contains(device.as_str()) {
+        // Restore Windows' global pointer speed right away whenever a device's
+        // full HID restore will be skipped — either because the mouse was
+        // unplugged, or because another non-pointer-speed game override is
+        // still active/in-flight on the same mouse — while keeping any
+        // HID-level restore fields intact.
+        for (device, mut restore) in crate::profiles::restores() {
+            let has_override_or_inflight = self.profile_overrides.iter().any(|o| o.device == device)
+                || self.profile_inflight.iter().any(|(_, d)| d == &device);
+            let skip_connected_restore = !connected.contains(device.as_str()) || has_override_or_inflight;
+            if !skip_connected_restore {
                 continue;
             }
-            if self.profile_overrides.iter().any(|o| o.device == device)
-                || self.profile_inflight.iter().any(|(_, d)| d == &device)
-            {
+            if self.profile_inflight.contains(&(String::new(), device.clone())) {
+                continue;
+            }
+            let device_wants_speed = self.device_owns_pointer_speed(&device)
+                || self
+                    .profile_overrides
+                    .iter()
+                    .any(|o| o.device == device && o.pending_pointer_speed.is_some());
+            if device_wants_speed {
                 continue;
             }
             let Some(orig) = restore.pointer_speed else { continue };
@@ -650,13 +660,14 @@ impl AppView {
                 crate::profiles::set_restore(&device, restore.is_meaningful().then_some(restore));
             } else if let Err(err) = crate::pointer_speed::set(orig) {
                 crate::logging::log(&format!(
-                    "[profiles] couldn't restore Windows pointer speed to {orig} for disconnected {device}: {err}"
+                    "[profiles] couldn't restore Windows pointer speed to {orig} for {device}: {err}"
                 ));
             } else {
                 restore.pointer_speed = None;
                 crate::profiles::set_restore(&device, restore.is_meaningful().then_some(restore));
             }
         }
+        let restores = crate::profiles::restores();
         for device in devices {
             let Some(mut restore) = restores.get(&device).cloned() else { continue };
             if self.profile_overrides.iter().any(|o| o.device == device) || self.profile_inflight.iter().any(|(_, d)| d == &device) {
@@ -721,6 +732,14 @@ impl AppView {
                 self.profile_overrides[i].pending_pointer_speed = prev_speed;
             }
         }
+    }
+
+    /// True if `device` itself holds an applied override that wrote Windows'
+    /// global pointer speed, or has an in-flight pointer-speed apply whose
+    /// restore baseline has already been saved.
+    fn device_owns_pointer_speed(&self, device: &str) -> bool {
+        self.profile_overrides.iter().any(|o| o.device == device && o.pointer_speed)
+            || self.pointer_speed_inflight.iter().any(|(_, d)| d == device)
     }
 
     /// True if another device holds an applied override that wrote Windows'
@@ -894,11 +913,9 @@ impl AppView {
                 None => snapshot,
             };
             // Switching directly to a game that doesn't override pointer speed:
-            // restore the saved OS speed right away unless an active override
-            // (on this device or another) still holds one.
-            if profile.pointer_speed.is_none()
-                && !self.profile_overrides.iter().any(|o| o.device == device && o.pointer_speed)
-            {
+            // restore the saved OS speed right away unless an active or in-flight
+            // override (on this device or another) still holds one.
+            if profile.pointer_speed.is_none() && !self.device_owns_pointer_speed(device) {
                 if let Some(orig) = restore.pointer_speed {
                     if self.other_device_overrides_pointer_speed(device) {
                         restore.pointer_speed = None;
@@ -1602,23 +1619,28 @@ mod tests {
             pending_pointer_speed: None,
         });
         assert!(!view.other_device_overrides_pointer_speed("dev-b"));
+        assert!(!view.device_owns_pointer_speed("dev-a"));
 
         // An applied override that actually wrote pointer speed protects it.
         view.profile_overrides[0].pointer_speed = true;
         assert!(view.other_device_overrides_pointer_speed("dev-b"));
         assert!(!view.other_device_overrides_pointer_speed("dev-a"));
+        assert!(view.device_owns_pointer_speed("dev-a"));
 
         // A pending onboard-profile read (`profile_inflight` only, before baseline
         // capture) must NOT claim ownership and cause dev-b to drop the baseline.
         view.profile_overrides.clear();
         view.profile_inflight.push(("cs2".into(), "dev-a".into()));
         assert!(!view.other_device_overrides_pointer_speed("dev-b"));
+        assert!(!view.device_owns_pointer_speed("dev-a"));
 
         // Once dev-a has persisted its baseline (`pointer_speed_inflight`), it
-        // protects OS pointer speed from a racing sibling restore.
+        // protects OS pointer speed from both sibling restores and same-device
+        // DPI-only applies.
         view.pointer_speed_inflight.push(("cs2".into(), "dev-a".into()));
         assert!(view.other_device_overrides_pointer_speed("dev-b"));
         assert!(!view.other_device_overrides_pointer_speed("dev-a"));
+        assert!(view.device_owns_pointer_speed("dev-a"));
     }
 
     #[test]
