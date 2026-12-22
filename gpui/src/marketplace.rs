@@ -1462,10 +1462,11 @@ fn iter_css_comments(css: &str) -> Vec<&str> {
 
 fn is_ascii_comment_marker(line: &str) -> bool {
     let trimmed = line.trim();
+    let bytes = trimmed.as_bytes();
     trimmed.eq_ignore_ascii_case("@ascii")
-        || (trimmed.len() > 6
-            && trimmed[..6].eq_ignore_ascii_case("@ascii")
-            && trimmed.as_bytes()[6].is_ascii_whitespace())
+        || (bytes.len() > 6
+            && bytes[..6].eq_ignore_ascii_case(b"@ascii")
+            && bytes[6].is_ascii_whitespace())
 }
 
 /// Extracts `@key: value` pairs from `/* ... */` block comments (skipping `/* @ascii ... */` art blocks).
@@ -2603,5 +2604,12 @@ mod tests {
         assert!(theme.backdrop.gradient_from.is_some());
         assert!(theme.backdrop.gradient_to.is_some());
         assert_eq!(theme.backdrop.gradient_angle, 90.0);
+    }
+
+    #[test]
+    fn unicode_comment_first_line_does_not_panic() {
+        let css = "/* 🎨🎨 */\n:root { --bg: #123456; }";
+        let theme = parse_css_theme("unicode", css).unwrap();
+        assert_eq!(theme.id, "unicode");
     }
 }
