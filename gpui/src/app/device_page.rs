@@ -312,6 +312,111 @@ impl AppView {
                     col = col.child(self.render_dpi_stages(group, presets, cx));
                 }
 
+                if profile_mode && !tile.keyboard && crate::pointer_speed::SUPPORTED {
+                    if let Some((gid, dev)) = self.editing_profile() {
+                        let current_os = crate::pointer_speed::get();
+                        let override_speed = self
+                            .profile_for(&gid, &dev)
+                            .and_then(|p| p.pointer_speed)
+                            .map(crate::pointer_speed::clamp);
+                        let shown = override_speed.or(current_os).unwrap_or(crate::pointer_speed::DEFAULT);
+                        let mut presets = segmented(cx);
+                        for preset in [4u8, 6, 8, 10, 12, 14, 16, 20] {
+                            let (gid_p, dev_p) = (gid.clone(), dev.clone());
+                            presets = presets.child(self.chip(
+                                format!("ptr-speed-{preset}"),
+                                format!("{preset}"),
+                                override_speed == Some(preset),
+                                cx,
+                                move |this, cx| {
+                                    this.edit_profile(&gid_p, &dev_p, |p| p.pointer_speed = Some(preset), cx);
+                                },
+                            ));
+                        }
+                        let (gid_down, dev_down) = (gid.clone(), dev.clone());
+                        let (gid_up, dev_up) = (gid.clone(), dev.clone());
+                        let (gid_reset, dev_reset) = (gid.clone(), dev.clone());
+                        let header_row = h_flex()
+                            .justify_between()
+                            .items_center()
+                            .child(heading("Windows pointer speed"))
+                            .when(override_speed.is_some(), |row| {
+                                row.child(
+                                    Button::new("ptr-speed-clear")
+                                        .ghost()
+                                        .compact()
+                                        .label(crate::i18n::t("Reset"))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.edit_profile(&gid_reset, &dev_reset, |p| p.pointer_speed = None, cx);
+                                        })),
+                                )
+                            });
+                        let stepper = h_flex()
+                            .gap_3()
+                            .items_center()
+                            .child(
+                                Button::new("ptr-speed-down")
+                                    .compact()
+                                    .label("−")
+                                    .disabled(shown <= crate::pointer_speed::MIN)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let next = crate::pointer_speed::clamp(shown.saturating_sub(1));
+                                        this.edit_profile(&gid_down, &dev_down, |p| p.pointer_speed = Some(next), cx);
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .min_w(px(96.))
+                                    .text_center()
+                                    .text_2xl()
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(if override_speed.is_some() { fg } else { muted })
+                                    .child(format!("{shown} / 20")),
+                            )
+                            .child(
+                                Button::new("ptr-speed-up")
+                                    .compact()
+                                    .label("+")
+                                    .disabled(shown >= crate::pointer_speed::MAX)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let next = crate::pointer_speed::clamp(shown.saturating_add(1));
+                                        this.edit_profile(&gid_up, &dev_up, |p| p.pointer_speed = Some(next), cx);
+                                    })),
+                            )
+                            .when(override_speed.is_none(), |row| {
+                                row.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(muted)
+                                        .child(crate::i18n::t("Not overridden")),
+                                )
+                            });
+                        let note = match (override_speed, current_os) {
+                            (Some(_), Some(cur)) => crate::i18n::tf(
+                                "Overrides Windows pointer speed while this profile is active (Windows is currently {cur}/20).",
+                                &[("cur", &cur.to_string())],
+                            ),
+                            (Some(_), None) => {
+                                crate::i18n::t("Overrides Windows pointer speed while this profile is active.").to_string()
+                            }
+                            (None, Some(cur)) => crate::i18n::tf(
+                                "Windows is currently {cur}/20 (10 is default). Pick a value to override it for this game.",
+                                &[("cur", &cur.to_string())],
+                            ),
+                            (None, None) => {
+                                crate::i18n::t("Pick a speed (1–20, 10 is default) to override Windows pointer speed for this game.").to_string()
+                            }
+                        };
+                        col = col.child(
+                            panel(cx)
+                                .child(header_row)
+                                .child(stepper)
+                                .child(h_flex().child(presets))
+                                .child(div().text_xs().text_color(muted).child(note)),
+                        );
+                    }
+                }
+
                 if !r.polling_rates.is_empty() {
                     let shown = staged.polling.or(r.polling_hz.map(|hz| hz as u32));
                     // `pollingReadOnly`: the protocol says this rate can be read but not set.
