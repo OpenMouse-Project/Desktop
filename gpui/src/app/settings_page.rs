@@ -32,6 +32,7 @@ fn settings_icon(icon: IconName, heading: bool, cx: &App) -> Div {
 pub(super) fn settings_card(cx: &App) -> Div {
     let style = crate::theme::active_style();
     div()
+        .w_full()
         .flex()
         .flex_col()
         .gap(style.card_gap())
@@ -45,17 +46,21 @@ pub(super) fn settings_card(cx: &App) -> Div {
 /// A heading above its card, so where one section ends is plain to see.
 fn settings_section(icon: IconName, title: &'static str, description: &'static str, card: Div, cx: &App) -> Div {
     div()
+        .w_full()
         .flex()
         .flex_col()
         .gap_3()
         .child(
             h_flex()
+                .w_full()
                 .gap_3()
                 .items_center()
                 .child(settings_icon(icon, true, cx))
                 .child(
                     div()
                         .flex()
+                        .flex_1()
+                        .min_w_0()
                         .flex_col()
                         .child(div().text_base().font_weight(FontWeight::SEMIBOLD).child(crate::i18n::t(title)))
                         .child(div().text_xs().text_color(cx.theme().muted_foreground).child(crate::i18n::t(description))),
@@ -75,6 +80,7 @@ pub(super) fn settings_row(icon: IconName, title: impl Into<SharedString>, descr
         .map(SharedString::from)
         .unwrap_or(description);
     h_flex()
+        .w_full()
         .items_center()
         .gap_3()
         .py_1()
@@ -107,6 +113,7 @@ pub(super) fn settings_divider(cx: &App) -> Div {
 /// A compact uppercase-style group label above a sub-card within a settings tab.
 fn settings_group(title: &'static str, card: Div, cx: &App) -> Div {
     div()
+        .w_full()
         .flex()
         .flex_col()
         .gap_2()
@@ -214,6 +221,7 @@ impl AppView {
             }));
         let row = settings_row(icon, title, description, cx).child(switch);
         div()
+            .w_full()
             .flex()
             .flex_col()
             .child(row)
@@ -232,6 +240,7 @@ impl AppView {
         };
         let show_vibrancy = self.settings.custom_theme.is_none() && self.settings.theme == ThemeChoice::Dynamic;
         let themes = RadioGroup::horizontal("theme-choice")
+            .w_full()
             .children(THEME_CHOICES.into_iter().map(|choice| {
                 let description = match choice {
                     ThemeChoice::System => {
@@ -334,7 +343,7 @@ impl AppView {
                 )
                 .children(reset),
             )
-            .child(h_flex().pl(px(ROW_INDENT)).child(accents))
+            .child(h_flex().w_full().pl(px(ROW_INDENT)).child(accents))
             .child(settings_divider(cx))
             .child(self.render_effect_slider(
                 IconName::Droplets,
@@ -414,7 +423,7 @@ impl AppView {
         } else {
             "Stable gets tested releases. Nightly gets daily builds with the newest changes."
         };
-        let mut body = div().flex().flex_col().gap_2().pl(px(ROW_INDENT));
+        let mut body = div().w_full().flex().flex_col().gap_2().pl(px(ROW_INDENT));
         let mut has_body = false;
 
         if let ChannelSwitch::Confirming(target) = self.channel_switch {
@@ -431,6 +440,7 @@ impl AppView {
             };
             body = body.child(
                 div()
+                    .w_full()
                     .flex()
                     .flex_col()
                     .gap_2p5()
@@ -509,6 +519,7 @@ impl AppView {
         }
 
         div()
+            .w_full()
             .flex()
             .flex_col()
             .gap_2()
@@ -547,7 +558,7 @@ impl AppView {
                 "Interface language. Applies immediately.",
                 cx,
             ))
-            .child(h_flex().pl(px(ROW_INDENT)).child(languages))
+            .child(h_flex().w_full().pl(px(ROW_INDENT)).child(languages))
             .child(settings_divider(cx))
             .child(self.render_switch_row(
                 "startup-switch",
@@ -580,6 +591,7 @@ impl AppView {
             .child(self.render_channel_row(cx));
 
         div()
+            .w_full()
             .flex()
             .flex_col()
             .gap_5()
@@ -719,7 +731,7 @@ impl AppView {
                     "Step down to the power-saver polling rate when battery drops to or below this level.",
                     cx,
                 ))
-                .child(h_flex().pl(px(ROW_INDENT)).child(threshold_chips))
+                .child(h_flex().w_full().pl(px(ROW_INDENT)).child(threshold_chips))
                 .child(settings_divider(cx))
                 .child(settings_row(
                     IconName::Gauge,
@@ -727,7 +739,7 @@ impl AppView {
                     "Polling rate used while in low-battery power saver mode.",
                     cx,
                 ))
-                .child(h_flex().pl(px(ROW_INDENT)).child(saver_chips))
+                .child(h_flex().w_full().pl(px(ROW_INDENT)).child(saver_chips))
                 .child(settings_divider(cx))
                 .child(
                     settings_row(
@@ -761,6 +773,7 @@ impl AppView {
         }
 
         div()
+            .w_full()
             .flex()
             .flex_col()
             .gap_5()
@@ -800,6 +813,7 @@ impl AppView {
                 .iter()
                 .position(|t| *t == self.settings.tray_battery_theme);
             let themes = RadioGroup::horizontal("tray-battery-theme")
+                .w_full()
                 .children(crate::tray::TrayBatteryTheme::ALL.into_iter().map(|theme| {
                     let active = theme == self.settings.tray_battery_theme;
                     Radio::new(theme.as_str())
@@ -895,7 +909,7 @@ impl AppView {
                     )
                     .child(test),
                 )
-                .child(h_flex().pl(px(ROW_INDENT)).child(chips));
+                .child(h_flex().w_full().pl(px(ROW_INDENT)).child(chips));
         }
 
         let mut overlay_card = settings_card(cx).child(self.render_switch_row(
@@ -949,10 +963,11 @@ impl AppView {
                     "Which corner of the screen notifications appear in.",
                     cx,
                 ))
-                .child(h_flex().pl(px(ROW_INDENT)).child(corners));
+                .child(h_flex().w_full().pl(px(ROW_INDENT)).child(corners));
         }
 
         div()
+            .w_full()
             .flex()
             .flex_col()
             .gap_5()
@@ -1059,11 +1074,14 @@ impl AppView {
         });
 
         let header = h_flex()
+            .w_full()
             .items_center()
             .justify_between()
             .gap_4()
             .child(
                 div()
+                    .flex_1()
+                    .min_w_0()
                     .flex()
                     .flex_col()
                     .gap_1()
@@ -1180,6 +1198,7 @@ impl AppView {
             }
             let (icon, title, description) = TABS[selected];
             div()
+                .w_full()
                 .flex()
                 .flex_col()
                 .gap_6()
@@ -1217,16 +1236,17 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let slider = match state {
-            Some(state) => div().child(Slider::new(state)).into_any_element(),
+            Some(state) => div().w_full().child(Slider::new(state)).into_any_element(),
             None => div().into_any_element(),
         };
         let value = div().text_sm().text_color(cx.theme().foreground).child(value_text);
         div()
+            .w_full()
             .flex()
             .flex_col()
             .gap_2()
             .child(settings_row(icon, label, description, cx).child(value))
-            .child(div().pl(px(ROW_INDENT)).child(slider))
+            .child(div().w_full().pl(px(ROW_INDENT)).child(slider))
             .into_any_element()
     }
 }
