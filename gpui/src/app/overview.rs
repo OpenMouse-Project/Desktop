@@ -740,6 +740,7 @@ impl AppView {
                 match result {
                     Ok(()) => {
                         v.udev_fix = UdevFix::Idle;
+                        v.udev_generation = v.udev_generation.wrapping_add(1);
                         v.hid_blocked.clear();
                         v.udev_outdated = false;
                         v.udev_prompt_dismissed = false;

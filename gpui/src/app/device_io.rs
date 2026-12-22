@@ -63,6 +63,7 @@ impl AppView {
         self.devices.error = None;
         cx.notify();
         let service = self.hid_service();
+        let udev_generation = self.udev_generation;
         cx.spawn(async move |view, cx| {
             let (blocked, outdated) = cx
                 .background_executor()
@@ -74,6 +75,9 @@ impl AppView {
                 })
                 .await;
             let _ = view.update(cx, |v: &mut Self, cx| {
+                if v.udev_generation != udev_generation {
+                    return;
+                }
                 let newly_blocked =
                     !blocked.is_empty() && blocked.iter().any(|b| !v.hid_blocked.contains(b));
                 v.hid_blocked = blocked;

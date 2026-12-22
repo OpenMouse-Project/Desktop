@@ -164,6 +164,7 @@ pub struct AppView {
     /// True on Linux when an older mouse-only udev rule is installed without the keyboard helper.
     udev_outdated: bool,
     udev_prompt_dismissed: bool,
+    udev_generation: u64,
     udev_fix: UdevFix,
     hid: Option<crate::hid::HidService>,
     plugins: crate::plugins::PluginManager,
@@ -370,6 +371,7 @@ impl AppView {
             hid_blocked: Vec::new(),
             udev_outdated: false,
             udev_prompt_dismissed: false,
+            udev_generation: 0,
             udev_fix: UdevFix::Idle,
             hid: None,
             plugins: crate::plugins::PluginManager::new(),
@@ -636,6 +638,7 @@ impl Default for AppView {
             hid_blocked: Vec::new(),
             udev_outdated: false,
             udev_prompt_dismissed: false,
+            udev_generation: 0,
             udev_fix: UdevFix::Idle,
             hid: None,
             plugins: crate::plugins::PluginManager::new(),

@@ -679,13 +679,19 @@ mod imp {
 
 /// Whether an installed OpenMouse udev rule on disk predates keyboard access:
 /// the rule file exists (from an earlier install), but either the keyboard
-/// helper is missing or the rule does not reference it yet.
+/// helper is missing or no active rule line references it yet.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn rule_needs_update_at(rule_path: &Path, keyboard_helper: &Path) -> bool {
     let Ok(installed) = fs::read_to_string(rule_path) else {
         return false;
     };
-    !keyboard_helper.is_file() || !installed.contains(KEYBOARD_HELPER_PATH)
+    let has_keyboard_rule = installed.lines().any(|line| {
+        let trimmed = line.trim_start();
+        !trimmed.starts_with('#')
+            && trimmed.contains("PROGRAM=")
+            && trimmed.contains(KEYBOARD_HELPER_PATH)
+    });
+    !keyboard_helper.is_file() || !has_keyboard_rule
 }
 
 pub use imp::{blocked_devices, install_rule, rule_needs_update};
@@ -869,8 +875,18 @@ mod tests {
         fs::write(&rule_path, format!(r#"SUBSYSTEM=="hidraw", PROGRAM="/bin/sh {HELPER_PATH} %S%p", TAG+="uaccess""#)).unwrap();
         assert!(rule_needs_update_at(&rule_path, &keyboard_helper));
 
-        // Helper file exists, but the rule file still lacks the keyboard entry.
+        // Helper file exists, but the rule file still lacks an active keyboard entry.
         fs::write(&keyboard_helper, HELPER_KEYBOARD).unwrap();
+        assert!(rule_needs_update_at(&rule_path, &keyboard_helper));
+
+        // A commented-out keyboard rule does not count as active.
+        fs::write(
+            &rule_path,
+            format!(
+                "# SUBSYSTEM==\"hidraw\", PROGRAM=\"/bin/sh {KEYBOARD_HELPER_PATH} %S%p\", TAG+=\"uaccess\"\n"
+            ),
+        )
+        .unwrap();
         assert!(rule_needs_update_at(&rule_path, &keyboard_helper));
 
         // Rule file references the keyboard helper, and the helper exists -> up to date.
