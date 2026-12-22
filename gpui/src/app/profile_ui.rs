@@ -681,11 +681,15 @@ impl AppView {
         }
     }
 
-    /// Finds the first active override whose pointer speed was deferred while a
-    /// sibling owned the OS setting and is now eligible to claim it.
+    /// Finds the most recently applied active override whose pointer speed was
+    /// deferred (or superseded by a newer game on the same device) and is now
+    /// eligible to claim OS pointer speed.
     fn next_deferred_pointer_speed(&self, running: &[String], devices: &[String]) -> Option<(usize, String, u8)> {
-        for (idx, o) in self.profile_overrides.iter().enumerate() {
-            if o.pointer_speed || o.pending_pointer_speed.is_none() {
+        if self.profile_overrides.iter().any(|o| o.pointer_speed) || !self.pointer_speed_inflight.is_empty() {
+            return None;
+        }
+        for (idx, o) in self.profile_overrides.iter().enumerate().rev() {
+            if o.pending_pointer_speed.is_none() {
                 continue;
             }
             if !running.iter().any(|g| g == &o.game_id) || !devices.iter().any(|d| d == &o.device) {
@@ -699,12 +703,24 @@ impl AppView {
                 continue;
             }
             let Some(speed) = profile.pointer_speed else { continue };
-            if self.other_device_overrides_pointer_speed(&o.device) {
-                continue;
-            }
             return Some((idx, o.device.clone(), speed));
         }
         None
+    }
+
+    /// Demotes any existing active pointer-speed override on `device` to
+    /// pending so it will reapply once a superseding game on the same device
+    /// departs.
+    fn demote_same_device_pointer_speed(&mut self, device: &str) {
+        for i in 0..self.profile_overrides.len() {
+            if self.profile_overrides[i].device == device && self.profile_overrides[i].pointer_speed {
+                let prev_speed = self
+                    .profile_for(&self.profile_overrides[i].game_id, device)
+                    .and_then(|p| p.pointer_speed);
+                self.profile_overrides[i].pointer_speed = false;
+                self.profile_overrides[i].pending_pointer_speed = prev_speed;
+            }
+        }
     }
 
     /// True if another device holds an applied override that wrote Windows'
@@ -878,8 +894,11 @@ impl AppView {
                 None => snapshot,
             };
             // Switching directly to a game that doesn't override pointer speed:
-            // restore the saved OS speed right away unless another device holds one.
-            if profile.pointer_speed.is_none() {
+            // restore the saved OS speed right away unless an active override
+            // (on this device or another) still holds one.
+            if profile.pointer_speed.is_none()
+                && !self.profile_overrides.iter().any(|o| o.device == device && o.pointer_speed)
+            {
                 if let Some(orig) = restore.pointer_speed {
                     if self.other_device_overrides_pointer_speed(device) {
                         restore.pointer_speed = None;
@@ -1120,6 +1139,9 @@ impl AppView {
                             skip_read_back = true;
                             patch_applied_controls(v, &key, &applied);
                         }
+                        if applied_pointer_speed && override_.is_some() {
+                            v.demote_same_device_pointer_speed(&key);
+                        }
                         // Only take over once the write is confirmed to have landed.
                         if let Some(mut o) = override_.filter(|_| running) {
                             o.pointer_speed = applied_pointer_speed;
@@ -1127,7 +1149,8 @@ impl AppView {
                                 .pointer_speed
                                 .filter(|_| deferred_pointer_speed);
                             claim_deferred_speed = o.pending_pointer_speed.is_some()
-                                && !v.other_device_overrides_pointer_speed(&key);
+                                && !v.profile_overrides.iter().any(|x| x.pointer_speed)
+                                && v.pointer_speed_inflight.is_empty();
                             v.profile_overrides.push(o);
                         }
                         if restoring {
@@ -1641,6 +1664,68 @@ mod tests {
         assert_eq!(
             view.next_deferred_pointer_speed(&running, &devices),
             Some((0, "dev-b".to_string(), 14))
+        );
+    }
+
+    #[test]
+    fn same_device_superseded_pointer_speed_recovers_when_later_game_departs() {
+        let mut view = super::AppView::new();
+        view.games = vec![
+            Game { running: true, ..discovered_game("game-1", None, None) },
+            Game { running: true, ..discovered_game("game-2", None, None) },
+        ];
+        view.profiles.set(
+            "game-1",
+            "dev-a",
+            crate::profiles::GameProfile {
+                pointer_speed: Some(6),
+                auto_apply: true,
+                focus_only: false,
+                ..Default::default()
+            },
+            false,
+        );
+        view.profiles.set(
+            "game-2",
+            "dev-a",
+            crate::profiles::GameProfile {
+                pointer_speed: Some(14),
+                auto_apply: true,
+                focus_only: false,
+                ..Default::default()
+            },
+            false,
+        );
+        view.profile_overrides.push(super::ProfileOverride {
+            game_id: "game-1".into(),
+            game_name: "Game 1".into(),
+            device: "dev-a".into(),
+            pointer_speed: true,
+            pending_pointer_speed: None,
+        });
+
+        // Game 2 lands on the same mouse: Game 1 is demoted to pending while Game 2 owns speed.
+        view.demote_same_device_pointer_speed("dev-a");
+        view.profile_overrides.push(super::ProfileOverride {
+            game_id: "game-2".into(),
+            game_name: "Game 2".into(),
+            device: "dev-a".into(),
+            pointer_speed: true,
+            pending_pointer_speed: None,
+        });
+        assert!(!view.profile_overrides[0].pointer_speed);
+        assert_eq!(view.profile_overrides[0].pending_pointer_speed, Some(6));
+
+        let running = vec!["game-1".to_string(), "game-2".to_string()];
+        let devices = vec!["dev-a".to_string()];
+        // While Game 2 is active, Game 1 does not clobber it.
+        assert_eq!(view.next_deferred_pointer_speed(&running, &devices), None);
+
+        // Once Game 2 closes, Game 1 is promoted to reapply speed 6.
+        view.profile_overrides.remove(1);
+        assert_eq!(
+            view.next_deferred_pointer_speed(&running, &devices),
+            Some((0, "dev-a".to_string(), 6))
         );
     }
 
