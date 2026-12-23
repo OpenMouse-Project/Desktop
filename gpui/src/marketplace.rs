@@ -29,6 +29,7 @@
 //!   --success: #a6e3a1;
 //!   --warning: #f9e2af;
 //!   --info: #89b4fa;
+//!   --tray-fg: #e2e2e2; /* optional tray icon ink */
 //!
 //!   /* Typography (optional) */
 //!   --font-family: "Inter";
@@ -55,7 +56,9 @@
 //!
 //! Pure data tokens only - no arbitrary selectors or executable code.
 //! All tokens beyond the core 8 palette colors are optional so existing
-//! Marketplace themes remain 100% compatible.
+//! Marketplace themes remain 100% compatible. `--tray-fg` (optional, opaque)
+//! sets tray icon ink only, chosen to contrast with the author's panel;
+//! battery level/warning colors still apply (Pill: nub only).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -560,6 +563,8 @@ pub struct CssTheme {
     pub fg: Hsla,
     pub accent: Hsla,
     pub accent_fg: Hsla,
+    /// Optional tray icon ink color (`--tray-fg`); unset keeps mode/OS behavior.
+    pub tray_ink: Option<Hsla>,
     pub danger: Option<Hsla>,
     /// Optional dedicated card/panel surface color (defaults to `sidebar`).
     pub card: Option<Hsla>,
@@ -1027,6 +1032,7 @@ pub fn parse_css_theme(id: &str, css: &str) -> Result<CssTheme, String> {
     let accent = pick(&["accent", "primary"]).unwrap_or(def_accent);
     let accent_fg = pick(&["accent-fg", "accent-foreground", "primary-fg", "primary-foreground"])
         .unwrap_or_else(|| best_contrast_ink(accent));
+    let tray_ink = pick(&["tray-fg"]);
     let danger = pick(&["danger", "error", "red"]);
     let card = pick(&["card", "card-bg", "panel"]);
     let titlebar = pick(&["titlebar", "title-bar"]);
@@ -1253,6 +1259,7 @@ pub fn parse_css_theme(id: &str, css: &str) -> Result<CssTheme, String> {
         fg,
         accent,
         accent_fg,
+        tray_ink,
         danger,
         card,
         titlebar,

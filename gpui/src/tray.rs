@@ -75,6 +75,7 @@ pub struct BatteryStatus {
     pub alert_threshold: u8,
     pub estimate: Option<String>,
     pub light_taskbar: bool,
+    pub ink: Option<[u8; 4]>,
 }
 
 pub(crate) fn format_tooltip(status: Option<&BatteryStatus>) -> String {
@@ -111,13 +112,43 @@ pub(crate) fn render_battery_rgba(
     theme: TrayBatteryTheme,
     alert_threshold: u8,
     light: bool,
+    custom: Option<[u8; 4]>,
 ) -> Vec<u8> {
     match theme {
-        TrayBatteryTheme::Percent => render_percent_rgba(percent, charging, alert_threshold, light),
-        TrayBatteryTheme::Badge => render_badge_rgba(percent, charging, alert_threshold, light, 2),
-        TrayBatteryTheme::Pill => render_pill_battery_rgba(percent, charging, light),
-        TrayBatteryTheme::Minimal => render_outline_battery_rgba(percent, charging, true, light),
-        TrayBatteryTheme::Classic => render_outline_battery_rgba(percent, charging, false, light),
+        TrayBatteryTheme::Percent => render_percent_rgba(percent, charging, alert_threshold, light, custom),
+        TrayBatteryTheme::Badge => render_badge_rgba(percent, charging, alert_threshold, light, custom, 2),
+        TrayBatteryTheme::Pill => render_pill_battery_rgba(percent, charging, light, custom),
+        TrayBatteryTheme::Minimal => render_outline_battery_rgba(percent, charging, true, light, custom),
+        TrayBatteryTheme::Classic => render_outline_battery_rgba(percent, charging, false, light, custom),
+    }
+}
+
+/// Optional tray ink color from the active theme (`--tray-fg`), packed
+/// RGBA; 0 = unset (mode/OS behavior).
+static TRAY_INK_COLOR: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+pub fn set_tray_ink_color(color: Option<gpui_kit::Hsla>) {
+    let packed = color.map_or(0, |c| {
+        let rgba = gpui_kit::Rgba::from(c);
+        ((rgba.r.clamp(0.0, 1.0) * 255.0).round() as u32) << 24
+            | ((rgba.g.clamp(0.0, 1.0) * 255.0).round() as u32) << 16
+            | ((rgba.b.clamp(0.0, 1.0) * 255.0).round() as u32) << 8
+            | (rgba.a.clamp(0.0, 1.0) * 255.0).round() as u32
+    });
+    TRAY_INK_COLOR.store(packed, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub(crate) fn tray_ink_color() -> Option<[u8; 4]> {
+    let packed = TRAY_INK_COLOR.load(std::sync::atomic::Ordering::Relaxed);
+    if packed == 0 {
+        None
+    } else {
+        Some([
+            (packed >> 24) as u8,
+            (packed >> 16) as u8,
+            (packed >> 8) as u8,
+            packed as u8,
+        ])
     }
 }
 
@@ -195,6 +226,14 @@ fn same_exe(entry: &str, exe: &str) -> bool {
     entry == exe || resolved.is_some_and(|path| path == exe)
 }
 
+fn luminance(color: [u8; 4]) -> f32 {
+    let linear = |c: u8| {
+        let c = c as f32 / 255.0;
+        if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+    };
+    0.2126 * linear(color[0]) + 0.7152 * linear(color[1]) + 0.0722 * linear(color[2])
+}
+
 fn level_color(percent: u8, charging: bool) -> [u8; 4] {
     if charging {
         [52, 211, 153, 255] // emerald
@@ -219,7 +258,7 @@ fn draw_bolt(mut plot: impl FnMut(usize, usize)) {
     }
 }
 
-fn render_outline_battery_rgba(percent: u8, charging: bool, monochrome: bool, light: bool) -> Vec<u8> {
+fn render_outline_battery_rgba(percent: u8, charging: bool, monochrome: bool, light: bool, custom: Option<[u8; 4]>) -> Vec<u8> {
     const SIZE: usize = 32;
     let percent = percent.min(100);
     let mut buf = vec![0u8; SIZE * SIZE * 4];
@@ -234,6 +273,8 @@ fn render_outline_battery_rgba(percent: u8, charging: bool, monochrome: bool, li
     let fill_color = if monochrome {
         if !charging && percent <= 15 {
             [239, 68, 68, 255]
+        } else if let Some(custom) = custom {
+            custom
         } else if light {
             [40, 42, 50, 255]
         } else {
@@ -245,6 +286,8 @@ fn render_outline_battery_rgba(percent: u8, charging: bool, monochrome: bool, li
 
     let outline = if !charging && percent <= 15 {
         [239, 68, 68, 255]
+    } else if let Some(custom) = custom {
+        custom
     } else if light {
         [64, 68, 78, 255]
     } else {
@@ -287,15 +330,21 @@ fn render_outline_battery_rgba(percent: u8, charging: bool, monochrome: bool, li
 
     if charging {
         let fill_end = 5 + fill_w;
-        let on_fill = if monochrome && !light { [24, 24, 28, 255] } else { [255, 255, 255, 255] };
-        let on_empty = if light { [24, 24, 28, 255] } else { [255, 255, 255, 255] };
+        let on_fill = if monochrome && custom.is_some() {
+            if luminance(fill_color) > 0.179 { [24, 24, 28, 255] } else { [255, 255, 255, 255] }
+        } else if monochrome && !light {
+            [24, 24, 28, 255]
+        } else {
+            [255, 255, 255, 255]
+        };
+        let on_empty = custom.unwrap_or(if light { [24, 24, 28, 255] } else { [255, 255, 255, 255] });
         draw_bolt(|x, y| set_px(x, y, if x < fill_end { on_fill } else { on_empty }));
     }
 
     buf
 }
 
-fn render_pill_battery_rgba(percent: u8, charging: bool, light: bool) -> Vec<u8> {
+fn render_pill_battery_rgba(percent: u8, charging: bool, light: bool, custom: Option<[u8; 4]>) -> Vec<u8> {
     const SIZE: usize = 32;
     let percent = percent.min(100);
     let mut buf = vec![0u8; SIZE * SIZE * 4];
@@ -311,6 +360,8 @@ fn render_pill_battery_rgba(percent: u8, charging: bool, light: bool) -> Vec<u8>
     let empty_bg = [72, 76, 86, 220];
     let nub_color = if percent >= 95 {
         fill_color
+    } else if let Some(custom) = custom {
+        custom
     } else if light {
         [110, 116, 128, 235]
     } else {
@@ -346,8 +397,8 @@ fn render_pill_battery_rgba(percent: u8, charging: bool, light: bool) -> Vec<u8>
     buf
 }
 
-fn percent_text_color(percent: u8, charging: bool, alert_threshold: u8, light: bool) -> [u8; 4] {
-    let plain = if light { [32, 34, 42, 255] } else { [255, 255, 255, 255] };
+fn percent_text_color(percent: u8, charging: bool, alert_threshold: u8, light: bool, custom: Option<[u8; 4]>) -> [u8; 4] {
+    let plain = custom.unwrap_or(if light { [32, 34, 42, 255] } else { [255, 255, 255, 255] });
     if charging {
         return plain;
     }
@@ -361,7 +412,7 @@ fn percent_text_color(percent: u8, charging: bool, alert_threshold: u8, light: b
     }
 }
 
-fn render_percent_rgba(percent: u8, charging: bool, alert_threshold: u8, light: bool) -> Vec<u8> {
+fn render_percent_rgba(percent: u8, charging: bool, alert_threshold: u8, light: bool, custom: Option<[u8; 4]>) -> Vec<u8> {
     const SIZE: usize = 32;
     let percent = percent.min(100);
     let mut buf = vec![0u8; SIZE * SIZE * 4];
@@ -373,7 +424,7 @@ fn render_percent_rgba(percent: u8, charging: bool, alert_threshold: u8, light: 
         }
     };
 
-    let text_color = percent_text_color(percent, charging, alert_threshold, light);
+    let text_color = percent_text_color(percent, charging, alert_threshold, light, custom);
     let mut plot = |x: usize, y: usize| set_px(x, y, text_color);
 
     if percent == 100 {
@@ -442,7 +493,7 @@ const BADGE_DIGITS: [[u8; 8]; 10] = [
 const BADGE_ONE: [u8; 8] = [0b01, 0b11, 0b01, 0b01, 0b01, 0b01, 0b01, 0b01];
 const BADGE_ZERO: [u8; 8] = [0b0110, 0b1001, 0b1001, 0b1001, 0b1001, 0b1001, 0b1001, 0b0110];
 
-pub(crate) fn render_badge_rgba(percent: u8, charging: bool, alert_threshold: u8, light: bool, scale: usize) -> Vec<u8> {
+pub(crate) fn render_badge_rgba(percent: u8, charging: bool, alert_threshold: u8, light: bool, custom: Option<[u8; 4]>, scale: usize) -> Vec<u8> {
     let size = 16 * scale;
     let percent = percent.min(100);
     let mut buf = vec![0u8; size * size * 4];
@@ -461,6 +512,8 @@ pub(crate) fn render_badge_rgba(percent: u8, charging: bool, alert_threshold: u8
         ([239, 68, 68, 255], [153, 27, 27, 255], white, white)
     } else if charging {
         ([52, 211, 153, 255], gray, ink, ink)
+    } else if let Some(custom) = custom {
+        (custom, gray, if luminance(custom) > 0.179 { ink } else { white }, ink)
     } else if light {
         ([40, 42, 50, 255], gray, white, ink)
     } else {
@@ -538,7 +591,9 @@ mod linux_imp {
                         status.charging,
                         status.theme,
                         status.alert_threshold,
-                        status.light_taskbar,
+                        // Dark ink implies a light panel (WCAG luminance crossover).
+                        status.ink.is_some_and(|ink| super::luminance(ink) < 0.179),
+                        status.ink,
                     ),
                     32,
                     32,
@@ -970,16 +1025,16 @@ mod imp {
         }
     }
 
-    fn battery_icon(percent: u8, charging: bool, theme: TrayBatteryTheme, alert_threshold: u8, light: bool) -> Option<Icon> {
+    fn battery_icon(percent: u8, charging: bool, theme: TrayBatteryTheme, alert_threshold: u8, light: bool, ink: Option<[u8; 4]>) -> Option<Icon> {
         #[cfg(windows)]
         if theme == TrayBatteryTheme::Badge {
             let size = platform::tray_icon_size();
             if size >= 16 && size % 16 == 0 {
-                let rgba = super::render_badge_rgba(percent, charging, alert_threshold, light, size as usize / 16);
+                let rgba = super::render_badge_rgba(percent, charging, alert_threshold, light, ink, size as usize / 16);
                 return Icon::from_rgba(rgba, size, size).ok();
             }
         }
-        Icon::from_rgba(render_battery_rgba(percent, charging, theme, alert_threshold, light), 32, 32).ok()
+        Icon::from_rgba(render_battery_rgba(percent, charging, theme, alert_threshold, light, ink), 32, 32).ok()
     }
 
     /// Creates the tray icon and makes closing `window` hide it. Returns
@@ -1078,7 +1133,7 @@ mod imp {
                 match &last_battery {
                     Some(b) => {
                         let _ = tray.set_icon(
-                            battery_icon(b.percent, b.charging, b.theme, b.alert_threshold, b.light_taskbar)
+                            battery_icon(b.percent, b.charging, b.theme, b.alert_threshold, b.light_taskbar, b.ink)
                                 .or_else(platform::icon),
                         );
                         #[cfg(target_os = "macos")]
@@ -1173,6 +1228,7 @@ mod tests {
             alert_threshold: 15,
             estimate: None,
             light_taskbar: false,
+            ink: None,
         };
         assert_eq!(format_tooltip(Some(&status)), "Superlight 2 - 84%");
         assert_eq!(format_menu_status(Some(&status)), "Superlight 2 · 84%");
@@ -1208,27 +1264,27 @@ mod tests {
         };
         for theme in TrayBatteryTheme::ALL {
             for (pct, charging) in [(0, false), (10, false), (20, false), (45, false), (84, false), (100, true)] {
-                let rgba = render_battery_rgba(pct, charging, theme, 15, false);
+                let rgba = render_battery_rgba(pct, charging, theme, 15, false, None);
                 assert_eq!(rgba.len(), 32 * 32 * 4);
                 assert_eq!(px_at(&rgba, 0, 0)[3], 0);
             }
         }
         // Classic: 0% has empty interior; 100% fills the full interior; colors match level.
-        assert_eq!(px_at(&render_battery_rgba(0, false, TrayBatteryTheme::Classic, 15, false), 6, 16)[3], 0);
-        assert_eq!(px_at(&render_battery_rgba(10, false, TrayBatteryTheme::Classic, 15, false), 6, 16), [239, 68, 68, 255]);
-        assert_eq!(px_at(&render_battery_rgba(40, false, TrayBatteryTheme::Classic, 15, false), 6, 16), [245, 158, 11, 255]);
-        assert_eq!(px_at(&render_battery_rgba(85, false, TrayBatteryTheme::Classic, 15, false), 6, 16), [34, 197, 94, 255]);
-        assert_eq!(px_at(&render_battery_rgba(100, false, TrayBatteryTheme::Classic, 15, false), 22, 16), [34, 197, 94, 255]);
+        assert_eq!(px_at(&render_battery_rgba(0, false, TrayBatteryTheme::Classic, 15, false, None), 6, 16)[3], 0);
+        assert_eq!(px_at(&render_battery_rgba(10, false, TrayBatteryTheme::Classic, 15, false, None), 6, 16), [239, 68, 68, 255]);
+        assert_eq!(px_at(&render_battery_rgba(40, false, TrayBatteryTheme::Classic, 15, false, None), 6, 16), [245, 158, 11, 255]);
+        assert_eq!(px_at(&render_battery_rgba(85, false, TrayBatteryTheme::Classic, 15, false, None), 6, 16), [34, 197, 94, 255]);
+        assert_eq!(px_at(&render_battery_rgba(100, false, TrayBatteryTheme::Classic, 15, false, None), 22, 16), [34, 197, 94, 255]);
         // Minimal: stays monochrome above 15%, turns red at <= 15%.
-        assert_eq!(px_at(&render_battery_rgba(85, false, TrayBatteryTheme::Minimal, 15, false), 6, 16), [244, 244, 248, 255]);
-        assert_eq!(px_at(&render_battery_rgba(15, false, TrayBatteryTheme::Minimal, 15, false), 6, 16), [239, 68, 68, 255]);
+        assert_eq!(px_at(&render_battery_rgba(85, false, TrayBatteryTheme::Minimal, 15, false, None), 6, 16), [244, 244, 248, 255]);
+        assert_eq!(px_at(&render_battery_rgba(15, false, TrayBatteryTheme::Minimal, 15, false, None), 6, 16), [239, 68, 68, 255]);
         // Percent: plain transparent background (no box/bar), white -> yellow -> red at alert_threshold.
-        let p_high = render_battery_rgba(71, false, TrayBatteryTheme::Percent, 20, false);
+        let p_high = render_battery_rgba(71, false, TrayBatteryTheme::Percent, 20, false, None);
         assert_eq!(px_at(&p_high, 16, 28)[3], 0);
         assert_eq!(px_at(&p_high, 1, 6), [255, 255, 255, 255]);
-        let p_warn = render_battery_rgba(35, false, TrayBatteryTheme::Percent, 20, false);
+        let p_warn = render_battery_rgba(35, false, TrayBatteryTheme::Percent, 20, false, None);
         assert_eq!(px_at(&p_warn, 4, 6), [250, 204, 21, 255]);
-        let p_alert = render_battery_rgba(20, false, TrayBatteryTheme::Percent, 20, false);
+        let p_alert = render_battery_rgba(20, false, TrayBatteryTheme::Percent, 20, false, None);
         assert_eq!(px_at(&p_alert, 4, 6), [239, 68, 68, 255]);
     }
 
@@ -1238,14 +1294,14 @@ mod tests {
             let i = (y * 32 + x) * 4;
             [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
         };
-        let classic = render_battery_rgba(85, false, TrayBatteryTheme::Classic, 15, true);
+        let classic = render_battery_rgba(85, false, TrayBatteryTheme::Classic, 15, true, None);
         assert_eq!(px_at(&classic, 2, 16), [64, 68, 78, 255]);
         assert_eq!(px_at(&classic, 6, 16), [34, 197, 94, 255]);
-        assert_eq!(px_at(&render_battery_rgba(85, false, TrayBatteryTheme::Minimal, 15, true), 6, 16), [40, 42, 50, 255]);
-        assert_eq!(px_at(&render_battery_rgba(10, false, TrayBatteryTheme::Classic, 15, true), 2, 16), [239, 68, 68, 255]);
-        assert_eq!(px_at(&render_battery_rgba(71, false, TrayBatteryTheme::Percent, 20, true), 1, 6), [32, 34, 42, 255]);
-        assert_eq!(px_at(&render_battery_rgba(35, false, TrayBatteryTheme::Percent, 20, true), 4, 6), [180, 120, 0, 255]);
-        assert_eq!(px_at(&render_battery_rgba(85, false, TrayBatteryTheme::Classic, 15, false), 2, 16), [218, 222, 230, 255]);
+        assert_eq!(px_at(&render_battery_rgba(85, false, TrayBatteryTheme::Minimal, 15, true, None), 6, 16), [40, 42, 50, 255]);
+        assert_eq!(px_at(&render_battery_rgba(10, false, TrayBatteryTheme::Classic, 15, true, None), 2, 16), [239, 68, 68, 255]);
+        assert_eq!(px_at(&render_battery_rgba(71, false, TrayBatteryTheme::Percent, 20, true, None), 1, 6), [32, 34, 42, 255]);
+        assert_eq!(px_at(&render_battery_rgba(35, false, TrayBatteryTheme::Percent, 20, true, None), 4, 6), [180, 120, 0, 255]);
+        assert_eq!(px_at(&render_battery_rgba(85, false, TrayBatteryTheme::Classic, 15, false, None), 2, 16), [218, 222, 230, 255]);
     }
 
     #[test]
@@ -1255,22 +1311,22 @@ mod tests {
             [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
         };
         assert_eq!(TrayBatteryTheme::parse("badge"), TrayBatteryTheme::Badge);
-        let dark = render_battery_rgba(69, false, TrayBatteryTheme::Badge, 15, false);
+        let dark = render_battery_rgba(69, false, TrayBatteryTheme::Badge, 15, false, None);
         assert_eq!(px_at(&dark, 2, 16), [244, 244, 248, 255]);
         assert_eq!(px_at(&dark, 30, 16), [128, 132, 142, 255]);
         assert_eq!(px_at(&dark, 8, 8), [24, 24, 28, 255]);
         assert_eq!(px_at(&dark, 22, 8), [24, 24, 28, 255]);
         assert_eq!(px_at(&dark, 0, 6)[3], 0);
-        let light = render_battery_rgba(69, false, TrayBatteryTheme::Badge, 15, true);
+        let light = render_battery_rgba(69, false, TrayBatteryTheme::Badge, 15, true, None);
         assert_eq!(px_at(&light, 2, 16), [40, 42, 50, 255]);
         assert_eq!(px_at(&light, 8, 8), [255, 255, 255, 255]);
         assert_eq!(px_at(&light, 22, 8), [24, 24, 28, 255]);
-        let low = render_battery_rgba(15, false, TrayBatteryTheme::Badge, 15, false);
+        let low = render_battery_rgba(15, false, TrayBatteryTheme::Badge, 15, false, None);
         assert_eq!(px_at(&low, 2, 16), [239, 68, 68, 255]);
         assert_eq!(px_at(&low, 30, 16), [153, 27, 27, 255]);
-        let charging = render_battery_rgba(15, true, TrayBatteryTheme::Badge, 15, false);
+        let charging = render_battery_rgba(15, true, TrayBatteryTheme::Badge, 15, false, None);
         assert_eq!(px_at(&charging, 2, 16), [52, 211, 153, 255]);
-        let native = render_badge_rgba(69, false, 15, false, 1);
+        let native = render_badge_rgba(69, false, 15, false, None, 1);
         assert_eq!(native.len(), 16 * 16 * 4);
         let px16 = |x: usize, y: usize| -> [u8; 4] { let i = (y * 16 + x) * 4; [native[i], native[i + 1], native[i + 2], native[i + 3]] };
         assert_eq!(px16(1, 8), [244, 244, 248, 255]);
