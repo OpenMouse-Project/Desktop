@@ -1032,7 +1032,7 @@ pub fn parse_css_theme(id: &str, css: &str) -> Result<CssTheme, String> {
     let accent = pick(&["accent", "primary"]).unwrap_or(def_accent);
     let accent_fg = pick(&["accent-fg", "accent-foreground", "primary-fg", "primary-foreground"])
         .unwrap_or_else(|| best_contrast_ink(accent));
-    let tray_ink = pick(&["tray-fg"]);
+    let tray_ink = pick(&["tray-fg"]).filter(|c| c.a >= 1.0);
     let danger = pick(&["danger", "error", "red"]);
     let card = pick(&["card", "card-bg", "panel"]);
     let titlebar = pick(&["titlebar", "title-bar"]);
@@ -2646,5 +2646,7 @@ mod tests {
             ],
             [0x11, 0x22, 0x33, 0xff]
         );
+        let translucent = parse_css_theme("tray", ":root { --bg: #123456; --tray-fg: #11223380; }").unwrap();
+        assert!(translucent.tray_ink.is_none());
     }
 }

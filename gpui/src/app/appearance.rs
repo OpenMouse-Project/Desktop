@@ -57,6 +57,7 @@ impl AppView {
                     Some(window),
                     cx,
                 );
+                self.refresh_tray_battery();
             }
             cx.spawn({
                 async move |view, cx| {
@@ -133,6 +134,7 @@ impl AppView {
             None,
             cx,
         );
+        self.refresh_tray_battery();
         // A new wallpaper is a new palette: fade it in, and replay the art's
         // entrance like a theme switch.
         self.theme_seq += 1;

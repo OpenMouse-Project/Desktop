@@ -336,6 +336,16 @@ impl AppView {
             theme: initial_theme,
             ..Settings::load()
         };
+        // Tray ink has no window to apply through on headless autostart;
+        // restore the saved custom theme's tray color before battery
+        // monitoring starts publishing tray status.
+        if let Some(css) = settings
+            .custom_theme
+            .as_deref()
+            .and_then(crate::marketplace::load_installed_theme)
+        {
+            crate::tray::set_tray_ink_color(css.tray_ink);
+        }
         // NOTE: theme application moved out of construction (see `main.rs`):
         // `Theme::change/update` inside the `open_window` build closure runs
         // mid-window-construction and poisoned first render. `wallpaper` is
