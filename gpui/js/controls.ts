@@ -377,7 +377,9 @@ function advanced(s: any, brand: string): Section[] {
     if (s.dpiLedMode != null) {
       const modes: number[] = s.ui?.dpiLighting?.modes ?? [0, 1, 2];
       c.push({ id: "tee.dpiLed", label: "DPI indicator effect", kind: "choice", options: modes.map((m) => ({ value: m, label: m === 0 ? "Off" : m === 1 ? "Steady" : "Breathing" })), current: s.dpiLedMode });
-      if (s.dpiLedBrightness != null && s.ui?.dpiLighting != null) {
+      const bModes: number[] | undefined = s.ui?.dpiLighting?.brightnessModes;
+      const bAllowed = s.dpiLedMode !== 0 && (!Array.isArray(bModes) || bModes.includes(s.dpiLedMode));
+      if (s.dpiLedBrightness != null && s.ui?.dpiLighting != null && bAllowed) {
         const bRange: number[] = s.ui.dpiLighting.brightness ?? [1, 2, 3, 4, 5];
         c.push({ id: "tee.dpiBrightness", label: "DPI indicator brightness", kind: "number", min: bRange[0] ?? 1, max: bRange[bRange.length - 1] ?? 5, step: 1, current: s.dpiLedBrightness });
       }
@@ -875,7 +877,9 @@ function lightingSectionsFor(brand: string, status: any): Section[] {
       options: modes.map((m) => ({ value: m, label: m === 0 ? "Off" : m === 1 ? "Steady" : "Breathing" })),
       current: status.dpiLedMode,
     }];
-    if (status.dpiLedBrightness != null && status.ui?.dpiLighting != null && status.dpiLedMode !== 0) {
+    const bModes: number[] | undefined = status.ui?.dpiLighting?.brightnessModes;
+    const bAllowed = status.dpiLedMode !== 0 && (!Array.isArray(bModes) || bModes.includes(status.dpiLedMode));
+    if (status.dpiLedBrightness != null && status.ui?.dpiLighting != null && bAllowed) {
       const bRange: number[] = status.ui.dpiLighting.brightness ?? [1, 2, 3, 4, 5];
       c.push({ id: "tee.dpiBrightness", label: "DPI indicator brightness", kind: "number", min: bRange[0] ?? 1, max: bRange[bRange.length - 1] ?? 5, step: 1, current: status.dpiLedBrightness });
     }
