@@ -1440,16 +1440,17 @@ fn render_dongle_led_legend(section: &crate::hid::Section, r: &DeviceReadout, cx
     let fg = cx.theme().foreground;
     let muted = cx.theme().muted_foreground;
     let border = cx.theme().border;
-    let battery = r.battery.unwrap_or(100.0);
-    let battery_color = if battery >= 75.0 {
-        hex_color("#42e81b")
-    } else if battery > 25.0 {
-        hex_color("#ead823")
-    } else {
-        hex_color("#f52c17")
-    };
-    let rate_hz = r.polling_hz.map(|hz| hz.round() as u32).unwrap_or(1000);
-    let rate_color = match rate_hz {
+    let battery_color = r.battery.map(|battery| {
+        if battery >= 75.0 {
+            hex_color("#42e81b")
+        } else if battery > 25.0 {
+            hex_color("#ead823")
+        } else {
+            hex_color("#f52c17")
+        }
+    });
+    let rate_hz = r.polling_hz.map(|hz| hz.round() as u32);
+    let rate_color = rate_hz.map(|hz| match hz {
         8000 => hex_color("#00ffff"),
         4000 => hex_color("#00ff00"),
         2000 => hex_color("#ff00ff"),
@@ -1458,7 +1459,7 @@ fn render_dongle_led_legend(section: &crate::hid::Section, r: &DeviceReadout, cx
         250 => hex_color("#0000ff"),
         125 => hex_color("#ff0000"),
         _ => hex_color("#ffa500"),
-    };
+    });
 
     let mut dots_row = h_flex().gap_4().items_center().flex_wrap();
     for slot in 1..=3 {
@@ -1468,6 +1469,7 @@ fn render_dongle_led_legend(section: &crate::hid::Section, r: &DeviceReadout, cx
             .find(|c| c.id == format!("dongle.receiverLed.{slot}"))
             .and_then(|c| c.current.as_u64())
             .unwrap_or(0);
+        let neutral = div().size(px(10.)).rounded_full().bg(Hsla { a: 0.25, ..muted });
         let dot = match mode {
             1 => div()
                 .size(px(10.))
@@ -1475,9 +1477,15 @@ fn render_dongle_led_legend(section: &crate::hid::Section, r: &DeviceReadout, cx
                 .bg(hex_color("#f5b020"))
                 .border_1()
                 .border_color(hex_color("#42e81b")),
-            2 => div().size(px(10.)).rounded_full().bg(battery_color),
-            3 => div().size(px(10.)).rounded_full().bg(rate_color),
-            _ => div().size(px(10.)).rounded_full().bg(Hsla { a: 0.25, ..muted }),
+            2 => match battery_color {
+                Some(color) => div().size(px(10.)).rounded_full().bg(color),
+                None => neutral,
+            },
+            3 => match rate_color {
+                Some(color) => div().size(px(10.)).rounded_full().bg(color),
+                None => neutral,
+            },
+            _ => neutral,
         };
         dots_row = dots_row.child(
             h_flex()
@@ -1490,9 +1498,11 @@ fn render_dongle_led_legend(section: &crate::hid::Section, r: &DeviceReadout, cx
 
     let legend_col = |title: &str, rows: Vec<(&'static str, String, bool)>| {
         let mut col = div().flex().flex_col().flex_1().min_w(px(160.)).gap_1p5();
-        col = col.child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(title.to_string()));
+        let translated_title = crate::i18n::lookup(title).map(str::to_string).unwrap_or_else(|| title.to_string());
+        col = col.child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(translated_title));
         for (hex, label, active) in rows {
             let color = hex_color(hex);
+            let translated_label = crate::i18n::lookup(&label).map(str::to_string).unwrap_or(label);
             let item = h_flex()
                 .gap_2()
                 .items_center()
@@ -1506,7 +1516,7 @@ fn render_dongle_led_legend(section: &crate::hid::Section, r: &DeviceReadout, cx
                         .text_xs()
                         .when(active, |d| d.font_weight(FontWeight::BOLD).text_color(fg))
                         .when(!active, |d| d.text_color(muted))
-                        .child(label),
+                        .child(translated_label),
                 );
             col = col.child(item);
         }
@@ -1532,13 +1542,13 @@ fn render_dongle_led_legend(section: &crate::hid::Section, r: &DeviceReadout, cx
     let rate_col = legend_col(
         "Report rate",
         vec![
-            ("#00ffff", "8000Hz".into(), rate_hz == 8000),
-            ("#00ff00", "4000Hz".into(), rate_hz == 4000),
-            ("#ff00ff", "2000Hz".into(), rate_hz == 2000),
-            ("#ffa500", "1000Hz".into(), rate_hz == 1000),
-            ("#e7e717", "500Hz".into(), rate_hz == 500),
-            ("#0000ff", "250Hz".into(), rate_hz == 250),
-            ("#ff0000", "125Hz".into(), rate_hz == 125),
+            ("#00ffff", "8000Hz".into(), rate_hz == Some(8000)),
+            ("#00ff00", "4000Hz".into(), rate_hz == Some(4000)),
+            ("#ff00ff", "2000Hz".into(), rate_hz == Some(2000)),
+            ("#ffa500", "1000Hz".into(), rate_hz == Some(1000)),
+            ("#e7e717", "500Hz".into(), rate_hz == Some(500)),
+            ("#0000ff", "250Hz".into(), rate_hz == Some(250)),
+            ("#ff0000", "125Hz".into(), rate_hz == Some(125)),
         ],
     );
 

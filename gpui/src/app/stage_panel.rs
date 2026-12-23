@@ -140,13 +140,16 @@ impl AppView {
         let x = find(format!("perf.stage.x.{picked}"));
         let y = find(format!("perf.stage.y.{picked}"));
         let differing = match (x, y) {
-            (Some(xc), Some(yc)) => (self.live_value(xc) - self.live_value(yc)).abs() >= 0.5,
+            (Some(xc), Some(yc)) => xc
+                .current
+                .as_f64()
+                .zip(yc.current.as_f64())
+                .is_some_and(|(xv, yv)| (xv - yv).abs() >= 0.5),
             _ => false,
         };
         let unlinked = self.devices.unlinked_axes || differing;
         if let (Some(xc), Some(yc)) = (x, y) {
             let x_val = self.live_value(xc);
-            let y_live_key = self.live_key(&yc.id);
             let y_id = yc.id.clone();
             let linked_now = !unlinked;
             editor = editor.child(
@@ -159,13 +162,8 @@ impl AppView {
                             .checked(linked_now)
                             .on_change(cx.listener(move |this, linked: &bool, _, cx| {
                                 this.devices.unlinked_axes = !*linked;
-                                if *linked {
-                                    if let Some(yk) = y_live_key.clone() {
-                                        this.slider_live.insert(yk, x_val);
-                                    }
-                                    if differing {
-                                        this.set_control(y_id.clone(), serde_json::json!(x_val), cx);
-                                    }
+                                if *linked && differing {
+                                    this.set_control(y_id.clone(), serde_json::json!(x_val), cx);
                                 }
                                 cx.notify();
                             })),

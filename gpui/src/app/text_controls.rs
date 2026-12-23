@@ -36,6 +36,10 @@ impl AppView {
         let Some(tile) = self.devices.tiles.get(self.devices.selected) else { return };
         let TileStatus::Connected(r) = &tile.status else { return };
         let device = tile.key.as_str();
+        let profile_controls = self
+            .editing_profile()
+            .and_then(|(gid, dev)| self.profile_for(&gid, &dev))
+            .map(|p| p.controls);
         let needs_work = r.tabs.controls().any(|c| {
             let is_stage_dpi = c.id.starts_with("perf.stage.x.") || c.id.starts_with("perf.stage.y.");
             if c.kind != "text" && c.kind != "shortcut" && c.kind != "color" && !is_stage_dpi {
@@ -48,7 +52,13 @@ impl AppView {
                     && k.ends_with(&c.id)
             };
             if is_stage_dpi {
-                let live_val = self.slider_live.get(&format!("{device}/{}", c.id)).copied().or(c.current.as_f64()).unwrap_or(0.0);
+                let live_val = self
+                    .slider_live
+                    .get(&format!("{device}/{}", c.id))
+                    .copied()
+                    .or_else(|| profile_controls.as_ref().and_then(|pc| pc.get(&c.id).and_then(|v| v.as_f64())))
+                    .or(c.current.as_f64())
+                    .unwrap_or(0.0);
                 let current = format!("{live_val:.0}");
                 !self.text_controls.dpi_inputs.iter().any(|(k, (made_with, _, _))| matches_key(k) && *made_with == current)
             } else if c.kind == "shortcut" {
@@ -119,6 +129,7 @@ impl AppView {
                     .slider_live
                     .get(&format!("{device}/{}", c.id))
                     .copied()
+                    .or_else(|| profile_controls.as_ref().and_then(|pc| pc.get(&c.id).and_then(|v| v.as_f64())))
                     .or(c.current.as_f64())
                     .unwrap_or(c.min.unwrap_or(0.0));
                 (c.id.clone(), format!("{live:.0}"), c.min.unwrap_or(0.0), c.max.unwrap_or(f64::MAX), c.step.unwrap_or(1.0))
@@ -133,16 +144,31 @@ impl AppView {
             let state = cx.new(|cx| InputState::new(window, cx).default_value(value));
             let live_key = key.clone();
             let id_sub = id.clone();
+            let current_for_sub = current.clone();
             let sub = cx.subscribe(&state, move |this: &mut Self, state, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
                     let raw = state.read(cx).value().trim().to_string();
-                    if let Ok(parsed) = raw.parse::<f64>() {
-                        let clamped = parsed.clamp(least, most);
+                    if raw == current_for_sub {
+                        return;
+                    }
+                    let parsed = raw.parse::<f64>().ok().filter(|v| v.is_finite());
+                    if let Some(val) = parsed {
+                        let clamped = val.clamp(least, most);
                         let snapped = this
                             .dpi_bounds()
-                            .map_or(((clamped / step).round() * step).clamp(least, most), |b| b.nudge(clamped, 0.0).clamp(least, most));
+                            .and_then(|b| b.snap(clamped, None))
+                            .unwrap_or_else(|| ((clamped / step).round() * step).clamp(least, most));
+                        let snapped_str = format!("{snapped:.0}");
+                        if snapped_str == current_for_sub {
+                            this.text_controls.dpi_inputs.remove(&live_key);
+                            cx.notify();
+                            return;
+                        }
                         this.slider_live.insert(live_key.clone(), snapped);
                         this.set_control(id_sub.clone(), json!(snapped), cx);
+                    } else {
+                        this.text_controls.dpi_inputs.remove(&live_key);
+                        cx.notify();
                     }
                 }
             });

@@ -1331,9 +1331,24 @@ impl AppView {
             let mut sleeping: std::collections::HashSet<String> = std::collections::HashSet::new();
             let mut kicked: std::collections::HashSet<String> = std::collections::HashSet::new();
             let mut last_full = Instant::now();
+            let mut last_open_poll = Instant::now();
             let mut deferred = false;
             loop {
-                let remaining = REFRESH.saturating_sub(last_full.elapsed());
+                let open_active = view
+                    .update(cx, |v: &mut Self, _| {
+                        v.devices.open.is_some()
+                            && v.devices.tab != DeviceTab::Buttons
+                            && v.devices.writing.is_none()
+                            && v.focused_game.is_none()
+                            && v.profile_overrides.is_empty()
+                    })
+                    .unwrap_or(false);
+                let open_wait = if open_active {
+                    Duration::from_secs(3).saturating_sub(last_open_poll.elapsed())
+                } else {
+                    REFRESH
+                };
+                let remaining = REFRESH.saturating_sub(last_full.elapsed()).min(open_wait);
                 let retry = !sleeping.is_empty() || !kicked.is_empty();
                 if !std::mem::take(&mut deferred) && (retry || !remaining.is_zero()) {
                     let wait = async {
@@ -1357,6 +1372,7 @@ impl AppView {
                     kicked.insert(key);
                 }
                 let full_due = last_full.elapsed() >= REFRESH;
+                let open_due = last_open_poll.elapsed() >= Duration::from_secs(3);
                 // Not while the app is writing, or streaming a mouse's travel.
                 // Also not while a game profile is in force: even a battery
                 // re-read opens the receiver and waits on it, and on the X11
@@ -1380,7 +1396,11 @@ impl AppView {
                     } else if full_due {
                         connected
                     } else {
-                        connected.into_iter().filter(|k| sleeping.contains(k) || kicked.contains(k)).collect()
+                        let open_key = v.devices.open.as_deref().filter(|_| open_due && !busy && !in_game);
+                        connected
+                            .into_iter()
+                            .filter(|k| sleeping.contains(k) || kicked.contains(k) || open_key == Some(k.as_str()))
+                            .collect()
                     };
                     let service = v.hid_service();
                     Some((service, keys, in_game || busy))
@@ -1396,6 +1416,9 @@ impl AppView {
                 }
                 if full_due {
                     last_full = Instant::now();
+                }
+                if open_due {
+                    last_open_poll = Instant::now();
                 }
                 if !keys.is_empty() {
                     // Opening the receiver at all can stall it briefly;
@@ -1448,6 +1471,33 @@ impl AppView {
                                 r.battery = readout.battery;
                                 r.charging = readout.charging;
                                 r.full = readout.full;
+                                if readout.dpi.is_some() {
+                                    r.dpi = readout.dpi;
+                                }
+                                if readout.dpi_y.is_some() {
+                                    r.dpi_y = readout.dpi_y;
+                                }
+                                if !keyboard {
+                                    if let Some(fresh_stage) = device.tabs.as_ref().and_then(|tabs| {
+                                        tabs.performance
+                                            .iter()
+                                            .flat_map(|s| s.controls.iter())
+                                            .find(|c| c.id == "perf.dpiStage")
+                                    }) {
+                                        let mut stage_changed = false;
+                                        for section in &mut r.tabs.performance {
+                                            for control in &mut section.controls {
+                                                if control.id == "perf.dpiStage" && control.current != fresh_stage.current {
+                                                    control.current = fresh_stage.current.clone();
+                                                    stage_changed = true;
+                                                }
+                                            }
+                                        }
+                                        if stage_changed && v.devices.open.as_deref() == Some(key.as_str()) {
+                                            v.devices.stage_picked = None;
+                                        }
+                                    }
+                                }
                                 if keyboard {
                                     if let Some(fresh) = device.tabs.as_ref().and_then(|tabs| {
                                         tabs.advanced

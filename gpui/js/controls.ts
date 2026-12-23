@@ -875,11 +875,11 @@ function lightingSectionsFor(brand: string, status: any): Section[] {
       options: modes.map((m) => ({ value: m, label: m === 0 ? "Off" : m === 1 ? "Steady" : "Breathing" })),
       current: status.dpiLedMode,
     }];
-    if (status.dpiLedBrightness != null && status.ui?.dpiLighting != null) {
+    if (status.dpiLedBrightness != null && status.ui?.dpiLighting != null && status.dpiLedMode !== 0) {
       const bRange: number[] = status.ui.dpiLighting.brightness ?? [1, 2, 3, 4, 5];
       c.push({ id: "tee.dpiBrightness", label: "DPI indicator brightness", kind: "number", min: bRange[0] ?? 1, max: bRange[bRange.length - 1] ?? 5, step: 1, current: status.dpiLedBrightness });
     }
-    if (status.dpiLedSpeed != null && status.ui?.dpiLighting != null) {
+    if (status.dpiLedSpeed != null && status.ui?.dpiLighting != null && status.dpiLedMode !== 0) {
       const spRange: number[] = status.ui.dpiLighting.speed ?? [1, 2, 3, 4, 5];
       c.push({ id: "tee.dpiSpeed", label: "DPI indicator speed", kind: "number", min: spRange[0] ?? 1, max: spRange[spRange.length - 1] ?? 5, step: 1, current: status.dpiLedSpeed });
     }
@@ -1018,7 +1018,7 @@ function performanceExtras(brand: string, status: any, caps: DeviceCapabilities)
 
   if (typeof status.turboMode === "boolean") {
     sensor.push({
-      id: "perf.turboMode",
+      id: "gen.set/turboMode/setTurboMode",
       label: brand === "Attack Shark" ? "20K FPS Scan Rate" : "Turbo mode",
       description: "Pins the sensor to its highest frame rate.",
       kind: "toggle",
@@ -1028,7 +1028,7 @@ function performanceExtras(brand: string, status: any, caps: DeviceCapabilities)
 
   if (typeof status.longRangeMode === "boolean") {
     sensor.push({
-      id: "perf.longRangeMode",
+      id: "gen.set/longRangeMode/setLongRangeMode",
       label: brand === "Attack Shark" ? "Long Distance Mode" : "Long-range mode",
       description: "Trades battery for link range on receivers that offer it.",
       kind: "toggle",
@@ -1081,10 +1081,13 @@ export function describeControls(brand: string, status: any, caps: DeviceCapabil
     return [...byTitle.entries()].map(([title, controls]) => ({ title, controls }));
   };
   const lightingSections = lightingSectionsFor(brand, status);
-  const movedLightingTitles = new Set(lightingSections.map((s) => s.title));
+  const movedLightingIds = new Set(lightingSections.flatMap((s) => s.controls.map((c) => c.id)));
+  const withoutMovedLighting = (sections: Section[]) => sections
+    .map((s) => ({ ...s, controls: s.controls.filter((c) => !movedLightingIds.has(c.id)) }))
+    .filter((s) => s.controls.length > 0);
   const tabs = gatherButtons({
     buttons: [...razerAndEgg(brand, status, deviceKey), ...genericButtons(status), ...logitechRemap(status), ...more.buttons],
-    advanced: [...unlisted(advanced(status, brand)).filter((s) => !movedLightingTitles.has(s.title)), ...powerSectionsFor(status, caps), ...hits(status, brand), ...unlisted(extras(status)), ...genericFeatures(status),
+    advanced: [...withoutMovedLighting(unlisted(advanced(status, brand))), ...powerSectionsFor(status, caps), ...hits(status, brand), ...unlisted(extras(status)), ...genericFeatures(status),
       ...keychron.advanced, ...more.advanced, ...deviceInfo(status)],
     performance: mergeSections([...stageSections(status), ...performanceExtras(brand, status, caps), ...keychron.performance, ...more.performance]),
   });
