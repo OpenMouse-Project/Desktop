@@ -1335,6 +1335,26 @@ mod tests {
     }
 
     #[test]
+    fn theme_tray_ink_replaces_primary_ink() {
+        let px_at = |rgba: &[u8], x: usize, y: usize| -> [u8; 4] {
+            let i = (y * 32 + x) * 4;
+            [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
+        };
+        let custom = [18, 52, 86, 255];
+        let minimal = render_battery_rgba(85, false, TrayBatteryTheme::Minimal, 15, false, Some(custom));
+        assert_eq!(px_at(&minimal, 6, 16), custom);
+        let classic = render_battery_rgba(85, false, TrayBatteryTheme::Classic, 15, false, Some(custom));
+        assert_eq!(px_at(&classic, 2, 16), custom);
+        let percent = render_battery_rgba(71, false, TrayBatteryTheme::Percent, 20, false, Some(custom));
+        assert_eq!(px_at(&percent, 1, 6), custom);
+        let badge = render_battery_rgba(69, false, TrayBatteryTheme::Badge, 15, false, Some(custom));
+        assert_eq!(px_at(&badge, 2, 16), custom);
+        assert_eq!(px_at(&badge, 8, 8), [255, 255, 255, 255]);
+        let pill = render_battery_rgba(50, false, TrayBatteryTheme::Pill, 15, false, Some(custom));
+        assert_eq!(px_at(&pill, 29, 16), custom);
+    }
+
+    #[test]
     fn outline_charging_bolt_contrasts_on_both_filled_and_empty_interior() {
         let px_at = |rgba: &[u8], x: usize, y: usize| -> [u8; 4] {
             let i = (y * 32 + x) * 4;
@@ -1344,28 +1364,72 @@ mod tests {
         let dark = [24, 24, 28, 255];
 
         // Minimal on dark taskbar at 29%: bolt sits in empty interior -> white (not dark-on-dark).
-        let min_dark_low = render_battery_rgba(29, true, TrayBatteryTheme::Minimal, 15, false);
+        let min_dark_low = render_battery_rgba(29, true, TrayBatteryTheme::Minimal, 15, false, None);
         assert_eq!(px_at(&min_dark_low, 14, 15), white);
 
         // Minimal on dark taskbar at 50%: fill ends at x=14 -> left bolt pixel is dark on white fill, right is white on empty.
-        let min_dark_mid = render_battery_rgba(50, true, TrayBatteryTheme::Minimal, 15, false);
+        let min_dark_mid = render_battery_rgba(50, true, TrayBatteryTheme::Minimal, 15, false, None);
         assert_eq!(px_at(&min_dark_mid, 12, 15), dark);
         assert_eq!(px_at(&min_dark_mid, 15, 15), white);
 
         // Minimal on dark taskbar at 100%: bolt is dark on white fill.
-        let min_dark_full = render_battery_rgba(100, true, TrayBatteryTheme::Minimal, 15, false);
+        let min_dark_full = render_battery_rgba(100, true, TrayBatteryTheme::Minimal, 15, false, None);
         assert_eq!(px_at(&min_dark_full, 14, 15), dark);
 
         // Minimal on light taskbar at 29% -> dark on empty; at 100% -> white on dark fill.
-        let min_light_low = render_battery_rgba(29, true, TrayBatteryTheme::Minimal, 15, true);
+        let min_light_low = render_battery_rgba(29, true, TrayBatteryTheme::Minimal, 15, true, None);
         assert_eq!(px_at(&min_light_low, 14, 15), dark);
-        let min_light_full = render_battery_rgba(100, true, TrayBatteryTheme::Minimal, 15, true);
+        let min_light_full = render_battery_rgba(100, true, TrayBatteryTheme::Minimal, 15, true, None);
         assert_eq!(px_at(&min_light_full, 14, 15), white);
 
         // Classic on light taskbar at 29%: empty interior gets dark bolt instead of white-on-light.
-        let classic_light_low = render_battery_rgba(29, true, TrayBatteryTheme::Classic, 15, true);
+        let classic_light_low = render_battery_rgba(29, true, TrayBatteryTheme::Classic, 15, true, None);
         assert_eq!(px_at(&classic_light_low, 14, 15), dark);
-        let classic_light_full = render_battery_rgba(100, true, TrayBatteryTheme::Classic, 15, true);
+        let classic_light_full = render_battery_rgba(100, true, TrayBatteryTheme::Classic, 15, true, None);
         assert_eq!(px_at(&classic_light_full, 14, 15), white);
+    }
+
+    #[test]
+    fn theme_tray_ink_light_and_charging_contrast() {
+        let px_at = |rgba: &[u8], x: usize, y: usize| -> [u8; 4] {
+            let i = (y * 32 + x) * 4;
+            [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
+        };
+        let light_custom = [240, 238, 230, 255];
+        let badge = render_battery_rgba(69, false, TrayBatteryTheme::Badge, 15, false, Some(light_custom));
+        assert_eq!(px_at(&badge, 2, 16), light_custom);
+        assert_eq!(px_at(&badge, 8, 8), [24, 24, 28, 255]);
+        let minimal = render_battery_rgba(50, true, TrayBatteryTheme::Minimal, 15, false, Some(light_custom));
+        assert_eq!(px_at(&minimal, 12, 15), [24, 24, 28, 255]);
+        assert_eq!(px_at(&minimal, 15, 15), light_custom);
+        let dark_custom = [18, 52, 86, 255];
+        let minimal_dark = render_battery_rgba(50, true, TrayBatteryTheme::Minimal, 15, false, Some(dark_custom));
+        assert_eq!(px_at(&minimal_dark, 12, 15), [255, 255, 255, 255]);
+        assert_eq!(px_at(&minimal_dark, 15, 15), dark_custom);
+    }
+
+    #[test]
+    fn theme_tray_ink_warning_and_low_colors() {
+        let px_at = |rgba: &[u8], x: usize, y: usize| -> [u8; 4] {
+            let i = (y * 32 + x) * 4;
+            [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
+        };
+        let warn_dark_panel_dark_ink = render_battery_rgba(35, false, TrayBatteryTheme::Percent, 20, false, Some([18, 52, 86, 255]));
+        assert_eq!(px_at(&warn_dark_panel_dark_ink, 4, 6), [250, 204, 21, 255]);
+        let warn_dark_panel_light_ink = render_battery_rgba(35, false, TrayBatteryTheme::Percent, 20, false, Some([240, 238, 230, 255]));
+        assert_eq!(px_at(&warn_dark_panel_light_ink, 4, 6), [250, 204, 21, 255]);
+        let warn_light_panel_light_ink = render_battery_rgba(35, false, TrayBatteryTheme::Percent, 20, true, Some([240, 238, 230, 255]));
+        assert_eq!(px_at(&warn_light_panel_light_ink, 4, 6), [180, 120, 0, 255]);
+        let low = render_battery_rgba(20, false, TrayBatteryTheme::Percent, 20, false, Some([18, 52, 86, 255]));
+        assert_eq!(px_at(&low, 4, 6), [239, 68, 68, 255]);
+    }
+
+    #[test]
+    fn tray_ink_color_stores_and_clears() {
+        let theme = crate::marketplace::parse_css_theme("tray", ":root { --tray-fg: #112233; }").unwrap();
+        set_tray_ink_color(theme.tray_ink);
+        assert_eq!(tray_ink_color(), Some([0x11, 0x22, 0x33, 0xff]));
+        set_tray_ink_color(None);
+        assert_eq!(tray_ink_color(), None);
     }
 }

@@ -2631,4 +2631,20 @@ mod tests {
         let theme = parse_css_theme("unicode", css).unwrap();
         assert_eq!(theme.id, "unicode");
     }
+
+    #[test]
+    fn tray_var_parses() {
+        let css = ":root { --bg: #123456; --tray-fg: #112233; }";
+        let theme = parse_css_theme("tray", &css).unwrap();
+        let rgba = gpui_kit::Rgba::from(theme.tray_ink.unwrap());
+        assert_eq!(
+            [
+                (rgba.r * 255.0).round() as u32,
+                (rgba.g * 255.0).round() as u32,
+                (rgba.b * 255.0).round() as u32,
+                (rgba.a * 255.0).round() as u32,
+            ],
+            [0x11, 0x22, 0x33, 0xff]
+        );
+    }
 }
