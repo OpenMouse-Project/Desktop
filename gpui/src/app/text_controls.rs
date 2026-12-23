@@ -145,7 +145,7 @@ impl AppView {
             let live_key = key.clone();
             let id_sub = id.clone();
             let current_for_sub = current.clone();
-            let sub = cx.subscribe(&state, move |this: &mut Self, state, event: &InputEvent, cx| {
+            let sub = cx.subscribe_in(&state, window, move |this: &mut Self, state, event: &InputEvent, window, cx| {
                 if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
                     let raw = state.read(cx).value().trim().to_string();
                     if raw == current_for_sub {
@@ -160,15 +160,17 @@ impl AppView {
                             .unwrap_or_else(|| ((clamped / step).round() * step).clamp(least, most));
                         let snapped_str = format!("{snapped:.0}");
                         if snapped_str == current_for_sub {
-                            this.text_controls.dpi_inputs.remove(&live_key);
-                            cx.notify();
+                            state.update(cx, |s, cx| s.set_value(current_for_sub.clone(), window, cx));
                             return;
                         }
+                        this.slider_seq += 1;
                         this.slider_live.insert(live_key.clone(), snapped);
+                        if let Some(slider) = this.control_sliders.get(&live_key).cloned() {
+                            slider.update(cx, |s, cx| s.set_value(snapped as f32, window, cx));
+                        }
                         this.set_control(id_sub.clone(), json!(snapped), cx);
                     } else {
-                        this.text_controls.dpi_inputs.remove(&live_key);
-                        cx.notify();
+                        state.update(cx, |s, cx| s.set_value(current_for_sub.clone(), window, cx));
                     }
                 }
             });

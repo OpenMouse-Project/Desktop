@@ -151,6 +151,7 @@ impl AppView {
         if let (Some(xc), Some(yc)) = (x, y) {
             let x_val = self.live_value(xc);
             let y_id = yc.id.clone();
+            let y_live_key = self.live_key(&yc.id);
             let linked_now = !unlinked;
             editor = editor.child(
                 h_flex()
@@ -162,8 +163,15 @@ impl AppView {
                             .checked(linked_now)
                             .on_change(cx.listener(move |this, linked: &bool, _, cx| {
                                 this.devices.unlinked_axes = !*linked;
-                                if *linked && differing {
-                                    this.set_control(y_id.clone(), serde_json::json!(x_val), cx);
+                                if *linked {
+                                    let y_pending = y_live_key
+                                        .as_ref()
+                                        .and_then(|yk| this.slider_live.remove(yk))
+                                        .is_some();
+                                    if differing || y_pending {
+                                        this.slider_seq += 1;
+                                        this.set_control(y_id.clone(), serde_json::json!(x_val), cx);
+                                    }
                                 }
                                 cx.notify();
                             })),
