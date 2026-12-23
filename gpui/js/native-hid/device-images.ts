@@ -383,6 +383,7 @@ function resolveDeviceImageFilename(key: string | null | undefined, displayName:
   if (/\bnape\s*pro\b/i.test(displayName)) return "keychron-nape-pro.png";
   if (/\bko-one\b/i.test(displayName)) return "crdrako-ko-one.png";
   if (/\br5\s*ultra\b/i.test(displayName)) return "attackshark-r5-ultra.png";
+  if (/^(?:attack\s*shark\s+)?v2\s*air$/i.test(displayName.trim())) return "attackshark-v2-air.png";
   if (/\battack\s*shark\s*x11\b/i.test(displayName)) return "attackshark-x11.png";
   if (/\bm[23]k\b/i.test(displayName)) return "zaunkoenig-m3k.png";
   if (/\bmx\s*master\s*3s\b/i.test(displayName)) return "logitech-mx-master-3s.png";

@@ -1232,6 +1232,7 @@ impl AppView {
             DeviceTab::Buttons => Some(&r.tabs.buttons),
             DeviceTab::Advanced => Some(&r.tabs.advanced),
             DeviceTab::Lighting if !r.tabs.keyboard_lighting.is_empty() => Some(&r.tabs.keyboard_lighting),
+            DeviceTab::Lighting if !r.tabs.lighting_sections.is_empty() => Some(&r.tabs.lighting_sections),
             _ => None,
         };
         // The magnetic buttons lead the Buttons tab.
@@ -1309,6 +1310,9 @@ impl AppView {
                         .zip(button_macros.as_ref())
                         .and_then(|(cid, spec)| super::macro_panel::control_target(spec, cid).map(|t| (spec.clone(), t, control.label.clone())));
                     card = card.child(self.render_control_with(control, target, cx));
+                }
+                if section.controls.iter().any(|c| c.id.starts_with("dongle.receiverLed.")) {
+                    card = card.child(divider(cx)).child(render_dongle_led_legend(section, r, cx));
                 }
                 col = col.child(card);
             }
@@ -1430,6 +1434,134 @@ impl AppView {
         }
         col.into_any_element()
     }
+}
+
+fn render_dongle_led_legend(section: &crate::hid::Section, r: &DeviceReadout, cx: &App) -> AnyElement {
+    let fg = cx.theme().foreground;
+    let muted = cx.theme().muted_foreground;
+    let border = cx.theme().border;
+    let battery = r.battery.unwrap_or(100.0);
+    let battery_color = if battery >= 75.0 {
+        hex_color("#42e81b")
+    } else if battery > 25.0 {
+        hex_color("#ead823")
+    } else {
+        hex_color("#f52c17")
+    };
+    let rate_hz = r.polling_hz.map(|hz| hz.round() as u32).unwrap_or(1000);
+    let rate_color = match rate_hz {
+        8000 => hex_color("#00ffff"),
+        4000 => hex_color("#00ff00"),
+        2000 => hex_color("#ff00ff"),
+        1000 => hex_color("#ffa500"),
+        500 => hex_color("#e7e717"),
+        250 => hex_color("#0000ff"),
+        125 => hex_color("#ff0000"),
+        _ => hex_color("#ffa500"),
+    };
+
+    let mut dots_row = h_flex().gap_4().items_center().flex_wrap();
+    for slot in 1..=3 {
+        let mode = section
+            .controls
+            .iter()
+            .find(|c| c.id == format!("dongle.receiverLed.{slot}"))
+            .and_then(|c| c.current.as_u64())
+            .unwrap_or(0);
+        let dot = match mode {
+            1 => div()
+                .size(px(10.))
+                .rounded_full()
+                .bg(hex_color("#f5b020"))
+                .border_1()
+                .border_color(hex_color("#42e81b")),
+            2 => div().size(px(10.)).rounded_full().bg(battery_color),
+            3 => div().size(px(10.)).rounded_full().bg(rate_color),
+            _ => div().size(px(10.)).rounded_full().bg(Hsla { a: 0.25, ..muted }),
+        };
+        dots_row = dots_row.child(
+            h_flex()
+                .gap_2()
+                .items_center()
+                .child(dot)
+                .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(format!("LED {slot}"))),
+        );
+    }
+
+    let legend_col = |title: &str, rows: Vec<(&'static str, String, bool)>| {
+        let mut col = div().flex().flex_col().flex_1().min_w(px(160.)).gap_1p5();
+        col = col.child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(title.to_string()));
+        for (hex, label, active) in rows {
+            let color = hex_color(hex);
+            let item = h_flex()
+                .gap_2()
+                .items_center()
+                .px_1p5()
+                .py_0p5()
+                .rounded_sm()
+                .when(active, |d| d.border_1().border_color(color).bg(Hsla { a: 0.12, ..fg }))
+                .child(div().w(px(6.)).h(px(12.)).rounded_full().bg(color))
+                .child(
+                    div()
+                        .text_xs()
+                        .when(active, |d| d.font_weight(FontWeight::BOLD).text_color(fg))
+                        .when(!active, |d| d.text_color(muted))
+                        .child(label),
+                );
+            col = col.child(item);
+        }
+        col
+    };
+
+    let quality_col = legend_col(
+        "Connection quality",
+        vec![
+            ("#42e81b", "Good".into(), false),
+            ("#f5b020", "Normal".into(), false),
+            ("#f52c17", "Poor".into(), false),
+        ],
+    );
+    let battery_col = legend_col(
+        "Mouse battery level",
+        vec![
+            ("#42e81b", "100%".into(), false),
+            ("#ead823", "75%".into(), false),
+            ("#f52c17", "25%".into(), false),
+        ],
+    );
+    let rate_col = legend_col(
+        "Report rate",
+        vec![
+            ("#00ffff", "8000Hz".into(), rate_hz == 8000),
+            ("#00ff00", "4000Hz".into(), rate_hz == 4000),
+            ("#ff00ff", "2000Hz".into(), rate_hz == 2000),
+            ("#ffa500", "1000Hz".into(), rate_hz == 1000),
+            ("#e7e717", "500Hz".into(), rate_hz == 500),
+            ("#0000ff", "250Hz".into(), rate_hz == 250),
+            ("#ff0000", "125Hz".into(), rate_hz == 125),
+        ],
+    );
+
+    div()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .pt_1()
+        .child(dots_row)
+        .child(
+            div()
+                .pt_2()
+                .border_t_1()
+                .border_color(Hsla { a: 0.45, ..border })
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .gap_4()
+                .child(quality_col)
+                .child(battery_col)
+                .child(rate_col),
+        )
+        .into_any_element()
 }
 
 #[cfg(test)]

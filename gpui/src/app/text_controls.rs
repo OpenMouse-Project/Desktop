@@ -5,7 +5,7 @@ use super::receiver_panel::combination;
 use super::*;
 use crate::hid::ControlSpec;
 use gpui_kit::component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState};
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use serde_json::json;
 use std::collections::HashMap;
 
@@ -23,6 +23,8 @@ pub(super) struct TextControls {
     heard: Option<(String, String)>,
     /// Staged dongle visual slots (0 = Main, 1..6 = Random 1..5), by `<device>/<control id>`.
     pub(super) image_slots: HashMap<String, [Option<std::path::PathBuf>; 6]>,
+    /// Editable numeric DPI inputs for stage X/Y sliders, by `<device>/<control id>`.
+    pub(super) dpi_inputs: HashMap<String, (String, Entity<InputState>, Subscription)>,
 }
 
 impl AppView {
@@ -35,7 +37,8 @@ impl AppView {
         let TileStatus::Connected(r) = &tile.status else { return };
         let device = tile.key.as_str();
         let needs_work = r.tabs.controls().any(|c| {
-            if c.kind != "text" && c.kind != "shortcut" && c.kind != "color" {
+            let is_stage_dpi = c.id.starts_with("perf.stage.x.") || c.id.starts_with("perf.stage.y.");
+            if c.kind != "text" && c.kind != "shortcut" && c.kind != "color" && !is_stage_dpi {
                 return false;
             }
             let matches_key = |k: &String| {
@@ -44,7 +47,11 @@ impl AppView {
                     && k.as_bytes()[device.len()] == b'/'
                     && k.ends_with(&c.id)
             };
-            if c.kind == "shortcut" {
+            if is_stage_dpi {
+                let live_val = self.slider_live.get(&format!("{device}/{}", c.id)).copied().or(c.current.as_f64()).unwrap_or(0.0);
+                let current = format!("{live_val:.0}");
+                !self.text_controls.dpi_inputs.iter().any(|(k, (made_with, _, _))| matches_key(k) && *made_with == current)
+            } else if c.kind == "shortcut" {
                 !self.text_controls.listening.keys().any(matches_key)
             } else if c.kind == "color" {
                 let current = c.current.as_str().unwrap_or_default();
@@ -102,6 +109,44 @@ impl AppView {
                 let state = cx.new(|cx| InputState::new(window, cx).default_value(value));
                 self.text_controls.names.insert(key, (current, state));
             }
+        }
+        let stage_specs: Vec<_> = r
+            .tabs
+            .controls()
+            .filter(|c| c.id.starts_with("perf.stage.x.") || c.id.starts_with("perf.stage.y."))
+            .map(|c| {
+                let live = self
+                    .slider_live
+                    .get(&format!("{device}/{}", c.id))
+                    .copied()
+                    .or(c.current.as_f64())
+                    .unwrap_or(c.min.unwrap_or(0.0));
+                (c.id.clone(), format!("{live:.0}"), c.min.unwrap_or(0.0), c.max.unwrap_or(f64::MAX), c.step.unwrap_or(1.0))
+            })
+            .collect();
+        for (id, current, least, most, step) in stage_specs {
+            let key = format!("{device}/{id}");
+            if self.text_controls.dpi_inputs.get(&key).is_some_and(|(made_with, _, _)| *made_with == current) {
+                continue;
+            }
+            let value = current.clone();
+            let state = cx.new(|cx| InputState::new(window, cx).default_value(value));
+            let live_key = key.clone();
+            let id_sub = id.clone();
+            let sub = cx.subscribe(&state, move |this: &mut Self, state, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                    let raw = state.read(cx).value().trim().to_string();
+                    if let Ok(parsed) = raw.parse::<f64>() {
+                        let clamped = parsed.clamp(least, most);
+                        let snapped = this
+                            .dpi_bounds()
+                            .map_or(((clamped / step).round() * step).clamp(least, most), |b| b.nudge(clamped, 0.0).clamp(least, most));
+                        this.slider_live.insert(live_key.clone(), snapped);
+                        this.set_control(id_sub.clone(), json!(snapped), cx);
+                    }
+                }
+            });
+            self.text_controls.dpi_inputs.insert(key, (current, state, sub));
         }
     }
 

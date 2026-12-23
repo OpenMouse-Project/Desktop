@@ -716,6 +716,15 @@ impl AppView {
     /// Writes one Buttons/Advanced control (always immediate, as in the Tauri
     /// app) and shows the value that was sent once the mouse accepts it.
     pub(super) fn set_control(&mut self, id: String, value: serde_json::Value, cx: &mut Context<Self>) {
+        let id = if !self.devices.unlinked_axes {
+            if let Some(idx) = id.strip_prefix("perf.stage.x.") {
+                format!("perf.stage.both.{idx}")
+            } else {
+                id
+            }
+        } else {
+            id
+        };
         if id.starts_with("x.lg.") && self.editing_profile().is_some() {
             self.show_toast("This acts on the mouse right away, so a game profile can't keep it.", true, cx);
             return;

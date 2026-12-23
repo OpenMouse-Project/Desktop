@@ -486,6 +486,8 @@ pub struct Tabs {
     pub receiver: Vec<Section>,
     #[serde(rename = "keyboardLighting", default)]
     pub keyboard_lighting: Vec<Section>,
+    #[serde(rename = "lightingSections", default)]
+    pub lighting_sections: Vec<Section>,
     /// The macro editor, where the mouse has one.
     #[serde(default)]
     pub macros: Option<MacroPanel>,
@@ -566,7 +568,7 @@ pub struct MagneticPanel {
 impl Tabs {
     /// Every control on every tab.
     pub fn controls(&self) -> impl Iterator<Item = &ControlSpec> {
-        [&self.performance, &self.buttons, &self.advanced, &self.receiver, &self.keyboard_lighting]
+        [&self.performance, &self.buttons, &self.advanced, &self.receiver, &self.keyboard_lighting, &self.lighting_sections]
             .into_iter()
             .flatten()
             .flat_map(|section| &section.controls)
@@ -580,6 +582,7 @@ impl Tabs {
             .chain(self.advanced.iter_mut())
             .chain(self.receiver.iter_mut())
             .chain(self.keyboard_lighting.iter_mut())
+            .chain(self.lighting_sections.iter_mut())
             .flat_map(|section| &mut section.controls)
     }
 }

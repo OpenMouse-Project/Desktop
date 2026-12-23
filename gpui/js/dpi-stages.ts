@@ -194,11 +194,19 @@ export async function writeStage(info: HidInterfaceInfo, status: any, id: string
     status.eggCpiStages[index] = level;
     return level[rest[0]!];
   }
-  const axis = rest[0] as "x" | "y";
+  const axis = rest[0] as "x" | "y" | "both";
   const next = dpi();
   const hasY = Boolean(support.axes) && numbers(status.dpiStagesY);
   if (!hasY) {
     await callClientMethod(info, "setDpiStageValue", index, next);
+  } else if (axis === "both") {
+    if (support.axes === "setDpiStageAxis") {
+      await callClientMethod(info, "setDpiStageAxis", index, next, "x");
+      await callClientMethod(info, "setDpiStageAxis", index, next, "y");
+    } else {
+      await callClientMethod(info, support.axes!, index, next, next);
+    }
+    status.dpiStagesY[index] = next;
   } else if (support.axes === "setDpiStageAxis") {
     await callClientMethod(info, "setDpiStageAxis", index, next, axis);
   } else {
