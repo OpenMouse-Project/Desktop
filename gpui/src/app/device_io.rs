@@ -723,8 +723,18 @@ impl AppView {
         let TileStatus::Connected(r) = &tile.status else { return false };
         let x_id = format!("perf.stage.x.{idx}");
         let y_id = format!("perf.stage.y.{idx}");
-        let x = r.tabs.controls().find(|c| c.id == x_id).and_then(|c| c.current.as_f64());
-        let y = r.tabs.controls().find(|c| c.id == y_id).and_then(|c| c.current.as_f64());
+        let profile_controls = self
+            .editing_profile()
+            .and_then(|(gid, dev)| self.profile_for(&gid, &dev))
+            .map(|p| p.controls);
+        let x = profile_controls
+            .as_ref()
+            .and_then(|pc| pc.get(&x_id).and_then(|v| v.as_f64()))
+            .or_else(|| r.tabs.controls().find(|c| c.id == x_id).and_then(|c| c.current.as_f64()));
+        let y = profile_controls
+            .as_ref()
+            .and_then(|pc| pc.get(&y_id).and_then(|v| v.as_f64()))
+            .or_else(|| r.tabs.controls().find(|c| c.id == y_id).and_then(|c| c.current.as_f64()));
         x.zip(y).is_some_and(|(xv, yv)| (xv - yv).abs() >= 0.5)
     }
 
