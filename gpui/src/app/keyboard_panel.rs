@@ -323,7 +323,10 @@ impl AppView {
                     Err(_) => Err("device runtime stopped".to_string()),
                 };
                 if let Err(error) = result {
-                    v.keyboard.recovery_error = None;
+                    let write_error = if recovering { v.keyboard.recovery_error.take() } else { None };
+                    if !recovering {
+                        v.keyboard.recovery_error = None;
+                    }
                     match op {
                         "setActuation" => {
                             if let Some(layer) = v.keyboard.board.as_ref().map(|b| b.layer) {
@@ -340,7 +343,7 @@ impl AppView {
                         }
                         _ => {}
                     }
-                    v.keyboard.error = Some(error);
+                    v.keyboard.error = Some(write_error.unwrap_or(error));
                 } else if recovering && !v.keyboard.busy {
                     // Both recovery reads finished; keep the original write error visible.
                     v.keyboard.error = v.keyboard.recovery_error.take();
@@ -348,7 +351,11 @@ impl AppView {
                 if !v.keyboard.busy && v.keyboard.lights.is_some() {
                     if let Some(rgb) = v.keyboard.pending_rgb.take() {
                         if v.keyboard.lights.as_ref().and_then(|l| l.rgb) != Some(rgb) {
+                            let preserved_error = v.keyboard.error.clone();
                             v.send_rgb(rgb, cx);
+                            if v.keyboard.busy && v.keyboard.error.is_none() {
+                                v.keyboard.error = preserved_error;
+                            }
                         }
                     }
                 }

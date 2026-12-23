@@ -809,6 +809,14 @@ impl AppView {
                                 r.tabs = tabs;
                             }
                         }
+                        if matches!(id.as_str(), "aula.hfd.pair.ad" | "aula.hfd.pair.ws")
+                            && v.devices.open.as_deref() == Some(key.as_str())
+                        {
+                            v.keyboard.drop_board();
+                            if matches!(v.devices.tab, DeviceTab::Actuation | DeviceTab::Keys) {
+                                v.load_keyboard_tab(v.devices.tab, cx);
+                            }
+                        }
                         if id == "mchose.kb.calibrate" {
                             v.follow_calibration(key.clone(), cx);
                         }

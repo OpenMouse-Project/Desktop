@@ -647,11 +647,15 @@ function describeHfdLighting(lighting: AulaHfdLightingState, memory: string) {
   };
 }
 
-async function readHfdLights(client: any) {
+function hfdMemoryKey(client: any, scope?: string): string {
+  return scope ?? String(client.device.productId);
+}
+
+async function readHfdLights(client: any, scope?: string) {
   const status = await client.readStatus();
   const lighting: AulaHfdLightingState | null = status.aulaHfd?.lighting ?? null;
   if (!lighting) throw new Error("The keyboard did not report its lighting.");
-  return describeHfdLighting(lighting, String(client.device.productId));
+  return describeHfdLighting(lighting, hfdMemoryKey(client, scope));
 }
 
 function quantizeHfdBrightness(wantedPct: number, currentLevel?: number): number {
@@ -664,7 +668,7 @@ function quantizeHfdBrightness(wantedPct: number, currentLevel?: number): number
   return currentLevel;
 }
 
-async function setHfdLights(client: any, wanted: any) {
+async function setHfdLights(client: any, wanted: any, scope?: string) {
   const rgb: unknown[] = Array.isArray(wanted.rgb) ? wanted.rgb : [];
   const effect = Number(wanted.effect);
   if (
@@ -677,7 +681,7 @@ async function setHfdLights(client: any, wanted: any) {
     throw new RangeError("That lighting value is out of range.");
   }
   const [red, green, blue] = rgb as number[];
-  const memory = String(client.device.productId);
+  const memory = hfdMemoryKey(client, scope);
   const status = await client.readStatus();
   const brightness = quantizeHfdBrightness(wanted.brightness, status.aulaHfd?.lighting?.brightness);
   const confirmed: AulaHfdLightingState = await client.setLighting({
@@ -716,7 +720,7 @@ async function readHfdKeyColours(client: any) {
   };
 }
 
-async function setHfdKeyColours(client: any, args: any) {
+async function setHfdKeyColours(client: any, args: any, scope?: string) {
   const rgb: unknown[] = Array.isArray(args.rgb) ? args.rgb : [];
   const slots: unknown[] = Array.isArray(args.keys) ? args.keys : [];
   if (
@@ -740,7 +744,7 @@ async function setHfdKeyColours(client: any, args: any) {
       const c = writtenMap.get(col) ?? { red, green, blue };
       return { col, colour: [c.red, c.green, c.blue] };
     }),
-    lights: describeHfdLighting(lighting, String(client.device.productId)),
+    lights: describeHfdLighting(lighting, hfdMemoryKey(client, scope)),
   };
 }
 
@@ -1166,13 +1170,13 @@ export async function writeAulaKeyboard(client: any, action: string, value: unkn
   throw new Error(`Unknown AULA keyboard control ${id}.`);
 }
 
-export async function aulaOp(client: any, op: string, args: any): Promise<unknown> {
+export async function aulaOp(client: any, op: string, args: any, scope?: string): Promise<unknown> {
   const hfd = isAulaHfdClient(client);
   switch (op) {
     case "lighting":
-      return hfd ? readHfdLights(client) : readLights(client);
+      return hfd ? readHfdLights(client, scope) : readLights(client);
     case "setLighting":
-      return hfd ? setHfdLights(client, args) : setLights(client, args);
+      return hfd ? setHfdLights(client, args, scope) : setLights(client, args);
     case "keys":
       return hfd ? readHfdKeys(client, args?.layer) : readKeys(client, args?.layer);
     case "setKey":
@@ -1184,7 +1188,7 @@ export async function aulaOp(client: any, op: string, args: any): Promise<unknow
     case "keyColours":
       return hfd ? readHfdKeyColours(client) : readKeyColours(client);
     case "setKeyColours":
-      return hfd ? setHfdKeyColours(client, args) : setKeyColours(client, args);
+      return hfd ? setHfdKeyColours(client, args, scope) : setKeyColours(client, args);
     default:
       throw new Error(`Unknown keyboard operation ${op}`);
   }

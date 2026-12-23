@@ -332,3 +332,16 @@ test("HFD SOCD display validates both slots, swaps reversed priority, and preser
   const matrix = await client.readKeyMatrix("main");
   assert.deepEqual(matrix.find((b) => b.slot === 49), { slot: 49, kind: "keyboard", hidUsage: 0x05, modMask: 0 });
 });
+
+test("HFD remembered lighting effect is scoped per physical device", async () => {
+  const boardA = createFakeHfdClient();
+  const boardB = createFakeHfdClient();
+  await aulaOp(boardA, "setLighting", {
+    on: false, effect: 5, brightness: 60, speed: 2, rainbow: false, rgb: [255, 0, 0],
+  }, "dev-a|tok-a");
+  await aulaOp(boardB, "lighting", {}, "dev-b|tok-b");
+
+  const readA = await aulaOp(boardA, "lighting", {}, "dev-a|tok-a") as any;
+  assert.equal(readA.on, false);
+  assert.equal(readA.effect, 5);
+});
