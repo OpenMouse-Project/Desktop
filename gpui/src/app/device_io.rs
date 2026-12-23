@@ -63,13 +63,35 @@ impl AppView {
         self.devices.error = None;
         cx.notify();
         let service = self.hid_service();
+        let udev_generation = self.udev_generation;
         cx.spawn(async move |view, cx| {
-            let blocked = crate::hid_access::blocked_devices();
-            let _ = view.update(cx, |v: &mut Self, _| {
+            let (blocked, outdated) = cx
+                .background_executor()
+                .spawn(async {
+                    (
+                        crate::hid_access::blocked_devices(),
+                        crate::hid_access::rule_needs_update(),
+                    )
+                })
+                .await;
+            let _ = view.update(cx, |v: &mut Self, cx| {
+                if v.udev_generation != udev_generation {
+                    return;
+                }
+                let newly_blocked =
+                    !blocked.is_empty() && blocked.iter().any(|b| !v.hid_blocked.contains(b));
                 v.hid_blocked = blocked;
-                if v.hid_blocked.is_empty() && matches!(v.udev_fix, UdevFix::Failed { .. }) {
+                v.udev_outdated = outdated;
+                if newly_blocked {
+                    v.udev_prompt_dismissed = false;
+                }
+                if v.hid_blocked.is_empty()
+                    && !v.udev_outdated
+                    && matches!(v.udev_fix, UdevFix::Failed { .. })
+                {
                     v.udev_fix = UdevFix::Idle;
                 }
+                cx.notify();
             });
             let listed = service.list_candidates().await;
             let candidates = match listed {
@@ -357,14 +379,31 @@ impl AppView {
     }
 
     fn retry_receiver(&mut self, key: String, cx: &mut Context<Self>) {
+        enum Retry { Stop, Wait, Probe }
         let service = self.hid_service();
         cx.spawn(async move |view, cx| {
             let executor = cx.background_executor().clone();
             loop {
                 crate::activity::ACTIVITY.sleep(&executor, Duration::from_secs(5), Duration::from_secs(15)).await;
-                let still = view.update(cx, |v: &mut Self, _| v.devices.ignored_keys.contains(&key));
-                if !matches!(still, Ok(true)) {
-                    return;
+                let state = view.update(cx, |v: &mut Self, _| {
+                    if !v.devices.ignored_keys.contains(&key) {
+                        return Retry::Stop;
+                    }
+                    let tiles: Vec<(&str, bool, bool)> = v
+                        .devices
+                        .tiles
+                        .iter()
+                        .map(|t| (t.key.as_str(), t.keyboard, matches!(t.status, TileStatus::Connected(_))))
+                        .collect();
+                    if should_wait_receiver_retry(&key, &tiles) {
+                        return Retry::Wait;
+                    }
+                    Retry::Probe
+                });
+                match state {
+                    Ok(Retry::Probe) => {}
+                    Ok(Retry::Wait) => continue,
+                    _ => return,
                 }
                 match service.connect(&key).await {
                     Ok(Ok(_)) => {
@@ -1348,7 +1387,7 @@ impl AppView {
     }
 
     /// Every connected mouse with its readout, in list order. Keyboards are left
-    /// out: game profiles, presence and battery history are for mice.
+    /// out: game profiles and presence are for mice.
     pub(super) fn connected_devices(&self) -> Vec<(String, &DeviceReadout)> {
         self.devices
             .tiles
@@ -1360,6 +1399,40 @@ impl AppView {
             })
             .collect()
     }
+
+    /// Every connected device (mice and wireless keyboards) with its readout,
+    /// used by battery sampling, periodic refresh, and battery alerts.
+    pub(super) fn connected_battery_devices(&self) -> Vec<(String, &DeviceReadout)> {
+        self.devices
+            .tiles
+            .iter()
+            .filter_map(|t| match &t.status {
+                TileStatus::Connected(r) => Some((t.key.clone(), r)),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+/// A mouse sharing a receiver function with a connected keyboard must still be
+/// probed so it recovers when it wakes, and an independent second receiver of
+/// the same VID:PID must also keep probing. Wait only for a phantom mouse
+/// candidate on a keyboard function while another mouse of the same VID:PID
+/// already answers.
+///
+/// `tiles` is `(key, is_keyboard, is_connected)`.
+fn should_wait_receiver_retry(key: &str, tiles: &[(&str, bool, bool)]) -> bool {
+    let base = key.split(['#', '/']).next().unwrap_or(key);
+    let keyboard_key = format!("{key}/keyboard");
+    let has_keyboard_on_this_key = tiles
+        .iter()
+        .any(|&(k, keyboard, connected)| keyboard && connected && k == keyboard_key);
+    if !has_keyboard_on_this_key {
+        return false;
+    }
+    tiles.iter().any(|&(k, keyboard, connected)| {
+        !keyboard && connected && k != key && k.split(['#', '/']).next() == Some(base)
+    })
 }
 
 /// True when a write failed at the transport/open layer (timeout, USB
@@ -1436,7 +1509,27 @@ fn setting_name(action: &str) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{asleep, is_sleep_timeout_error, is_transport_failure, writes_into_profile};
+    use super::{
+        asleep, is_sleep_timeout_error, is_transport_failure, should_wait_receiver_retry, writes_into_profile,
+    };
+
+    #[test]
+    fn receiver_retry_waits_only_for_keyboard_function_with_sibling_mouse() {
+        // Multi-function receiver: keyboard on fam2, mouse already connected on fam1 -> wait.
+        let split = [
+            ("046d:c547#fam1", false, true),
+            ("046d:c547#fam2/keyboard", true, true),
+        ];
+        assert!(should_wait_receiver_retry("046d:c547#fam2", &split));
+
+        // Shared single-function receiver: keyboard connected, no sibling mouse -> keep probing.
+        let shared = [("046d:c547/keyboard", true, true)];
+        assert!(!should_wait_receiver_retry("046d:c547", &shared));
+
+        // Two independent receivers of the same VID:PID, no keyboard on the sleeping one -> keep probing.
+        let two_mice = [("046d:c547#fam1", false, true)];
+        assert!(!should_wait_receiver_retry("046d:c547#fam2", &two_mice));
+    }
 
     #[test]
     fn a_live_write_on_an_onboard_mouse_with_no_stored_profiles_is_not_a_profile_write() {

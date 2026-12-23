@@ -270,6 +270,15 @@ export function createCandidateClient(
   return client;
 }
 
+export function displayBrand(info: HidInterfaceInfo, candidate: BrandedCandidate): string {
+  try {
+    const client = candidate.create(new TauriHidDevice(info, candidate.preferredCollection));
+    return (client as { deviceBrand?: () => string } | null)?.deviceBrand?.() || candidate.brand;
+  } catch {
+    return candidate.brand;
+  }
+}
+
 /** Drop all retained driver instances for an interface (on disconnect / transport loss). */
 export function dropRetainedClients(interfaceKey: string): void {
   for (const [cacheKey, entry] of retainedClients) {

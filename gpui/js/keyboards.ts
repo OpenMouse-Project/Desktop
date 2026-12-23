@@ -12,7 +12,6 @@ import { WUQUE_FEATURES, wuqueOp } from "./keyboard-wuque";
 import { VIA_FEATURES, viaMacroOp, viaMacroPanel, viaOp, viaSections, viaWrite } from "./keyboard-via";
 import { isMchoseKeyboardControl, MCHOSE_FEATURES, mchoseOp, mchoseSections, writeMchoseKeyboard } from "./keyboard-mchose";
 import { AULA_FEATURES, aulaLightingSections, aulaOp, aulaSections, isAulaKeyboardControl, writeAulaKeyboard } from "./keyboard-aula";
-import { AULA_HFD_FEATURES, aulaHfdOp, aulaHfdSections, isAulaHfdClient, isAulaHfdKeyboardControl, writeAulaHfdKeyboard } from "./keyboard-aula-hfd";
 import { DEVICE_DRIVERS, type DeviceDriver } from "@openmouse/keyboard-protocol/drivers/registry";
 import { SUPPORTED_HID_FILTERS } from "@openmouse/keyboard-protocol/drivers/vendors";
 import { listHidInterfaces, TauriHidDevice, type HidInterfaceInfo } from "./native-hid/tauri-hid-device";
@@ -81,9 +80,10 @@ async function sharedReceiverKeyboard(info: HidInterfaceInfo, listed: string | u
         ? await client.identify()
         : await client.readStatus().then((status: any) => ({ productId: status.logitech?.productId, name: status.name }));
       // C541's validated G915 can report any of its three transport IDs.
+      // C547 carries the G915 X TKL (0x40b6) and the PRO X TKL (0xb382, 0x40b0, 0xc352).
       const supported = info.productId === 0xc541
         ? [0xb354, 0x407c, 0xc33e].includes(identity?.productId)
-        : identity?.productId === 0x40b6;
+        : [0xb382, 0x40b0, 0xc352, 0x40b6].includes(identity?.productId);
       return supported ? identity.name as string : undefined;
     });
     if (name) receiverKeyboards.set(info.key, { name, at: Date.now(), connectionToken: info.connectionToken });
@@ -229,6 +229,53 @@ async function writeSharedKeyboard(client: any, action: string, value: unknown):
   }
 }
 
+function batteryStateLabel(status: unknown): string | undefined {
+  switch (status) {
+    case "charging":
+    case "charging-slow":
+      return "Charging";
+    case "charging-nearly-full":
+      return "Almost full";
+    case "full":
+      return "Full";
+    case "discharging":
+      return "Discharging";
+    default:
+      return undefined;
+  }
+}
+
+function batterySummary(battery: any): string | null {
+  if (!battery || typeof battery !== "object") return null;
+  const parts: string[] = [];
+  if (typeof battery.percent === "number") parts.push(`${Math.round(battery.percent)}%`);
+  if (typeof battery.level === "string") parts.push(battery.level);
+  if (typeof battery.status === "string") parts.push(battery.status.replace(/-/g, " "));
+  if (typeof battery.voltageMv === "number") parts.push(`${(battery.voltageMv / 1000).toFixed(2)} V`);
+  return parts.length ? parts.join(" · ") : null;
+}
+
+function keyboardBatteryFields(status: any): Record<string, unknown> {
+  const battery = status.logitech?.battery ?? status.battery;
+  if (battery && typeof battery === "object") {
+    const percent = typeof battery.percent === "number" ? battery.percent : null;
+    const state = batteryStateLabel(battery.status);
+    if (percent != null || state) {
+      return {
+        ...(percent != null ? { batteryPercent: percent } : {}),
+        ...(state ? { batteryState: state } : {}),
+      };
+    }
+  }
+  if (status.aula?.battery) {
+    return {
+      batteryPercent: status.aula.battery.percent,
+      batteryState: status.aula.battery.full ? "Full" : status.aula.battery.charging ? "Charging" : "Discharging",
+    };
+  }
+  return {};
+}
+
 /** A board's status in the shape the app's pages read. */
 export function describeKeyboard(key: string, brand: string, status: any) {
   const info = status.wuque?.device?.info;
@@ -239,6 +286,17 @@ export function describeKeyboard(key: string, brand: string, status: any) {
     ["Layout", status.layout],
     ["Active profile", status.activeProfile == null ? null : String(Number(status.activeProfile) + 1 || status.activeProfile)],
   ];
+  const logitech = status.logitech;
+  if (logitech) {
+    facts.push(["Battery", batterySummary(logitech.battery)]);
+    facts.push(["Connection", [status.connectionType, status.connectionDetail].filter(Boolean).join(" · ")]);
+    facts.push(["Firmware", logitech.firmware]);
+    facts.push(["Polling rate", typeof status.pollingRateHz === "number" ? `${status.pollingRateHz} Hz` : null]);
+    facts.push(["Product ID", typeof logitech.productId === "number" ? `0x${logitech.productId.toString(16).toUpperCase().padStart(4, "0")}` : null]);
+    facts.push(["Receiver ID", typeof logitech.receiverProductId === "number" ? `0x${logitech.receiverProductId.toString(16).toUpperCase().padStart(4, "0")}` : null]);
+    facts.push(["Unit ID", logitech.unitId]);
+    facts.push(["Transport", logitech.transport?.length ? logitech.transport.join(", ") : null]);
+  }
   if (status.via) {
     facts.push(["VIA protocol", String(status.via.protocolVersion)]);
     facts.push(["Layers", status.via.layerCount == null ? null : String(status.via.layerCount)]);
@@ -258,11 +316,8 @@ export function describeKeyboard(key: string, brand: string, status: any) {
     status: {
       ...status,
       firmware: version ? [version] : status.firmware ?? [],
-      ...(status.aula?.battery ? {
-        batteryPercent: status.aula.battery.percent,
-        batteryState: status.aula.battery.full ? "Full" : status.aula.battery.charging ? "Charging" : "Discharging",
-      } : {}),
-      keyboardFeatures: brand === "Wuque Studio" ? WUQUE_FEATURES : brand === "VIA" ? VIA_FEATURES : brand === "MCHOSE" ? MCHOSE_FEATURES : brand === "AULA" ? (status.aulaHfd ? AULA_HFD_FEATURES : status.aula ? AULA_FEATURES : null) : brand === "Keychron" ? KEYCHRON_FEATURES : brand === "SteelSeries" ? steelseriesFeatures(status) : brand === "Wooting" ? wootingFeatures(status) : null,
+      ...keyboardBatteryFields(status),
+      keyboardFeatures: brand === "Wuque Studio" ? WUQUE_FEATURES : brand === "VIA" ? VIA_FEATURES : brand === "MCHOSE" ? MCHOSE_FEATURES : brand === "AULA" ? (status.aulaHfd || status.aula ? AULA_FEATURES : null) : brand === "Keychron" ? KEYCHRON_FEATURES : brand === "SteelSeries" ? steelseriesFeatures(status) : brand === "Wooting" ? wootingFeatures(status) : null,
     },
     controls: null,
     tabs: {
@@ -290,7 +345,7 @@ export async function connectKeyboard(info: KeyboardInterface) {
     const brandSections = status.logitech?.onboardMemory
       ? await logitechKeyboardSections(client, info.key, status.logitech)
       : brand === "MCHOSE" ? await mchoseSections(client)
-      : brand === "AULA" ? (status.aulaHfd ? await aulaHfdSections(client, status) : aulaSections(status)) : [];
+      : brand === "AULA" ? await aulaSections(status, client) : [];
     const sections = brandSections.length || brand === "VIA" ? brandSections : await genericSections(client, brand, status, connectionScope(info));
     const readout = describeKeyboard(info.key, brand, {
       ...status, pollingRateHz: rates.pollingRateHz, supportedPollingRates: rates.supportedPollingRates,
@@ -299,7 +354,7 @@ export async function connectKeyboard(info: KeyboardInterface) {
         : status.ui,
     });
     readout.tabs.advanced.unshift(...sections);
-    if (brand === "AULA" && status.aula) {
+    if (brand === "AULA") {
       (readout.tabs as any).keyboardLighting = aulaLightingSections(status);
     }
     if (brand === "VIA") {
@@ -326,7 +381,7 @@ export async function keyboardOp(info: HidInterfaceInfo, op: string, args: any):
     if (brand === "VIA") return viaOp(client, info, op, args);
     if (brand === "Wuque Studio") return wuqueOp(client, op, args);
     if (brand === "MCHOSE") return mchoseOp(client, op, args);
-    if (brand === "AULA") return isAulaHfdClient(client) ? aulaHfdOp(client, op, args) : aulaOp(client, op, args);
+    if (brand === "AULA") return aulaOp(client, op, args);
     if (brand === "Keychron") return keychronOp(client, op, args, connectionScope(info));
     if (brand === "SteelSeries") return steelseriesOp(client, op, args, connectionScope(info));
     if (brand === "Wooting") return wootingOp(client, op, args);
@@ -366,20 +421,6 @@ export async function writeKeyboard(info: KeyboardInterface, action: string, val
       return { tabs: { ...readout.tabs, advanced: [...await mchoseSections(client), ...readout.tabs.advanced] } };
     });
   }
-  if (isAulaHfdKeyboardControl(action)) {
-    return withKeyboard(info, async (client, brand) => {
-      if (brand !== "AULA" || !isAulaHfdClient(client)) throw new Error("This control requires an AULA HFD keyboard.");
-      await writeAulaHfdKeyboard(client, action, value);
-      const status = await client.readStatus();
-      const readout = describeKeyboard(info.key, brand, status);
-      return {
-        tabs: {
-          ...readout.tabs,
-          advanced: [...await aulaHfdSections(client, status), ...readout.tabs.advanced],
-        },
-      };
-    });
-  }
   if (isAulaKeyboardControl(action)) {
     return withKeyboard(info, async (client, brand) => {
       if (brand !== "AULA") throw new Error("This control requires an AULA keyboard.");
@@ -389,7 +430,7 @@ export async function writeKeyboard(info: KeyboardInterface, action: string, val
       return {
         tabs: {
           ...readout.tabs,
-          advanced: [...aulaSections(status), ...readout.tabs.advanced],
+          advanced: [...await aulaSections(status, client), ...readout.tabs.advanced],
           keyboardLighting: aulaLightingSections(status),
         },
       };

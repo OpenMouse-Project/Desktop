@@ -391,7 +391,9 @@ impl AppView {
             .gap_4()
             .overflow_y_scrollbar()
             .child(header)
-            .when(!self.hid_blocked.is_empty(), |col| col.child(self.render_udev_card(cx)))
+            .when(!self.hid_blocked.is_empty() || self.udev_outdated, |col| {
+                col.child(self.render_udev_card(cx))
+            })
             .child(body)
             .children(self.render_plugin_device_cards(cx))
             .into_any_element()
@@ -531,15 +533,157 @@ impl AppView {
             .into_any_element()
     }
 
-    /// Linux-only card shown when USB mice/receivers have root-only `/dev/hidraw*`
-    /// permissions: explains why, offers one-click `pkexec` install, and falls
-    /// back to copying the manual terminal command if `pkexec` fails.
+    /// Copy for the Linux udev card and popup: distinguish an actively blocked
+    /// device from an older mouse-only rule that just lacks keyboard support.
+    fn udev_prompt_copy(&self) -> (&'static str, &'static str, &'static str) {
+        if !self.hid_blocked.is_empty() {
+            (
+                "Device access is blocked",
+                "Linux needs a udev rule to let OpenMouse Desktop open supported mice and keyboards. Fixing it asks for your password once.",
+                "Fix permissions",
+            )
+        } else {
+            (
+                "Update device permissions",
+                "OpenMouse Desktop now supports keyboards on Linux and needs an updated udev rule to reach them. Updating it asks for your password once.",
+                "Update permissions",
+            )
+        }
+    }
+
+    fn render_udev_failure(&self, copy_id: &'static str, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let UdevFix::Failed { error, command } = &self.udev_fix else {
+            return Vec::new();
+        };
+        let muted = cx.theme().muted_foreground;
+        let mut items = vec![
+            div()
+                .text_xs()
+                .text_color(cx.theme().danger)
+                .child(error.clone())
+                .into_any_element(),
+        ];
+        if let Some(command) = command.clone() {
+            items.push(
+                h_flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(div().flex_1().truncate().child(crate::i18n::t("Or run it in a terminal")))
+                    .child(
+                        Button::new(copy_id)
+                            .ghost()
+                            .small()
+                            .icon(IconName::Copy)
+                            .label(crate::i18n::t("Copy command"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(command.clone()));
+                                this.show_toast("Copied udev install command", false, cx);
+                            })),
+                    )
+                    .into_any_element(),
+            );
+        }
+        items
+    }
+
+    /// Linux-only modal popup shown on any page when a mouse/keyboard is
+    /// blocked by permissions or an older mouse-only udev rule needs updating,
+    /// so existing users who update without re-running the installer see it.
+    pub(super) fn render_udev_prompt(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.udev_prompt_dismissed || self.confirm.is_some() || self.app_picker.is_some() {
+            return None;
+        }
+        let blocked = !self.hid_blocked.is_empty();
+        let outdated = self.udev_outdated && !self.settings.udev_update_dismissed;
+        if !blocked && !outdated {
+            return None;
+        }
+        let running = matches!(self.udev_fix, UdevFix::Running);
+        let (title, detail, action) = self.udev_prompt_copy();
+        let failure = self.render_udev_failure("udev-prompt-copy-command", cx);
+        let buttons = h_flex()
+            .gap_2()
+            .justify_end()
+            .child(
+                Button::new("udev-prompt-dismiss")
+                    .ghost()
+                    .label(crate::i18n::t("Dismiss"))
+                    .disabled(running)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.udev_prompt_dismissed = true;
+                        if this.hid_blocked.is_empty() && this.udev_outdated {
+                            this.settings.udev_update_dismissed = true;
+                            this.settings.save();
+                        }
+                        cx.notify();
+                    })),
+            )
+            .child(
+                Button::new("udev-prompt-fix")
+                    .primary()
+                    .label(crate::i18n::t(if running { "Waiting…" } else { action }))
+                    .disabled(running)
+                    .on_click(cx.listener(|this, _, _, cx| this.fix_hid_permissions(cx))),
+            );
+        Some(
+            div()
+                .absolute()
+                .top(px(0.))
+                .left(px(0.))
+                .size_full()
+                .occlude()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(Hsla { h: 0.0, s: 0.0, l: 0.0, a: 0.55 })
+                .child(
+                    div()
+                        .w(px(460.))
+                        .max_w_full()
+                        .mx_4()
+                        .flex()
+                        .flex_col()
+                        .gap_3()
+                        .p_5()
+                        .rounded_lg()
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .bg(Hsla { a: 1.0, ..cx.theme().sidebar })
+                        .shadow_lg()
+                        .text_color(cx.theme().foreground)
+                        .child(
+                            div()
+                                .text_base()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(crate::i18n::t(title)),
+                        )
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(crate::i18n::t(detail)),
+                        )
+                        .children(failure)
+                        .child(buttons),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// Linux-only card shown when USB mice, keyboards or receivers have
+    /// root-only `/dev/hidraw*` permissions (or an outdated mouse-only rule):
+    /// explains why, offers one-click `pkexec` install, and falls back to
+    /// copying the manual terminal command if `pkexec` fails.
     fn render_udev_card(&self, cx: &mut Context<Self>) -> AnyElement {
         let fg = cx.theme().foreground;
         let muted = cx.theme().muted_foreground;
         let border = cx.theme().border;
         let running = matches!(self.udev_fix, UdevFix::Running);
-        let mut card = div()
+        let (title, detail, action) = self.udev_prompt_copy();
+        div()
             .flex()
             .flex_col()
             .gap_2()
@@ -558,48 +702,20 @@ impl AppView {
                             .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(fg)
-                            .child(crate::i18n::t("Mouse access is blocked")),
+                            .child(crate::i18n::t(title)),
                     )
                     .child(
                         Button::new("fix-hid-permissions")
                             .primary()
                             .small()
-                            .label(crate::i18n::t(if running { "Waiting…" } else { "Fix permissions" }))
+                            .label(crate::i18n::t(if running { "Waiting…" } else { action }))
                             .disabled(running)
                             .on_click(cx.listener(|this, _, _, cx| this.fix_hid_permissions(cx))),
                     ),
             )
-            .child(
-                div().text_xs().text_color(muted).child(crate::i18n::t(
-                    "Linux needs a udev rule to let OpenMouse Desktop open supported mice. Fixing it asks for your password once.",
-                )),
-            );
-        if let UdevFix::Failed { error, command } = &self.udev_fix {
-            card = card.child(div().text_xs().text_color(cx.theme().danger).child(error.clone()));
-            if let Some(command) = command.clone() {
-                card = card.child(
-                    h_flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_2()
-                        .text_xs()
-                        .text_color(muted)
-                        .child(div().flex_1().truncate().child(crate::i18n::t("Or run it in a terminal")))
-                        .child(
-                            Button::new("copy-udev-command")
-                                .ghost()
-                                .small()
-                                .icon(IconName::Copy)
-                                .label(crate::i18n::t("Copy command"))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(command.clone()));
-                                    this.show_toast("Copied udev install command", false, cx);
-                                })),
-                        ),
-                );
-            }
-        }
-        card.into_any_element()
+            .child(div().text_xs().text_color(muted).child(crate::i18n::t(detail)))
+            .children(self.render_udev_failure("copy-udev-command", cx))
+            .into_any_element()
     }
 
     fn fix_hid_permissions(&mut self, cx: &mut Context<Self>) {
@@ -624,8 +740,15 @@ impl AppView {
                 match result {
                     Ok(()) => {
                         v.udev_fix = UdevFix::Idle;
+                        v.udev_generation = v.udev_generation.wrapping_add(1);
                         v.hid_blocked.clear();
-                        v.show_toast("Permissions updated - scanning for mice", false, cx);
+                        v.udev_outdated = false;
+                        v.udev_prompt_dismissed = false;
+                        if v.settings.udev_update_dismissed {
+                            v.settings.udev_update_dismissed = false;
+                            v.settings.save();
+                        }
+                        v.show_toast("Permissions updated - scanning for devices", false, cx);
                         v.scan_devices(cx);
                     }
                     Err((error, command)) => {

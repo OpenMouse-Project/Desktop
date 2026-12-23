@@ -33,6 +33,35 @@ fn note_activity() -> u64 {
 
 static USED: LazyLock<Mutex<HashMap<String, (u64, u64)>>> = LazyLock::new(Default::default);
 
+/// The raw-input monitor identifies a mouse by VID:PID, while a receiver
+/// function tile carries a `#<family>` suffix. Logical `/keyboard` keys never
+/// match a mouse.
+pub fn key_matches_active(tile_key: &str, active_key: &str) -> bool {
+    if tile_key == active_key {
+        return true;
+    }
+    if tile_key.contains("/keyboard") {
+        return false;
+    }
+    tile_key.split_once('#').is_some_and(|(base, _)| base == active_key)
+}
+
+/// The tile the active mouse refers to, or `None` when the VID:PID matches
+/// more than one mouse receiver function (an ambiguous activity key must not
+/// borrow another function's data).
+pub fn pick_active(tiles: &[(&str, bool)], active_key: &str) -> Option<usize> {
+    let mut matched = None;
+    for (index, (key, _)) in tiles.iter().enumerate() {
+        if key_matches_active(key, active_key) {
+            if matched.is_some() {
+                return None;
+            }
+            matched = Some(index);
+        }
+    }
+    matched.filter(|&index| tiles[index].1)
+}
+
 pub fn used_secs(key: &str) -> Option<u64> {
     USED.lock().ok()?.get(key).map(|&(_, minutes)| minutes * 60)
 }
@@ -367,6 +396,19 @@ mod win {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn active_key_matches_receiver_family_suffix_but_not_keyboard() {
+        assert!(key_matches_active("046d:c547", "046d:c547"));
+        assert!(key_matches_active("046d:c547#8&160c9d34", "046d:c547"));
+        assert!(!key_matches_active("046d:c547#8&235a1e6b/keyboard", "046d:c547"));
+        assert!(!key_matches_active("046d:c548#8&160c9d34", "046d:c547"));
+        // A base key shared by two mouse functions is ambiguous: no match.
+        assert_eq!(pick_active(&[("046d:c547", true), ("046d:c547#8&160c9d34", true)], "046d:c547"), None);
+        assert_eq!(pick_active(&[("046d:c547#8&160c9d34", true)], "046d:c547"), Some(0));
+        assert_eq!(pick_active(&[("046d:c547#8&160c9d34", false)], "046d:c547"), None);
+        assert_eq!(pick_active(&[("046d:c547/keyboard", true)], "046d:c547"), None);
+    }
+
     #[test]
     fn quiet_only_after_the_idle_window_and_when_never_active() {
         assert!(quiet_for_ms(0, 10_000, 600));

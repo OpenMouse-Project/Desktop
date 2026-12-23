@@ -184,6 +184,8 @@ pub(super) struct KeyboardPanel {
     category: usize,
     busy: bool,
     error: Option<String>,
+    /// Error from a failed `setKeyColours` write kept visible across its automatic reload reads.
+    recovery_error: Option<String>,
     /// Counts openings, so a late answer for another page is dropped.
     round: u64,
     /// The colour picker of a keyboard that takes any colour.
@@ -229,12 +231,14 @@ impl KeyboardPanel {
         self.colours = None;
         self.colour = None;
         self.pending_rgb = None;
+        self.recovery_error = None;
     }
 
     pub(super) fn clear_selection(&mut self) {
         self.selected.clear();
         self.draft.clear();
         self.error = None;
+        self.recovery_error = None;
     }
 
     /// The value the selected keys share for a setting; none if they differ.
@@ -297,8 +301,12 @@ impl AppView {
         if self.keyboard.busy {
             return;
         }
+        let recovering = self.keyboard.recovery_error.is_some() && matches!(op, "lighting" | "keyColours");
+        if !recovering {
+            self.keyboard.recovery_error = None;
+        }
         self.keyboard.busy = true;
-        self.keyboard.error = None;
+        self.keyboard.error = if recovering { self.keyboard.recovery_error.clone() } else { None };
         let round = self.keyboard.round;
         let service = self.hid_service();
         cx.notify();
@@ -315,6 +323,7 @@ impl AppView {
                     Err(_) => Err("device runtime stopped".to_string()),
                 };
                 if let Err(error) = result {
+                    v.keyboard.recovery_error = None;
                     match op {
                         "setActuation" => {
                             if let Some(layer) = v.keyboard.board.as_ref().map(|b| b.layer) {
@@ -326,15 +335,21 @@ impl AppView {
                         "setKeyColours" => {
                             v.keyboard.lights = None;
                             v.keyboard.colours = None;
+                            v.keyboard.recovery_error = Some(error.clone());
                             v.load_keyboard_tab(DeviceTab::Lighting, cx);
                         }
                         _ => {}
                     }
                     v.keyboard.error = Some(error);
+                } else if recovering && !v.keyboard.busy {
+                    // Both recovery reads finished; keep the original write error visible.
+                    v.keyboard.error = v.keyboard.recovery_error.take();
                 }
-                if let Some(rgb) = v.keyboard.pending_rgb.take() {
-                    if v.keyboard.lights.as_ref().and_then(|l| l.rgb) != Some(rgb) {
-                        v.send_rgb(rgb, cx);
+                if !v.keyboard.busy && v.keyboard.lights.is_some() {
+                    if let Some(rgb) = v.keyboard.pending_rgb.take() {
+                        if v.keyboard.lights.as_ref().and_then(|l| l.rgb) != Some(rgb) {
+                            v.send_rgb(rgb, cx);
+                        }
                     }
                 }
                 cx.notify();

@@ -15,13 +15,13 @@ import {
   type AulaHfdSocdPair,
 } from "@openmouse/keyboard-protocol/aula";
 import {
-  AULA_HFD_FEATURES,
-  aulaHfdOp,
-  aulaHfdSections,
+  AULA_FEATURES,
+  aulaOp,
+  aulaSections,
   isAulaHfdClient,
-  isAulaHfdKeyboardControl,
-  writeAulaHfdKeyboard,
-} from "./keyboard-aula-hfd.ts";
+  isAulaKeyboardControl,
+  writeAulaKeyboard,
+} from "./keyboard-aula.ts";
 
 function createFakeHfdClient() {
   let lighting: AulaHfdLightingState = {
@@ -136,17 +136,18 @@ function createFakeHfdClient() {
   };
 }
 
-test("isAulaHfdClient distinguishes HFD clients from HERO 68 XS clients", () => {
+test("isAulaHfdClient and isAulaKeyboardControl route both AULA families cleanly", () => {
   assert.equal(isAulaHfdClient(createFakeHfdClient()), true);
   assert.equal(isAulaHfdClient({ readKeymap() {}, readPerKeyRgb() {} }), false);
-  assert.deepEqual(AULA_HFD_FEATURES, { actuation: true, remap: true, lighting: true });
-  assert.equal(isAulaHfdKeyboardControl("control:aula.hfd.system"), true);
-  assert.equal(isAulaHfdKeyboardControl("control:aula.kb.system"), false);
+  assert.deepEqual(AULA_FEATURES, { actuation: true, remap: true, lighting: true });
+  assert.equal(isAulaKeyboardControl("control:aula.hfd.system"), true);
+  assert.equal(isAulaKeyboardControl("control:aula.kb.system"), true);
+  assert.equal(isAulaKeyboardControl("control:mchose.kb.profile"), false);
 });
 
-test("lighting reads, toggles off/on remembering previous effect, and validates input", async () => {
+test("HFD lighting reads, toggles off/on remembering previous effect, and validates input", async () => {
   const client = createFakeHfdClient();
-  const initial = await aulaHfdOp(client, "lighting", {}) as any;
+  const initial = await aulaOp(client, "lighting", {}) as any;
   assert.equal(initial.on, true);
   assert.equal(initial.effect, 3);
   assert.equal(initial.brightness, 60);
@@ -154,7 +155,7 @@ test("lighting reads, toggles off/on remembering previous effect, and validates 
   assert.deepEqual(initial.rgb, [255, 100, 50]);
   assert.equal(initial.effects.length, 20);
 
-  const off = await aulaHfdOp(client, "setLighting", {
+  const off = await aulaOp(client, "setLighting", {
     on: false,
     effect: 5,
     brightness: 100,
@@ -168,51 +169,51 @@ test("lighting reads, toggles off/on remembering previous effect, and validates 
   assert.equal(off.rainbow, true);
 
   await assert.rejects(
-    () => aulaHfdOp(client, "setLighting", { on: true, effect: 99, brightness: 50, speed: 1, rainbow: false, rgb: [0, 0, 0] }),
+    () => aulaOp(client, "setLighting", { on: true, effect: 99, brightness: 50, speed: 1, rainbow: false, rgb: [0, 0, 0] }),
     RangeError,
   );
 });
 
-test("per-key RGB reads all 61 keys and switches lighting to Custom mode on write", async () => {
+test("HFD per-key RGB reads all 61 keys and switches lighting to Custom mode on write", async () => {
   const client = createFakeHfdClient();
-  const colours = await aulaHfdOp(client, "keyColours", {}) as any;
+  const colours = await aulaOp(client, "keyColours", {}) as any;
   assert.equal(colours.keys.length, 61);
-  assert.equal(await aulaHfdOp(client, "save", {}), true);
+  assert.equal(await aulaOp(client, "save", {}), true);
 
-  const res = await aulaHfdOp(client, "setKeyColours", { keys: [49, 51], rgb: [255, 0, 0] }) as any;
+  const res = await aulaOp(client, "setKeyColours", { keys: [49, 51], rgb: [255, 0, 0] }) as any;
   assert.deepEqual(res.keys, [{ col: 49, colour: [255, 0, 0] }, { col: 51, colour: [255, 0, 0] }]);
   assert.equal(res.lights.effect, AULA_HFD_CUSTOM_LIGHTING_MODE);
 
   await assert.rejects(
-    () => aulaHfdOp(client, "setKeyColours", { keys: [999], rgb: [255, 0, 0] }),
+    () => aulaOp(client, "setKeyColours", { keys: [999], rgb: [255, 0, 0] }),
     RangeError,
   );
 });
 
-test("keys, remapping, and magnetic actuation / rapid trigger / continuous RT work end to end", async () => {
+test("HFD keys, remapping, and magnetic actuation / rapid trigger / continuous RT work end to end", async () => {
   const client = createFakeHfdClient();
-  const board = await aulaHfdOp(client, "keys", { layer: 0 }) as any;
+  const board = await aulaOp(client, "keys", { layer: 0 }) as any;
   assert.equal(board.keys.length, 61);
   assert.deepEqual(board.layerNames, ["Normal", "Fn"]);
   assert.equal(board.stored, true);
 
-  const remapped = await aulaHfdOp(client, "setKey", { layer: 0, row: 2, col: 49, code: 0x05 }) as any;
+  const remapped = await aulaOp(client, "setKey", { layer: 0, row: 2, col: 49, code: 0x05 }) as any;
   assert.equal(remapped.label, "B");
-  const disabled = await aulaHfdOp(client, "setKey", { layer: 1, row: 2, col: 49, code: 0x01000000 }) as any;
+  const disabled = await aulaOp(client, "setKey", { layer: 1, row: 2, col: 49, code: 0x01000000 }) as any;
   assert.equal(disabled.label, "Disabled");
 
   await assert.rejects(
-    () => aulaHfdOp(client, "setActuation", { keys: [[2, 49]], patch: { rtPress: 0.1 } }),
+    () => aulaOp(client, "setActuation", { keys: [[2, 49]], patch: { rtPress: 0.1 } }),
     /Rapid trigger mode/,
   );
 
-  const updated = await aulaHfdOp(client, "setActuation", {
+  const updated = await aulaOp(client, "setActuation", {
     keys: [[2, 49]],
     patch: { travel: 0.4, mode: 2, rtPress: 0.08, rtRelease: 0.12 },
   }) as any[];
   assert.deepEqual(updated[0].actuation, { travel: 0.4, rtPress: 0.08, rtRelease: 0.12, mode: 2 });
 
-  const reset = await aulaHfdOp(client, "setActuation", {
+  const reset = await aulaOp(client, "setActuation", {
     keys: [[2, 49]],
     patch: { mode: 0 },
   }) as any[];
@@ -220,16 +221,16 @@ test("keys, remapping, and magnetic actuation / rapid trigger / continuous RT wo
   assert.equal(reset[0].actuation.rtPress, 0);
 });
 
-test("aulaHfdSections and writeAulaHfdKeyboard isolate SOCD pairs and update game-mode settings", async () => {
+test("aulaSections and writeAulaKeyboard isolate HFD SOCD pairs and update game-mode settings", async () => {
   const client = createFakeHfdClient();
-  await writeAulaHfdKeyboard(client, "control:aula.hfd.pair.ad", AULA_HFD_SOCD_MODES.lastInputPriority);
-  await writeAulaHfdKeyboard(client, "control:aula.hfd.pair.ws", AULA_HFD_SOCD_MODES.cancel);
-  await writeAulaHfdKeyboard(client, "control:aula.hfd.system", 1);
-  await writeAulaHfdKeyboard(client, "control:aula.hfd.topDeadzone", 0.25);
-  await writeAulaHfdKeyboard(client, "control:aula.hfd.sleep", 10);
-  await writeAulaHfdKeyboard(client, "control:aula.hfd.lockWin", true);
+  await writeAulaKeyboard(client, "control:aula.hfd.pair.ad", AULA_HFD_SOCD_MODES.lastInputPriority);
+  await writeAulaKeyboard(client, "control:aula.hfd.pair.ws", AULA_HFD_SOCD_MODES.cancel);
+  await writeAulaKeyboard(client, "control:aula.hfd.system", 1);
+  await writeAulaKeyboard(client, "control:aula.hfd.topDeadzone", 0.25);
+  await writeAulaKeyboard(client, "control:aula.hfd.sleep", 10);
+  await writeAulaKeyboard(client, "control:aula.hfd.lockWin", true);
 
-  let sections = await aulaHfdSections(client, await client.readStatus());
+  let sections = await aulaSections(await client.readStatus(), client);
   const byId = new Map(sections.flatMap((s: any) => s.controls.map((c: any) => [c.id, c] as const)));
   assert.equal(byId.get("aula.hfd.pair.ad")?.current, AULA_HFD_SOCD_MODES.lastInputPriority);
   assert.equal(byId.get("aula.hfd.pair.ws")?.current, AULA_HFD_SOCD_MODES.cancel);
@@ -239,76 +240,77 @@ test("aulaHfdSections and writeAulaHfdKeyboard isolate SOCD pairs and update gam
   assert.equal(byId.get("aula.hfd.lockWin")?.current, true);
 
   // Turning off A/D leaves W/S untouched.
-  await writeAulaHfdKeyboard(client, "control:aula.hfd.pair.ad", 0);
-  sections = await aulaHfdSections(client, await client.readStatus());
+  await writeAulaKeyboard(client, "control:aula.hfd.pair.ad", 0);
+  sections = await aulaSections(await client.readStatus(), client);
   const after = new Map(sections.flatMap((s: any) => s.controls.map((c: any) => [c.id, c] as const)));
   assert.equal(after.get("aula.hfd.pair.ad")?.current, 0);
   assert.equal(after.get("aula.hfd.pair.ws")?.current, AULA_HFD_SOCD_MODES.cancel);
 
-  await assert.rejects(() => writeAulaHfdKeyboard(client, "control:aula.hfd.sleep", 99), RangeError);
-  await assert.rejects(() => writeAulaHfdKeyboard(client, "control:aula.hfd.topDeadzone", 2), RangeError);
+  await assert.rejects(() => writeAulaKeyboard(client, "control:aula.hfd.sleep", 99), RangeError);
+  await assert.rejects(() => writeAulaKeyboard(client, "control:aula.hfd.topDeadzone", 2), RangeError);
+  await assert.rejects(() => writeAulaKeyboard({ setGameMode() {} }, "control:aula.hfd.system", 1), /AULA HFD/);
 });
 
-test("brightness stepping is directional across the 5 hardware levels", async () => {
+test("HFD brightness stepping is directional across the 5 hardware levels", async () => {
   const client = createFakeHfdClient();
   // Initial brightness is level 3 (60%); stepping to 50% must dim to level 2 (40%).
-  const dimmed = await aulaHfdOp(client, "setLighting", {
+  const dimmed = await aulaOp(client, "setLighting", {
     on: true, effect: 3, brightness: 50, speed: 2, rainbow: false, rgb: [255, 100, 50],
   }) as any;
   assert.equal(dimmed.brightness, 40);
 
   // Unchanged percentage keeps the current hardware level.
-  const same = await aulaHfdOp(client, "setLighting", {
+  const same = await aulaOp(client, "setLighting", {
     on: true, effect: 3, brightness: 40, speed: 2, rainbow: false, rgb: [255, 100, 50],
   }) as any;
   assert.equal(same.brightness, 40);
 
   // Stepping from 40% to 50% must brighten to level 3 (60%).
-  const brighter = await aulaHfdOp(client, "setLighting", {
+  const brighter = await aulaOp(client, "setLighting", {
     on: true, effect: 3, brightness: 50, speed: 2, rainbow: false, rgb: [255, 100, 50],
   }) as any;
   assert.equal(brighter.brightness, 60);
 });
 
-test("modifier-bearing bindings and Fn-layer defaults preserve identity", async () => {
+test("HFD modifier-bearing bindings and Fn-layer defaults preserve identity", async () => {
   const client = createFakeHfdClient();
   // Store Ctrl+C on C (slot 67, default usage 0x06).
   await client.setKeyMatrix([{ slot: 67, kind: "keyboard", hidUsage: 0x06, modMask: 0x01 }], "main");
-  const mainBoard = await aulaHfdOp(client, "keys", { layer: 0 }) as any;
+  const mainBoard = await aulaOp(client, "keys", { layer: 0 }) as any;
   const keyC = mainBoard.keys.find((k: any) => k.col === 67);
   assert.equal(keyC.label, "Ctrl+C");
   assert.equal(keyC.code, 0x0106);
   assert.notEqual(keyC.code, keyC.standard);
 
   // Writing back a modifier-bearing code keeps modMask intact.
-  const writtenMod = await aulaHfdOp(client, "setKey", { layer: 0, row: 3, col: 67, code: 0x0106 }) as any;
+  const writtenMod = await aulaOp(client, "setKey", { layer: 0, row: 3, col: 67, code: 0x0106 }) as any;
   assert.equal(writtenMod.label, "Ctrl+C");
   assert.equal(writtenMod.code, 0x0106);
 
-  // On Fn layer, `standard` is CODE_DEFAULT (0), so binding Fn+A to 0x04 differs from standard
+  // On Fn layer, `standard` is HFD_CODE_DEFAULT (0), so binding Fn+A to 0x04 differs from standard
   // and resetting with code 0 stores kind "default".
-  const fnRemap = await aulaHfdOp(client, "setKey", { layer: 1, row: 2, col: 49, code: 0x04 }) as any;
+  const fnRemap = await aulaOp(client, "setKey", { layer: 1, row: 2, col: 49, code: 0x04 }) as any;
   assert.equal(fnRemap.label, "A");
-  const fnBoard = await aulaHfdOp(client, "keys", { layer: 1 }) as any;
+  const fnBoard = await aulaOp(client, "keys", { layer: 1 }) as any;
   const fnA = fnBoard.keys.find((k: any) => k.col === 49);
   assert.equal(fnA.standard, 0);
   assert.notEqual(fnA.code, fnA.standard);
 
-  const fnReset = await aulaHfdOp(client, "setKey", { layer: 1, row: 2, col: 49, code: 0 }) as any;
+  const fnReset = await aulaOp(client, "setKey", { layer: 1, row: 2, col: 49, code: 0 }) as any;
   assert.equal(fnReset.code, 0);
   assert.equal(fnReset.label, "Default");
   const fnMatrix = await client.readKeyMatrix("fn");
   assert.deepEqual(fnMatrix.find((b) => b.slot === 49), { slot: 49, kind: "default" });
 });
 
-test("SOCD display validates both slots, swaps reversed priority, and preserves unrelated remaps on Off", async () => {
+test("HFD SOCD display validates both slots, swaps reversed priority, and preserves unrelated remaps on Off", async () => {
   const client = createFakeHfdClient();
   // Partial SOCD (only slot 49, slot 51 remapped to E) must report Off (0).
   await client.setKeyMatrix([
     { slot: 49, kind: "socd", mode: AULA_HFD_SOCD_MODES.lastInputPriority, hidKey1: 0x04, hidKey2: 0x07 },
     { slot: 51, kind: "keyboard", hidUsage: 0x08, modMask: 0 },
   ], "main");
-  let sections = await aulaHfdSections(client, await client.readStatus());
+  let sections = await aulaSections(await client.readStatus(), client);
   let byId = new Map(sections.flatMap((s: any) => s.controls.map((c: any) => [c.id, c] as const)));
   assert.equal(byId.get("aula.hfd.pair.ad")?.current, 0);
 
@@ -317,7 +319,7 @@ test("SOCD display validates both slots, swaps reversed priority, and preserves 
     { slot: 49, kind: "socd", mode: AULA_HFD_SOCD_MODES.key1Priority, hidKey1: 0x07, hidKey2: 0x04 },
     { slot: 51, kind: "socd", mode: AULA_HFD_SOCD_MODES.key1Priority, hidKey1: 0x07, hidKey2: 0x04 },
   ], "main");
-  sections = await aulaHfdSections(client, await client.readStatus());
+  sections = await aulaSections(await client.readStatus(), client);
   byId = new Map(sections.flatMap((s: any) => s.controls.map((c: any) => [c.id, c] as const)));
   assert.equal(byId.get("aula.hfd.pair.ad")?.current, AULA_HFD_SOCD_MODES.key2Priority);
 
@@ -326,7 +328,7 @@ test("SOCD display validates both slots, swaps reversed priority, and preserves 
     { slot: 49, kind: "keyboard", hidUsage: 0x05, modMask: 0 },
     { slot: 51, kind: "default" },
   ], "main");
-  await writeAulaHfdKeyboard(client, "control:aula.hfd.pair.ad", 0);
+  await writeAulaKeyboard(client, "control:aula.hfd.pair.ad", 0);
   const matrix = await client.readKeyMatrix("main");
   assert.deepEqual(matrix.find((b) => b.slot === 49), { slot: 49, kind: "keyboard", hidUsage: 0x05, modMask: 0 });
 });

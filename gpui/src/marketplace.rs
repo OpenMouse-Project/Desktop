@@ -1462,10 +1462,11 @@ fn iter_css_comments(css: &str) -> Vec<&str> {
 
 fn is_ascii_comment_marker(line: &str) -> bool {
     let trimmed = line.trim();
+    let bytes = trimmed.as_bytes();
     trimmed.eq_ignore_ascii_case("@ascii")
-        || (trimmed.len() > 6
-            && trimmed[..6].eq_ignore_ascii_case("@ascii")
-            && trimmed.as_bytes()[6].is_ascii_whitespace())
+        || (bytes.len() > 6
+            && bytes[..6].eq_ignore_ascii_case(b"@ascii")
+            && bytes[6].is_ascii_whitespace())
 }
 
 /// Extracts `@key: value` pairs from `/* ... */` block comments (skipping `/* @ascii ... */` art blocks).
@@ -1805,12 +1806,24 @@ fn list_installed_themes_in(dir: &Path) -> Vec<InstalledTheme> {
     found
 }
 
+/// Loads one installed theme by its sanitized id, with its file path.
+pub fn load_installed_entry(id: &str) -> Option<InstalledTheme> {
+    let dir = themes_dir()?;
+    load_installed_entry_at(&dir.join(format!("{}.css", sanitize_id(id))))
+}
+
+/// Loads an installed theme from its actual file path (the filename may
+/// differ from its sanitized id, e.g. `My Theme.css`).
+pub fn load_installed_entry_at(path: &Path) -> Option<InstalledTheme> {
+    let stem = path.file_stem()?.to_str()?;
+    let css = std::fs::read_to_string(path).ok()?;
+    let theme = parse_css_theme(stem, &css).ok()?;
+    Some(InstalledTheme { theme, path: path.to_path_buf() })
+}
+
 /// Loads one installed theme by its sanitized id.
 pub fn load_installed_theme(id: &str) -> Option<CssTheme> {
-    let dir = themes_dir()?;
-    let path = dir.join(format!("{}.css", sanitize_id(id)));
-    let css = std::fs::read_to_string(&path).ok()?;
-    parse_css_theme(id, &css).ok()
+    load_installed_entry(id).map(|entry| entry.theme)
 }
 
 /// Validates and saves a `.css` theme into `<config_dir>/openmouse/themes/<id>.css`.
@@ -2603,5 +2616,12 @@ mod tests {
         assert!(theme.backdrop.gradient_from.is_some());
         assert!(theme.backdrop.gradient_to.is_some());
         assert_eq!(theme.backdrop.gradient_angle, 90.0);
+    }
+
+    #[test]
+    fn unicode_comment_first_line_does_not_panic() {
+        let css = "/* 🎨🎨 */\n:root { --bg: #123456; }";
+        let theme = parse_css_theme("unicode", css).unwrap();
+        assert_eq!(theme.id, "unicode");
     }
 }

@@ -57,6 +57,11 @@ globalThis.__fakeInterfaces = [
     return { key, vendorId, productId, productString, manufacturerString: "",
       collections: usages.map(([page, usage]) => collection(page, usage)), connectionToken: key };
   }),
+  ...[[0x006b, "KO-ONE receiver"], [0x001d, "Maya X receiver"]].map(([productId, productString]) => {
+    const key = "373e:" + productId.toString(16).padStart(4, "0");
+    return { key, vendorId: 0x373e, productId, productString, manufacturerString: "", connectionToken: key,
+      collections: [{ ...collection(0xffff, 0), featureReports: [{ reportId: 0, items: [{ reportSize: 8, reportCount: 64 }] }] }] };
+  }),
 ];
 "#;
 
@@ -175,6 +180,17 @@ fn keyboards_go_to_their_driver_and_mice_stay_mice() {
     }
     for key in ["3151:4026", "3434:d026"] {
         assert_ne!(kind(key), "keyboard", "{key} must remain a mouse candidate");
+    }
+}
+
+#[test]
+fn a_listed_mouse_shows_its_own_brand_not_the_one_of_its_driver() {
+    let candidates = list_candidates();
+    for (key, driver, shown) in [("373e:006b", "Lamzu", "CRDRAKO"), ("373e:001d", "Lamzu", "Lamzu"), ("046d:c08b", "Logitech", "Logitech")] {
+        let found = candidates.as_array().unwrap().iter().find(|c| c["info"]["key"] == key);
+        let found = found.unwrap_or_else(|| panic!("{key} is not listed"));
+        assert_eq!(found["brands"][0], driver, "{key} driver brand");
+        assert_eq!(found["displayBrand"], shown, "{key} shown brand");
     }
 }
 

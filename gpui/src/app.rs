@@ -159,8 +159,12 @@ pub struct AppView {
     art_retries: ArtRetryTracker,
     devices: Devices,
     presence_open: (Option<String>, Option<&'static str>),
-    /// Linux `/dev/hidraw*` mouse nodes blocked by permissions (always empty off Linux).
+    /// Linux `/dev/hidraw*` mouse/keyboard nodes blocked by permissions (always empty off Linux).
     hid_blocked: Vec<String>,
+    /// True on Linux when an older mouse-only udev rule is installed without the keyboard helper.
+    udev_outdated: bool,
+    udev_prompt_dismissed: bool,
+    udev_generation: u64,
     udev_fix: UdevFix,
     hid: Option<crate::hid::HidService>,
     plugins: crate::plugins::PluginManager,
@@ -176,6 +180,9 @@ pub struct AppView {
     focus_gen: u64,
     /// (game, device) pairs with a write in flight, so none is applied twice.
     profile_inflight: Vec<(String, String)>,
+    /// (game, device) pairs currently applying a Windows pointer-speed override
+    /// after saving their pre-game restore baseline.
+    pointer_speed_inflight: Vec<(String, String)>,
     host_tries: std::collections::HashMap<String, host_reapply::HostTry>,
     /// The device being edited on the profile screen (None: the first connected).
     profile_device: Option<String>,
@@ -365,6 +372,9 @@ impl AppView {
             devices: Devices::default(),
             presence_open: (None, None),
             hid_blocked: Vec::new(),
+            udev_outdated: false,
+            udev_prompt_dismissed: false,
+            udev_generation: 0,
             udev_fix: UdevFix::Idle,
             hid: None,
             plugins: crate::plugins::PluginManager::new(),
@@ -375,6 +385,7 @@ impl AppView {
             focused_game: None,
             focus_gen: 0,
             profile_inflight: Vec::new(),
+            pointer_speed_inflight: Vec::new(),
             host_tries: Default::default(),
             profile_device: None,
             toast: None,
@@ -629,6 +640,9 @@ impl Default for AppView {
             devices: Devices::default(),
             presence_open: (None, None),
             hid_blocked: Vec::new(),
+            udev_outdated: false,
+            udev_prompt_dismissed: false,
+            udev_generation: 0,
             udev_fix: UdevFix::Idle,
             hid: None,
             plugins: crate::plugins::PluginManager::new(),
@@ -639,6 +653,7 @@ impl Default for AppView {
             focused_game: None,
             focus_gen: 0,
             profile_inflight: Vec::new(),
+            pointer_speed_inflight: Vec::new(),
             host_tries: Default::default(),
             profile_device: None,
             toast: None,
@@ -1381,6 +1396,7 @@ impl Render for AppView {
         let crash_notice = self.render_crash_notice(cx);
         let confirm = self.render_confirm(cx);
         let app_picker = self.render_app_picker(window, cx);
+        let udev_prompt = self.render_udev_prompt(cx);
         let sidebar_w = if self.sidebar_collapsed {
             SIDEBAR_COLLAPSED_W
         } else {
@@ -1455,6 +1471,7 @@ impl Render for AppView {
         )
         .children(crash_notice)
         .children(app_picker)
+        .children(udev_prompt)
         // Last, so a message is never drawn underneath the page.
         .children(toast)
         .children(confirm)
