@@ -229,14 +229,17 @@ impl AppView {
     /// Shows a slider's new position at once and writes it when it stops moving.
     pub(super) fn schedule_control(&mut self, id: String, live_key: String, position: f64, sent: serde_json::Value, cx: &mut Context<Self>) {
         self.slider_live.insert(live_key.clone(), position);
-        self.slider_seq += 1;
-        let seq = self.slider_seq;
+        let seq = {
+            let entry = self.slider_seqs.entry(live_key.clone()).or_insert(0);
+            *entry += 1;
+            *entry
+        };
         let target = (self.editing_profile(), self.selected_key());
         cx.notify();
         cx.spawn(async move |view, cx| {
             cx.background_executor().timer(std::time::Duration::from_millis(350)).await;
             let _ = view.update(cx, |this: &mut Self, cx| {
-                if this.slider_seq != seq {
+                if this.slider_seqs.get(&live_key).copied() != Some(seq) {
                     return;
                 }
                 if (this.editing_profile(), this.selected_key()) != target {

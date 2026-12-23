@@ -163,7 +163,7 @@ impl AppView {
                             state.update(cx, |s, cx| s.set_value(current_for_sub.clone(), window, cx));
                             return;
                         }
-                        this.slider_seq += 1;
+                        *this.slider_seqs.entry(live_key.clone()).or_insert(0) += 1;
                         this.slider_live.insert(live_key.clone(), snapped);
                         if let Some(slider) = this.control_sliders.get(&live_key).cloned() {
                             slider.update(cx, |s, cx| s.set_value(snapped as f32, window, cx));

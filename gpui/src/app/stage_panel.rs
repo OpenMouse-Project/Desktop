@@ -169,7 +169,9 @@ impl AppView {
                                         .and_then(|yk| this.slider_live.remove(yk))
                                         .is_some();
                                     if differing || y_pending {
-                                        this.slider_seq += 1;
+                                        if let Some(yk) = &y_live_key {
+                                            *this.slider_seqs.entry(yk.clone()).or_insert(0) += 1;
+                                        }
                                         this.set_control(y_id.clone(), serde_json::json!(x_val), cx);
                                     }
                                 }
