@@ -5,6 +5,8 @@ name: Nightly
 # build, and republishes the single `nightly` GitHub prerelease:
 #
 #   OpenMouseDesktopSetup-nightly.<BUILD>.exe                    Windows installer
+#       (openmouse-gpui.exe is Authenticode-signed before the installer embeds
+#       it, then the installer itself is signed via SignPath Foundation)
 #   OpenMouse-nightly.<BUILD>.dmg                                macOS Apple Silicon
 #   openmouse-desktop-nightly.<BUILD>-linux-x86_64.tar.gz (+ .sha256)
 #   latest.json                                                  what the app's
@@ -36,6 +38,9 @@ on:
 
 permissions:
   contents: read
+  # SignPath's submit-signing-request action uses GITHUB_TOKEN to read
+  # workflow job metadata and download the unsigned artifact.
+  actions: read
 
 # Never cancel a run midway through publishing; queue the next one instead.
 concurrency:
@@ -146,16 +151,82 @@ jobs:
         run: cargo build --release
         working-directory: gpui
 
-      # Embeds the app's release .exe and .pdb as the installer's payload.
+      # Sign the app .exe before the installer embeds it, so the installed
+      # OpenMouse Desktop.exe carries an Authenticode signature. The upload
+      # directory contains only the .exe: SignPath's windows-exe-zip
+      # configuration signs every PE file in the artifact ZIP.
+      - name: Stage app executable for signing
+        shell: bash
+        run: |
+          mkdir -p sign/app
+          cp gpui/target/release/openmouse-gpui.exe sign/app/openmouse-gpui.exe
+
+      - name: Upload unsigned app executable
+        id: upload-unsigned-app
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-openmouse-gpui
+          path: sign/app
+          if-no-files-found: error
+
+      - name: Sign app executable
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: 51e6554f-c155-4b23-876e-ce13ed56b021
+          project-slug: Desktop
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY || 'test-signing' }}
+          artifact-configuration-slug: windows-exe-zip
+          github-artifact-id: ${{ steps.upload-unsigned-app.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 1800
+          output-artifact-directory: sign/app
+
+      - name: Install signed app executable
+        shell: bash
+        run: |
+          test -f sign/app/openmouse-gpui.exe
+          cp sign/app/openmouse-gpui.exe gpui/target/release/openmouse-gpui.exe
+
+      # Embeds the signed app .exe and .pdb as the installer's payload.
       - name: Build installer
         run: cargo build --release
         working-directory: gpui/installer
 
+      - name: Stage installer for signing
+        shell: bash
+        run: |
+          mkdir -p sign/installer
+          cp gpui/installer/target/release/openmouse-installer.exe "sign/installer/OpenMouseDesktopSetup-nightly.${BUILD}.exe"
+
+      - name: Upload unsigned installer
+        id: upload-unsigned-installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-windows-installer
+          path: sign/installer
+          if-no-files-found: error
+
+      - name: Sign installer
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: 51e6554f-c155-4b23-876e-ce13ed56b021
+          project-slug: Desktop
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY || 'test-signing' }}
+          artifact-configuration-slug: windows-exe-zip
+          github-artifact-id: ${{ steps.upload-unsigned-installer.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 1800
+          output-artifact-directory: sign/installer
+
       - name: Stage Windows nightly files
         shell: bash
         run: |
+          installer="OpenMouseDesktopSetup-nightly.${BUILD}.exe"
+          test -f "sign/installer/${installer}"
           mkdir -p release
-          cp gpui/installer/target/release/openmouse-installer.exe "release/OpenMouseDesktopSetup-nightly.${BUILD}.exe"
+          cp "sign/installer/${installer}" "release/${installer}"
 
       - uses: actions/upload-artifact@v4
         with:
