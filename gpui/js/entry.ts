@@ -853,8 +853,7 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
           throw new Error(`The mouse kept ${confirmed ? `${confirmed.x}/${confirmed.y}` : "a different"} DPI instead of ${requestedX}/${requestedY} DPI.`);
         }
         profile.dpiStages = nextStages;
-        if (typeof value === "number") return confirmed?.x ?? requestedX;
-        return { x: confirmed?.x ?? requestedX, y: confirmed?.y ?? requestedY };
+        return { x: confirmed?.x ?? requestedX, y: confirmed?.y ?? requestedY, stageIndices: targets };
       });
       if (applied !== undefined) {
         patchManual(applied);
