@@ -25,11 +25,15 @@ const disabledKeyLabels: Record<string, string> = {
 const selected = new Map<string, number>();
 const liveGameKeys = new Map<string, string>();
 const liveEffects = new Map<string, string>();
+const effectConnections = new Map<string, string>();
 
 export const isLogitechKeyboardControl = (action: string) => action.startsWith(`control:${PREFIX}`);
 
-/** Drop cached effect text for a keyboard when it reconnects. */
-export function forgetLogitechKeyboardEffects(key: string) {
+/** Drop cached effect text only when the keyboard's physical connection changes. */
+export function syncLogitechKeyboardEffects(key: string, connectionToken: string | undefined) {
+  const scope = connectionToken ?? "";
+  if (effectConnections.get(key) === scope) return;
+  effectConnections.set(key, scope);
   const prefix = `${key}:`;
   for (const cached of [...liveEffects.keys()]) {
     if (cached.startsWith(prefix)) liveEffects.delete(cached);
@@ -139,7 +143,11 @@ export async function writeLogitechKeyboardPollingRate(client: LogitechKeyboardH
   if (!limits) throw new Error("This profile format cannot store a report rate.");
   const updated = encodeReportRate(profile.sector, profile.formatId, "wired", rate, limits);
   await client.writeLegacyOnboardProfile(profile.currentSector, updated);
-  if (typeof client.setLegacyOnboardProfile === "function") await client.setLegacyOnboardProfile(profile.currentSector);
+  try {
+    if (typeof client.setLegacyOnboardProfile === "function") await client.setLegacyOnboardProfile(profile.currentSector);
+  } catch (error) {
+    throw new Error(`The report rate was saved in onboard profile sector ${profile.currentSector}. Select that profile again to apply it: ${String(error)}`);
+  }
   const confirmed = await client.readStatus();
   const actual = confirmed.pollingRateHz ?? confirmed.logitech?.pollingRateHz ?? null;
   if (actual !== rate) throw new Error(`The keyboard reports ${actual ?? "no"} Hz instead of ${rate} Hz.`);
@@ -337,7 +345,11 @@ export async function writeLogitechKeyboard(client: LogitechKeyboardHidClient, k
       updated = encodeButtonAssignment(updated, profile.formatId, "primary", button, shortcut);
     }
     await client.writeLegacyOnboardProfile(profile.currentSector, updated);
-    if (typeof client.setLegacyOnboardProfile === "function") await client.setLegacyOnboardProfile(profile.currentSector);
+    try {
+      if (typeof client.setLegacyOnboardProfile === "function") await client.setLegacyOnboardProfile(profile.currentSector);
+    } catch (error) {
+      throw new Error(`The onboard profile in sector ${profile.currentSector} was saved. Select that profile again to apply the changes: ${String(error)}`);
+    }
     return;
   }
   if (id.startsWith("startup.")) {

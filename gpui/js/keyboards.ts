@@ -16,7 +16,7 @@ import { DEVICE_DRIVERS, type DeviceDriver } from "@openmouse/keyboard-protocol/
 import { SUPPORTED_HID_FILTERS } from "@openmouse/keyboard-protocol/drivers/vendors";
 import { listHidInterfaces, TauriHidDevice, type HidInterfaceInfo } from "./native-hid/tauri-hid-device";
 import { isHidBusyError, withHidOpenLock } from "./native-hid/hid-open-lock";
-import { forgetLogitechKeyboardEffects, isLogitechKeyboardControl, logitechKeyboardSections, writeLogitechKeyboard, writeLogitechKeyboardPollingRate } from "./keyboard-logitech";
+import { isLogitechKeyboardControl, logitechKeyboardSections, syncLogitechKeyboardEffects, writeLogitechKeyboard, writeLogitechKeyboardPollingRate } from "./keyboard-logitech";
 import { isRazerKeyboardControl, razerSections, writeRazerKeyboard } from "./keyboard-razer";
 import { forgetWootingConnections, isWootingKeyboardControl, wootingFeatures, wootingOp, wootingSections, writeWootingKeyboard } from "./keyboard-wooting";
 import { forgetSteelseriesConnections, isSteelseriesKeyboardControl, steelseriesFeatures, steelseriesOp, steelseriesSections, writeSteelseriesKeyboard } from "./keyboard-steelseries";
@@ -330,6 +330,15 @@ export function describeKeyboard(key: string, brand: string, status: any) {
   };
 }
 
+async function logitechSectionsOrEmpty(client: any, key: string, state: any) {
+  if (!state) return [];
+  try {
+    return await logitechKeyboardSections(client, key, state);
+  } catch {
+    return [];
+  }
+}
+
 export async function connectKeyboard(info: KeyboardInterface) {
   return withKeyboard(info, async (client, brand) => {
     const status = await client.readStatus();
@@ -344,9 +353,9 @@ export async function connectKeyboard(info: KeyboardInterface) {
     const rates = sharedRates(status) ?? await polling(client);
     let brandSections: any[] = [];
     if (brand === "Logitech") {
-      forgetLogitechKeyboardEffects(info.key);
+      syncLogitechKeyboardEffects(info.key, info.connectionToken);
       brandSections = [
-        ...(status.logitech ? await logitechKeyboardSections(client, info.key, status.logitech) : []),
+        ...await logitechSectionsOrEmpty(client, info.key, status.logitech),
         ...await genericSections(client, brand, status, connectionScope(info)),
       ];
     } else if (brand === "MCHOSE") {
@@ -409,7 +418,7 @@ export async function writeKeyboard(info: KeyboardInterface, action: string, val
       const status = await client.readStatus();
       const readout = describeKeyboard(info.key, brand, status);
       const sections = [
-        ...(status.logitech ? await logitechKeyboardSections(client, info.key, status.logitech) : []),
+        ...await logitechSectionsOrEmpty(client, info.key, status.logitech),
         ...await genericSections(client, brand, status, connectionScope(info)),
       ];
       return { tabs: { ...readout.tabs, advanced: [...sections, ...readout.tabs.advanced] } };
@@ -470,7 +479,7 @@ export async function writeKeyboard(info: KeyboardInterface, action: string, val
       const status = await client.readStatus();
       const readout = describeKeyboard(info.key, brand, status);
       const logitechSections = brand === "Logitech" && status.logitech
-        ? await logitechKeyboardSections(client, info.key, status.logitech)
+        ? await logitechSectionsOrEmpty(client, info.key, status.logitech)
         : [];
       return {
         ...(typeof applied === "number" ? { value: applied } : {}),
