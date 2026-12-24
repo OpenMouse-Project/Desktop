@@ -237,9 +237,9 @@ jobs:
   build-macos:
     needs: prep
     if: needs.prep.outputs.should_build == 'true'
-    # Pinned to macos-15 (Apple Silicon) instead of macos-latest (macos-26-arm64)
-    # to avoid GitHub-hosted macos-26-arm64 runner capacity timeouts.
-    runs-on: macos-15
+    # Runs on Intel macOS to avoid GitHub's macOS arm64 runner capacity
+    # timeouts, while cross-compiling the native Apple Silicon (arm64) binary.
+    runs-on: macos-15-intel
     env:
       OPENMOUSE_CHANNEL: nightly
       OPENMOUSE_BUILD: ${{ needs.prep.outputs.build }}
@@ -258,11 +258,13 @@ jobs:
           cache: npm
 
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
 
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: gpui
-          shared-key: macos
+          shared-key: macos-intel-arm64
 
       - name: Install JS dependencies
         run: npm ci
@@ -271,8 +273,8 @@ jobs:
         run: cargo test
         working-directory: gpui
 
-      - name: Build release binary
-        run: cargo build --release
+      - name: Build release binary (Apple Silicon)
+        run: cargo build --release --target aarch64-apple-darwin
         working-directory: gpui
 
       # The bundle's Info.plist version must be a plain numeric one, so it gets
@@ -281,8 +283,9 @@ jobs:
       - name: Bundle OpenMouse nightly .dmg
         shell: bash
         run: |
+          lipo -archs gpui/target/aarch64-apple-darwin/release/openmouse-gpui | grep -qx arm64
           mkdir -p release
-          .github/scripts/make-macos-app.sh gpui/target/release/openmouse-gpui "$BASE_VERSION" release
+          .github/scripts/make-macos-app.sh gpui/target/aarch64-apple-darwin/release/openmouse-gpui "$BASE_VERSION" release
           mv release/OpenMouse.dmg "release/OpenMouse-nightly.${BUILD}.dmg"
 
       - uses: actions/upload-artifact@v4

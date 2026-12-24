@@ -181,9 +181,9 @@ jobs:
           if-no-files-found: error
 
   build-macos:
-    # Pinned to macos-15 (Apple Silicon) instead of macos-latest (macos-26-arm64)
-    # to avoid GitHub-hosted macos-26-arm64 runner capacity timeouts.
-    runs-on: macos-15
+    # Runs on Intel macOS to avoid GitHub's macOS arm64 runner capacity
+    # timeouts, while cross-compiling the native Apple Silicon (arm64) binary.
+    runs-on: macos-15-intel
     env:
       TAG: ${{ github.event.inputs.tag || github.ref_name }}
     steps:
@@ -207,11 +207,13 @@ jobs:
           cache: npm
 
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
 
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: gpui
-          shared-key: macos
+          shared-key: macos-intel-arm64
 
       - name: Install JS dependencies
         run: npm ci
@@ -220,16 +222,17 @@ jobs:
         run: cargo test
         working-directory: gpui
 
-      - name: Build release binary
-        run: cargo build --release
+      - name: Build release binary (Apple Silicon)
+        run: cargo build --release --target aarch64-apple-darwin
         working-directory: gpui
 
       - name: Bundle OpenMouse.dmg
         shell: bash
         run: |
+          lipo -archs gpui/target/aarch64-apple-darwin/release/openmouse-gpui | grep -qx arm64
           version="${TAG#v}"
           mkdir -p release
-          .github/scripts/make-macos-app.sh gpui/target/release/openmouse-gpui "$version" release
+          .github/scripts/make-macos-app.sh gpui/target/aarch64-apple-darwin/release/openmouse-gpui "$version" release
 
       - uses: actions/upload-artifact@v4
         with:
