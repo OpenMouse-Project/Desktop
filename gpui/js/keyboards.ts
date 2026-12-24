@@ -16,7 +16,7 @@ import { DEVICE_DRIVERS, type DeviceDriver } from "@openmouse/keyboard-protocol/
 import { SUPPORTED_HID_FILTERS } from "@openmouse/keyboard-protocol/drivers/vendors";
 import { listHidInterfaces, TauriHidDevice, type HidInterfaceInfo } from "./native-hid/tauri-hid-device";
 import { isHidBusyError, withHidOpenLock } from "./native-hid/hid-open-lock";
-import { isLogitechKeyboardControl, logitechKeyboardSections, writeLogitechKeyboard, writeLogitechKeyboardPollingRate } from "./keyboard-logitech";
+import { forgetLogitechKeyboardEffects, isLogitechKeyboardControl, logitechKeyboardSections, writeLogitechKeyboard, writeLogitechKeyboardPollingRate } from "./keyboard-logitech";
 import { isRazerKeyboardControl, razerSections, writeRazerKeyboard } from "./keyboard-razer";
 import { forgetWootingConnections, isWootingKeyboardControl, wootingFeatures, wootingOp, wootingSections, writeWootingKeyboard } from "./keyboard-wooting";
 import { forgetSteelseriesConnections, isSteelseriesKeyboardControl, steelseriesFeatures, steelseriesOp, steelseriesSections, writeSteelseriesKeyboard } from "./keyboard-steelseries";
@@ -344,6 +344,7 @@ export async function connectKeyboard(info: KeyboardInterface) {
     const rates = sharedRates(status) ?? await polling(client);
     let brandSections: any[] = [];
     if (brand === "Logitech") {
+      forgetLogitechKeyboardEffects(info.key);
       brandSections = [
         ...(status.logitech ? await logitechKeyboardSections(client, info.key, status.logitech) : []),
         ...await genericSections(client, brand, status, connectionScope(info)),

@@ -27,6 +27,14 @@ const liveGameKeys = new Map<string, string>();
 const liveEffects = new Map<string, string>();
 
 export const isLogitechKeyboardControl = (action: string) => action.startsWith(`control:${PREFIX}`);
+
+/** Drop cached effect text for a keyboard when it reconnects. */
+export function forgetLogitechKeyboardEffects(key: string) {
+  const prefix = `${key}:`;
+  for (const cached of [...liveEffects.keys()]) {
+    if (cached.startsWith(prefix)) liveEffects.delete(cached);
+  }
+}
 const text = (id: string, label: string, current: string, description?: string) => ({ id: PREFIX + id, label, kind: "text" as const, current, description });
 const info = (id: string, label: string, current: string) => ({ id: PREFIX + id, label, kind: "info" as const, current });
 const toggle = (id: string, label: string, current: boolean, description?: string) => ({ id: PREFIX + id, label, kind: "toggle" as const, current, description });
@@ -224,7 +232,9 @@ export async function logitechKeyboardSections(client: LogitechKeyboardHidClient
     }
     if (controls.length) sections.push({ title: "Analog switches", controls });
   }
-  if (!state.onboardMemory && state.lighting?.rgbZones?.length && typeof client.setRgbEffect === "function") {
+  // A wired G915 X TKL applies live effects inside a host session that closes
+  // with this one-shot client, so only advertise effects that persist.
+  if (!state.onboardMemory && !protocol.isLogitechG915XTkl(state.productId) && state.lighting?.rgbZones?.length && typeof client.setRgbEffect === "function") {
     const controls = state.lighting.rgbZones
       .filter(zone => zone.effects.length > 0)
       .map(zone => text(
