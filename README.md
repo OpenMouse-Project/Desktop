@@ -210,8 +210,8 @@ The AULA HERO 68 XS uses the same keyboard controls over its 8K receiver and ove
 
 Free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org).
 
-- Committers and reviewers: Radek Ocenas (`@snekxs`)
-- Approvers: Radek Ocenas (`@snekxs`)
+- Committers and reviewers: [@snekxs](https://github.com/snekxs)
+- Approvers: [@snekxs](https://github.com/snekxs)
 
 This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it.
 
