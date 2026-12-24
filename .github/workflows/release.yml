@@ -181,7 +181,9 @@ jobs:
           if-no-files-found: error
 
   build-macos:
-    runs-on: macos-latest
+    # Pinned to macos-15 (Apple Silicon) instead of macos-latest (macos-26-arm64)
+    # to avoid GitHub-hosted macos-26-arm64 runner capacity timeouts.
+    runs-on: macos-15
     env:
       TAG: ${{ github.event.inputs.tag || github.ref_name }}
     steps:

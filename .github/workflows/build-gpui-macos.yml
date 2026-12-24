@@ -15,7 +15,9 @@ concurrency:
 
 jobs:
   build:
-    runs-on: macos-latest
+    # Pinned to macos-15 (Apple Silicon) instead of macos-latest (macos-26-arm64)
+    # to avoid GitHub-hosted macos-26-arm64 runner capacity timeouts.
+    runs-on: macos-15
     env:
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:

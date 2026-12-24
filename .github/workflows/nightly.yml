@@ -237,7 +237,9 @@ jobs:
   build-macos:
     needs: prep
     if: needs.prep.outputs.should_build == 'true'
-    runs-on: macos-latest
+    # Pinned to macos-15 (Apple Silicon) instead of macos-latest (macos-26-arm64)
+    # to avoid GitHub-hosted macos-26-arm64 runner capacity timeouts.
+    runs-on: macos-15
     env:
       OPENMOUSE_CHANNEL: nightly
       OPENMOUSE_BUILD: ${{ needs.prep.outputs.build }}
