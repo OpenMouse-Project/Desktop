@@ -28,6 +28,17 @@ impl StageDraft {
         (!stages.is_empty()).then_some(Self { key: key.to_string(), sector: p.sector, stages, default })
     }
 
+    #[cfg(test)]
+    fn set_dpi(&mut self, index: usize, value: i64) {
+        let Some(stage) = self.stages.get_mut(index) else { return };
+        let (Some(x), Some(y)) = (stage["x"].as_i64(), stage["y"].as_i64()) else { return };
+        let next = value.max(1);
+        stage["x"] = json!(next);
+        if y == x {
+            stage["y"] = json!(next);
+        }
+    }
+
     pub(super) fn set_lod(&mut self, lod: i64) {
         for stage in &mut self.stages {
             stage["lod"] = json!(lod);
