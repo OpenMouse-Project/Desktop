@@ -27,6 +27,7 @@ import { candidatesForDevice, createCandidateClient, dropRetainedClients, isTran
 import { readsX11Configuration } from "./scan";
 import type { HidInterfaceInfo } from "./tauri-hid-device";
 import { isQueuedNotProcessedError, withHidOpenLockRetrying } from "./hid-open-lock";
+import { readActiveDpiIndex, readProfileMode, setActiveDpiIndex } from "./logitech-onboard";
 import { forgetRazerWrite, razerSessionScope, rememberRazerWrite } from "../razer-session";
 
 /**
@@ -524,15 +525,25 @@ export const setPerformanceMode = (info: HidInterfaceInfo, enabled: boolean): Pr
 export const setLighting = (info: HidInterfaceInfo, lighting: MouseLighting): Promise<MouseLighting> =>
   withClient(info, "setLighting", async (client, beginConfirmation) => {
     if (!client.setLighting) throw new Error("setLighting not supported");
-    const result = await client.setLighting(lighting);
-    if (result !== undefined || client.constructor.name !== "GloriousSinowealthHidClient")
-      return result as MouseLighting;
-    beginConfirmation();
-    const status = await client.readStatus?.();
-    const confirmed = status?.lighting;
-    if (!status?.ui?.valuesVerified || !confirmed || confirmed.mode !== lighting.mode)
-      throw new LightingConfirmationError();
-    return confirmed;
+    const isLogitech = client.constructor.name === "LogitechHidppClient";
+    const originalMode = isLogitech ? await readProfileMode(client).catch(() => "Unknown") : "Unknown";
+    const activeDpiIndex = isLogitech && originalMode === "Onboard" ? await readActiveDpiIndex(client) : null;
+    try {
+      const result = await client.setLighting(lighting);
+      if (result !== undefined || client.constructor.name !== "GloriousSinowealthHidClient")
+        return result as MouseLighting;
+      beginConfirmation();
+      const status = await client.readStatus?.();
+      const confirmed = status?.lighting;
+      if (!status?.ui?.valuesVerified || !confirmed || confirmed.mode !== lighting.mode)
+        throw new LightingConfirmationError();
+      return confirmed;
+    } finally {
+      if (isLogitech && originalMode === "Onboard") {
+        await (client as any).setOnboardMode("Onboard").catch(() => undefined);
+        if (activeDpiIndex !== null) await setActiveDpiIndex(client, activeDpiIndex).catch(() => undefined);
+      }
+    }
   });
 
 export const setHyperMode = (info: HidInterfaceInfo, enabled: boolean): Promise<boolean> =>
