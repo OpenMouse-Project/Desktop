@@ -406,7 +406,7 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
             const ok = await reloadProfileAndVerify(client, Number(sector), {
               activeDpiIndex: target,
               verify: expected ? async () => {
-                const live = await readLiveDpi(client);
+                const live = await readLiveDpi(client, lastStatus.get(key)?.supportsSeparateDpiAxes);
                 actual = { x: live.x, y: live.y };
                 return live.x === expected.x && live.y === expected.y;
               } : undefined,
@@ -797,7 +797,7 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
           const ok = await reloadProfileAndVerify(client, profile.sector, {
             activeDpiIndex: activeIndex !== null && activeIndex < stages.length ? activeIndex : null,
             verify: async () => {
-              const live = await readLiveDpi(client);
+              const live = await readLiveDpi(client, lastStatus.get(key)?.supportsSeparateDpiAxes);
               actualLod = live.lod;
               return live.lod === lod;
             },
@@ -830,7 +830,8 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
         const requestedY = Math.round(typeof value === "number" ? value : value.y);
         const stages = profile.dpiStages;
         if (!Array.isArray(stages) || stages.length === 0) throw new Error("This profile has no DPI stages.");
-        const liveBefore = await readLiveDpi(client);
+        const separateAxes = lastStatus.get(key)?.supportsSeparateDpiAxes;
+        const liveBefore = await readLiveDpi(client, separateAxes);
         const targets = dpiStageIndicesToEdit(stages, activeIndex, liveBefore, profile.defaultDpiIndex);
         const nextStages = stages.map((stage: any, index: number) => targets.includes(index)
           ? { ...stage, x: requestedX, y: requestedY }
@@ -843,7 +844,7 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
         const ok = await reloadProfileAndVerify(client, profile.sector, {
           activeDpiIndex: reloadIndex,
           verify: async () => {
-            const live = await readLiveDpi(client);
+            const live = await readLiveDpi(client, separateAxes);
             actual = { x: live.x, y: live.y };
             return live.x === requestedX && (!requireY || live.y === requestedY);
           },

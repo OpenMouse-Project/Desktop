@@ -54,11 +54,11 @@ export async function setActiveDpiIndex(client: any, index: number): Promise<voi
   await client.request(feature, PROFILE_FN.setCurrentDpiIndex, index & 0xff);
 }
 
-export async function readLiveDpi(client: any): Promise<LiveDpi> {
+export async function readLiveDpi(client: any, separateAxes?: boolean): Promise<LiveDpi> {
   const extended = await client.getFeature(EXTENDED_DPI_FEATURE).catch(() => ({ index: 0 }));
   if (extended?.index) {
     const configuration = await client.readDpiConfiguration(extended.index);
-    return { x: configuration.x, y: configuration.y, lod: configuration.lod };
+    return { x: configuration.x, y: separateAxes === false ? configuration.x : configuration.y, lod: configuration.lod };
   }
   const legacy = await client.getFeature(LEGACY_DPI_FEATURE).catch(() => ({ index: 0 }));
   if (legacy?.index) {
