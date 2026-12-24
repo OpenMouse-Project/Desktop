@@ -1085,20 +1085,22 @@ export async function writeControl(info: HidInterfaceInfo, status: any, id: stri
       const place = { layer: layer === "g-shift" ? "g-shift" : "primary", button: Number(n) };
       if (command !== undefined) {
         return withLogitechClient(info, "set button", async (client: any) => {
+          const running = await readCurrentProfileSector(client);
           const active = await readActiveDpiIndex(client);
           await client.writeActiveProfile({ sector, buttonAssignments: [{ ...place, binding: bindingFor(command) }] });
-          await reloadProfileAndVerify(client, sector, { activeDpiIndex: active });
+          if (running === sector) await reloadProfileAndVerify(client, sector, { activeDpiIndex: active });
         });
       }
       const target = { ...place, sector, raw };
       return withLogitechClient(info, "restore button", async (client: any) => {
+        const running = await readCurrentProfileSector(client);
         const active = await readActiveDpiIndex(client);
         const back = await client.restoreButton(target);
         if (!back) {
           console.warn(`[profiles] button ${n} of profile ${sector} keeps its command: its macro is gone from the mouse`);
           return true;
         }
-        await reloadProfileAndVerify(client, sector, { activeDpiIndex: active });
+        if (running === sector) await reloadProfileAndVerify(client, sector, { activeDpiIndex: active });
         return true;
       });
     }

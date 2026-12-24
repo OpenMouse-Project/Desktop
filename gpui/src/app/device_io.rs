@@ -565,11 +565,16 @@ impl AppView {
         let selected = self.devices.tiles.get(self.devices.selected).is_some_and(|t| t.key == key);
         if into_profile && selected && action == "dpi" {
             let x = applied.as_f64().or_else(|| applied.get("x").and_then(|x| x.as_f64()));
+            let y = applied.get("y").and_then(|y| y.as_f64()).or(x);
+            let active = r
+                .tabs
+                .controls()
+                .find(|c| c.id == "perf.dpiStage")
+                .and_then(|c| c.current.as_u64())
+                .map(|index| index as usize);
             if let (Some(dpi), Some(draft)) = (x, self.devices.stage_draft.as_mut()) {
-                draft.set_default_dpi(dpi.round() as i64);
-                if let Some(y) = applied.get("y").and_then(|y| y.as_f64()) {
-                    draft.set_default_y(y.round() as i64);
-                }
+                let index = active.unwrap_or_else(|| draft.default_index());
+                draft.set_stage_dpi(index, dpi.round() as i64, y.unwrap_or(dpi).round() as i64);
             }
         }
         if into_profile && selected && action == "liftOff" {

@@ -87,7 +87,7 @@ export async function readLivePollingRate(client: any): Promise<number | null> {
 }
 
 function stageMatchesLive(stage: { x: number; y: number }, live: LiveDpi): boolean {
-  return stage.x === live.x && (live.x !== live.y ? stage.y === live.y : true);
+  return stage.x === live.x && stage.y === live.y;
 }
 
 export function dpiStageIndicesToEdit(
@@ -146,5 +146,7 @@ export async function reloadProfileAndVerify(
     else if (originalMode === "Host") await client.setOnboardMode("Host").catch(() => undefined);
     throw error;
   }
+  if (originalMode === "Onboard") await client.setOnboardMode("Onboard").catch(() => undefined);
+  else if (originalMode === "Host") await client.setOnboardMode("Host").catch(() => undefined);
   return false;
 }

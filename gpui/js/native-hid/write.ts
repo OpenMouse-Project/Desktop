@@ -328,9 +328,10 @@ async function withClientLocked<T>(
         return result;
       } catch (error) {
         expired = true;
-        // Racing the deadline does not cancel the protocol's readStatus walk.
-        // Drain it under the same lock before closing or allowing another walk.
-        if (confirming) await pendingAction?.catch(() => undefined);
+        // Racing the deadline does not cancel the protocol's readStatus walk
+        // or a lighting restore. Drain it under the same lock before closing
+        // or allowing another write.
+        await pendingAction?.catch(() => undefined);
         await client.close().catch(() => undefined);
         if (error instanceof LightingConfirmationError) throw error;
         if (confirming) throw new LightingConfirmationError();

@@ -839,9 +839,7 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
         await client.writeActiveProfile({ sector: profile.sector, dpiStages: { stages: nextStages, defaultIndex } });
         let actual: { x: number; y: number } | null = null;
         const requireY = typeof value !== "number";
-        const reloadIndex = activeIndex !== null && activeIndex < nextStages.length
-          ? activeIndex
-          : targets.length === 1 ? targets[0] : null;
+        const reloadIndex = targets.length === 1 ? targets[0] : null;
         const ok = await reloadProfileAndVerify(client, profile.sector, {
           activeDpiIndex: reloadIndex,
           verify: async () => {

@@ -44,8 +44,15 @@ impl StageDraft {
         }
     }
 
-    pub(super) fn set_default_dpi(&mut self, value: i64) {
-        self.set_dpi(self.default, value);
+    pub(super) fn default_index(&self) -> usize {
+        self.default
+    }
+
+    pub(super) fn set_stage_dpi(&mut self, index: usize, x: i64, y: i64) {
+        if let Some(stage) = self.stages.get_mut(index) {
+            stage["x"] = json!(x.max(1));
+            stage["y"] = json!(y.max(1));
+        }
     }
 
     pub(super) fn set_default_y(&mut self, value: i64) {
