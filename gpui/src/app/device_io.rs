@@ -790,12 +790,13 @@ impl AppView {
                                 .iter()
                                 .any(|prefix| id.starts_with(prefix))
                                 && applied.get("tabs").is_some());
+                        let applied_value = applied.get("value").cloned().unwrap_or_else(|| value.clone());
                         if !confirmed_tabs {
-                            expected.push(Expected { action: format!("control:{id}"), value: value.clone() });
+                            expected.push(Expected { action: format!("control:{id}"), value: applied_value.clone() });
                         }
                         let name = v.control_name(&key, &id);
                         v.saved(&name, cx);
-                        v.remember_host(&key, &format!("control:{id}"), &value);
+                        v.remember_host(&key, &format!("control:{id}"), &applied_value);
                         if id.starts_with("via.") && id != "via.file.save" && v.devices.open.as_deref() == Some(key.as_str()) {
                             v.keyboard.drop_board();
                             if matches!(v.devices.tab, DeviceTab::Keys | DeviceTab::Actuation) {
@@ -851,7 +852,7 @@ impl AppView {
                                 for section in r.tabs.buttons.iter_mut().chain(r.tabs.advanced.iter_mut()).chain(r.tabs.performance.iter_mut()).chain(r.tabs.receiver.iter_mut()) {
                                     for control in &mut section.controls {
                                         if control.id == id {
-                                            control.current = value.clone();
+                                            control.current = applied_value.clone();
                                         }
                                     }
                                 }

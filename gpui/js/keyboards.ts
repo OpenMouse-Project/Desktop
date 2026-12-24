@@ -16,7 +16,7 @@ import { DEVICE_DRIVERS, type DeviceDriver } from "@openmouse/keyboard-protocol/
 import { SUPPORTED_HID_FILTERS } from "@openmouse/keyboard-protocol/drivers/vendors";
 import { listHidInterfaces, TauriHidDevice, type HidInterfaceInfo } from "./native-hid/tauri-hid-device";
 import { isHidBusyError, withHidOpenLock } from "./native-hid/hid-open-lock";
-import { isLogitechKeyboardControl, logitechKeyboardSections, writeLogitechKeyboard } from "./keyboard-logitech";
+import { isLogitechKeyboardControl, logitechKeyboardSections, writeLogitechKeyboard, writeLogitechKeyboardPollingRate } from "./keyboard-logitech";
 import { isRazerKeyboardControl, razerSections, writeRazerKeyboard } from "./keyboard-razer";
 import { forgetWootingConnections, isWootingKeyboardControl, wootingFeatures, wootingOp, wootingSections, writeWootingKeyboard } from "./keyboard-wooting";
 import { forgetSteelseriesConnections, isSteelseriesKeyboardControl, steelseriesFeatures, steelseriesOp, steelseriesSections, writeSteelseriesKeyboard } from "./keyboard-steelseries";
@@ -213,14 +213,14 @@ async function genericSections(client: any, brand: string, status: any, scope: s
   return [...sharedSections(client, status), ...extras];
 }
 
-async function writeSharedKeyboard(client: any, action: string, value: unknown): Promise<void> {
+async function writeSharedKeyboard(client: any, action: string, value: unknown): Promise<number | void> {
   const id = action.slice(`control:${SHARED}`.length);
   if (id === "profile") {
     if (!Number.isInteger(value)) throw new RangeError("Pick a profile.");
     await client.setActiveProfile(value);
   } else if (id === "brightness") {
     if (!Number.isInteger(value)) throw new RangeError("Pick a whole-number brightness.");
-    await client.setBrightness(value);
+    return await client.setBrightness(value);
   } else if (id === "effect") {
     if (typeof value !== "string") throw new RangeError("Pick an effect.");
     await client.setLightingEffect(value);
@@ -342,11 +342,20 @@ export async function connectKeyboard(info: KeyboardInterface) {
       });
     }
     const rates = sharedRates(status) ?? await polling(client);
-    const brandSections = status.logitech?.onboardMemory
-      ? await logitechKeyboardSections(client, info.key, status.logitech)
-      : brand === "MCHOSE" ? await mchoseSections(client)
-      : brand === "AULA" ? aulaSections(status) : [];
-    const sections = brandSections.length || brand === "VIA" ? brandSections : await genericSections(client, brand, status, connectionScope(info));
+    let brandSections: any[] = [];
+    if (brand === "Logitech") {
+      brandSections = [
+        ...(status.logitech ? await logitechKeyboardSections(client, info.key, status.logitech) : []),
+        ...await genericSections(client, brand, status, connectionScope(info)),
+      ];
+    } else if (brand === "MCHOSE") {
+      brandSections = await mchoseSections(client);
+    } else if (brand === "AULA") {
+      brandSections = aulaSections(status);
+    }
+    const sections = brand === "Logitech" ? brandSections
+      : brandSections.length || brand === "VIA" ? brandSections
+      : await genericSections(client, brand, status, connectionScope(info));
     const readout = describeKeyboard(info.key, brand, {
       ...status, pollingRateHz: rates.pollingRateHz, supportedPollingRates: rates.supportedPollingRates,
       ui: brandSections.length ? { ...status.ui, settingsReady: true, statusNote: undefined }
@@ -398,7 +407,10 @@ export async function writeKeyboard(info: KeyboardInterface, action: string, val
       await writeLogitechKeyboard(client, info.key, action, value);
       const status = await client.readStatus();
       const readout = describeKeyboard(info.key, brand, status);
-      const sections = await logitechKeyboardSections(client, info.key, status.logitech);
+      const sections = [
+        ...(status.logitech ? await logitechKeyboardSections(client, info.key, status.logitech) : []),
+        ...await genericSections(client, brand, status, connectionScope(info)),
+      ];
       return { tabs: { ...readout.tabs, advanced: [...sections, ...readout.tabs.advanced] } };
     });
   }
@@ -438,6 +450,7 @@ export async function writeKeyboard(info: KeyboardInterface, action: string, val
   }
   if (isSharedKeyboardControl(action) || isRazerKeyboardControl(action) || isKeychronKeyboardControl(action) || isSteelseriesKeyboardControl(action) || isWootingKeyboardControl(action)) {
     return withKeyboard(info, async (client, brand) => {
+      let applied: number | void;
       if (isRazerKeyboardControl(action)) {
         if (brand !== "Razer") throw new Error("This control requires a Razer keyboard.");
         await writeRazerKeyboard(client, action, value);
@@ -451,17 +464,27 @@ export async function writeKeyboard(info: KeyboardInterface, action: string, val
         if (brand !== "Wooting") throw new Error("This control requires a Wooting keyboard.");
         await writeWootingKeyboard(client, action, value, connectionScope(info));
       } else {
-        await writeSharedKeyboard(client, action, value);
+        applied = await writeSharedKeyboard(client, action, value);
       }
       const status = await client.readStatus();
       const readout = describeKeyboard(info.key, brand, status);
-      return { tabs: { ...readout.tabs, advanced: [...await genericSections(client, brand, status, connectionScope(info)), ...readout.tabs.advanced] } };
+      const logitechSections = brand === "Logitech" && status.logitech
+        ? await logitechKeyboardSections(client, info.key, status.logitech)
+        : [];
+      return {
+        ...(typeof applied === "number" ? { value: applied } : {}),
+        tabs: { ...readout.tabs, advanced: [...logitechSections, ...await genericSections(client, brand, status, connectionScope(info)), ...readout.tabs.advanced] },
+      };
     });
   }
   if (action !== "pollingRate") throw new Error("This app can't change that on a keyboard yet.");
-  return withKeyboard(info, async (client) => {
+  return withKeyboard(info, async (client, brand) => {
     const rate = Number(value);
-    const shared = sharedRates(await client.readStatus());
+    const currentStatus = await client.readStatus();
+    if (brand === "Logitech" && currentStatus.logitech?.legacyProfile) {
+      return writeLogitechKeyboardPollingRate(client, rate);
+    }
+    const shared = sharedRates(currentStatus);
     if (shared && typeof client.setPollingRate === "function") {
       if (!shared.supportedPollingRates.includes(rate)) throw new Error(`This keyboard can't be set to ${value} Hz here.`);
       await client.setPollingRate(rate);
