@@ -1336,9 +1336,13 @@ impl AppView {
             if r.tabs.lighting_zones.len() > 1 && self.editing_profile().is_none() {
                 let current = self.devices.light_zone.clone();
                 let mut zones = segmented(cx);
-                let names = r.tabs.lighting_zones.iter().filter_map(|l| l.zone.clone());
-                for (i, name) in names.map(|n| (n.clone(), n)).chain([(ALL_ZONES.to_string(), "All zones".to_string())]).enumerate() {
-                    let (value, label) = name;
+                let names: Vec<String> = r.tabs.lighting_zones.iter().filter_map(|l| l.zone.clone()).collect();
+                let has_all_zones = names.iter().any(|n| n.eq_ignore_ascii_case("All zones"));
+                let mut options: Vec<(String, String)> = names.into_iter().map(|n| (n.clone(), n)).collect();
+                if !has_all_zones {
+                    options.push((ALL_ZONES.to_string(), "All zones".to_string()));
+                }
+                for (i, (value, label)) in options.into_iter().enumerate() {
                     let selected = current.as_deref() == Some(value.as_str()) || (current.is_none() && i == 0);
                     zones = zones.child(self.chip(format!("light-zone-{value}"), label, selected, cx, move |this, cx| {
                         this.devices.light_zone = Some(value.clone());
@@ -1417,6 +1421,21 @@ impl AppView {
                     ));
                 }
                 col = col.child(card("Speed").child(row));
+            }
+            if !spec.brightness_levels.is_empty() {
+                let current = e.brightness.or(spec.brightness);
+                let mut row = segmented(cx);
+                for level in spec.brightness_levels.iter().copied() {
+                    let spec2 = spec.clone();
+                    row = row.child(self.chip(
+                        format!("light-brightness-{level:.0}"),
+                        format!("{level:.0}%"),
+                        current.is_some_and(|c| (c - level).abs() < 0.01),
+                        cx,
+                        move |this, cx| this.edit_lighting(|l| l.brightness = Some(level), &spec2, cx),
+                    ));
+                }
+                col = col.child(card("Brightness").child(row));
             }
         } else {
             return placeholder("No lighting data available for this device.");

@@ -542,6 +542,7 @@ impl AppView {
                 // ALL_ZONES skips zones without the effect, so they keep their values.
                 let zone = applied.get("zone").and_then(|v| v.as_str()).map(str::to_string);
                 let mode = applied.get("mode").and_then(|v| v.as_str());
+                let brightness = applied.get("brightness").and_then(|v| v.as_f64());
                 let hit = |l: &crate::hid::LightingSpec| {
                     (zone.is_none() || zone.as_deref() == Some(super::controls::ALL_ZONES) || l.zone == zone)
                         && mode.is_none_or(|m| l.modes.iter().any(|x| x == m))
@@ -554,6 +555,9 @@ impl AppView {
                     l.color = applied.get("color").and_then(|v| v.as_str()).map(str::to_string).or_else(|| l.color.take());
                     l.color2 = applied.get("color2").and_then(|v| v.as_str()).map(str::to_string).or_else(|| l.color2.take());
                     l.speed = applied.get("speed").and_then(|v| v.as_f64()).or(l.speed);
+                    if let Some(brightness) = brightness {
+                        l.brightness = Some(brightness);
+                    }
                 }
             }
             _ => {}
@@ -946,6 +950,7 @@ impl AppView {
             "color": e.color.clone().or_else(|| spec.color.clone()),
             "color2": e.color2.clone().or_else(|| spec.color2.clone()),
             "speed": e.speed.or(spec.speed),
+            "brightness": e.brightness.or(spec.brightness),
         })
     }
 
@@ -971,6 +976,9 @@ impl AppView {
             }
             if let Some(s) = light.speed.or(spec.speed) {
                 obj.insert("speed".into(), serde_json::json!(s));
+            }
+            if let Some(b) = light.brightness.or(spec.brightness) {
+                obj.insert("brightness".into(), serde_json::json!(b));
             }
             self.edit_profile(&gid, &dev, |p| p.lighting = Some(serde_json::Value::Object(obj)), cx);
             return;

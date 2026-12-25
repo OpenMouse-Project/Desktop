@@ -1632,7 +1632,7 @@ fn spawn_reader(
 ) -> JoinHandle<()> {
     thread::spawn(move || {
         const CONSECUTIVE_DATA_BURST: u32 = 8;
-        let mut buffer = [0u8; 64];
+        let mut buffer = vec![0u8; split.layout.input_buffer_len()];
         let mut read_errors: u32 = 0;
         let mut consecutive_data: u32 = 0;
         while !split.stop.load(Ordering::Relaxed) {

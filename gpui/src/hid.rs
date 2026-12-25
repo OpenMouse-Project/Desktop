@@ -462,6 +462,10 @@ pub struct LightingSpec {
     pub speeds: Vec<f64>,
     #[serde(default)]
     pub speed: Option<f64>,
+    #[serde(default)]
+    pub brightness: Option<f64>,
+    #[serde(rename = "brightnessLevels", default)]
+    pub brightness_levels: Vec<f64>,
     #[serde(rename = "writeOnly", default)]
     pub write_only: bool,
 }

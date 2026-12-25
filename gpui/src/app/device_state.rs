@@ -68,6 +68,7 @@ pub(super) struct LightEdit {
     pub(super) color: Option<String>,
     pub(super) color2: Option<String>,
     pub(super) speed: Option<f64>,
+    pub(super) brightness: Option<f64>,
 }
 
 /// Pending, unwritten edits on a device page.
