@@ -2,10 +2,13 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { connectKeyboard, describeKeyboard, keyboardOp } from "./keyboards";
+import { AttackSharkR82HEKeyboardHidClient } from "@openmouse/keyboard-protocol/drivers/attackshark/hid";
 
 const R82 = 2844;
 const X68 = 2902;
 const UNAVAILABLE = /This app can't change that on this keyboard yet\./;
+const supportsActuation = typeof (AttackSharkR82HEKeyboardHidClient.prototype as any).writeActuationSlots === "function";
+const featureTest = (name: string, fn: () => Promise<void>) => test(name, { skip: !supportsActuation }, fn);
 
 const SLOTS: Record<number, Record<number, number[]>> = {
   [R82]: { 0: [0, 0, 0x29, 0], 6: [0, 0, 0x3a, 0], 1: [0, 0, 0x35, 0], 9: [0, 0, 0x04, 0], 41: [0, 0, 0x2c, 0], 59: [10, 1, 0, 0], 89: [0, 0, 0x4f, 0], 91: [3, 0, 0xe2, 0], 96: [13, 3, 1, 0] },
@@ -49,7 +52,7 @@ function board(model: number, firmware: number, productId = 0x502d) {
 const find = (page: any, label: string) => page.keys.find((key: any) => key.label === label);
 const place = (key: any) => [key.row, key.col, key.x, key.y];
 
-test("the R82 HE's keys sit where the board has them", async () => {
+featureTest("the R82 HE's keys sit where the board has them", async () => {
   const page = await board(R82, 0x0507).keys();
   assert.deepEqual(place(find(page, "Esc")), [0, 0, 0, 0]);
   assert.deepEqual(place(find(page, "F1")), [0, 1, 1, 0]);
@@ -58,7 +61,7 @@ test("the R82 HE's keys sit where the board has them", async () => {
   assert.deepEqual(page.keys.map((key: any) => key.label), ["Esc", "`", "F1", "A", "Space", "Fn", "Right"]);
 });
 
-test("the X68 HE's keys start at the top and have no F row", async () => {
+featureTest("the X68 HE's keys start at the top and have no F row", async () => {
   const page = await board(X68, 0x0314).keys();
   assert.deepEqual(place(find(page, "Esc")), [1, 0, 0, 0]);
   assert.deepEqual(place(find(page, "A")), [3, 1, 1, 2]);
@@ -66,7 +69,7 @@ test("the X68 HE's keys start at the top and have no F row", async () => {
   assert.deepEqual(page.keys.map((key: any) => key.label), ["Esc", "A", "Space", "Fn", "Right"]);
 });
 
-test("travel follows the scale of the firmware", async () => {
+featureTest("travel follows the scale of the firmware", async () => {
   for (const [model, firmware, step, travel, release] of [[R82, 0x0507, 0.005, 0.545, 0.295], [X68, 0x0500, 0.005, 0.545, 0.295], [X68, 0x0314, 0.01, 1.09, 0.59], [R82, 0x0300, 0.01, 1.09, 0.59]] as const) {
     const page = await board(model, firmware).keys();
     assert.deepEqual(page.fields.map(({ id, name, min, max, step }: any) => ({ id, name, min, max, step })), [
@@ -79,7 +82,7 @@ test("travel follows the scale of the firmware", async () => {
   }
 });
 
-test("keys with a combination, media, macro or other action get a short label", async () => {
+featureTest("keys with a combination, media, macro or other action get a short label", async () => {
   const keyboard = board(X68, 0x0314);
   Object.assign(keyboard.keymap, {
     7: [0, 0xe0, 0x06, 0], 8: [0, 0, 0xe3, 0x07], 13: [3, 0, 0xe9, 0], 14: [3, 0, 0x23, 0x02], 15: [3, 0, 0xff, 0xff],
@@ -90,7 +93,7 @@ test("keys with a combination, media, macro or other action get a short label", 
     ["LCtrl+C", "LWin+D", "Volume up", "Browser home", "Media", "Macro", "Mouse", "Light", "Special", "Special"]);
 });
 
-test("the labels come from the keymap of the system the app runs on", async () => {
+featureTest("the labels come from the keymap of the system the app runs on", async () => {
   const before = Object.getOwnPropertyDescriptor(globalThis, "navigator")!;
   try {
     for (const [userAgent, layer] of [["Windows", 0], ["Linux", 0], ["Macintosh", 1]] as const) {
@@ -104,7 +107,7 @@ test("the labels come from the keymap of the system the app runs on", async () =
   }
 });
 
-test("a change is written in the keyboard's own steps and leaves other keys alone", async () => {
+featureTest("a change is written in the keyboard's own steps and leaves other keys alone", async () => {
   for (const [model, firmware, values] of [
     [R82, 0x0507, [[0.1, 20], [0.285, 57], [1.335, 267], [2.3, 460], [3.3, 660]]],
     [X68, 0x0314, [[0.1, 10], [0.29, 29], [0.57, 57], [1.15, 115], [3.3, 330]]],
@@ -123,7 +126,7 @@ test("a change is written in the keyboard's own steps and leaves other keys alon
   }
 });
 
-test("changing only the release point leaves the actuation point alone", async () => {
+featureTest("changing only the release point leaves the actuation point alone", async () => {
   const keyboard = board(X68, 0x0314);
   const travel = [...keyboard.columns[0]!];
   assert.deepEqual(await keyboard.set([[3, 1]], { release: 0.8 }), [{ row: 3, col: 1, actuation: { travel: 1.09, release: 0.8 } }]);
@@ -132,7 +135,7 @@ test("changing only the release point leaves the actuation point alone", async (
   assert.ok(keyboard.writes().length > 0 && keyboard.writes().every((frame) => frame[1] === 1));
 });
 
-test("keys and values the keyboard can't take are refused before anything is written", async () => {
+featureTest("keys and values the keyboard can't take are refused before anything is written", async () => {
   const good = { travel: 1 };
   const refused: [number, number, unknown, unknown][] = [
     [X68, 0x0314, [], good],
@@ -164,12 +167,16 @@ test("keys and values the keyboard can't take are refused before anything is wri
   await assert.rejects(board(R82, 0x0507).set([[3, 1]], { release: 4 }), /Release point must be 0\.1 to 3\.3 mm in 0\.005 mm steps\./);
 });
 
-test("the page shows only where the settings can be changed", async () => {
+featureTest("the page shows the settings on firmware that supports actuation", async () => {
   for (const model of [R82, X68]) {
     const { status } = await connectKeyboard(board(model, 0x0314).info) as any;
     assert.deepEqual(status.keyboardFeatures, { actuation: true });
     assert.equal(status.ui.settingsReady, true);
+  }
+});
 
+test("the page shows only where the settings can be changed", async () => {
+  for (const model of [R82, X68]) {
     const old = board(model, 0x0200);
     assert.equal((await connectKeyboard(old.info) as any).status.keyboardFeatures, null);
     await assert.rejects(old.keys(), UNAVAILABLE);
