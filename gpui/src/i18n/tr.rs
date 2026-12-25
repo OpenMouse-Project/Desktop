@@ -1525,6 +1525,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Wheel mode", "Tekerlek modu"),
     ("When held", "Basılı tutunca"),
     ("When off", "Kapalıyken"),
+    ("Where a key lets go on its way back up.", "Bir tuşun yukarı çıkarken bırakıldığı nokta."),
     ("Which button acts as the primary click.", "Birincil tıklama olarak hangi tuşun çalışacağı."),
     ("Which corner of the screen notifications appear in.", "Bildirimlerin ekranın hangi köşesinde görüneceği."),
     ("While holding", "Basılı tutarken"),

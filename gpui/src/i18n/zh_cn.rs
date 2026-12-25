@@ -1525,6 +1525,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Wheel mode", "滚轮模式"),
     ("When held", "按住时"),
     ("When off", "关闭时"),
+    ("Where a key lets go on its way back up.", "按键回升到哪个位置时释放。"),
     ("Which button acts as the primary click.", "哪个按键作为主点击键。"),
     ("Which corner of the screen notifications appear in.", "通知出现在屏幕的哪个角落。"),
     ("While holding", "按住时"),
