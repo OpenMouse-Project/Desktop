@@ -867,6 +867,16 @@ impl AppView {
                         v.write_failed(&key, "device runtime stopped", cx);
                     }
                 }
+                if matches!(id.as_str(), "aula.hfd.pair.ad" | "aula.hfd.pair.ws")
+                    && v.devices.open.as_deref() == Some(key.as_str())
+                {
+                    v.keyboard.drop_board();
+                    if !transport_failed
+                        && matches!(v.devices.tab, DeviceTab::Actuation | DeviceTab::Keys | DeviceTab::Lighting)
+                    {
+                        v.load_keyboard_tab(v.devices.tab, cx);
+                    }
+                }
                 if !transport_failed {
                     v.read_back(&key, expected, cx);
                 }

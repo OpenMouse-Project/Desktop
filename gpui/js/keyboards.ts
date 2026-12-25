@@ -317,7 +317,7 @@ export function describeKeyboard(key: string, brand: string, status: any) {
       ...status,
       firmware: version ? [version] : status.firmware ?? [],
       ...keyboardBatteryFields(status),
-      keyboardFeatures: brand === "Wuque Studio" ? WUQUE_FEATURES : brand === "VIA" ? VIA_FEATURES : brand === "MCHOSE" ? MCHOSE_FEATURES : brand === "AULA" ? AULA_FEATURES : brand === "Keychron" ? KEYCHRON_FEATURES : brand === "SteelSeries" ? steelseriesFeatures(status) : brand === "Wooting" ? wootingFeatures(status) : null,
+      keyboardFeatures: brand === "Wuque Studio" ? WUQUE_FEATURES : brand === "VIA" ? VIA_FEATURES : brand === "MCHOSE" ? MCHOSE_FEATURES : brand === "AULA" ? (status.aulaHfd || status.aula ? AULA_FEATURES : null) : brand === "Keychron" ? KEYCHRON_FEATURES : brand === "SteelSeries" ? steelseriesFeatures(status) : brand === "Wooting" ? wootingFeatures(status) : null,
     },
     controls: null,
     tabs: {
@@ -345,7 +345,7 @@ export async function connectKeyboard(info: KeyboardInterface) {
     const brandSections = status.logitech?.onboardMemory
       ? await logitechKeyboardSections(client, info.key, status.logitech)
       : brand === "MCHOSE" ? await mchoseSections(client)
-      : brand === "AULA" ? aulaSections(status) : [];
+      : brand === "AULA" ? await aulaSections(status, client) : [];
     const sections = brandSections.length || brand === "VIA" ? brandSections : await genericSections(client, brand, status, connectionScope(info));
     const readout = describeKeyboard(info.key, brand, {
       ...status, pollingRateHz: rates.pollingRateHz, supportedPollingRates: rates.supportedPollingRates,
@@ -381,7 +381,7 @@ export async function keyboardOp(info: HidInterfaceInfo, op: string, args: any):
     if (brand === "VIA") return viaOp(client, info, op, args);
     if (brand === "Wuque Studio") return wuqueOp(client, op, args);
     if (brand === "MCHOSE") return mchoseOp(client, op, args);
-    if (brand === "AULA") return aulaOp(client, op, args);
+    if (brand === "AULA") return aulaOp(client, op, args, connectionScope(info));
     if (brand === "Keychron") return keychronOp(client, op, args, connectionScope(info));
     if (brand === "SteelSeries") return steelseriesOp(client, op, args, connectionScope(info));
     if (brand === "Wooting") return wootingOp(client, op, args);
@@ -430,7 +430,7 @@ export async function writeKeyboard(info: KeyboardInterface, action: string, val
       return {
         tabs: {
           ...readout.tabs,
-          advanced: [...aulaSections(status), ...readout.tabs.advanced],
+          advanced: [...await aulaSections(status, client), ...readout.tabs.advanced],
           keyboardLighting: aulaLightingSections(status),
         },
       };
