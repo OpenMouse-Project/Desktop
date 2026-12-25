@@ -227,6 +227,7 @@ impl AppView {
         let fg = cx.theme().foreground;
         let accent = cx.theme().primary;
         let border = cx.theme().border;
+        let art_radius = (cx.theme().font_size * 0.75 - px(1.)).max(px(0.));
         // Cached file art when prefetched, else the name-initial tile.
         // Remote `img(url)` is not used: desktop GPUI ships no HTTP client
         // (`with_http_client` is web-backend-only), so URLs would stay blank.
@@ -245,6 +246,7 @@ impl AppView {
                 .flex()
                 .items_center()
                 .justify_center()
+                .rounded_t(art_radius)
                 .bg(Hsla { a: 0.10, ..accent })
                 .children(icon.map(|path| img(path).size(px(72.))))
                 .into_any_element(),
@@ -255,7 +257,7 @@ impl AppView {
                 .child(
                     // PathBuf (not String): String routes to the embedded
                     // asset bundle and misses; PathBuf reads the file.
-                    img(path).w_full().h_full().object_fit(ObjectFit::Cover),
+                    img(path).w_full().h_full().rounded_t(art_radius).object_fit(ObjectFit::Cover),
                 )
                 .into_any_element(),
             None => div()
@@ -264,6 +266,7 @@ impl AppView {
                 .flex()
                 .items_center()
                 .justify_center()
+                .rounded_t(art_radius)
                 .bg(Hsla { a: 0.10, ..accent })
                 .text_size(px(40.))
                 .font_weight(FontWeight::SEMIBOLD)
