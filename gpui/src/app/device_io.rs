@@ -464,6 +464,9 @@ impl AppView {
         self.remember_device(key);
         self.twins.clear_pair_unless(key);
         self.devices.open = Some(key.to_string());
+        if let Some(due) = &self.battery_due {
+            let _ = due.unbounded_send(key.to_string());
+        }
         self.goxlr_device = None;
         self.devices.selected = index;
         self.devices.staged = Staged::default();
@@ -715,12 +718,39 @@ impl AppView {
 
     /// Writes one Buttons/Advanced control (always immediate, as in the Tauri
     /// app) and shows the value that was sent once the mouse accepts it.
+    fn stage_axes_differ(&self, idx: &str) -> bool {
+        let Some(tile) = self.devices.tiles.get(self.devices.selected) else { return false };
+        let TileStatus::Connected(r) = &tile.status else { return false };
+        let x_id = format!("perf.stage.x.{idx}");
+        let y_id = format!("perf.stage.y.{idx}");
+        let profile_controls = self
+            .editing_profile()
+            .and_then(|(gid, dev)| self.profile_for(&gid, &dev))
+            .map(|p| p.controls);
+        let x = profile_controls
+            .as_ref()
+            .and_then(|pc| pc.get(&x_id).and_then(|v| v.as_f64()))
+            .or_else(|| r.tabs.controls().find(|c| c.id == x_id).and_then(|c| c.current.as_f64()));
+        let y = profile_controls
+            .as_ref()
+            .and_then(|pc| pc.get(&y_id).and_then(|v| v.as_f64()))
+            .or_else(|| r.tabs.controls().find(|c| c.id == y_id).and_then(|c| c.current.as_f64()));
+        x.zip(y).is_some_and(|(xv, yv)| (xv - yv).abs() >= 0.5)
+    }
+
     pub(super) fn set_control(&mut self, id: String, value: serde_json::Value, cx: &mut Context<Self>) {
         if id.starts_with("x.lg.") && self.editing_profile().is_some() {
             self.show_toast("This acts on the mouse right away, so a game profile can't keep it.", true, cx);
             return;
         }
         if let Some((gid, dev)) = self.editing_profile() {
+            let mirror_y = if !self.devices.unlinked_axes {
+                id.strip_prefix("perf.stage.x.")
+                    .filter(|idx| !self.stage_axes_differ(idx))
+                    .map(|idx| format!("perf.stage.y.{idx}"))
+            } else {
+                None
+            };
             self.edit_profile(
                 &gid,
                 &dev,
@@ -732,12 +762,24 @@ impl AppView {
                             p.controls.remove(&format!("{prefix}.1"));
                         }
                     }
+                    if let Some(y_id) = &mirror_y {
+                        p.controls.insert(y_id.clone(), value.clone());
+                    }
                     p.controls.insert(id, value);
                 },
                 cx,
             );
             return;
         }
+        let id = if !self.devices.unlinked_axes {
+            if let Some(idx) = id.strip_prefix("perf.stage.x.").filter(|idx| !self.stage_axes_differ(idx)) {
+                format!("perf.stage.both.{idx}")
+            } else {
+                id
+            }
+        } else {
+            id
+        };
         if id.starts_with("perf.") && self.blocked_by_profile(cx) {
             return;
         }
@@ -791,7 +833,35 @@ impl AppView {
                                 .any(|prefix| id.starts_with(prefix))
                                 && applied.get("tabs").is_some());
                         if !confirmed_tabs {
-                            expected.push(Expected { action: format!("control:{id}"), value: value.clone() });
+                            if let Some(idx) = id.strip_prefix("perf.stage.both.") {
+                                let x_id = format!("perf.stage.x.{idx}");
+                                let y_id = format!("perf.stage.y.{idx}");
+                                expected.push(Expected { action: format!("control:{x_id}"), value: value.clone() });
+                                let has_y = v
+                                    .devices
+                                    .tiles
+                                    .iter()
+                                    .find(|t| t.key == key)
+                                    .and_then(|t| match &t.status {
+                                        TileStatus::Connected(r) => Some(r.tabs.controls().any(|c| c.id == y_id)),
+                                        _ => None,
+                                    })
+                                    .unwrap_or(false);
+                                if has_y {
+                                    expected.push(Expected { action: format!("control:{y_id}"), value: value.clone() });
+                                }
+                                if let Some(tile) = v.devices.tiles.iter_mut().find(|t| t.key == key) {
+                                    if let TileStatus::Connected(r) = &mut tile.status {
+                                        for c in r.tabs.controls_mut() {
+                                            if c.id == x_id || c.id == y_id {
+                                                c.current = value.clone();
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                                expected.push(Expected { action: format!("control:{id}"), value: value.clone() });
+                            }
                         }
                         let name = v.control_name(&key, &id);
                         v.saved(&name, cx);

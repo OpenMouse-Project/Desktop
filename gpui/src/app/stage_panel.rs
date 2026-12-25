@@ -139,19 +139,62 @@ impl AppView {
         let mut editor = div().flex().flex_col().gap_3();
         let x = find(format!("perf.stage.x.{picked}"));
         let y = find(format!("perf.stage.y.{picked}"));
-        if let Some(x) = x {
-            editor = editor.child(self.stage_slider(if y.is_some() { "X" } else { "DPI" }, x, cx));
+        let differing = match (x, y) {
+            (Some(xc), Some(yc)) => xc
+                .current
+                .as_f64()
+                .zip(yc.current.as_f64())
+                .is_some_and(|(xv, yv)| (xv - yv).abs() >= 0.5),
+            _ => false,
+        };
+        let unlinked = self.devices.unlinked_axes || differing;
+        if let (Some(xc), Some(yc)) = (x, y) {
+            let x_val = self.live_value(xc);
+            let y_id = yc.id.clone();
+            let y_live_key = self.live_key(&yc.id);
+            let linked_now = !unlinked;
+            editor = editor.child(
+                h_flex()
+                    .justify_between()
+                    .items_center()
+                    .child(div().text_sm().text_color(muted).child(crate::i18n::t("Link X / Y")))
+                    .child(
+                        Switch::new("stage-dpi-link")
+                            .checked(linked_now)
+                            .on_change(cx.listener(move |this, linked: &bool, _, cx| {
+                                this.devices.unlinked_axes = !*linked;
+                                if *linked {
+                                    let y_pending = y_live_key
+                                        .as_ref()
+                                        .and_then(|yk| this.slider_live.remove(yk))
+                                        .is_some();
+                                    if differing || y_pending {
+                                        if let Some(yk) = &y_live_key {
+                                            *this.slider_seqs.entry(yk.clone()).or_insert(0) += 1;
+                                        }
+                                        this.set_control(y_id.clone(), serde_json::json!(x_val), cx);
+                                    }
+                                }
+                                cx.notify();
+                            })),
+                    ),
+            );
         }
-        if let Some(y) = y {
-            editor = editor.child(self.stage_slider("Y", y, cx));
+        if let Some(xc) = x {
+            editor = editor.child(self.stage_slider(if unlinked && y.is_some() { "X" } else { "DPI" }, xc, cx));
         }
-        // Presets set one value, so only where a stage has just one.
-        if let (Some(x), None) = (x, y) {
-            let (least, most) = (x.min.unwrap_or(0.0), x.max.unwrap_or(f64::MAX));
-            let now = self.live_value(x);
+        if unlinked {
+            if let Some(yc) = y {
+                editor = editor.child(self.stage_slider("Y", yc, cx));
+            }
+        }
+        // Presets set one value, so only when axes are linked or there is only one axis.
+        if let Some(xc) = x.filter(|_| !unlinked || y.is_none()) {
+            let (least, most) = (xc.min.unwrap_or(0.0), xc.max.unwrap_or(f64::MAX));
+            let now = self.live_value(xc);
             let mut row = segmented(cx);
             for preset in presets.iter().copied().filter(|p| *p >= least && *p <= most) {
-                let id = x.id.clone();
+                let id = xc.id.clone();
                 row = row.child(self.chip(
                     format!("stage-preset-{preset}"),
                     format!("{preset:.0}"),
@@ -222,6 +265,16 @@ impl AppView {
         };
         let less = nudge(-1.0, "−", cx);
         let more = nudge(1.0, "+", cx);
+        let value_widget: AnyElement = match self.live_key(&c.id).and_then(|k| self.text_controls.dpi_inputs.get(&k)) {
+            Some((_, state, _)) => div().w(px(76.)).child(gpui_kit::component::input::Input::new(state)).into_any_element(),
+            None => div()
+                .w(px(72.))
+                .text_right()
+                .text_sm()
+                .text_color(cx.theme().foreground)
+                .child(format!("{now:.0}"))
+                .into_any_element(),
+        };
         h_flex()
             .gap_3()
             .items_center()
@@ -229,14 +282,7 @@ impl AppView {
             .child(less)
             .child(self.wide_slider(c, cx))
             .child(more)
-            .child(
-                div()
-                    .w(px(72.))
-                    .text_right()
-                    .text_sm()
-                    .text_color(cx.theme().foreground)
-                    .child(format!("{now:.0}")),
-            )
+            .child(value_widget)
     }
 
     /// Two sections that mirror each other, as columns.

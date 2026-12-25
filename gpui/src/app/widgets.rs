@@ -92,7 +92,11 @@ impl AppView {
                         .object_fit(ObjectFit::Fill),
                 )
             }
-            None => frame.child(image.size_full().object_fit(ObjectFit::Contain)),
+            None => frame
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(image.w(relative(0.76)).h(relative(0.76)).object_fit(ObjectFit::Contain)),
         }
     }
 

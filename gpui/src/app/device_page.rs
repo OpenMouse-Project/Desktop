@@ -439,6 +439,15 @@ impl AppView {
                     if read_only {
                         card = card.child(div().text_xs().text_color(muted).child(crate::i18n::t("This mouse reports its polling rate but doesn't let it be changed.")));
                     }
+                    if let Some(sensor_mode) = r
+                        .tabs
+                        .performance
+                        .iter()
+                        .flat_map(|g| &g.controls)
+                        .find(|c| c.id == "perf.x.sensorMode")
+                    {
+                        card = card.child(divider(cx)).child(self.render_control(sensor_mode, cx));
+                    }
                     col = col.child(card);
                 }
 
@@ -493,13 +502,22 @@ impl AppView {
                 // Everything else the device reports (sleep, motion sync, DPI stages,
                 // debounce, low-power threshold, USB speed, primary button…), from the
                 // shared JS with the Tauri tab's own gating. These apply immediately.
+                let embedded_sensor_mode = !r.polling_rates.is_empty();
                 for group in r.tabs.performance.iter().filter(|g| g.title != "DPI stages") {
                     if super::curve_panel::is_curve(group) {
                         col = col.child(self.render_curve(group, cx));
                         continue;
                     }
+                    let visible: Vec<_> = group
+                        .controls
+                        .iter()
+                        .filter(|c| !(embedded_sensor_mode && c.id == "perf.x.sensorMode"))
+                        .collect();
+                    if visible.is_empty() {
+                        continue;
+                    }
                     let mut card = section(&group.title, cx);
-                    for (i, control) in group.controls.iter().enumerate() {
+                    for (i, control) in visible.into_iter().enumerate() {
                         if i > 0 {
                             card = card.child(divider(cx));
                         }
@@ -545,7 +563,7 @@ impl AppView {
         let (has_buttons, has_lighting, has_advanced, has_profiles) = match &tile.status {
             TileStatus::Connected(r) => (
                 !r.tabs.buttons.is_empty() || r.onboard_profiles || r.tabs.macros.is_some(),
-                r.tabs.lighting.is_some() || !r.tabs.keyboard_lighting.is_empty(),
+                r.tabs.lighting.is_some() || !r.tabs.lighting_sections.is_empty() || !r.tabs.keyboard_lighting.is_empty(),
                 !r.tabs.advanced.is_empty(),
                 r.onboard_profiles,
             ),

@@ -377,11 +377,21 @@ function advanced(s: any, brand: string): Section[] {
     if (s.dpiLedMode != null) {
       const modes: number[] = s.ui?.dpiLighting?.modes ?? [0, 1, 2];
       c.push({ id: "tee.dpiLed", label: "DPI indicator effect", kind: "choice", options: modes.map((m) => ({ value: m, label: m === 0 ? "Off" : m === 1 ? "Steady" : "Breathing" })), current: s.dpiLedMode });
+      const bModes: number[] | undefined = s.ui?.dpiLighting?.brightnessModes;
+      const bAllowed = s.dpiLedMode !== 0 && (!Array.isArray(bModes) || bModes.includes(s.dpiLedMode));
+      if (s.dpiLedBrightness != null && s.ui?.dpiLighting != null && bAllowed) {
+        const bRange: number[] = s.ui.dpiLighting.brightness ?? [1, 2, 3, 4, 5];
+        c.push({ id: "tee.dpiBrightness", label: "DPI indicator brightness", kind: "number", min: bRange[0] ?? 1, max: bRange[bRange.length - 1] ?? 5, step: 1, current: s.dpiLedBrightness });
+      }
+      if (s.dpiLedSpeed != null && s.ui?.dpiLighting != null) {
+        const spRange: number[] = s.ui.dpiLighting.speed ?? [1, 2, 3, 4, 5];
+        c.push({ id: "tee.dpiSpeed", label: "DPI indicator speed", kind: "number", min: spRange[0] ?? 1, max: spRange[spRange.length - 1] ?? 5, step: 1, current: s.dpiLedSpeed });
+      }
     }
     if (s.performanceDuration != null) {
       c.push({ id: "tee.duration", label: "Performance duration", kind: "choice", options: (TEEVOLUTION_PERFORMANCE_TIME_LABELS as readonly (readonly [number, string])[]).map(([value, label]) => ({ value, label })), current: s.performanceDuration });
     }
-    out.push({ title: "Teevolution", controls: c });
+    out.push({ title: s.brand === "Attack Shark" ? "DPI indicator" : "Teevolution", controls: c });
   }
 
   // The 2.4 GHz dongle / receiver: LED behaviour and, where a driver reports it,
@@ -764,14 +774,11 @@ const GENERIC: GenericSpec[] = [
   { field: "hapticBatterySaving", method: "setHapticBatterySaving", section: "Haptics", label: "Haptics battery saving", kind: "toggle" },
   // Sensor modes
   { field: "hyperMode", method: "setHyperMode", section: "Sensor", label: "Hyper mode", description: "Runs the sensor at its highest performance setting.", kind: "toggle" },
-  { field: "turboMode", method: "setTurboMode", section: "Sensor", label: "Turbo mode", description: "Pins the sensor to its highest frame rate.", kind: "toggle" },
   { field: "sensorScanningMode", method: "setSensorScanningMode", section: "Sensor", label: "Sensor scanning", description: "HIGH is the default frame rate; ACCEL pins the sensor to high performance at a battery cost.", kind: "choice", options: ["HIGH", "ACCEL"] },
   { field: "dynamicSensitivityEnabled", method: "setDynamicSensitivityEnabled", section: "Sensor", label: "DPI acceleration", description: "Needs mouse firmware 57 or later.", kind: "toggle" },
   { field: "dynamicSensitivityMode", method: "setDynamicSensitivityMode", section: "Sensor", label: "Acceleration curve", kind: "choice", options: ["classic", "natural", "jump", "custom"] },
   { field: "buttonCombination", method: "setButtonCombination", section: "Sensor", label: "Button combinations", description: "Lets button chords change mouse settings without the driver.", kind: "toggle" },
   { field: "dpiLedSleepTimeout", method: "setDpiLedSleepTimeout", section: "Sensor", label: "DPI light sleep", description: "Seconds before the DPI indicator turns off, separate from mouse sleep.", kind: "number", min: 0, max: 600, step: 5 },
-  // Wireless
-  { field: "longRangeMode", method: "setLongRangeMode", section: "Wireless", label: "Long-range mode", description: "Trades battery for link range on receivers that offer it.", kind: "toggle" },
 ];
 
 const titleCase = (value: string) => value.charAt(0).toUpperCase() + value.slice(1);
@@ -783,17 +790,20 @@ function genericFeatures(status: any): Section[] {
     if (value === undefined || value === null) continue;
     if (spec.when && !spec.when(status)) continue;
     const id = `gen.set/${spec.field}/${spec.method}`;
+    const label = status.brand === "Attack Shark"
+      ? (spec.field === "turboMode" ? "20K FPS Scan Rate" : spec.field === "longRangeMode" ? "Long Distance Mode" : spec.label)
+      : spec.label;
     let control: Control | null = null;
     if (spec.kind === "toggle" && typeof value === "boolean") {
-      control = { id, label: spec.label, description: spec.description, kind: "toggle", current: value };
+      control = { id, label, description: spec.description, kind: "toggle", current: value };
     } else if (spec.kind === "choice" && spec.options) {
       control = {
-        id, label: spec.label, description: spec.description, kind: "choice",
+        id, label, description: spec.description, kind: "choice",
         options: spec.options.map((o) => ({ value: o, label: typeof o === "string" ? titleCase(o) : String(o) })),
         current: value,
       };
     } else if (spec.kind === "number" && typeof value === "number") {
-      control = { id, label: spec.label, description: spec.description, kind: "number", min: spec.min ?? 0, max: spec.max ?? 100, step: spec.step, current: value };
+      control = { id, label, description: spec.description, kind: "number", min: spec.min ?? 0, max: spec.max ?? 100, step: spec.step, current: value };
     }
     if (control) sections.set(spec.section, [...(sections.get(spec.section) ?? []), control]);
   }
@@ -856,32 +866,90 @@ function canWriteAngleTuning(brand: string, status: any): boolean {
     || (status.methods ?? []).includes("setAngleTuning");
 }
 
-function performanceExtras(brand: string, status: any, caps: DeviceCapabilities): Section[] {
-  const ui = status.ui ?? {};
-  const c: Control[] = [];
+function lightingSectionsFor(brand: string, status: any): Section[] {
+  const sections: Section[] = [];
+  if (status.dpiLedMode != null && (brand === "Attack Shark" || status.ui?.dpiLighting != null)) {
+    const modes: number[] = status.ui?.dpiLighting?.modes ?? [0, 1, 2];
+    const c: Control[] = [{
+      id: "tee.dpiLed",
+      label: "DPI indicator effect",
+      kind: "choice",
+      options: modes.map((m) => ({ value: m, label: m === 0 ? "Off" : m === 1 ? "Steady" : "Breathing" })),
+      current: status.dpiLedMode,
+    }];
+    const bModes: number[] | undefined = status.ui?.dpiLighting?.brightnessModes;
+    const bAllowed = status.dpiLedMode !== 0 && (!Array.isArray(bModes) || bModes.includes(status.dpiLedMode));
+    if (status.dpiLedBrightness != null && status.ui?.dpiLighting != null && bAllowed) {
+      const bRange: number[] = status.ui.dpiLighting.brightness ?? [1, 2, 3, 4, 5];
+      c.push({ id: "tee.dpiBrightness", label: "DPI indicator brightness", kind: "number", min: bRange[0] ?? 1, max: bRange[bRange.length - 1] ?? 5, step: 1, current: status.dpiLedBrightness });
+    }
+    if (status.dpiLedSpeed != null && status.ui?.dpiLighting != null && status.dpiLedMode !== 0) {
+      const spRange: number[] = status.ui.dpiLighting.speed ?? [1, 2, 3, 4, 5];
+      c.push({ id: "tee.dpiSpeed", label: "DPI indicator speed", kind: "number", min: spRange[0] ?? 1, max: spRange[spRange.length - 1] ?? 5, step: 1, current: status.dpiLedSpeed });
+    }
+    sections.push({ title: "DPI indicator", controls: c });
+  }
+  if (Array.isArray(status.receiverLedModes)) {
+    const receiverLedOptions = [
+      { value: 0, label: "Always off" },
+      { value: 1, label: "Connection quality" },
+      { value: 2, label: "Mouse battery level" },
+      { value: 3, label: "Report rate" },
+    ];
+    const receiverControls: Control[] = ([1, 2, 3] as const).map((slot) => {
+      const wireIndex = slot === 1 ? 2 : slot === 2 ? 1 : 0;
+      return {
+        id: `dongle.receiverLed.${slot}`,
+        label: `LED ${slot}`,
+        description: slot === 1 ? "Left-to-right on the receiver: LED 1 → LED 2 → LED 3." : undefined,
+        kind: "choice",
+        options: receiverLedOptions,
+        current: status.receiverLedModes[wireIndex] ?? 0,
+      };
+    });
+    sections.push({ title: "Dongle LED", controls: receiverControls });
+  }
+  return sections;
+}
 
+function powerSectionsFor(status: any, caps: DeviceCapabilities): Section[] {
+  const ui = status.ui ?? {};
   const hasSleep = typeof status.sleepTimeout === "number" && !ui.hideSleepCard && caps.sleepTimeouts !== null;
-  if (hasSleep) {
-    c.push({
+  if (!hasSleep) return [];
+  return [{
+    title: "Power",
+    controls: [{
       id: "perf.sleep",
       label: "Sleep timeout",
       description: "How long the mouse stays awake when idle before sleeping.",
       kind: "choice",
       options: withCurrent(caps.sleepTimeouts ?? [], status.sleepTimeout).map((v) => ({ value: v, label: sleepLabel(v) })),
       current: status.sleepTimeout,
-    });
-  }
+    }],
+  }];
+}
+
+function performanceExtras(brand: string, status: any, caps: DeviceCapabilities): Section[] {
+  const ui = status.ui ?? {};
+  const out: Section[] = [];
+  const sensor: Control[] = [];
+  const c: Control[] = [];
 
   const toggles: { key: string; label: string; description: string; hidden: boolean }[] = [
     { key: "motionSync", label: "Motion sync", description: "Synchronizes X/Y sensor sampling for smoother diagonals.", hidden: !!ui.hideMotionSync },
     { key: "angleSnapping", label: "Angle snapping", description: "Rounds movement to straight lines and diagonals for a steadier cursor.", hidden: !!ui.hideAngleSnapping },
     { key: "rippleControl", label: "Ripple control", description: "Filters sensor ripple at high polling rates for more stable tracking.", hidden: !!ui.hideRippleControl || status.eggSmoothingTuning != null },
-    { key: "performanceMode", label: "Performance / hyper mode", description: "Runs the sensor at its full performance setting.", hidden: false },
+    {
+      key: "performanceMode",
+      label: brand === "Attack Shark" ? "Hunting Shark Competitive Mode" : "Performance / hyper mode",
+      description: "Runs the sensor at its full performance setting.",
+      hidden: false,
+    },
   ];
   if (!ui.hideProcessingCard) {
     for (const t of toggles) {
       if (!t.hidden && typeof status[t.key] === "boolean") {
-        c.push({ id: `perf.${t.key}`, label: t.label, description: t.description, kind: "toggle", current: status[t.key] });
+        sensor.push({ id: `perf.${t.key}`, label: t.label, description: t.description, kind: "toggle", current: status[t.key] });
       }
     }
   }
@@ -889,7 +957,7 @@ function performanceExtras(brand: string, status: any, caps: DeviceCapabilities)
   // Rotates the sensor's idea of "straight", in whole degrees; the driver checks
   // its own limits when written. Only some drivers that report it can write it.
   if (typeof status.angleTuning === "number" && canWriteAngleTuning(brand, status)) {
-    c.push({
+    sensor.push({
       id: "perf.angleTuning",
       label: "Angle tuning",
       description: "Rotates the sensor to correct for how you hold the mouse. 0° is off.",
@@ -952,6 +1020,26 @@ function performanceExtras(brand: string, status: any, caps: DeviceCapabilities)
     });
   }
 
+  if (typeof status.turboMode === "boolean") {
+    sensor.push({
+      id: "gen.set/turboMode/setTurboMode",
+      label: brand === "Attack Shark" ? "20K FPS Scan Rate" : "Turbo mode",
+      description: "Pins the sensor to its highest frame rate.",
+      kind: "toggle",
+      current: status.turboMode,
+    });
+  }
+
+  if (typeof status.longRangeMode === "boolean") {
+    sensor.push({
+      id: "gen.set/longRangeMode/setLongRangeMode",
+      label: brand === "Attack Shark" ? "Long Distance Mode" : "Long-range mode",
+      description: "Trades battery for link range on receivers that offer it.",
+      kind: "toggle",
+      current: status.longRangeMode,
+    });
+  }
+
   if (status.primaryButton != null) {
     c.push({
       id: "perf.primaryButton",
@@ -963,7 +1051,6 @@ function performanceExtras(brand: string, status: any, caps: DeviceCapabilities)
     });
   }
 
-  const out: Section[] = [];
   // Starlight X has no selectable polling rate; say why instead of leaving a gap.
   if (status.finalmouseIsSlx === true) {
     out.push({
@@ -977,6 +1064,7 @@ function performanceExtras(brand: string, status: any, caps: DeviceCapabilities)
       }],
     });
   }
+  if (sensor.length) out.push({ title: "Sensor & tracking", controls: sensor });
   if (c.length) out.push({ title: "More settings", controls: c });
   return out;
 }
@@ -989,17 +1077,29 @@ export function describeControls(brand: string, status: any, caps: DeviceCapabil
   const unlisted = (sections: Section[]) => sections
     .map((section) => ({ ...section, controls: section.controls.filter((c) => !remappable.has(c.id)) }))
     .filter((section) => section.controls.length > 0);
+  const mergeSections = (sections: Section[]): Section[] => {
+    const byTitle = new Map<string, Control[]>();
+    for (const section of sections) {
+      byTitle.set(section.title, [...(byTitle.get(section.title) ?? []), ...section.controls]);
+    }
+    return [...byTitle.entries()].map(([title, controls]) => ({ title, controls }));
+  };
+  const lightingSections = lightingSectionsFor(brand, status);
+  const movedLightingIds = new Set(lightingSections.flatMap((s) => s.controls.map((c) => c.id)));
+  const withoutMovedLighting = (sections: Section[]) => sections
+    .map((s) => ({ ...s, controls: s.controls.filter((c) => !movedLightingIds.has(c.id)) }))
+    .filter((s) => s.controls.length > 0);
   const tabs = gatherButtons({
     buttons: [...razerAndEgg(brand, status, deviceKey), ...genericButtons(status), ...logitechRemap(status), ...more.buttons],
-    advanced: [...unlisted(advanced(status, brand)), ...hits(status, brand), ...unlisted(extras(status)), ...genericFeatures(status),
+    advanced: [...withoutMovedLighting(unlisted(advanced(status, brand))), ...powerSectionsFor(status, caps), ...hits(status, brand), ...unlisted(extras(status)), ...genericFeatures(status),
       ...keychron.advanced, ...more.advanced, ...deviceInfo(status)],
-    performance: [...stageSections(status), ...performanceExtras(brand, status, caps), ...keychron.performance, ...more.performance],
+    performance: mergeSections([...stageSections(status), ...performanceExtras(brand, status, caps), ...keychron.performance, ...more.performance]),
   });
   const t = status.analogButtonTuning;
   const hitsTravel = brand === "Logitech" && t?.buttons?.length && t.maxActuation > 0
     ? { triggers: [0, 1].map((i) => (t.buttons[i] ? (t.buttons[i].actuation / t.maxActuation) * 100 : null)) }
     : null;
-  return { ...tabs, lighting: status.lighting ?? null, lightingZones: status.lightingZones ?? [], receiver: keychron.receiver, magnetic: magneticPanel(status), macros: macroPanel(status), hitsTravel };
+  return { ...tabs, lighting: status.lighting ?? null, lightingZones: status.lightingZones ?? [], lightingSections, receiver: keychron.receiver, magnetic: magneticPanel(status), macros: macroPanel(status), hitsTravel };
 }
 
 /** Writes HITS tuning live for the affected buttons, then saves both into the running profile. */
@@ -1178,6 +1278,18 @@ export async function writeControl(info: HidInterfaceInfo, status: any, id: stri
     case "dongle.led": return callClientMethod(info, "setDongleLed", Boolean(value));
     case "dongle.incott": return callClientMethod(info, "setReceiverLed", Number(value));
     case "dongle.atk": return callClientMethod(info, "setDongleLight", Number(value));
+    case "dongle.receiverLed.1":
+    case "dongle.receiverLed.2":
+    case "dongle.receiverLed.3": {
+      const slot = Number(id.split(".").pop());
+      const wireIndex = slot === 1 ? 2 : slot === 2 ? 1 : 0;
+      const modes = Array.isArray(status.receiverLedModes) ? status.receiverLedModes : [0, 0, 0];
+      const next: [number, number, number] = [modes[0] ?? 0, modes[1] ?? 0, modes[2] ?? 0];
+      next[wireIndex] = Number(value);
+      await callClientMethod(info, "setReceiverLedModes", next);
+      status.receiverLedModes = next;
+      return;
+    }
     case "wl.lodMode": {
       const mode = value === "precise" ? "precise" : "standard";
       const currentMm = status.wlmouse?.lodMm ?? 1;
@@ -1283,7 +1395,36 @@ export async function writeControl(info: HidInterfaceInfo, status: any, id: stri
     case "fm.dongleLed": return w.setDongleLedMode(info, Number(value));
     case "fm.scrollMode": return w.setTournamentScrollMode(info, Number(value));
     case "fm.scrollTimeout": return w.setTournamentScrollTimeout(info, Number(value));
-    case "tee.dpiLed": return w.setDpiLighting(info, Number(value), status.dpiLedBrightness ?? 0, status.dpiLedSpeed ?? 0);
+    case "perf.turboMode": {
+      const next = Boolean(value);
+      await callClientMethod(info, "setTurboMode", next);
+      status.turboMode = next;
+      return;
+    }
+    case "perf.longRangeMode": {
+      const next = Boolean(value);
+      await callClientMethod(info, "setLongRangeMode", next);
+      status.longRangeMode = next;
+      return;
+    }
+    case "tee.dpiLed": {
+      const mode = Number(value);
+      await w.setDpiLighting(info, mode, status.dpiLedBrightness ?? 5, status.dpiLedSpeed ?? 3);
+      status.dpiLedMode = mode;
+      return;
+    }
+    case "tee.dpiBrightness": {
+      const brightness = Number(value);
+      await w.setDpiLighting(info, status.dpiLedMode ?? 0, brightness, status.dpiLedSpeed ?? 3);
+      status.dpiLedBrightness = brightness;
+      return;
+    }
+    case "tee.dpiSpeed": {
+      const speed = Number(value);
+      await w.setDpiLighting(info, status.dpiLedMode ?? 0, status.dpiLedBrightness ?? 5, speed);
+      status.dpiLedSpeed = speed;
+      return;
+    }
     case "tee.duration": return w.setPerformanceDuration(info, Number(value));
     case "pulsar.wheel": return w.setWheelAcceleration(info, Boolean(value));
     case "pulsar.profile": return w.setProfile(info, Number(value));

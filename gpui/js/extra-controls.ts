@@ -83,16 +83,31 @@ const SPECS: Spec[] = [
     },
   },
   {
-    id: "perf.x.sensorMode", method: "setSensorMode", tab: "performance", section: "Sensor mode",
-    control: (s) => (s.sensorMode != null && s.sensorModeEditable !== false
-      ? {
-        label: "Sensor mode",
+    id: "perf.x.sensorMode", method: "setSensorMode", tab: "performance", section: "Sensor & tracking",
+    control: (s) => {
+      if (s.sensorMode == null) return null;
+      const isShark = s.brand === "Attack Shark";
+      const label = isShark ? "Sensor performance mode" : "Sensor mode";
+      if (s.sensorModeEditable === false) {
+        return {
+          label,
+          description: "Locked to Corded at 2000 Hz+ or over USB.",
+          kind: "info",
+          current: isShark ? "Corded" : String(s.sensorMode),
+        } as any;
+      }
+      const modeValues = s.atkCatalogFeatures?.noAthleticsMax ? ["Eco", "High"] : ["Eco", "High", "Ultra"];
+      const options = isShark
+        ? modeValues.map((v) => ({ value: v, label: v === "Eco" ? "LP" : v === "High" ? "HP" : "Corded" }))
+        : choices(modeValues);
+      return {
+        label,
         description: "Trades battery life against tracking performance.",
         kind: "choice",
-        options: choices(s.atkCatalogFeatures?.noAthleticsMax ? ["Eco", "High"] : ["Eco", "High", "Ultra"]),
+        options,
         current: s.sensorMode,
-      } as any
-      : null),
+      } as any;
+    },
     write: async (info, s, value) => { await callClientMethod(info, "setSensorMode", value); s.sensorMode = value; },
   },
   ...(["liftOff", "landing"] as const).map((part): Spec => ({
