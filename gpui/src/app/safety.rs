@@ -177,6 +177,8 @@ impl AppView {
     pub(super) fn write_failed(&mut self, key: &str, error: &str, cx: &mut Context<Self>) {
         self.devices.dpi_pending = None;
         self.devices.dpi_pending_y = None;
+        let prefix = format!("{key}\n");
+        self.devices.light_pending.retain(|k, _| !k.starts_with(&prefix));
         // Later edits were made expecting this one; writing them could mislead.
         self.devices.queued.retain(Queued::is_rescue);
         let problem = { let p = write_safety::problem(error); crate::i18n::lookup(&p).map(str::to_string).unwrap_or(p) };

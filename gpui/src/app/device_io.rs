@@ -470,7 +470,7 @@ impl AppView {
         self.devices.unlinked_axes = false;
         self.devices.dpi_pending = None;
         self.devices.dpi_pending_y = None;
-        self.devices.dpi_seq += 1;
+        self.devices.light_pending.clear();
         self.devices.tab = DeviceTab::Overview;
         self.devices.expanded = None;
         self.devices.stage_picked = None;
@@ -941,17 +941,24 @@ impl AppView {
         Some(picked.and_then(|z| r.tabs.lighting_zones.iter().find(|l| l.zone.as_ref() == Some(&z)).cloned()).unwrap_or(first))
     }
 
-    /// The lighting as it would be written now: staged fields over the device's.
+    /// The lighting as it would be written now: staged fields over the last
+    /// requested payload (while its write is still in flight), else the device's.
     pub(super) fn effective_lighting(&self, spec: &crate::hid::LightingSpec) -> serde_json::Value {
-        let e = &self.devices.staged.light;
-        serde_json::json!({
-            "zone": self.light_zone(),
-            "mode": e.mode.clone().or_else(|| spec.mode.clone()),
-            "color": e.color.clone().or_else(|| spec.color.clone()),
-            "color2": e.color2.clone().or_else(|| spec.color2.clone()),
-            "speed": e.speed.or(spec.speed),
-            "brightness": e.brightness.or(spec.brightness),
-        })
+        let pending = self.current_light_pending_key().and_then(|key| self.devices.light_pending.get(&key));
+        merge_lighting_payload(self.light_zone(), &self.devices.staged.light, pending, spec)
+    }
+
+    fn light_pending_key(key: &str, zone: Option<&str>) -> String {
+        format!("{key}\n{}", zone.unwrap_or(""))
+    }
+
+    fn current_light_pending_key(&self) -> Option<String> {
+        let key = self
+            .devices
+            .open
+            .as_deref()
+            .or_else(|| self.devices.tiles.get(self.devices.selected).map(|t| t.key.as_str()))?;
+        Some(Self::light_pending_key(key, self.light_zone().as_deref()))
     }
 
     /// One lighting edit: written now with instant apply, staged otherwise.
@@ -986,6 +993,9 @@ impl AppView {
         apply(&mut self.devices.staged.light);
         if self.settings.instant_apply {
             let value = self.effective_lighting(spec);
+            if let Some(target) = self.current_light_pending_key() {
+                self.devices.light_pending.insert(target, value.clone());
+            }
             self.devices.staged.light = LightEdit::default();
             self.write_setting("lighting", value, cx);
         }
@@ -1018,6 +1028,27 @@ impl AppView {
                             v.devices.dpi_pending_y = None;
                         }
                         v.patch_readout(&key, action, &applied, cx);
+                        if action == "lighting" {
+                            let prefix = format!("{key}\n");
+                            let queued_zones: Vec<String> = v
+                                .devices
+                                .queued
+                                .iter()
+                                .filter_map(|q| match q {
+                                    Queued::Setting { key: k, action: "lighting", value } if k == &key => {
+                                        Some(value.get("zone").and_then(|z| z.as_str()).unwrap_or("").to_string())
+                                    }
+                                    _ => None,
+                                })
+                                .collect();
+                            v.devices.light_pending.retain(|k, _| {
+                                if !k.starts_with(&prefix) {
+                                    return true;
+                                }
+                                let zone = &k[prefix.len()..];
+                                queued_zones.iter().any(|q| q == zone)
+                            });
+                        }
                         if let Some(y) = requested_y.filter(|_| applied.get("y").is_none()) {
                             v.patch_dpi_y(&key, y);
                         }
@@ -1515,11 +1546,50 @@ fn setting_name(action: &str) -> &'static str {
     })
 }
 
+/// Builds the lighting payload from staged edits over the last requested
+/// payload while its write is still in flight, falling back to the readout.
+fn merge_lighting_payload(
+    zone: Option<String>,
+    staged: &LightEdit,
+    pending: Option<&serde_json::Value>,
+    spec: &crate::hid::LightingSpec,
+) -> serde_json::Value {
+    let field = |name: &str| pending.and_then(|p| p.get(name)).filter(|v| !v.is_null());
+    let text = |name: &str| field(name).and_then(|v| v.as_str()).map(str::to_string);
+    let number = |name: &str| field(name).and_then(|v| v.as_f64());
+    serde_json::json!({
+        "zone": zone,
+        "mode": staged.mode.clone().or_else(|| text("mode")).or_else(|| spec.mode.clone()),
+        "color": staged.color.clone().or_else(|| text("color")).or_else(|| spec.color.clone()),
+        "color2": staged.color2.clone().or_else(|| text("color2")).or_else(|| spec.color2.clone()),
+        "speed": staged.speed.or_else(|| number("speed")).or(spec.speed),
+        "brightness": staged.brightness.or_else(|| number("brightness")).or(spec.brightness),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        asleep, is_sleep_timeout_error, is_transport_failure, should_wait_receiver_retry, writes_into_profile,
+        asleep, is_sleep_timeout_error, is_transport_failure, merge_lighting_payload, should_wait_receiver_retry,
+        writes_into_profile,
     };
+
+    #[test]
+    fn a_color_edit_keeps_the_brightness_still_being_written() {
+        let spec: crate::hid::LightingSpec = serde_json::from_str(
+            r#"{"modes":["Off","Static"],"mode":"Static","color":"#ff0000","brightness":100}"#,
+        )
+        .unwrap();
+        let pending = serde_json::json!({
+            "zone": null, "mode": "Static", "color": "#ff0000", "color2": null,
+            "speed": null, "brightness": 33,
+        });
+        let staged = super::LightEdit { color: Some("#00ff00".to_string()), ..Default::default() };
+        let merged = merge_lighting_payload(None, &staged, Some(&pending), &spec);
+        assert_eq!(merged["color"], "#00ff00");
+        assert_eq!(merged["brightness"], 33);
+        assert_eq!(merged["mode"], "Static");
+    }
 
     #[test]
     fn receiver_retry_waits_only_for_keyboard_function_with_sibling_mouse() {
