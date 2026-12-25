@@ -114,6 +114,7 @@ jobs:
       OPENMOUSE_CHANNEL: nightly
       OPENMOUSE_BUILD: ${{ needs.prep.outputs.build }}
       OPENMOUSE_COMMIT: ${{ needs.prep.outputs.sha }}
+      OPENMOUSE_PREV_COMMIT: ${{ needs.prep.outputs.prev_commit }}
       # Add/Remove Programs shows the full nightly version, see
       # gpui/installer/src/registry.rs.
       OPENMOUSE_DISPLAY_VERSION: ${{ needs.prep.outputs.version }}
@@ -244,6 +245,7 @@ jobs:
       OPENMOUSE_CHANNEL: nightly
       OPENMOUSE_BUILD: ${{ needs.prep.outputs.build }}
       OPENMOUSE_COMMIT: ${{ needs.prep.outputs.sha }}
+      OPENMOUSE_PREV_COMMIT: ${{ needs.prep.outputs.prev_commit }}
       BUILD: ${{ needs.prep.outputs.build }}
       BASE_VERSION: ${{ needs.prep.outputs.base_version }}
     steps:
@@ -305,6 +307,7 @@ jobs:
       OPENMOUSE_CHANNEL: nightly
       OPENMOUSE_BUILD: ${{ needs.prep.outputs.build }}
       OPENMOUSE_COMMIT: ${{ needs.prep.outputs.sha }}
+      OPENMOUSE_PREV_COMMIT: ${{ needs.prep.outputs.prev_commit }}
       BUILD: ${{ needs.prep.outputs.build }}
     steps:
       - uses: actions/checkout@v4
