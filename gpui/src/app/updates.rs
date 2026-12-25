@@ -550,7 +550,8 @@ impl AppView {
         let list_state = self.updates_list.clone();
         let stage = release_stage(APP_VERSION);
         let nightly = crate::channel::is_nightly();
-        let version_text = format!("v{}", crate::channel::display_version(APP_VERSION));
+        let installed_version = crate::channel::display_version(APP_VERSION);
+        let version_text = format!("v{installed_version}");
         let commit = crate::channel::short_commit();
         let stage_tone = if nightly { nightly_tone() } else { colors.accent };
 
@@ -619,7 +620,7 @@ impl AppView {
                     .children(entries.is_empty().then(|| div().text_sm().text_color(c.muted).child(crate::i18n::t("No release notes yet."))))
                     .into_any_element(),
                 n => match entries.get(n - UPDATES_LEADING_ROWS) {
-                    Some(entry) => release_row(entry, entry.version == APP_VERSION, c),
+                    Some(entry) => release_row(entry, entry.version == installed_version, c),
                     None => div().into_any_element(),
                 },
             };

@@ -8,7 +8,7 @@ use std::process::Command;
 /// Release-channel metadata CI injects for nightly builds. Each is forwarded to
 /// rustc only when set and non-empty, so `option_env!` in the app is `None` on
 /// local and stable builds, and a change to any of them rebuilds the crate.
-const CHANNEL_ENV_VARS: [&str; 3] = ["OPENMOUSE_CHANNEL", "OPENMOUSE_BUILD", "OPENMOUSE_COMMIT"];
+const CHANNEL_ENV_VARS: [&str; 4] = ["OPENMOUSE_CHANNEL", "OPENMOUSE_BUILD", "OPENMOUSE_COMMIT", "OPENMOUSE_PREV_COMMIT"];
 
 fn main() {
     for name in CHANNEL_ENV_VARS {

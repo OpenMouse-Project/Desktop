@@ -152,6 +152,80 @@ function collectChanges(range, maxCount = 30) {
   return changes;
 }
 
+function tagList() {
+  try {
+    const out = git("tag", "--list", "v*.*.*", "--sort=-v:refname");
+    return out ? out.split(/\r?\n/).filter(Boolean) : [];
+  } catch {
+    return [];
+  }
+}
+
+function currentNightlyVersion(baseVersion) {
+  const build = (process.env.OPENMOUSE_BUILD ?? "").trim();
+  return build ? `${baseVersion}-nightly.${build}` : `${baseVersion}-nightly`;
+}
+
+function isNightlyBuild() {
+  return (process.env.OPENMOUSE_CHANNEL ?? "").trim().toLowerCase() === "nightly";
+}
+
+function tryGit(...args) {
+  try {
+    return git(...args);
+  } catch {
+    return null;
+  }
+}
+
+function tryCollectChanges(range, maxCount) {
+  try {
+    return collectChanges(range, maxCount);
+  } catch {
+    return [];
+  }
+}
+
+// Nightly builds follow the rolling `nightly` channel rather than stable tags.
+// Embed the changes since the previous nightly (passed by the Nightly workflow
+// as OPENMOUSE_PREV_COMMIT), or since the newest stable tag on a first/local
+// nightly build with no previous commit.
+function generateNightlyChangelog(overrides) {
+  const baseVersion = readCargoVersion();
+  if (!baseVersion) return null;
+  const version = currentNightlyVersion(baseVersion);
+  if (overrides.has(version)) return [overrides.get(version)];
+
+  let date = new Date().toISOString().slice(0, 10);
+  const head = tryGit("rev-parse", "HEAD");
+  try {
+    date = git("log", "-1", "--format=%cs") || date;
+  } catch {}
+
+  const prev = (process.env.OPENMOUSE_PREV_COMMIT ?? "").trim();
+  let changes = [];
+  let sameAsPrevious = false;
+  if (prev && head && prev === head) {
+    sameAsPrevious = true;
+  } else if (prev && tryGit("cat-file", "-e", `${prev}^{commit}`) !== null) {
+    changes = tryCollectChanges(`${prev}..HEAD`, 100);
+  } else if (head) {
+    const latestTag = tagList()[0] ?? null;
+    changes = tryCollectChanges(latestTag ? `${latestTag}..HEAD` : null, 100);
+  }
+
+  const fallback = sameAsPrevious
+    ? "No user-facing changes since the previous nightly."
+    : "No user-facing changes since the previous release.";
+  return [
+    {
+      version,
+      date,
+      changes: changes.length > 0 ? changes : [fallback],
+    },
+  ];
+}
+
 function generateChangelogFromGit(overrides) {
   const cargoVersion = readCargoVersion();
   let tags = [];
@@ -213,6 +287,6 @@ function generateChangelogFromGit(overrides) {
 }
 
 const overrides = await readManualOverrides();
-const generated = generateChangelogFromGit(overrides);
+const generated = isNightlyBuild() ? generateNightlyChangelog(overrides) : generateChangelogFromGit(overrides);
 const finalEntries = generated ?? [...overrides.values()];
 writeIfChanged(path.join(here, "dist/changelog.json"), JSON.stringify(finalEntries, null, 2));
