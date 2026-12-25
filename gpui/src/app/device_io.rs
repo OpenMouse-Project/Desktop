@@ -517,6 +517,7 @@ impl AppView {
         let mut left_onboard = false;
         let none_stored = self.devices.onboard_key.as_deref() == Some(key)
             && self.devices.onboard.as_ref().is_some_and(|list| list.profiles.is_empty());
+        let selected = self.devices.tiles.get(self.devices.selected).is_some_and(|t| t.key == key);
         let Some(tile) = self.devices.tiles.iter_mut().find(|t| t.key == key) else { return };
         let TileStatus::Connected(r) = &mut tile.status else { return };
         let into_profile = writes_into_profile(action, r.onboard_profiles_writable, r.mode.as_deref(), none_stored);
@@ -562,13 +563,16 @@ impl AppView {
             // Which profile is running is no longer what we last read.
             self.devices.onboard = None;
         }
-        let selected = self.devices.tiles.get(self.devices.selected).is_some_and(|t| t.key == key);
         if into_profile && selected && action == "dpi" {
             let x = applied.as_f64().or_else(|| applied.get("x").and_then(|x| x.as_f64()));
-            if let (Some(dpi), Some(draft)) = (x, self.devices.stage_draft.as_mut()) {
-                draft.set_default_dpi(dpi.round() as i64);
-                if let Some(y) = applied.get("y").and_then(|y| y.as_f64()) {
-                    draft.set_default_y(y.round() as i64);
+            let y = applied.get("y").and_then(|y| y.as_f64()).or(x);
+            let indices = applied.get("stageIndices").and_then(|indices| indices.as_array()).map(|indices| {
+                indices.iter().filter_map(|index| index.as_u64()).map(|index| index as usize).collect::<Vec<_>>()
+            });
+            if let (Some(dpi), Some(draft), Some(indices)) = (x, self.devices.stage_draft.as_mut(), indices) {
+                let y = y.unwrap_or(dpi).round() as i64;
+                for index in indices {
+                    draft.set_stage_dpi(index, dpi.round() as i64, y);
                 }
             }
         }

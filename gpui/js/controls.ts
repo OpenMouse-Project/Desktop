@@ -17,6 +17,7 @@ import { EGG_BUTTON_NAMES, EGG_BUTTON_MAPPINGS } from "@openmouse/protocol/drive
 import { TEEVOLUTION_PERFORMANCE_TIME_LABELS } from "@openmouse/protocol/teevolution";
 import * as w from "./native-hid/write";
 import { withLogitechClient } from "./native-hid/logitech-actions";
+import { readActiveDpiIndex, readCurrentProfileSector, reloadProfileAndVerify } from "./native-hid/logitech-onboard";
 import { callClientMethod } from "./generic-write";
 import { bindingFor } from "./lib/logitech-commands";
 import type { HidInterfaceInfo } from "./native-hid/tauri-hid-device";
@@ -1083,20 +1084,36 @@ export async function writeControl(info: HidInterfaceInfo, status: any, id: stri
       const { sector, raw, command } = value as { sector: number; raw?: number[]; command?: string };
       const place = { layer: layer === "g-shift" ? "g-shift" : "primary", button: Number(n) };
       if (command !== undefined) {
-        return withLogitechClient(info, "set button", (client: any) =>
-          client.writeActiveProfile({ sector, buttonAssignments: [{ ...place, binding: bindingFor(command) }] }),
-        );
+        return withLogitechClient(info, "set button", async (client: any) => {
+          const running = await readCurrentProfileSector(client);
+          const active = await readActiveDpiIndex(client);
+          await client.writeActiveProfile({ sector, buttonAssignments: [{ ...place, binding: bindingFor(command) }] });
+          if (running === sector) await reloadProfileAndVerify(client, sector, { activeDpiIndex: active });
+        });
       }
       const target = { ...place, sector, raw };
-      const back = await withLogitechClient(info, "restore button", (client: any) => client.restoreButton(target));
-      if (!back) console.warn(`[profiles] button ${n} of profile ${sector} keeps its command: its macro is gone from the mouse`);
-      return true;
+      return withLogitechClient(info, "restore button", async (client: any) => {
+        const running = await readCurrentProfileSector(client);
+        const active = await readActiveDpiIndex(client);
+        const back = await client.restoreButton(target);
+        if (!back) {
+          console.warn(`[profiles] button ${n} of profile ${sector} keeps its command: its macro is gone from the mouse`);
+          return true;
+        }
+        if (running === sector) await reloadProfileAndVerify(client, sector, { activeDpiIndex: active });
+        return true;
+      });
     }
-    return withLogitechClient(info, "set button", (client: any) =>
-      client.writeActiveProfile({
+    return withLogitechClient(info, "set button", async (client: any) => {
+      const sector = await readCurrentProfileSector(client);
+      if (sector === null) throw new Error("The mouse reports no running profile.");
+      const active = await readActiveDpiIndex(client);
+      await client.writeActiveProfile({
+        sector,
         buttonAssignments: [{ layer: layer === "g-shift" ? "g-shift" : "primary", button: Number(n), binding: bindingFor(String(value)) }],
-      }),
-    );
+      });
+      await reloadProfileAndVerify(client, sector, { activeDpiIndex: active });
+    });
   }
   switch (id) {
     case "slx.link": {
