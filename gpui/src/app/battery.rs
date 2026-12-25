@@ -1048,6 +1048,7 @@ impl AppView {
                     .then(|| tray_estimate(&samples, now_unix(), level, r.charging))
                     .flatten(),
                 light_taskbar: crate::tray::light_taskbar(),
+                ink: crate::tray::tray_ink_color(),
             })
         });
         crate::tray::set_battery(status);

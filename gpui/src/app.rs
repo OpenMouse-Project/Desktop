@@ -485,6 +485,15 @@ impl AppView {
         if view.settings.tray_pinned {
             crate::tray::pin(true);
         }
+        // Tray ink has no window to apply through on headless autostart;
+        // restore the saved custom theme's tray color (via its installed
+        // entry, whose path may differ from the sanitized id) before
+        // battery monitoring starts publishing tray status.
+        if let Some(id) = view.settings.custom_theme.as_deref() {
+            if let Some(entry) = view.installed_themes.iter().find(|t| t.theme.id == id) {
+                crate::tray::set_tray_ink_color(entry.theme.tray_ink);
+            }
+        }
         let initial_snapshot = view.plugin_snapshot();
         view.plugins.start_enabled(&view.settings.plugins, &initial_snapshot);
         view.watch_sidecar_ui(cx);

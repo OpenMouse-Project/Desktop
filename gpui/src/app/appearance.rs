@@ -57,6 +57,7 @@ impl AppView {
                     Some(window),
                     cx,
                 );
+                self.refresh_tray_battery();
             }
             cx.spawn({
                 async move |view, cx| {
@@ -133,6 +134,7 @@ impl AppView {
             None,
             cx,
         );
+        self.refresh_tray_battery();
         // A new wallpaper is a new palette: fade it in, and replay the art's
         // entrance like a theme switch.
         self.theme_seq += 1;
@@ -206,6 +208,7 @@ impl AppView {
     pub(super) fn repaint_theme(&self, window: Option<&mut Window>, cx: &mut App) {
         if let Some(css) = &self.marketplace_preview {
             crate::theme::apply_custom_theme(css, self.settings.window_opacity / 100.0, window, cx);
+            self.refresh_tray_battery();
             return;
         }
         if let Some(id) = self.settings.custom_theme.as_deref() {
@@ -217,6 +220,7 @@ impl AppView {
                 .or_else(|| crate::marketplace::load_installed_theme(id))
             {
                 crate::theme::apply_custom_theme(&css, self.settings.window_opacity / 100.0, window, cx);
+                self.refresh_tray_battery();
                 return;
             }
         }
@@ -236,6 +240,7 @@ impl AppView {
             window,
             cx,
         );
+        self.refresh_tray_battery();
     }
 
     /// Accent selector: a row of basic color swatches. Each swatch is its own
