@@ -457,6 +457,15 @@ impl AppView {
 
     /// Opens a device's settings page, connecting it first if needed.
     pub(super) fn open_device(&mut self, key: &str, cx: &mut Context<Self>) {
+        self.open_device_inner(key, true, cx);
+    }
+
+    /// Like `open_device`, but keeps queued edits while a twin handoff restores them.
+    pub(super) fn open_device_preserving_queue(&mut self, key: &str, cx: &mut Context<Self>) {
+        self.open_device_inner(key, false, cx);
+    }
+
+    fn open_device_inner(&mut self, key: &str, discard_queued: bool, cx: &mut Context<Self>) {
         let Some(index) = self.devices.tiles.iter().position(|t| t.key == key) else { return };
         if self.devices.tiles.get(self.devices.selected).is_some_and(|t| t.key != key) {
             self.flush_stages(cx);
@@ -486,8 +495,10 @@ impl AppView {
         self.macros.reset();
         self.devices.onboard = None;
         self.devices.write_error = None;
-        self.devices.queued.retain(Queued::is_rescue);
-        self.reconcile_light_pending();
+        if discard_queued {
+            self.devices.queued.retain(Queued::is_rescue);
+            self.reconcile_light_pending();
+        }
         if matches!(
             self.devices.tiles[index].status,
             TileStatus::Idle | TileStatus::Failed(_)
@@ -946,15 +957,35 @@ impl AppView {
     /// requested payload (while its write is still in flight), else the device's.
     pub(super) fn effective_lighting(&self, spec: &crate::hid::LightingSpec) -> serde_json::Value {
         let pending = self.current_light_pending_key().and_then(|key| self.devices.light_pending.get(&key));
-        merge_lighting_payload(self.light_zone(), &self.devices.staged.light, pending, spec)
+        let zone = self.current_light_key().and_then(|key| self.resolved_light_zone(key));
+        merge_lighting_payload(zone, &self.devices.staged.light, pending, spec)
     }
 
+    fn current_light_key(&self) -> Option<&str> {
+        self.devices
+            .open
+            .as_deref()
+            .or_else(|| self.devices.tiles.get(self.devices.selected).map(|t| t.key.as_str()))
+    }
+
+    /// The first named zone only where the UI can pick a named zone.
     fn first_light_zone_name(&self, key: &str) -> Option<String> {
         let tile = self.devices.tiles.iter().find(|t| t.key == key)?;
         match &tile.status {
-            TileStatus::Connected(r) => r.tabs.lighting_zones.iter().find_map(|l| l.zone.clone()),
+            TileStatus::Connected(r) if r.tabs.lighting_zones.len() > 1 => {
+                r.tabs.lighting_zones.iter().find_map(|l| l.zone.clone())
+            }
             _ => None,
         }
+    }
+
+    fn resolved_light_zone(&self, key: &str) -> Option<String> {
+        self.light_zone().or_else(|| {
+            if self.editing_profile().is_some() {
+                return None;
+            }
+            self.first_light_zone_name(key)
+        })
     }
 
     /// Pending key for a lighting payload: an unset zone means the first zone,
@@ -965,16 +996,8 @@ impl AppView {
     }
 
     fn current_light_pending_key(&self) -> Option<String> {
-        let key = self
-            .devices
-            .open
-            .as_deref()
-            .or_else(|| self.devices.tiles.get(self.devices.selected).map(|t| t.key.as_str()))?;
-        Some(resolved_light_pending_key(
-            key,
-            self.light_zone().as_deref(),
-            self.first_light_zone_name(key).as_deref(),
-        ))
+        let key = self.current_light_key()?;
+        Some(light_pending_key(key, self.resolved_light_zone(key).as_deref()))
     }
 
     /// Drops pending lighting for writes that are no longer queued or in flight.
@@ -982,11 +1005,31 @@ impl AppView {
         let mut keep: Vec<String> = self.devices.light_writing.iter().cloned().collect();
         for edit in &self.devices.queued {
             if let Queued::Setting { key, action: "lighting", value } = edit {
-                let zone = value.get("zone").and_then(|z| z.as_str());
-                keep.push(resolved_light_pending_key(key, zone, self.first_light_zone_name(key).as_deref()));
+                keep.push(self.light_pending_key_for(key, value));
             }
         }
         self.devices.light_pending.retain(|k, _| keep.contains(k));
+    }
+
+    /// Moves the pending lighting payloads of queued edits to their twin's key.
+    pub(super) fn rekey_queued_light_pending(&mut self, from: &str, to: &str) {
+        let first = self.first_light_zone_name(to);
+        let mut moved = Vec::new();
+        for edit in &self.devices.queued {
+            let Queued::Setting { key, action: "lighting", value } = edit else { continue };
+            if key != to {
+                continue;
+            }
+            let zone = value.get("zone").and_then(|z| z.as_str());
+            let old_key = resolved_light_pending_key(from, zone, first.as_deref());
+            let new_key = resolved_light_pending_key(to, zone, first.as_deref());
+            if let Some(payload) = self.devices.light_pending.remove(&old_key) {
+                moved.push((new_key, payload));
+            }
+        }
+        for (key, payload) in moved {
+            self.devices.light_pending.insert(key, payload);
+        }
     }
 
     /// One lighting edit: written now with instant apply, staged otherwise.

@@ -242,10 +242,12 @@ impl AppView {
         for edit in &mut queued {
             edit.rekey(from, to);
         }
-        self.open_device(to, cx);
+        self.open_device_preserving_queue(to, cx);
         self.devices.staged = staged;
         self.devices.unlinked_axes = unlinked_axes;
         self.devices.queued = queued;
+        self.rekey_queued_light_pending(from, to);
+        self.reconcile_light_pending();
         let refreshed = refresh
             && self
                 .devices
