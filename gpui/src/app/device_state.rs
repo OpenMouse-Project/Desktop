@@ -44,6 +44,8 @@ pub(super) struct Devices {
     pub(super) light_zone: Option<String>,
     /// Latest requested lighting payload per device and zone, until its writes and read-back settle.
     pub(super) light_pending: std::collections::HashMap<String, serde_json::Value>,
+    /// Pending key of the lighting write in flight, so its payload survives queue cleanup.
+    pub(super) light_writing: Option<String>,
     /// The DPI stage being edited; the active one until another is picked.
     pub(super) stage_picked: Option<usize>,
     /// A Logitech profile's DPI stages as edited, until saved.

@@ -487,6 +487,7 @@ impl AppView {
         self.devices.onboard = None;
         self.devices.write_error = None;
         self.devices.queued.retain(Queued::is_rescue);
+        self.reconcile_light_pending();
         if matches!(
             self.devices.tiles[index].status,
             TileStatus::Idle | TileStatus::Failed(_)
@@ -948,8 +949,19 @@ impl AppView {
         merge_lighting_payload(self.light_zone(), &self.devices.staged.light, pending, spec)
     }
 
-    fn light_pending_key(key: &str, zone: Option<&str>) -> String {
-        format!("{key}\n{}", zone.unwrap_or(""))
+    fn first_light_zone_name(&self, key: &str) -> Option<String> {
+        let tile = self.devices.tiles.iter().find(|t| t.key == key)?;
+        match &tile.status {
+            TileStatus::Connected(r) => r.tabs.lighting_zones.iter().find_map(|l| l.zone.clone()),
+            _ => None,
+        }
+    }
+
+    /// Pending key for a lighting payload: an unset zone means the first zone,
+    /// which is also what selecting that zone by name means.
+    fn light_pending_key_for(&self, key: &str, value: &serde_json::Value) -> String {
+        let zone = value.get("zone").and_then(|z| z.as_str());
+        resolved_light_pending_key(key, zone, self.first_light_zone_name(key).as_deref())
     }
 
     fn current_light_pending_key(&self) -> Option<String> {
@@ -958,7 +970,23 @@ impl AppView {
             .open
             .as_deref()
             .or_else(|| self.devices.tiles.get(self.devices.selected).map(|t| t.key.as_str()))?;
-        Some(Self::light_pending_key(key, self.light_zone().as_deref()))
+        Some(resolved_light_pending_key(
+            key,
+            self.light_zone().as_deref(),
+            self.first_light_zone_name(key).as_deref(),
+        ))
+    }
+
+    /// Drops pending lighting for writes that are no longer queued or in flight.
+    fn reconcile_light_pending(&mut self) {
+        let mut keep: Vec<String> = self.devices.light_writing.iter().cloned().collect();
+        for edit in &self.devices.queued {
+            if let Queued::Setting { key, action: "lighting", value } = edit {
+                let zone = value.get("zone").and_then(|z| z.as_str());
+                keep.push(resolved_light_pending_key(key, zone, self.first_light_zone_name(key).as_deref()));
+            }
+        }
+        self.devices.light_pending.retain(|k, _| keep.contains(k));
     }
 
     /// One lighting edit: written now with instant apply, staged otherwise.
@@ -1012,6 +1040,9 @@ impl AppView {
         }
         let requested_y = value.get("y").and_then(|y| y.as_f64());
         self.devices.writing = Some(action.to_string());
+        if action == "lighting" {
+            self.devices.light_writing = Some(self.light_pending_key_for(&key, &value));
+        }
         self.devices.write_error = None;
         cx.notify();
         let service = self.hid_service();
@@ -1019,6 +1050,9 @@ impl AppView {
             let result = service.write(&key, &brand, action, value).await;
             let _ = view.update(cx, |v: &mut Self, cx| {
                 v.devices.writing = None;
+                if action == "lighting" {
+                    v.devices.light_writing = None;
+                }
                 let mut transport_failed = false;
                 let mut expected = Vec::new();
                 match result {
@@ -1030,23 +1064,19 @@ impl AppView {
                         v.patch_readout(&key, action, &applied, cx);
                         if action == "lighting" {
                             let prefix = format!("{key}\n");
-                            let queued_zones: Vec<String> = v
+                            let queued_keys: Vec<String> = v
                                 .devices
                                 .queued
                                 .iter()
                                 .filter_map(|q| match q {
                                     Queued::Setting { key: k, action: "lighting", value } if k == &key => {
-                                        Some(value.get("zone").and_then(|z| z.as_str()).unwrap_or("").to_string())
+                                        Some(v.light_pending_key_for(&key, value))
                                     }
                                     _ => None,
                                 })
                                 .collect();
                             v.devices.light_pending.retain(|k, _| {
-                                if !k.starts_with(&prefix) {
-                                    return true;
-                                }
-                                let zone = &k[prefix.len()..];
-                                queued_zones.iter().any(|q| q == zone)
+                                !k.starts_with(&prefix) || queued_keys.contains(k)
                             });
                         }
                         if let Some(y) = requested_y.filter(|_| applied.get("y").is_none()) {
@@ -1546,6 +1576,14 @@ fn setting_name(action: &str) -> &'static str {
     })
 }
 
+fn light_pending_key(key: &str, zone: Option<&str>) -> String {
+    format!("{key}\n{}", zone.unwrap_or(""))
+}
+
+fn resolved_light_pending_key(key: &str, zone: Option<&str>, first_zone: Option<&str>) -> String {
+    light_pending_key(key, zone.or(first_zone))
+}
+
 /// Builds the lighting payload from staged edits over the last requested
 /// payload while its write is still in flight, falling back to the readout.
 fn merge_lighting_payload(
@@ -1570,14 +1608,22 @@ fn merge_lighting_payload(
 #[cfg(test)]
 mod tests {
     use super::{
-        asleep, is_sleep_timeout_error, is_transport_failure, merge_lighting_payload, should_wait_receiver_retry,
-        writes_into_profile,
+        asleep, is_sleep_timeout_error, is_transport_failure, merge_lighting_payload, resolved_light_pending_key,
+        should_wait_receiver_retry, writes_into_profile,
     };
+
+    #[test]
+    fn default_zone_and_named_first_zone_share_the_pending_key() {
+        assert_eq!(
+            resolved_light_pending_key("mouse", None, Some("front")),
+            resolved_light_pending_key("mouse", Some("front"), Some("front")),
+        );
+    }
 
     #[test]
     fn a_color_edit_keeps_the_brightness_still_being_written() {
         let spec: crate::hid::LightingSpec = serde_json::from_str(
-            r#"{"modes":["Off","Static"],"mode":"Static","color":"#ff0000","brightness":100}"#,
+            r##"{"modes":["Off","Static"],"mode":"Static","color":"#ff0000","brightness":100}"##,
         )
         .unwrap();
         let pending = serde_json::json!({
