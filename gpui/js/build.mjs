@@ -152,10 +152,12 @@ function collectChanges(range, maxCount = 30) {
   return changes;
 }
 
+const STABLE_TAG = /^v\d+\.\d+\.\d+$/;
+
 function tagList() {
   try {
     const out = git("tag", "--list", "v*.*.*", "--sort=-v:refname");
-    return out ? out.split(/\r?\n/).filter(Boolean) : [];
+    return out ? out.split(/\r?\n/).filter((tag) => STABLE_TAG.test(tag)) : [];
   } catch {
     return [];
   }
@@ -228,13 +230,7 @@ function generateNightlyChangelog(overrides) {
 
 function generateChangelogFromGit(overrides) {
   const cargoVersion = readCargoVersion();
-  let tags = [];
-  try {
-    const out = git("tag", "--list", "v*.*.*", "--sort=-v:refname");
-    tags = out ? out.split(/\r?\n/).filter(Boolean) : [];
-  } catch {
-    return null;
-  }
+  let tags = tagList();
 
   const entries = [];
   const latestTag = tags[0] ?? null;
