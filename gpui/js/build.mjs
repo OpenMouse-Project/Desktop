@@ -135,7 +135,9 @@ function formatCommitSubject(subject) {
 }
 
 function collectChanges(range, maxCount = 30) {
-  const args = ["log", "--no-merges", `--max-count=${maxCount}`, "--format=%s"];
+  const args = ["log", "--no-merges"];
+  if (maxCount > 0) args.push(`--max-count=${maxCount}`);
+  args.push("--format=%s");
   if (range) args.push(range);
   const raw = git(...args);
   if (!raw) return [];
@@ -159,7 +161,7 @@ function tagList() {
     const out = git("tag", "--list", "v*.*.*", "--sort=-v:refname");
     return out ? out.split(/\r?\n/).filter((tag) => STABLE_TAG.test(tag)) : [];
   } catch {
-    return [];
+    return null;
   }
 }
 
@@ -184,7 +186,7 @@ function tryCollectChanges(range, maxCount) {
   try {
     return collectChanges(range, maxCount);
   } catch {
-    return [];
+    return null;
   }
 }
 
@@ -207,18 +209,25 @@ function generateNightlyChangelog(overrides) {
   const prev = (process.env.OPENMOUSE_PREV_COMMIT ?? "").trim();
   let changes = [];
   let sameAsPrevious = false;
+  let historyUnavailable = false;
   if (prev && head && prev === head) {
     sameAsPrevious = true;
   } else if (prev && tryGit("cat-file", "-e", `${prev}^{commit}`) !== null) {
-    changes = tryCollectChanges(`${prev}..HEAD`, 100);
+    const collected = tryCollectChanges(`${prev}..HEAD`, 0);
+    historyUnavailable = collected === null;
+    changes = collected ?? [];
   } else if (head) {
-    const latestTag = tagList()[0] ?? null;
-    changes = tryCollectChanges(latestTag ? `${latestTag}..HEAD` : null, 100);
+    const latestTag = tagList()?.[0] ?? null;
+    const collected = tryCollectChanges(latestTag ? `${latestTag}..HEAD` : null, 0);
+    historyUnavailable = collected === null;
+    changes = collected ?? [];
   }
 
-  const fallback = sameAsPrevious
-    ? "No user-facing changes since the previous nightly."
-    : "No user-facing changes since the previous release.";
+  const fallback = historyUnavailable
+    ? "Release notes unavailable for this nightly."
+    : sameAsPrevious
+      ? "No user-facing changes since the previous nightly."
+      : "No user-facing changes since the previous release.";
   return [
     {
       version,
@@ -230,7 +239,8 @@ function generateNightlyChangelog(overrides) {
 
 function generateChangelogFromGit(overrides) {
   const cargoVersion = readCargoVersion();
-  let tags = tagList();
+  const tags = tagList();
+  if (tags === null) return null;
 
   const entries = [];
   const latestTag = tags[0] ?? null;
