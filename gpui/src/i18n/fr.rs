@@ -1525,6 +1525,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Wheel mode", "Mode de la molette"),
     ("When held", "Au maintien"),
     ("When off", "Éteint"),
+    ("Where a key lets go on its way back up.", "Position à laquelle la touche se relâche en remontant."),
     ("Which button acts as the primary click.", "Bouton servant de clic principal."),
     ("Which corner of the screen notifications appear in.", "Coin de l'écran où apparaissent les notifications."),
     ("While holding", "Pendant le maintien"),

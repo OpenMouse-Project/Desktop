@@ -1525,6 +1525,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Wheel mode", "ホイールモード"),
     ("When held", "長押し時"),
     ("When off", "オフのとき"),
+    ("Where a key lets go on its way back up.", "キーが戻る途中で離されたと認識される位置。"),
     ("Which button acts as the primary click.", "メインクリックとして機能するボタン。"),
     ("Which corner of the screen notifications appear in.", "画面のどの隅に通知を表示するかを設定します。"),
     ("While holding", "長押し中"),

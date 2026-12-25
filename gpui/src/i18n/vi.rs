@@ -1525,6 +1525,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Wheel mode", "Chế độ con lăn"),
     ("When held", "Khi giữ"),
     ("When off", "Khi tắt"),
+    ("Where a key lets go on its way back up.", "Vị trí phím ngắt tín hiệu khi nhả lên."),
     ("Which button acts as the primary click.", "Nút nào đóng vai trò nhấp chính."),
     ("Which corner of the screen notifications appear in.", "Góc màn hình nơi thông báo xuất hiện."),
     ("While holding", "Khi giữ"),

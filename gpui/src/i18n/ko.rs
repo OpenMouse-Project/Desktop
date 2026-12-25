@@ -1525,6 +1525,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Wheel mode", "휠 모드"),
     ("When held", "길게 누를 때"),
     ("When off", "꺼졌을 때"),
+    ("Where a key lets go on its way back up.", "키가 다시 올라올 때 입력이 해제되는 위치입니다."),
     ("Which button acts as the primary click.", "기본 클릭으로 작동할 버튼입니다."),
     ("Which corner of the screen notifications appear in.", "화면의 어느 모서리에 알림을 표시할지 선택합니다."),
     ("While holding", "누르고 있는 동안"),
