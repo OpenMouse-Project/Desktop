@@ -470,7 +470,7 @@ impl AppView {
         self.devices.unlinked_axes = false;
         self.devices.dpi_pending = None;
         self.devices.dpi_pending_y = None;
-        self.devices.light_pending.clear();
+        self.devices.dpi_seq += 1;
         self.devices.tab = DeviceTab::Overview;
         self.devices.expanded = None;
         self.devices.stage_picked = None;
