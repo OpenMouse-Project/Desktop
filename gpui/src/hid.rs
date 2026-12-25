@@ -206,9 +206,11 @@ impl DeviceArt {
             // fall back to img.openmouse.app if an unlisted override appears.
             let download_url: std::borrow::Cow<'_, str> = if url.starts_with("/devices/") {
                 if let Some(bytes) = bundled_device_art(filename) {
-                    if std::fs::write(&target, bytes).is_ok() {
+                    let tmp = dir.join(format!("{filename}.part"));
+                    if std::fs::write(&tmp, bytes).is_ok() && std::fs::rename(&tmp, &target).is_ok() {
                         return Some((target, filename));
                     }
+                    let _ = std::fs::remove_file(&tmp);
                 }
                 let rel = std::path::Path::new(url.trim_start_matches('/'));
                 if rel.components().all(|c| matches!(c, std::path::Component::Normal(_))) {
@@ -274,6 +276,7 @@ fn is_valid_image(path: &std::path::Path) -> bool {
 /// `device-images.ts` that are not yet hosted on `img.openmouse.app`.
 fn bundled_device_art(filename: &str) -> Option<&'static [u8]> {
     match filename {
+        "aqirys-polaris.png" => Some(include_bytes!("../../public/devices/aqirys-polaris.png")),
         "attackshark-x11.png" => Some(include_bytes!("../../public/devices/attackshark-x11.png")),
         "keychron-nape-pro.png" => Some(include_bytes!("../../public/devices/keychron-nape-pro.png")),
         "logitech-mx-master-4.png" => Some(include_bytes!("../../public/devices/logitech-mx-master-4.png")),

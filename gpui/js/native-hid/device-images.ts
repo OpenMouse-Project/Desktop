@@ -169,6 +169,7 @@ const DEVICE_IMAGE_BASE_URL = "https://img.openmouse.app/";
  * entry (and its file under `public/devices/`) once its upload lands.
  */
 const LOCAL_OVERRIDES: Readonly<Record<string, string>> = {
+  "aqirys-polaris.png": "/devices/aqirys-polaris.png",
   "attackshark-x11.png": "/devices/attackshark-x11.png",
   "keychron-nape-pro.png": "/devices/keychron-nape-pro.png",
   "logitech-mx-master-4.png": "/devices/logitech-mx-master-4.png",
