@@ -23,8 +23,11 @@ export function hidUsage(name: string): number {
   return named;
 }
 
-/** Modifier names, with their bit in a HID modifier byte (left-hand keys). */
-export const MODIFIER_BITS: Record<string, number> = { Ctrl: 0x01, Shift: 0x02, Alt: 0x04, Win: 0x08 };
+/** Modifier names, with their bit in a HID modifier byte (left-hand keys, plus right-hand aliases). */
+export const MODIFIER_BITS: Record<string, number> = {
+  Ctrl: 0x01, Shift: 0x02, Alt: 0x04, Win: 0x08, Meta: 0x08,
+  RCtrl: 0x10, RShift: 0x20, RAlt: 0x40, RMeta: 0x80,
+};
 
 /** `Keyboard: Ctrl+Shift+A` as a modifier byte and a key usage. */
 export function parseShortcut(text: string): { modifiers: number; usage: number } {

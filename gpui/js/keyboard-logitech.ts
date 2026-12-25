@@ -89,6 +89,38 @@ function showEffect(effect: LogitechOnboardMemory["profiles"][number]["effects"]
 }
 
 const keyName = (name: string) => /^(.|f\d+)$/i.test(name) ? name.toUpperCase() : name.charAt(0).toUpperCase() + name.slice(1);
+
+/** Map the labels decoded from Logitech profiles to the shortcut parser's names. */
+const KEY_ALIASES: Record<string, string> = {
+  Esc: "Escape",
+  "Page Up": "PageUp",
+  "Page Down": "PageDown",
+  "Caps Lock": "CapsLock",
+  "Print Screen": "PrintScreen",
+  "Scroll Lock": "ScrollLock",
+  Left: "ArrowLeft",
+  Right: "ArrowRight",
+  Up: "ArrowUp",
+  Down: "ArrowDown",
+  "[": "BracketLeft",
+  "]": "BracketRight",
+  "\\": "Backslash",
+  ";": "Semicolon",
+  "'": "Quote",
+  "`": "Backquote",
+  ",": "Comma",
+  ".": "Period",
+  "/": "Slash",
+  Meta: "Win",
+};
+function normalizeLogitechShortcut(value: string): string {
+  const entry = value.trim();
+  if (entry.toLowerCase() === "disabled" || entry.toLowerCase() === "original") return entry;
+  return entry.split("+").map(part => {
+    const name = part.trim();
+    return KEY_ALIASES[name] ?? keyName(name);
+  }).join("+");
+}
 const rgbLocation = (location: number) => location === 1 ? "Keys" : location === 2 ? "Logo" : location === 5 ? "Combined" : `Zone ${location}`;
 
 function effectHelp(zone: { effects: readonly { id: number }[] }): string {
@@ -118,7 +150,7 @@ function assignmentBinding(button: number, value: string) {
   if (entry.toLowerCase() === "original") {
     return { kind: "keyboard" as const, key: hidUsage(`F${button + 1}`), modifiers: 0 };
   }
-  const shortcutText = entry.split("+").map(keyName).join("+");
+  const shortcutText = normalizeLogitechShortcut(entry);
   let shortcut: { usage: number; modifiers: number };
   try {
     shortcut = parseShortcut(shortcutText);
@@ -163,10 +195,13 @@ function legacyProfileSection(profile: { formatId: number; currentSector: number
     text("legacy.name", "Profile name", decoded.name ?? "", `Up to ${maxName} characters.`),
   ];
   for (const assignment of assignments) {
+    const label = assignment.binding?.kind === "keyboard"
+      ? normalizeLogitechShortcut(assignment.binding.label)
+      : assignment.label ?? assignment.action ?? "";
     controls.push(text(
       `legacy.key.${assignment.button}`,
       `F${assignment.button + 1} assignment`,
-      assignment.label ?? assignment.action ?? "",
+      label,
       "A key or shortcut such as Ctrl+B, Disabled, or Original.",
     ));
   }
@@ -387,9 +422,9 @@ export async function writeLogitechKeyboard(client: LogitechKeyboardHidClient, k
   else if (field === "binding") {
     const parts = /^([^=]+)\s*=\s*([^=]+)$/.exec(entry);
     if (!parts) throw new Error("Enter an assignment such as F5 = Ctrl+B or F5 = Original.");
-    const sourceUsage = hidUsage(keyName(parts[1].trim()));
+    const sourceUsage = hidUsage(normalizeLogitechShortcut(parts[1].trim()));
     const target = parts[2].trim();
-    const shortcut = target.toLowerCase() === "original" ? { usage: null, modifiers: 0 } : parseShortcut(target.split("+").map(keyName).join("+"));
+    const shortcut = target.toLowerCase() === "original" ? { usage: null, modifiers: 0 } : parseShortcut(normalizeLogitechShortcut(target));
     changes = { binding: { sourceUsage, targetUsage: shortcut.usage, modifiers: shortcut.modifiers } };
   } else if (Object.hasOwn(targets, field)) {
     const effect = parseEffect(entry);
