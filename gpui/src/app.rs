@@ -32,6 +32,7 @@ mod device_io;
 mod device_overview;
 mod device_page;
 mod device_state;
+mod dpi_toast;
 mod games_page;
 mod goxlr;
 mod host_reapply;
@@ -507,6 +508,7 @@ impl AppView {
         })
         .detach();
         cx.on_app_quit(|_: &mut Self, _| async move { openmouse_goxlr::shutdown() }).detach();
+        view.watch_dpi_changes(cx);
         view.watch_active_mouse(cx);
         view.reconcile_update_channel(cx);
         view

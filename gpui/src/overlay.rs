@@ -34,6 +34,7 @@ enum OverlayKind {
     Message { text: String, error: bool },
     Battery { device: String, percent: u8 },
     Charged { device: String },
+    Dpi { device: Option<String>, dpi: Option<u32>, stage: Option<u32> },
 }
 
 struct OverlayView {
@@ -66,10 +67,10 @@ impl Render for OverlayView {
 
         let (icon, accent, glyph, title, subtitle, percent, (pattern, scale, reach, alarm)) = match &self.kind {
             OverlayKind::Message { text, error: false } => {
-                (IconName::Check, primary, primary, text.clone(), None, None, (AsciiPattern::Clouds, 1.0, 0.55, false))
+                (Icon::new(IconName::Check), primary, primary, text.clone(), None, None, (AsciiPattern::Clouds, 1.0, 0.55, false))
             }
             OverlayKind::Message { text, error: true } => (
-                IconName::CircleAlert,
+                Icon::new(IconName::CircleAlert),
                 theme.danger,
                 deep(theme.danger, 0xb91c1c),
                 text.clone(),
@@ -78,7 +79,7 @@ impl Render for OverlayView {
                 (AsciiPattern::Matrix, 0.45, 0.8, true),
             ),
             OverlayKind::Battery { device, percent } if *percent <= 15 => (
-                IconName::BatteryLow,
+                Icon::new(IconName::BatteryLow),
                 theme.danger,
                 deep(theme.danger, 0xb91c1c),
                 t("Critical battery").to_string(),
@@ -87,7 +88,7 @@ impl Render for OverlayView {
                 (AsciiPattern::Rings, 0.85, 0.9, true),
             ),
             OverlayKind::Battery { device, percent } => (
-                IconName::BatteryLow,
+                Icon::new(IconName::BatteryLow),
                 theme.warning,
                 deep(theme.warning, 0xa16207),
                 t("Low battery").to_string(),
@@ -96,7 +97,7 @@ impl Render for OverlayView {
                 (AsciiPattern::Clouds, 1.0, 0.75, true),
             ),
             OverlayKind::Charged { device } => (
-                IconName::BatteryFull,
+                Icon::new(IconName::BatteryFull),
                 theme.success,
                 deep(theme.success, 0x15803d),
                 t("Fully charged").to_string(),
@@ -104,6 +105,15 @@ impl Render for OverlayView {
                 Some(100),
                 (AsciiPattern::Stars, 3.0, 1.0, false),
             ),
+            OverlayKind::Dpi { device, dpi, stage } => {
+                let title = match (dpi, stage) {
+                    (Some(dpi), _) => format!("{dpi} DPI"),
+                    (None, Some(stage)) => crate::i18n::tf("DPI stage {n}", &[("n", &(stage + 1).to_string())]),
+                    (None, None) => t("DPI changed").to_string(),
+                };
+                let icon = Icon::new(gpui_kit::assets::IconName::Gauge);
+                (icon, primary, primary, title, device.clone(), None, (AsciiPattern::Clouds, 1.0, 0.55, false))
+            }
         };
 
         let config = AsciiThemeConfig {
@@ -184,7 +194,7 @@ impl Render for OverlayView {
             .items_center()
             .gap_3()
             .child(field)
-            .child(Icon::new(icon).size(px(16.)).text_color(glyph))
+            .child(icon.size(px(16.)).text_color(glyph))
             .child(text_col);
         div().size_full().relative().child(card)
     }
@@ -221,6 +231,18 @@ pub fn show_charged(
     corner: OverlayCorner,
 ) -> Option<AnyWindowHandle> {
     show_kind(cx, previous, OverlayKind::Charged { device }, corner)
+}
+
+/// Shows the DPI a mouse just switched to with its own button.
+pub fn show_dpi(
+    cx: &mut App,
+    previous: Option<AnyWindowHandle>,
+    device: Option<String>,
+    dpi: Option<u32>,
+    stage: Option<u32>,
+    corner: OverlayCorner,
+) -> Option<AnyWindowHandle> {
+    show_kind(cx, previous, OverlayKind::Dpi { device, dpi, stage }, corner)
 }
 
 fn show_kind(
