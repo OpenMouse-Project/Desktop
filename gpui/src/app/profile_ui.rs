@@ -86,6 +86,9 @@ fn snapshot_lighting(spec: &crate::hid::LightingSpec) -> Option<serde_json::Valu
     if let Some(s) = spec.speed {
         obj.insert("speed".into(), serde_json::json!(s));
     }
+    if let Some(b) = spec.brightness {
+        obj.insert("brightness".into(), serde_json::json!(b));
+    }
     (!obj.is_empty()).then_some(serde_json::Value::Object(obj))
 }
 
@@ -128,6 +131,9 @@ fn tile_with_profile(tile: &Tile, profile: &crate::profiles::GameProfile) -> Til
         }
         if let Some(s) = obj.get("speed").and_then(|v| v.as_f64()) {
             spec.speed = Some(s);
+        }
+        if let Some(b) = obj.get("brightness").and_then(|v| v.as_f64()) {
+            spec.brightness = Some(b);
         }
     }
     if let Some(mag) = &mut r.tabs.magnetic {
@@ -322,6 +328,11 @@ impl AppView {
                 .and_then(|o| o.get("speed"))
                 .and_then(|v| v.as_f64())
                 .or(spec.speed),
+            brightness: obj
+                .as_ref()
+                .and_then(|o| o.get("brightness"))
+                .and_then(|v| v.as_f64())
+                .or(spec.brightness),
         }
     }
 

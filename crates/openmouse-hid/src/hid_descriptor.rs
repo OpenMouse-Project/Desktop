@@ -93,6 +93,24 @@ impl ReportLayout {
     pub fn declares_input(&self, report_id: u8) -> bool {
         self.input_bits.contains_key(&report_id)
     }
+
+    /// Buffer size for reading any input report on this interface, including a
+    /// leading report-id byte when reports are numbered. Floors at 64 bytes so
+    /// interfaces with unknown/unreadable descriptors keep the previous size,
+    /// while accommodating >64-byte vendor reports (e.g. Corsair SCIMITAR RGB
+    /// ELITE's 128-byte Bragi reports).
+    pub fn input_buffer_len(&self) -> usize {
+        let max_bytes = self
+            .input_bits
+            .iter()
+            .map(|(&report_id, &bits)| {
+                bits.div_ceil(8)
+                    .saturating_add(usize::from(report_id != 0))
+            })
+            .max()
+            .unwrap_or(64);
+        max_bytes.clamp(64, MAX_REPORT_BYTES)
+    }
 }
 
 /// hidapi's own descriptor ceiling; larger reports are rejected as malformed
@@ -351,5 +369,29 @@ mod tests {
         assert_eq!(collections.len(), 1);
         assert_eq!(collections[0].usage_page, 0xff43);
         assert_eq!(collections[0].usage, 0);
+    }
+
+    #[test]
+    fn input_buffer_len_accommodates_128_byte_vendor_reports() {
+        // Corsair SCIMITAR RGB ELITE (1b1c:1be3) Bragi command interface descriptor.
+        let descriptor = [
+            0x06, 0x42, 0xff, // Usage Page (0xFF42)
+            0x09, 0x01, // Usage (1)
+            0xa1, 0x01, // Collection (Application)
+            0x15, 0x00, // Logical Minimum (0)
+            0x26, 0xff, 0x00, // Logical Maximum (255)
+            0x75, 0x08, // Report Size (8)
+            0x95, 0x80, // Report Count (128)
+            0x09, 0x01, // Usage (1)
+            0x81, 0x02, // Input (Data,Var,Abs)
+            0x95, 0x80, // Report Count (128)
+            0x09, 0x01, // Usage (1)
+            0x91, 0x02, // Output (Data,Var,Abs)
+            0xc0, // End Collection
+        ];
+        let (_, layout) = parse_report_descriptor(&descriptor).unwrap();
+        assert!(layout.unnumbered_input());
+        assert_eq!(layout.input_buffer_len(), 128);
+        assert_eq!(ReportLayout::default().input_buffer_len(), 64);
     }
 }

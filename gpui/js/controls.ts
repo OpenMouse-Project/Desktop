@@ -1337,7 +1337,11 @@ export async function writeControl(info: HidInterfaceInfo, status: any, id: stri
 
 /** The lighting write DeviceLightingTab.applyAll does, from the edited fields. */
 /** `zone` names one of `status.lightingZones`, or "*" for every zone that has the effect. */
-export async function writeLighting(info: HidInterfaceInfo, status: any, edit: { zone?: string | null; mode: string; color?: string | null; color2?: string | null; speed?: number | null }) {
+export async function writeLighting(
+  info: HidInterfaceInfo,
+  status: any,
+  edit: { zone?: string | null; mode: string; color?: string | null; color2?: string | null; speed?: number | null; brightness?: number | null },
+) {
   const zones: any[] = status.lightingZones?.length ? status.lightingZones : status.lighting ? [status.lighting] : [];
   if (!zones.length) throw new Error("This device has no lighting controls.");
   if (edit.zone === "*") {
@@ -1349,12 +1353,18 @@ export async function writeLighting(info: HidInterfaceInfo, status: any, edit: {
   return writeZoneLighting(info, zones.find((z) => z.zone === edit.zone) ?? status.lighting ?? zones[0], edit);
 }
 
-function writeZoneLighting(info: HidInterfaceInfo, l: any, edit: { mode: string; color?: string | null; color2?: string | null; speed?: number | null }) {
+async function writeZoneLighting(
+  info: HidInterfaceInfo,
+  l: any,
+  edit: { mode: string; color?: string | null; color2?: string | null; speed?: number | null; brightness?: number | null },
+) {
   const showColor = l.colorModes.includes(edit.mode);
   const showDual = l.dualColorModes.includes(edit.mode);
   const showSpeed = l.reactiveModes.includes(edit.mode);
-  return w.setLighting(info, {
+  const payload = {
     zone: l.zone,
+    ...(l.group ? { group: l.group } : {}),
+    ...(l.hardwareZoneId != null ? { hardwareZoneId: l.hardwareZoneId } : {}),
     modes: l.modes,
     mode: edit.mode,
     color: showColor ? edit.color ?? l.color ?? "#ff0000" : null,
@@ -1364,8 +1374,11 @@ function writeZoneLighting(info: HidInterfaceInfo, l: any, edit: { mode: string;
     reactiveModes: l.reactiveModes,
     speeds: l.speeds,
     speed: showSpeed ? edit.speed ?? l.speed ?? 1 : null,
+    ...(edit.brightness != null ? { brightness: edit.brightness } : {}),
+    ...(l.brightnessLevels?.length ? { brightnessLevels: l.brightnessLevels } : {}),
     writeOnly: l.writeOnly,
-  } as any);
+  };
+  return (await w.setLighting(info, payload as any)) ?? payload;
 }
 
 const B64_LOOKUP = (() => {
