@@ -960,7 +960,7 @@ impl AppView {
         let (pending, pending_brightness) = device_key
             .map(|key| {
                 let entries = self.pending_light_entries();
-                pending_lighting_for(&entries, key, zone.as_deref())
+                pending_lighting_for(&entries, key, zone.as_deref(), &spec.modes)
             })
             .unwrap_or((None, None));
         merge_lighting_payload(zone, &self.devices.staged.light, pending, pending_brightness, spec)
@@ -1609,19 +1609,17 @@ fn is_all_zones_scope(zone: &str) -> bool {
     zone == super::controls::ALL_ZONES || zone.eq_ignore_ascii_case("All zones")
 }
 
-fn light_zones_overlap(a: &str, b: &str) -> bool {
-    a == b || is_all_zones_scope(a) || is_all_zones_scope(b)
-}
-
 /// Returns the latest exact pending payload for `(device_key, zone)` plus the
-/// latest pending brightness across any overlapping zone scope on the same
-/// device (e.g. a named zone and `"*"` / `"All zones"`), without collapsing
-/// distinct named zones' brightness values. `entries` is in chronological order
-/// (in-flight write first, then queued writes).
+/// latest pending brightness that actually targets `zone` (either the same
+/// zone, or an all-zones write whose mode is supported by `target_modes`,
+/// matching `writeLighting` and `patch_readout`). Does not leak a single named
+/// zone's brightness into an all-zones edit or onto unrelated named zones.
+/// `entries` is in chronological order (in-flight write first, then queued writes).
 fn pending_lighting_for<'a>(
     entries: &[(String, &'a serde_json::Value)],
     device_key: &str,
     zone: Option<&str>,
+    target_modes: &[String],
 ) -> (Option<&'a serde_json::Value>, Option<f64>) {
     let exact_key = light_pending_key(device_key, zone);
     let exact = entries.iter().rev().find(|(k, _)| k == &exact_key).map(|(_, v)| *v);
@@ -1629,7 +1627,15 @@ fn pending_lighting_for<'a>(
     let prefix = format!("{device_key}\n");
     let brightness = entries.iter().rev().find_map(|(k, val)| {
         let other_zone = k.strip_prefix(&prefix)?;
-        if !light_zones_overlap(target_zone, other_zone) {
+        let targets_zone = if other_zone == target_zone {
+            true
+        } else if is_all_zones_scope(other_zone) {
+            let pending_mode = val.get("mode").and_then(|v| v.as_str());
+            pending_mode.is_none_or(|m| target_modes.iter().any(|x| x == m))
+        } else {
+            false
+        };
+        if !targets_zone {
             return None;
         }
         val.get("brightness").and_then(|v| v.as_f64())
@@ -1646,7 +1652,7 @@ fn rekey_in_flight_light(
     let Some((current, _)) = writing.as_mut() else { return };
     let prefix = format!("{from}\n");
     let Some(zone) = current.strip_prefix(&prefix) else { return };
-    let mapped_zone = if zone.is_empty() { to_first } else { Some(zone) };
+    let mapped_zone = if zone.is_empty() || to_first.is_none() { to_first } else { Some(zone) };
     *current = light_pending_key(to, mapped_zone);
 }
 
@@ -1706,33 +1712,42 @@ mod tests {
     }
 
     #[test]
-    fn pending_brightness_crosses_overlapping_zone_scopes_only() {
+    fn pending_brightness_applies_only_to_targeted_zones() {
+        let static_modes = vec!["Off".to_string(), "Static".to_string()];
+        let spectrum_only = vec!["Off".to_string(), "Spectrum".to_string()];
         let front = serde_json::json!({ "zone": "front", "mode": "Static", "brightness": 33 });
         let all = serde_json::json!({ "zone": "*", "mode": "Static", "brightness": 66 });
         let entries = vec![(light_pending_key("mouse", Some("front")), &front)];
-        // Overlapping all-zones scope sees front's pending brightness, while another named zone does not.
-        assert_eq!(pending_lighting_for(&entries, "mouse", Some("*")).1, Some(33.0));
-        assert_eq!(pending_lighting_for(&entries, "mouse", Some("All zones")).1, Some(33.0));
-        assert_eq!(pending_lighting_for(&entries, "mouse", Some("logo")).1, None);
+        // A single named zone's pending brightness stays scoped to that zone.
+        assert_eq!(pending_lighting_for(&entries, "mouse", Some("front"), &static_modes).1, Some(33.0));
+        assert_eq!(pending_lighting_for(&entries, "mouse", Some("*"), &static_modes).1, None);
+        assert_eq!(pending_lighting_for(&entries, "mouse", Some("logo"), &static_modes).1, None);
 
-        // Newer all-zones brightness wins for named zones too; dropping it falls back to the in-flight write.
+        // An all-zones Static write applies to zones that support Static, and skips Spectrum-only zones.
         let both = vec![
             (light_pending_key("mouse", Some("front")), &front),
             (light_pending_key("mouse", Some("*")), &all),
         ];
-        assert_eq!(pending_lighting_for(&both, "mouse", Some("front")).1, Some(66.0));
-        assert_eq!(pending_lighting_for(&both, "mouse", Some("logo")).1, Some(66.0));
+        assert_eq!(pending_lighting_for(&both, "mouse", Some("front"), &static_modes).1, Some(66.0));
+        assert_eq!(pending_lighting_for(&both, "mouse", Some("logo"), &static_modes).1, Some(66.0));
+        assert_eq!(pending_lighting_for(&both, "mouse", Some("logo"), &spectrum_only).1, None);
     }
 
     #[test]
-    fn twin_handoff_rekeys_in_flight_single_to_multi_zone_lighting() {
+    fn twin_handoff_rekeys_in_flight_single_and_multi_zone_lighting() {
+        let static_modes = vec!["Off".to_string(), "Static".to_string()];
         let payload = serde_json::json!({ "zone": null, "mode": "Static", "brightness": 33 });
-        let mut writing = Some((light_pending_key("wireless", None), payload));
+        let mut writing = Some((light_pending_key("wireless", None), payload.clone()));
         rekey_in_flight_light(&mut writing, "wireless", "wired", Some("front"));
         let (key, val) = writing.as_ref().unwrap();
         assert_eq!(key, "wired\nfront");
         let entries = vec![(key.clone(), val)];
-        assert_eq!(pending_lighting_for(&entries, "wired", Some("front")).1, Some(33.0));
+        assert_eq!(pending_lighting_for(&entries, "wired", Some("front"), &static_modes).1, Some(33.0));
+
+        // Named-zone source -> single-zone destination maps to the unset destination key.
+        let mut named = Some((light_pending_key("wired", Some("front")), payload));
+        rekey_in_flight_light(&mut named, "wired", "wireless", None);
+        assert_eq!(named.as_ref().map(|(k, _)| k.as_str()), Some("wireless\n"));
     }
 
     #[test]
