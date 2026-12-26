@@ -1374,7 +1374,7 @@ async function writeZoneLighting(
     reactiveModes: l.reactiveModes,
     speeds: l.speeds,
     speed: showSpeed ? edit.speed ?? l.speed ?? 1 : null,
-    ...(edit.brightness != null || l.brightness != null ? { brightness: edit.brightness ?? l.brightness } : {}),
+    ...(edit.brightness != null ? { brightness: edit.brightness } : {}),
     ...(l.brightnessLevels?.length ? { brightnessLevels: l.brightnessLevels } : {}),
     writeOnly: l.writeOnly,
   };

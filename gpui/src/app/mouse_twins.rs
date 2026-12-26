@@ -246,8 +246,7 @@ impl AppView {
         self.devices.staged = staged;
         self.devices.unlinked_axes = unlinked_axes;
         self.devices.queued = queued;
-        self.rekey_light_pending(from, to);
-        self.reconcile_light_pending();
+        self.rekey_light_writing(from, to);
         let refreshed = refresh
             && self
                 .devices
