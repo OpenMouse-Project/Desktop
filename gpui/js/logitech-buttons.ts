@@ -35,6 +35,23 @@ const LINKS: Link[] = ["reportRateWiredHz", "reportRateWirelessHz"];
 const isEdit = (value: any): boolean => ["dpi", "lod", "hz"].some((field) => value[field] !== undefined);
 const sameStages = (a: Stage[], b: Stage[]) => a.length === b.length && a.every((s, i) => s.x === b[i].x && s.y === b[i].y && s.lod === b[i].lod);
 
+const usedSlots = (bytes: Uint8Array, formatId: number): number[] => {
+  const start = layoutForFormat(formatId).dpi + 2;
+  const size = isBaseV6(formatId) ? 5 : 2;
+  const speed = (slot: number) => bytes[start + slot * size] | (bytes[start + slot * size + 1] << 8);
+  return [0, 1, 2, 3, 4].filter((slot) => speed(slot) !== 0 && speed(slot) !== 0xffff);
+};
+
+export function liveSettings(entries: [string, unknown][]): Record<string, unknown> {
+  const live: Record<string, unknown> = {};
+  for (const [, value] of entries as [string, any][]) {
+    if (value?.dpi) Object.assign(live, { dpi: value.dpi.x, dpiY: value.dpi.y });
+    if (value?.hz !== undefined) live.pollingRateHz = value.hz;
+    if (value?.lod !== undefined) live.liftOffDistance = value.lod;
+  }
+  return live;
+}
+
 export async function currentStage(client: any): Promise<number | undefined> {
   const { index } = await client.getFeature(ONBOARD_PROFILES);
   return (await client.request(index, PROFILE_FN.getCurrentDpiIndex).catch(() => null))?.[3];
@@ -62,6 +79,10 @@ async function planStages(client: any, formatId: number, now: any, value: any): 
     return { values: stored ? {} : { dpiStages: { stages, defaultIndex } }, applied: { dpi: shown.x, dpiY: shown.y }, stage: stage ?? undefined };
   }
   if (refused(stages)) throw new Error(`The mouse stores ${stages.map((s) => s.x).join(", ")} DPI, which it could not take back after the game.`);
+  const slots = usedSlots(now.raw, formatId);
+  if (slots.length > 1 && slots.some((slot, i) => slot !== i)) {
+    throw new Error("The mouse stores an empty speed stage between the others, which would not come back after the game.");
+  }
   const { dpi, lod } = value;
   const snap = (v: number) => snapDpi(options, v);
   const level = lod !== undefined && stages.some((stage) => stage.lod > 0) ? LOD[lod] : undefined;
@@ -74,10 +95,11 @@ async function planStages(client: any, formatId: number, now: any, value: any): 
   const why = refused(next);
   if (why) throw new Error(why);
   const changed = !sameStages(now.dpiStages, next);
+  const loads = (dpi !== undefined && (changed || !value.again)) || (changed && slots[0] !== 0);
   return {
     values: changed ? { dpiStages: { stages: next, defaultIndex } } : {},
     applied: { ...(dpi !== undefined && { dpi: next[defaultIndex].x, dpiY: next[defaultIndex].y }), ...(level !== undefined && { liftOffDistance: lod }) },
-    stage: dpi !== undefined && (changed || !value.again) ? defaultIndex : undefined,
+    stage: loads ? (changed ? defaultIndex : slots[defaultIndex]) : undefined,
   };
 }
 
@@ -169,17 +191,28 @@ async function writeWithSettings(client: any, sector: number, changes: Change[],
       }
     }
   }
+  const written = done.some(({ setting }) => Object.keys(setting.values).length);
+  const reload = written || done.some(({ value }) => !isEdit(value));
+  if (here && reload) {
+    try {
+      await client.setCurrentProfile(sector).catch(() => client.setCurrentProfile(sector));
+    } catch (error) {
+      console.warn(`[profiles] profile ${sector} was not reloaded: ${text(error)}`);
+      if (written) {
+        for (const { id, value } of done) refuse(id, value, error);
+        return;
+      }
+    }
+  }
   Object.assign(out.applied, ...done.map(({ setting }) => setting.applied));
   if (!here) return;
   try {
-    const reload = done.some(({ setting }) => Object.keys(setting.values).length);
-    if (reload) await client.setCurrentProfile(sector);
     const stage = done.find(({ setting }) => setting.stage !== undefined)?.setting.stage ?? (reload ? before : undefined);
     if (stage === undefined || await currentStage(client) === stage) return;
     const { index } = await client.getFeature(ONBOARD_PROFILES);
     await client.request(index, PROFILE_FN.setCurrentDpiIndex, stage);
   } catch (error) {
-    console.warn(`[profiles] profile ${sector} was not reloaded: ${text(error)}`);
+    console.warn(`[profiles] profile ${sector} did not take its speed stage: ${text(error)}`);
   }
 }
 

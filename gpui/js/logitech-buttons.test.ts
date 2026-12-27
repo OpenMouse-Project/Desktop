@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { LogitechHidppClient } from "@openmouse/protocol/drivers/logitech/hidpp";
-import { decodeOnboardProfile, encodeDpiStages, encodeReportRate, factoryProfileForFormat } from "@openmouse/protocol/drivers/logitech/onboard-profiles";
-import { currentStage, isStoredButton, isStoredSetting, runsOnboard, takeHomeMode, writeStoredProfile } from "./logitech-buttons";
+import { decodeOnboardProfile, encodeDpiStages, encodeReportRate, factoryProfileForFormat, layoutForFormat } from "@openmouse/protocol/drivers/logitech/onboard-profiles";
+import { currentStage, isStoredButton, isStoredSetting, liveSettings, runsOnboard, takeHomeMode, writeStoredProfile } from "./logitech-buttons";
 
 const id = (button: number, layer = "primary") => `logi.button.${layer}.${button}`;
 const PROFILE = 1;
@@ -15,7 +15,7 @@ const STAGES = [{ x: 800, y: 800, lod: 1 }, { x: 1600, y: 1600, lod: 1 }];
 function fakeMouse(sectors: Record<number, number[]> = {}, fails?: (values: any) => boolean) {
   const writes: any[] = [];
   const reloads: number[] = [];
-  const state = { stage: 0, onboard: true, sector: PROFILE, chosen: [] as number[], grid: GRID, rates: [125, 250, 500, 1000] };
+  const state = { stage: 0, onboard: true, sector: PROFILE, chosen: [] as number[], grid: GRID, rates: [125, 250, 500, 1000], refusals: 0 };
   let profile = encodeDpiStages(factoryProfileForFormat(FORMAT, 255)!, FORMAT, { stages: STAGES, defaultIndex: 0 });
   for (const link of ["wired", "wireless"] as const) profile = encodeReportRate(profile, FORMAT, link, 1000);
   const start = profile.slice();
@@ -47,10 +47,21 @@ function fakeMouse(sectors: Record<number, number[]> = {}, fails?: (values: any)
       if (values.reportRateWiredHz) profile = encodeReportRate(profile, FORMAT, "wired", values.reportRateWiredHz);
       if (values.reportRateWirelessHz) profile = encodeReportRate(profile, FORMAT, "wireless", values.reportRateWirelessHz);
     },
-    async setCurrentProfile(sector: number) { reloads.push(sector); state.stage = 0; },
+    async setCurrentProfile(sector: number) {
+      if (state.refusals > 0) {
+        state.refusals -= 1;
+        throw new Error("The mouse did not load the profile.");
+      }
+      reloads.push(sector);
+      state.stage = 0;
+    },
   };
   const stored = () => decodeOnboardProfile(profile, FORMAT, { sector: PROFILE, enabled: true }, true);
-  return { client, writes, reloads, state, stored, unchanged: () => assert.deepEqual([...profile], [...start]) };
+  const emptySlots = (...slots: number[]) => {
+    profile = profile.slice();
+    for (const slot of slots) profile.fill(0, layoutForFormat(FORMAT).dpi + 2 + slot * 5, layoutForFormat(FORMAT).dpi + 7 + slot * 5);
+  };
+  return { client, writes, reloads, state, stored, emptySlots, unchanged: () => assert.deepEqual([...profile], [...start]) };
 }
 
 test("only the mouse's stored buttons are grouped", () => {
@@ -180,7 +191,56 @@ test("a restore finishes when the mouse already has the old values, whatever it 
   mouse.state.grid = [400];
   mouse.state.rates = [125];
   const { failed } = await writeStoredProfile(mouse.client, [[DPI, SPEED], [RATE, HZ]]);
-  assert.deepEqual([failed.size, mouse.writes, mouse.reloads], [0, [], []]);
+  assert.deepEqual([failed.size, mouse.writes, mouse.reloads], [0, [], [PROFILE]]);
+});
+
+test("old values the mouse did not load are tried again, and only as long as there is something to write", async () => {
+  const mouse = fakeMouse();
+  await writeStoredProfile(mouse.client, [[DPI, { ...SPEED, ...at(400) }], [RATE, { ...HZ, hz: 500, link: "reportRateWirelessHz" }]]);
+  mouse.state.refusals = 2;
+  const first = await writeStoredProfile(mouse.client, [[DPI, SPEED], [RATE, HZ]]);
+  assert.deepEqual([[...first.failed.keys()], first.applied, mouse.writes.length, mouse.reloads.length], [[DPI, RATE], {}, 2, 1]);
+  const second = await writeStoredProfile(mouse.client, [[DPI, SPEED], [RATE, HZ]]);
+  assert.deepEqual([second.failed.size, mouse.writes.length, mouse.reloads.length], [0, 2, 2]);
+  mouse.state.refusals = Infinity;
+  assert.equal((await writeStoredProfile(mouse.client, [[DPI, SPEED]])).failed.size, 0);
+});
+
+test("one refused load is tried a second time", async () => {
+  const mouse = fakeMouse();
+  mouse.state.refusals = 1;
+  const { failed, skipped, applied } = await writeStoredProfile(mouse.client, [[DPI, { ...SPEED, ...at(400) }]]);
+  assert.deepEqual([failed.size, skipped.size, applied, mouse.reloads], [0, 0, { dpi: 400, dpiY: 400 }, [PROFILE]]);
+});
+
+test("a single speed behind an empty stage is found where the mouse keeps it", async () => {
+  const mouse = fakeMouse();
+  mouse.emptySlots(0);
+  const speed = { ...SPEED, stages: [STAGES[1]] };
+  await writeStoredProfile(mouse.client, [[DPI, { ...speed, ...at(1600) }]]);
+  assert.deepEqual([mouse.writes, mouse.state.stage], [[], 1]);
+});
+
+test("an empty stage between two speeds leaves the speeds alone and the macros working", async () => {
+  const mouse = fakeMouse();
+  mouse.emptySlots(0);
+  const [{ x, y, lod }] = STAGES;
+  await mouse.client.writeActiveProfile({ dpiStages: { stages: [...STAGES, { x: x * 3, y: y * 3, lod }], defaultIndex: 0 } });
+  mouse.emptySlots(1);
+  mouse.writes.length = 0;
+  const stages = [STAGES[0], { x: x * 3, y: y * 3, lod }];
+  const { failed, skipped } = await writeStoredProfile(mouse.client, [[DPI, { ...SPEED, stages, ...at(400) }], key(5)]);
+  assert.deepEqual([failed.size, [...skipped.keys()]], [0, [DPI]]);
+  assert.deepEqual(mouse.writes.map((w) => [w.dpiStages, w.buttonAssignments[0].button]), [[undefined, 5]]);
+});
+
+test("what a mouse could not store is handed over as live settings, an old value never is", () => {
+  assert.deepEqual(liveSettings([
+    [DPI, { ...SPEED, dpi: { x: 1600, y: 1200 }, lod: "High" }],
+    [RATE, { ...HZ, hz: 500, link: "reportRateWirelessHz" }],
+    key(5),
+  ]), { dpi: 1600, dpiY: 1200, pollingRateHz: 500, liftOffDistance: "High" });
+  assert.deepEqual(liveSettings([[DPI, SPEED], [RATE, HZ], key(5)]), {});
 });
 
 test("one setting that cannot return does not keep the other from returning", async () => {

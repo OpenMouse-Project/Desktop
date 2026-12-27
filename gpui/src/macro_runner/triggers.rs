@@ -239,6 +239,12 @@ pub fn play_in_games(macros: &BTreeMap<String, BTreeMap<usize, super::TakeoverMa
     global().set_all_game_macros(armed(game_keys(), macros), BTreeSet::new());
 }
 
+pub fn mouse_left(device: &str) {
+    if game_keys().contains_key(device) {
+        global().left(device);
+    }
+}
+
 fn armed(keys: BTreeMap<String, GameKeys>, macros: &BTreeMap<String, BTreeMap<usize, super::TakeoverMacro>>) -> BTreeMap<String, super::Macros> {
     let mut all: BTreeMap<String, super::Macros> = keys.keys().map(|device| (device.clone(), Default::default())).collect();
     let mut claimed = BTreeSet::new();

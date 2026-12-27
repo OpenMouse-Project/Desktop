@@ -177,6 +177,7 @@ pub struct AppView {
     game_buttons: std::collections::BTreeMap<String, profile_ui::GameButtons>,
     profile_failed: std::collections::BTreeSet<(String, String)>,
     off_host: std::collections::BTreeSet<String>,
+    units: std::collections::BTreeMap<String, String>,
     focused_game: Option<String>,
     /// Bumped on every focus change; a debounced focus settle only applies
     /// while its generation is still current (see `set_focused_game`).
@@ -388,6 +389,7 @@ impl AppView {
             game_buttons: Default::default(),
             profile_failed: Default::default(),
             off_host: Default::default(),
+            units: Default::default(),
             focused_game: None,
             focus_gen: 0,
             profile_inflight: Vec::new(),
@@ -659,6 +661,7 @@ impl Default for AppView {
             game_buttons: Default::default(),
             profile_failed: Default::default(),
             off_host: Default::default(),
+            units: Default::default(),
             focused_game: None,
             focus_gen: 0,
             profile_inflight: Vec::new(),

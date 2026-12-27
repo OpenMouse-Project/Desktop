@@ -22,7 +22,7 @@ import { Takeover, type TakeoverClient, type TakeoverPlan } from "./logitech-tak
 import { LOGITECH_BUTTON_ACTIONS, factoryDirectoryForFormat } from "@openmouse/protocol/drivers/logitech/onboard-profiles";
 import { LOGITECH_COMMANDS, commandFor } from "./lib/logitech-commands";
 import { applyGameProfile } from "./lib/game-profiles";
-import { currentStage, isStoredButton, isStoredSetting, runsOnboard, takeHomeMode, writeStoredProfile } from "./logitech-buttons";
+import { currentStage, isStoredButton, isStoredSetting, liveSettings, runsOnboard, takeHomeMode, writeStoredProfile } from "./logitech-buttons";
 import { applyX11DpiEdits, type X11DpiEdits } from "./native-hid/write";
 
 /** Controls the batched X11 edit in write.ts can carry in one report write. */
@@ -661,9 +661,20 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
           if (done.failed.has(id)) errors.push(`${id}: ${done.failed.get(id)}`);
           else if (!done.skipped.has(id)) recordConfirmed(id, true, value);
         }
-        skipped.push(...done.skipped.values());
-        Object.assign(applied, done.applied);
-        confirmInto(status, done.applied as Record<string, unknown>);
+        const took = (patch: Record<string, unknown>) => {
+          Object.assign(applied, patch);
+          confirmInto(status, patch);
+        };
+        took(done.applied as Record<string, unknown>);
+        if (done.skipped.size && !profile.stayOnboard) {
+          console.warn(`[profiles] set live instead of stored: ${[...done.skipped.values()].join("; ")}`);
+          const live: any = liveSettings(stored);
+          if (options?.length && live.dpi !== undefined) Object.assign(live, { dpi: snapDpi(options, live.dpi), dpiY: snapDpi(options, live.dpiY) });
+          await applyGameProfile(candidate.info, live, took, status).catch((error: unknown) => { errors.push(error instanceof Error ? error.message : String(error)); });
+          if (applied.dpi !== undefined && live.dpiY !== undefined) applied.dpiY = live.dpiY;
+        } else {
+          skipped.push(...done.skipped.values());
+        }
       }
       for (const [id, value] of rest) {
         if (isStoredButton(id) || isStoredSetting(id)) continue;
@@ -678,6 +689,7 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
       && await withLogitechClient(candidate.info, "lighting", async (client: any) => Boolean((await client.getFeature(0x8071)).index)).catch(() => true);
     if (lightingNeedsHost) {
       console.warn("[profiles] the lighting stays as it is: changing it would switch off the button macros");
+      applied.lightingKept = true;
     } else if (profile.lighting && typeof profile.lighting === "object") {
       try {
         await writeLighting(candidate.info, liveStatus() ?? status, profile.lighting);

@@ -133,6 +133,9 @@ impl AppView {
                 let refreshed = v.follow_wired_twin(cx);
                 v.recheck_battery(&before, &after, refreshed.as_deref());
                 v.close_unplugged_page(&old, cx);
+                for tile in &old {
+                    crate::macro_runner::triggers::mouse_left(&tile.key);
+                }
                 cx.notify();
                 if std::mem::take(&mut v.devices.rescan) {
                     v.scan_devices(cx);

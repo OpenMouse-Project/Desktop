@@ -596,6 +596,13 @@ impl AppView {
     }
 
     fn sync_profiles(&mut self, closed: Option<(&str, &str)>, cx: &mut Context<Self>) {
+        if crate::macro_runner::leaving() {
+            return;
+        }
+        self.set_aside_other_mice();
+        let mut overrides = std::mem::take(&mut self.profile_overrides);
+        overrides.retain(|o| self.profile_for(&o.game_id, &o.device).is_none_or(|p| self.in_force(&o.game_id, &p)));
+        self.profile_overrides = overrides;
         self.sync_game_macros(cx);
         let running: Vec<String> = self.games.iter().filter(|g| g.running).map(|g| g.id.clone()).collect();
         let devices = self.reachable();
@@ -804,8 +811,10 @@ impl AppView {
     }
 
     pub(super) fn sync_game_macros(&mut self, cx: &mut Context<Self>) {
+        let units: Vec<(String, String)> = self.devices.tiles.iter().filter_map(|t| Some((t.key.clone(), self.unit_of(&t.key)?))).collect();
+        self.units.extend(units);
         let hosts = self.hosts();
-        let AppMacros { all, lent, keyed } = self.app_macros(&hosts, &triggers::game_keys().into_keys().collect());
+        let AppMacros { all, lent, keyed } = self.app_macros(&hosts, &self.held());
         self.off_host = keyed.keys().filter(|key| self.left_onboard(key)).cloned().collect();
         crate::macro_runner::global(&self.hid_service()).set_games(all, hosts, keyed.keys().cloned().collect());
         triggers::play_in_games(&keyed);
@@ -825,7 +834,7 @@ impl AppView {
         let unit = self.unit_of(key);
         let same = |d: &String, r: &crate::profiles::GameProfile| d == key || unit.is_some() && r.unit == unit;
         self.off_host.contains(key)
-            || crate::macro_runner::HostMarks::load().get(key).is_some()
+            || crate::macro_runner::HostMarks::load().devices().any(|d| d == key || unit.is_some() && self.units.get(d) == unit.as_ref())
             || crate::profiles::restores().iter().any(|(d, r)| r.controls.contains_key(HOME_MODE) && same(d, r))
     }
 
@@ -838,9 +847,13 @@ impl AppView {
         !self.host_chosen(key) && self.own_macros(key).is_empty() && (onboard || self.left_onboard(key))
     }
 
+    fn held(&self) -> BTreeSet<String> {
+        let keys = triggers::game_keys().into_keys();
+        keys.chain(self.devices.tiles.iter().map(|t| t.key.clone()).filter(|d| !self.holders(d).is_empty())).collect()
+    }
+
     fn keyed_rows(&self, device: &str) -> BTreeSet<usize> {
-        let held = triggers::game_keys().into_keys().collect();
-        self.app_macros(&self.hosts(), &held).keyed.remove(device).unwrap_or_default().into_keys().collect()
+        self.app_macros(&self.hosts(), &self.held()).keyed.remove(device).unwrap_or_default().into_keys().collect()
     }
 
     fn automatic(&self, device: &str, profile: crate::profiles::GameProfile) -> Option<crate::profiles::GameProfile> {
@@ -944,6 +957,21 @@ impl AppView {
         }
     }
 
+    fn set_aside_other_mice(&mut self) {
+        for device in self.reachable() {
+            let Some(unit) = self.unit_of(&device).filter(|_| !self.applying(&device)) else { continue };
+            let mut rest = crate::profiles::restores().remove(&device).unwrap_or_default();
+            let Some(other) = rest.unit.clone().filter(|other| *other != unit && rest.stored_records()) else { continue };
+            let away = format!("{device}@{other}");
+            crate::logging::log(&format!("[profiles] another mouse answers as {device} now, the buttons of the first one wait for it"));
+            crate::profiles::set_restore(&away, Some(rest.take_stored_buttons()));
+            crate::profiles::set_restore(&device, rest.is_meaningful().then_some(rest));
+            triggers::move_game_keys(&device, &away);
+            self.game_buttons.remove(&device);
+            self.profile_overrides.retain(|o| o.device != device);
+        }
+    }
+
     fn follow_mice(&mut self, devices: &[String]) {
         for device in devices.iter().filter(|d| !self.game_owns(d)).cloned().collect::<Vec<_>>() {
             let left: Vec<String> = self.holders(&device).into_iter().filter(|h| !devices.contains(h) && !self.game_owns(h)).collect();
@@ -994,6 +1022,14 @@ impl AppView {
         }
     }
 
+    fn keep_lighting(&self, device: &str) {
+        let saved = crate::profiles::restores().remove(device).filter(|r| !r.controls.contains_key(HOME_MODE));
+        if let Some(mut restore) = saved.filter(|r| r.lighting.is_some()) {
+            restore.lighting = None;
+            crate::profiles::set_restore(device, restore.is_meaningful().then_some(restore));
+        }
+    }
+
     fn game_buttons_restored(&mut self, device: &str, cx: &mut Context<Self>) {
         let known = self.game_buttons.remove(device).is_some();
         if known || triggers::game_keys().contains_key(device) {
@@ -1011,7 +1047,7 @@ impl AppView {
         }
         self.announce(crate::i18n::tf("Couldn't apply {name} profile", &[("name", name)]), true, true, cx);
         self.profile_failed.insert((game_id.to_string(), device.to_string()));
-        if self.waiting(device) {
+        if self.waiting(device) || game_id.is_empty() && !self.reachable().iter().any(|d| d == device) {
             self.resync_profiles(cx);
         }
     }
@@ -1142,9 +1178,12 @@ impl AppView {
                 if stores && (stored.is_none() || session && !known) {
                     let error = errors.pop().unwrap_or_else(|| "The mouse did not say which profile it is running.".into());
                     v.apply_failed(&game_id, &v.game_name(&game_id), &device, auto, &error, cx);
-                    return;
+                } else {
+                    v.apply_profile_with(&game_id, &device, profile, auto, stored, cx);
                 }
-                v.apply_profile_with(&game_id, &device, profile, auto, stored, cx);
+                if !auto && v.devices.writing.is_none() {
+                    v.resync_profiles(cx);
+                }
             });
         })
         .detach();
@@ -1164,7 +1203,8 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         if let Some(read) = stored.as_ref().filter(|_| auto) {
-            self.adopt(device, &self.same_keys(device, &read.buttons));
+            let same = [self.holders(device), self.same_keys(device, &read.buttons)].concat();
+            self.adopt(device, &same);
         }
         let Some(r) = self.connected_devices().into_iter().find(|(k, _)| k == device).map(|(_, r)| r) else {
             self.announce(crate::i18n::t("Connect this device to apply a profile.").into(), true, auto, cx);
@@ -1177,7 +1217,7 @@ impl AppView {
         let mut unstored = false;
         if let Some(read) = stored.as_ref().filter(|s| !auto && !s.buttons.is_empty()) {
             let holder = self.holder(device);
-            store_settings(&mut profile, read, &crate::profiles::restores().remove(&holder).unwrap_or_default());
+            store_settings(&mut profile, read, &crate::profiles::restores().remove(&holder).unwrap_or_default(), false);
             for (_, value) in profile.controls.iter_mut().filter(|(id, _)| id.starts_with(ONBOARD_BUTTON)) {
                 *value = serde_json::json!({ "sector": read.sector, "command": value });
             }
@@ -1213,6 +1253,7 @@ impl AppView {
                 profile.controls.insert(button_id(*row), serde_json::json!(key_command(*key)));
             }
             if keyed {
+                let borrowed = profile.dpi.is_none();
                 for other in self.profile_overrides.iter().rev().filter(|o| o.device == device && o.game_id != game_id) {
                     let Some(other) = self.profile_for(&other.game_id, device).filter(|p| p.auto_apply && self.in_force(&other.game_id, p)) else { continue };
                     if profile.dpi.is_none() {
@@ -1221,7 +1262,7 @@ impl AppView {
                     profile.polling = profile.polling.or(other.polling);
                     profile.lod = profile.lod.take().or(other.lod);
                 }
-                store_settings(&mut profile, &stored, &saved);
+                store_settings(&mut profile, &stored, &saved, again || borrowed);
                 unstored = profile.live_settings();
                 (profile.dpi, profile.dpi_y, profile.polling, profile.lod) = Default::default();
             }
@@ -1416,7 +1457,7 @@ impl AppView {
                     } else {
                         v.in_force(&game_id, &profile)
                     };
-                    connected && wanted
+                    connected && wanted && !crate::macro_runner::leaving()
                 });
                 if !matches!(eligible, Ok(true)) {
                     let _ = view.update(cx, |v: &mut Self, cx| {
@@ -1586,6 +1627,9 @@ impl AppView {
                             v.profile_overrides.push(o);
                         }
                         if landed {
+                            if applied.get("lightingKept").is_some() {
+                                v.keep_lighting(&key);
+                            }
                             v.game_buttons_landed(&key, &profile, cx);
                         }
                         if restoring {
@@ -1601,7 +1645,7 @@ impl AppView {
                                 // baseline so a subsequent sync can retry it.
                                 remaining.pointer_speed = profile.pointer_speed;
                             }
-                            if !profile.controls.contains_key(HOME_MODE) {
+                            if !profile.controls.contains_key(HOME_MODE) || v.lent_to_game.contains_key(&key) {
                                 remaining.controls.extend(saved.controls.remove_entry(HOME_MODE));
                             } else if let Some(TileStatus::Connected(r)) = v.devices.tiles.iter_mut().find(|t| t.key == key).map(|t| &mut t.status) {
                                 r.mode = Some("Onboard".into());
@@ -1632,7 +1676,7 @@ impl AppView {
                     Ok(Err(error)) => v.apply_failed(&game_id, &name, &key, overlay, &error, cx),
                     Err(_) => v.apply_failed(&game_id, &name, &key, overlay, "device runtime stopped", cx),
                 }
-                if orphaned || restored || claim_deferred_speed {
+                if orphaned || restored || claim_deferred_speed || !overlay {
                     if key.starts_with("mock:") {
                         v.resync_profiles(cx);
                     } else if skip_read_back {
@@ -1803,7 +1847,8 @@ impl AppView {
                                         .checked(active_profile.focus_only)
                                         .on_change(cx.listener(move |this, on: &bool, _, cx| {
                                             let on = *on;
-                                            this.edit_profile(&gid, &dev, |p| p.focus_only = on, cx)
+                                            this.edit_profile(&gid, &dev, |p| p.focus_only = on, cx);
+                                            this.sync_running_profiles(cx)
                                         })),
                                 ),
                         )
@@ -1997,7 +2042,7 @@ fn stored_profile(list: &crate::hid::OnboardProfiles, wired: bool, home: Option<
     StoredProfile { sector, link, buttons: onboard_buttons(own), settings, keys }
 }
 
-fn store_settings(profile: &mut crate::profiles::GameProfile, stored: &StoredProfile, saved: &crate::profiles::GameProfile) {
+fn store_settings(profile: &mut crate::profiles::GameProfile, stored: &StoredProfile, saved: &crate::profiles::GameProfile, again: bool) {
     let old = |id: &str| saved.controls.get(id).or_else(|| stored.settings.get(id)).cloned();
     if let Some(mut stages) = old(STORED_DPI).filter(|_| profile.dpi.is_some() || profile.lod.is_some()) {
         if let Some(dpi) = profile.dpi.take() {
@@ -2006,7 +2051,7 @@ fn store_settings(profile: &mut crate::profiles::GameProfile, stored: &StoredPro
         if let Some(lod) = profile.lod.take() {
             stages["lod"] = serde_json::json!(lod);
         }
-        stages["again"] = serde_json::json!(saved.controls.contains_key(STORED_DPI));
+        stages["again"] = serde_json::json!(again && saved.controls.contains_key(STORED_DPI));
         profile.controls.insert(STORED_DPI.into(), stages);
     }
     if let Some(mut rate) = old(STORED_RATE).filter(|_| profile.polling.is_some()) {
@@ -2175,7 +2220,7 @@ mod tests {
         assert_eq!(stored.settings[super::STORED_DPI], json!({ "sector": 2, "stages": stages, "defaultIndex": 1, "index": 0 }));
         let mut profile = crate::profiles::GameProfile { dpi: Some(400.0), polling: Some(500), ..Default::default() };
         let none = crate::profiles::GameProfile::default();
-        super::store_settings(&mut profile, &stored, &none);
+        super::store_settings(&mut profile, &stored, &none, true);
         assert_eq!((profile.dpi, profile.polling), (None, None));
         let speed = json!({ "sector": 2, "stages": stages, "defaultIndex": 1, "index": 0, "dpi": { "x": 400.0, "y": 400.0 }, "again": false });
         assert_eq!(profile.controls[super::STORED_DPI], speed);
@@ -2183,13 +2228,16 @@ mod tests {
         let original = json!({ "sector": 1, "stages": [{ "x": 3200, "y": 3200, "lod": 1 }], "defaultIndex": 0, "index": 0 });
         let saved = crate::profiles::GameProfile { controls: [(super::STORED_DPI.to_string(), original.clone())].into(), ..Default::default() };
         let mut second = crate::profiles::GameProfile { dpi: Some(400.0), polling: Some(500), ..Default::default() };
-        super::store_settings(&mut second, &stored_profile(&list, true, None), &saved);
+        super::store_settings(&mut second, &stored_profile(&list, true, None), &saved, true);
         assert_eq!((&second.controls[super::STORED_DPI]["stages"], &second.controls[super::STORED_DPI]["again"]), (&original["stages"], &json!(true)));
         assert_eq!(second.controls[super::STORED_RATE]["link"], "reportRateWiredHz");
+        let mut asked = crate::profiles::GameProfile { dpi: Some(400.0), ..Default::default() };
+        super::store_settings(&mut asked, &stored_profile(&list, true, None), &saved, false);
+        assert_eq!(asked.controls[super::STORED_DPI]["again"], json!(false));
         assert_eq!((super::home_sector(&saved), super::home_sector(&none)), (Some(1), None));
         assert_eq!([&speed, &rates].map(super::edits), [true, false]);
         let mut unread = crate::profiles::GameProfile { dpi: Some(400.0), ..Default::default() };
-        super::store_settings(&mut unread, &Default::default(), &none);
+        super::store_settings(&mut unread, &Default::default(), &none, false);
         assert_eq!((unread.dpi, unread.controls.len()), (Some(400.0), 0));
         let mut buttons = crate::profiles::GameProfile { dpi: Some(400.0), ..profile };
         assert_eq!(buttons.take_stored_buttons().controls.len(), 2);

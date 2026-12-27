@@ -178,6 +178,10 @@ impl HostMarks {
         self.marks.get(device).cloned()
     }
 
+    pub fn devices(&self) -> impl Iterator<Item = &String> {
+        self.marks.keys()
+    }
+
     pub fn set(&mut self, device: &str, mode: &str) {
         self.marks.insert(device.to_string(), mode.to_string());
         self.save();
@@ -340,6 +344,10 @@ impl MacroRunner {
     pub fn woke(&self, device: &str) {
         lock(&self.shared).woke.insert(device.to_string());
         let _ = lock(&self.tx).send(Msg::Woke(device.to_string()));
+    }
+
+    pub fn left(&self, device: &str) {
+        let _ = lock(&self.tx).send(Msg::Gone(device.to_string()));
     }
 
     pub fn device_macros(&self, device: &str) -> Macros {
@@ -666,8 +674,15 @@ pub fn running() -> Option<&'static MacroRunner> {
     RUNNER.get()
 }
 
+static LEAVING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn leaving() -> bool {
+    LEAVING.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 pub fn shutdown() {
     static BUTTONS: std::sync::Once = std::sync::Once::new();
+    LEAVING.store(true, std::sync::atomic::Ordering::Relaxed);
     BUTTONS.call_once(give_buttons_back);
     triggers::shutdown();
     if let Some(runner) = RUNNER.get() {
@@ -971,6 +986,27 @@ mod tests {
         std::thread::sleep(Duration::from_millis(50));
         runner.shutdown();
         assert_eq!(count("stop m"), 3);
+    }
+
+    #[test]
+    fn a_macro_held_on_a_mouse_that_is_unplugged_stops() {
+        let (link, runner) = runner();
+        runner.set_game_macros("m", Some(Macros::from([(0x68, tap("A", Mode::Hold))])));
+        runner.set_game_macros("n", Some(Macros::from([(0x69, tap("B", Mode::Hold))])));
+        assert!(wait_for(|| link.log().len() == 2), "{:?}", link.log());
+        link.press("m", 0x68, true);
+        link.press("n", 0x69, true);
+        let count = |key: KeyEvent| link.sent().iter().filter(|e| **e == key).count();
+        assert!(wait_for(|| count(A) > 2 && count(B) > 2), "{:?}", link.sent());
+        runner.left("m");
+        std::thread::sleep(Duration::from_millis(50));
+        let (a, b) = (count(A), count(B));
+        assert!(wait_for(|| count(B) > b + 2), "{:?}", link.sent());
+        assert_eq!(count(A), a);
+        assert_eq!(count(KeyEvent { down: false, ..A }), a);
+        link.press("m", 0x68, true);
+        assert!(wait_for(|| count(A) > a), "{:?}", link.sent());
+        runner.shutdown();
     }
 
     #[test]
