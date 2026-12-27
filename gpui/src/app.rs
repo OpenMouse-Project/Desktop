@@ -174,6 +174,7 @@ pub struct AppView {
     /// One per (game, device) whose profile is currently in control.
     profile_overrides: Vec<ProfileOverride>,
     lent_to_game: std::collections::BTreeMap<String, String>,
+    game_buttons: std::collections::BTreeMap<String, profile_ui::GameButtons>,
     focused_game: Option<String>,
     /// Bumped on every focus change; a debounced focus settle only applies
     /// while its generation is still current (see `set_focused_game`).
@@ -382,6 +383,7 @@ impl AppView {
             profile_editor: None,
             profile_overrides: Vec::new(),
             lent_to_game: Default::default(),
+            game_buttons: Default::default(),
             focused_game: None,
             focus_gen: 0,
             profile_inflight: Vec::new(),
@@ -650,6 +652,7 @@ impl Default for AppView {
             profile_editor: None,
             profile_overrides: Vec::new(),
             lent_to_game: Default::default(),
+            game_buttons: Default::default(),
             focused_game: None,
             focus_gen: 0,
             profile_inflight: Vec::new(),

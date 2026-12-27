@@ -12,6 +12,32 @@ const VK_F13: u32 = 0x7c;
 pub const KEYS: u8 = if cfg!(target_os = "macos") { 8 } else { 12 };
 const WAIT: Duration = Duration::from_millis(50);
 const STALE: Duration = Duration::from_secs(1);
+const REPEAT: Duration = Duration::from_secs(2);
+const GAME: &str = "@game/";
+
+pub type GameKeys = BTreeMap<usize, u8>;
+
+pub fn key_name(key: u8) -> String {
+    format!("F{}", key - F13 + 13)
+}
+
+fn spare(key: u8) -> Option<u8> {
+    (F13..F13 + KEYS).contains(&key).then_some(key)
+}
+
+pub fn key_in(raw: &serde_json::Value) -> Option<u8> {
+    let raw: [u8; 4] = serde_json::from_value(raw.clone()).ok()?;
+    (raw[..2] == [0x80, 0x02]).then(|| spare(raw[3])).flatten()
+}
+
+pub fn key_in_command(command: &str) -> Option<u8> {
+    let number: u8 = command.strip_prefix("Keyboard: ")?.rsplit('+').next()?.strip_prefix('F')?.parse().ok()?;
+    spare(number.checked_sub(13)?.checked_add(F13)?)
+}
+
+fn game_place(device: &str, row: usize) -> String {
+    format!("{GAME}{device}/{row}")
+}
 
 pub struct Keys {
     path: Option<std::path::PathBuf>,
@@ -53,6 +79,49 @@ impl Keys {
             self.save();
         }
         freed
+    }
+
+    fn game_keys(&self) -> BTreeMap<String, GameKeys> {
+        let mut all: BTreeMap<String, GameKeys> = BTreeMap::new();
+        for (place, key) in &self.taken {
+            let Some((device, row)) = place.strip_prefix(GAME).and_then(|rest| rest.rsplit_once('/')) else { continue };
+            if let Ok(row) = row.parse() {
+                all.entry(device.to_string()).or_default().insert(row, *key);
+            }
+        }
+        all
+    }
+
+    fn take_game_keys(&mut self, device: &str, rows: &BTreeSet<usize>, shared: &GameKeys, in_use: &BTreeSet<u8>) -> GameKeys {
+        rows.iter()
+            .filter_map(|row| {
+                let place = game_place(device, *row);
+                let key = shared.get(row).copied().or_else(|| self.pick(&place, in_use))?;
+                self.settle(&place, Some(key));
+                Some((*row, key))
+            })
+            .collect()
+    }
+
+    fn keep_game_keys(&mut self, device: &str, rows: &BTreeSet<usize>) {
+        for row in self.game_keys().remove(device).unwrap_or_default().into_keys().filter(|row| !rows.contains(row)) {
+            self.settle(&game_place(device, row), None);
+        }
+    }
+
+    fn move_game_keys(&mut self, from: &str, to: &str) {
+        for (row, key) in self.game_keys().remove(from).unwrap_or_default() {
+            self.settle(&game_place(from, row), None);
+            self.settle(&game_place(to, row), Some(key));
+        }
+    }
+
+    fn game_room(&self, device: &str, in_use: &BTreeSet<u8>) -> usize {
+        let own: BTreeSet<u8> = self.game_keys().remove(device).unwrap_or_default().into_values().collect();
+        (F13..F13 + KEYS)
+            .filter(|k| !in_use.contains(k) && !self.picked.contains(k))
+            .filter(|k| own.contains(k) || !self.taken.values().any(|t| t == k))
+            .count()
     }
 
     fn save(&self) {
@@ -144,6 +213,48 @@ pub fn all_toggles_off(device: &str) {
     }
 }
 
+pub fn game_keys() -> BTreeMap<String, GameKeys> {
+    keys().game_keys()
+}
+
+pub fn take_game_keys(device: &str, rows: &BTreeSet<usize>, shared: &GameKeys, in_use: &BTreeSet<u8>) -> GameKeys {
+    let in_use = &bridge_keys(bridge_config()) | in_use;
+    keys().take_game_keys(device, rows, shared, &in_use)
+}
+
+pub fn move_game_keys(from: &str, to: &str) {
+    keys().move_game_keys(from, to);
+}
+
+pub fn keep_game_keys(device: &str, rows: &BTreeSet<usize>) {
+    keys().keep_game_keys(device, rows);
+}
+
+pub fn game_room(device: &str, in_use: &BTreeSet<u8>) -> usize {
+    let in_use = &bridge_keys(bridge_config()) | in_use;
+    keys().game_room(device, &in_use)
+}
+
+pub fn play_in_games(macros: &BTreeMap<String, BTreeMap<usize, super::TakeoverMacro>>) {
+    global().set_all_game_macros(armed(game_keys(), macros), BTreeSet::new());
+}
+
+fn armed(keys: BTreeMap<String, GameKeys>, macros: &BTreeMap<String, BTreeMap<usize, super::TakeoverMacro>>) -> BTreeMap<String, super::Macros> {
+    let mut all: BTreeMap<String, super::Macros> = keys.keys().map(|device| (device.clone(), Default::default())).collect();
+    let mut claimed = BTreeSet::new();
+    for playing in [true, false] {
+        for (device, keys) in &keys {
+            for (row, key) in keys {
+                let body = macros.get(device).and_then(|rows| rows.get(row));
+                if (body.is_some() || !playing) && claimed.insert(*key) {
+                    all.entry(device.clone()).or_default().insert(u16::from(*key), body.cloned().unwrap_or_default());
+                }
+            }
+        }
+    }
+    all
+}
+
 fn usage_of_vk(vk: u32) -> Option<u8> {
     let index = u8::try_from(vk.checked_sub(VK_F13)?).ok()?;
     (index < KEYS).then(|| F13 + index)
@@ -152,6 +263,7 @@ fn usage_of_vk(vk: u32) -> Option<u8> {
 #[derive(Default)]
 struct Queue {
     events: Mutex<VecDeque<(u8, bool, Instant)>>,
+    held: Mutex<BTreeMap<u8, Instant>>,
     ready: Condvar,
     watched: AtomicU16,
 }
@@ -162,12 +274,24 @@ impl Queue {
         if self.watched.load(Ordering::Relaxed) & (1 << bit) == 0 {
             return false;
         }
-        let mut events = self.events.lock().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
+        if self.repeats(usage, down, now) {
+            return true;
+        }
+        let mut events = self.events.lock().unwrap_or_else(|e| e.into_inner());
         events.retain(|(_, _, at)| now.duration_since(*at) < STALE);
         events.push_back((usage, down, now));
         self.ready.notify_all();
         true
+    }
+
+    fn repeats(&self, usage: u8, down: bool, now: Instant) -> bool {
+        let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
+        if !down {
+            held.remove(&usage);
+            return false;
+        }
+        held.insert(usage, now).is_some_and(|at| now.duration_since(at) < REPEAT)
     }
 }
 
@@ -371,6 +495,89 @@ mod tests {
         keys.taken.insert("046d:c54f/4".to_string(), 0x6a);
         assert_eq!(keys.settle("046d:c54f/1/4", None), [0x6a]);
         assert_eq!(keys.get("046d:c54f/1/4"), None);
+    }
+
+    #[test]
+    fn a_games_buttons_borrow_spare_keys_beside_the_toggles_and_hand_them_back() {
+        let path = std::env::temp_dir().join(format!("openmouse-game-keys-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let bridge = BTreeSet::from([0x69]);
+        let mut keys = Keys { taken: BTreeMap::from([("m:1/1/3".to_string(), 0x68)]), ..Keys::read(Some(path.clone())) };
+        assert_eq!(keys.game_room("m:1", &bridge), usize::from(KEYS) - 2);
+        let taken = keys.take_game_keys("m:1", &BTreeSet::from([2, 5]), &GameKeys::new(), &bridge);
+        assert_eq!(taken, BTreeMap::from([(2, 0x6a), (5, 0x6b)]));
+        assert_eq!(keys.game_room("m:1", &bridge), usize::from(KEYS) - 2);
+        assert_eq!(keys.game_room("m:2", &bridge), usize::from(KEYS) - 4);
+        let mut keys = Keys::read(Some(path.clone()));
+        assert_eq!(keys.game_keys(), BTreeMap::from([("m:1".to_string(), taken)]));
+        assert_eq!(keys.take_game_keys("m:1", &BTreeSet::from([5, 6]), &GameKeys::new(), &bridge), BTreeMap::from([(5, 0x6b), (6, 0x6c)]));
+        keys.keep_game_keys("m:1", &BTreeSet::from([5]));
+        assert_eq!(keys.game_keys()["m:1"], BTreeMap::from([(5, 0x6b)]));
+        keys.keep_game_keys("m:1", &BTreeSet::new());
+        assert!(keys.game_keys().is_empty());
+        assert_eq!(keys.get("m:1/1/3"), Some(0x68));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_game_gets_no_more_keys_than_are_free() {
+        let rows: BTreeSet<usize> = (2..16).collect();
+        let taken = Keys::read(None).take_game_keys("m:1", &rows, &GameKeys::new(), &BTreeSet::new());
+        assert_eq!(taken.keys().copied().collect::<Vec<_>>(), (2..2 + usize::from(KEYS)).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_key_the_mouse_already_sends_is_not_borrowed() {
+        let raw = |bytes: [u8; 4]| key_in(&serde_json::json!(bytes));
+        assert_eq!([raw([0x80, 2, 0, 0x68]), raw([0x80, 2, 1, 0x6a]), raw([0x80, 2, 0, 0x04]), raw([0x80, 1, 0, 0x68])], [Some(0x68), Some(0x6a), None, None]);
+        let commands = ["Keyboard: F13", "Keyboard: Ctrl+Shift+F14", "Keyboard: F12", "Keyboard: F", "Back"];
+        assert_eq!(commands.map(key_in_command), [Some(0x68), Some(0x69), None, None, None]);
+        let in_use = BTreeSet::from([0x68, 0x6a]);
+        let mut keys = Keys::read(None);
+        assert_eq!(keys.game_room("m:1", &in_use), usize::from(KEYS) - 2);
+        assert_eq!(keys.take_game_keys("m:1", &BTreeSet::from([2, 5]), &GameKeys::new(), &in_use), BTreeMap::from([(2, 0x69), (5, 0x6b)]));
+    }
+
+    #[test]
+    fn one_mouse_on_two_connections_shares_its_keys_and_each_plays_once() {
+        let mut keys = Keys::read(None);
+        let first = keys.take_game_keys("radio", &BTreeSet::from([2, 5]), &GameKeys::new(), &BTreeSet::new());
+        let shared = BTreeMap::from([(2, first[&2])]);
+        assert_eq!(keys.take_game_keys("cable", &BTreeSet::from([2]), &shared, &BTreeSet::new()), shared);
+        let body = super::super::TakeoverMacro { mode: super::super::player::Mode::Hold, ..Default::default() };
+        let playing = |device: &str| BTreeMap::from([(device.to_string(), BTreeMap::from([(2, body.clone())]))]);
+        for device in ["radio", "cable"] {
+            let armed = armed(keys.game_keys(), &playing(device));
+            assert_eq!(armed[device][&0x68], body);
+            assert_eq!(armed.values().filter(|macros| macros.contains_key(&0x68)).count(), 1);
+        }
+        keys.move_game_keys("radio", "cable");
+        assert_eq!(keys.game_keys(), BTreeMap::from([("cable".to_string(), first)]));
+    }
+
+    #[test]
+    fn a_borrowed_key_plays_its_macro_or_stays_silent() {
+        let body = super::super::TakeoverMacro { mode: super::super::player::Mode::Hold, ..Default::default() };
+        let keys = BTreeMap::from([("m:1".to_string(), BTreeMap::from([(2, 0x68), (5, 0x69)]))]);
+        let macros = BTreeMap::from([("m:1".to_string(), BTreeMap::from([(5, body.clone()), (7, body.clone())])), ("m:2".to_string(), BTreeMap::from([(3, body.clone())]))]);
+        let armed = armed(keys, &macros);
+        assert_eq!(armed.keys().collect::<Vec<_>>(), ["m:1"]);
+        assert_eq!(armed["m:1"], BTreeMap::from([(0x68, Default::default()), (0x69, body)]));
+    }
+
+    #[test]
+    fn a_held_button_counts_as_one_press() {
+        let queue = Queue::default();
+        queue.watched.store(0b11, Ordering::Relaxed);
+        for down in [true, true, true, false, true] {
+            assert!(queue.push(0x68, down));
+        }
+        assert!(queue.push(0x69, true));
+        let seen: Vec<_> = queue.events.lock().unwrap().iter().map(|(usage, down, _)| (*usage, *down)).collect();
+        assert_eq!(seen, [(0x68, true), (0x68, false), (0x68, true), (0x69, true)]);
+        let now = Instant::now();
+        assert!(queue.repeats(0x68, true, now + REPEAT / 2));
+        assert!(!queue.repeats(0x68, true, now + REPEAT * 3));
     }
 
     #[test]

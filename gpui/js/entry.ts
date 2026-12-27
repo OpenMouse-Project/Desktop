@@ -22,6 +22,7 @@ import { Takeover, type TakeoverClient, type TakeoverPlan } from "./logitech-tak
 import { LOGITECH_BUTTON_ACTIONS, factoryDirectoryForFormat } from "@openmouse/protocol/drivers/logitech/onboard-profiles";
 import { LOGITECH_COMMANDS, commandFor } from "./lib/logitech-commands";
 import { applyGameProfile } from "./lib/game-profiles";
+import { isStoredButton, isStoredSetting, takeHomeMode, writeStoredProfile } from "./logitech-buttons";
 import { applyX11DpiEdits, type X11DpiEdits } from "./native-hid/write";
 
 /** Controls the batched X11 edit in write.ts can carry in one report write. */
@@ -491,6 +492,14 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
       await withLogitechClient(candidate.info, "setOnboardMode", (client: any) => client.setOnboardMode("Host"));
       liveStatus().deviceMode = "Host";
     }
+    const homeMode = takeHomeMode(profile.controls);
+    if (profile.stayOnboard) {
+      for (const field of ["dpi", "dpiY", "pollingRateHz", "liftOffDistance"]) {
+        if (profile[field] === undefined) continue;
+        delete profile[field];
+        if (field !== "dpiY") errors.push(`${field}: the profile the mouse is running could not be read`);
+      }
+    }
     try {
       await applyGameProfile(candidate.info, profile, (patch) => {
         Object.assign(applied, patch);
@@ -638,7 +647,19 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
           errors.push(`DPI settings: ${error instanceof Error ? error.message : String(error)}`);
         }
       }
+      const stored = rest.filter(([id]) => isStoredButton(id) || isStoredSetting(id));
+      if (stored.length > 0) {
+        const done = await withLogitechClient(candidate.info, "set buttons", (client: any) => writeStoredProfile(client, stored, options))
+          .catch((error: unknown) => ({ failed: new Map(stored.map(([id]) => [id, error instanceof Error ? error.message : String(error)])), applied: {} }));
+        for (const [id, value] of stored) {
+          if (done.failed.has(id)) errors.push(`${id}: ${done.failed.get(id)}`);
+          else recordConfirmed(id, true, value);
+        }
+        Object.assign(applied, done.applied);
+        confirmInto(status, done.applied as Record<string, unknown>);
+      }
       for (const [id, value] of rest) {
+        if (isStoredButton(id) || isStoredSetting(id)) continue;
         try {
           recordConfirmed(id, await writeControl(candidate.info, status, id, value), value);
         } catch (error) {
@@ -646,11 +667,23 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
         }
       }
     }
-    if (profile.lighting && typeof profile.lighting === "object") {
+    const lightingNeedsHost = Boolean(profile.stayOnboard && profile.lighting) && candidate.info.vendorId === 0x046d
+      && await withLogitechClient(candidate.info, "lighting", async (client: any) => Boolean((await client.getFeature(0x8071)).index)).catch(() => true);
+    if (lightingNeedsHost) {
+      console.warn("[profiles] the lighting stays as it is: changing it would switch off the button macros");
+    } else if (profile.lighting && typeof profile.lighting === "object") {
       try {
         await writeLighting(candidate.info, liveStatus() ?? status, profile.lighting);
       } catch (error) {
         errors.push(`Lighting: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+    if (homeMode && candidate.info.vendorId === 0x046d) {
+      try {
+        await withLogitechClient(candidate.info, "setOnboardMode", (client: any) => client.setOnboardMode("Onboard"));
+        liveStatus().deviceMode = "Onboard";
+      } catch (error) {
+        errors.push(`Onboard mode: ${error instanceof Error ? error.message : String(error)}`);
       }
     }
     if (errors.length > 0) throw new Error(errors.join("; "));

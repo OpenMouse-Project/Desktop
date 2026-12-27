@@ -129,6 +129,14 @@ impl MacroStore {
 }
 
 pub const HOST_BUTTONS: [u16; 2] = [0x08, 0x10];
+
+pub fn stored_row(control: u16) -> Option<usize> {
+    (control.is_power_of_two() && control >= 4).then(|| control.trailing_zeros() as usize)
+}
+
+pub fn needs_key(control: u16) -> bool {
+    stored_row(control).is_some() && !HOST_BUTTONS.contains(&control)
+}
 const RETRY: Duration = Duration::from_secs(1);
 const RETRY_MOST: Duration = Duration::from_secs(30);
 
@@ -579,9 +587,29 @@ impl Link for HidLink {
 }
 
 static RUNNER: OnceLock<MacroRunner> = OnceLock::new();
+static HID: OnceLock<crate::hid::HidService> = OnceLock::new();
+
+fn give_buttons_back() {
+    let Some(hid) = HID.get() else { return };
+    for device in triggers::game_keys().into_keys() {
+        let Some(mut restore) = crate::profiles::restores().remove(&device) else { continue };
+        let buttons = restore.take_stored_buttons();
+        if !buttons.has_device_overrides() {
+            continue;
+        }
+        match futures::executor::block_on(hid.apply_profile(&device, buttons.to_js())) {
+            Ok(Ok(_)) => {
+                crate::profiles::set_restore(&device, restore.is_meaningful().then_some(restore));
+                triggers::keep_game_keys(&device, &BTreeSet::new());
+            }
+            other => crate::logging::log(&format!("[macros] {device} keeps its game buttons until the app starts again: {other:?}")),
+        }
+    }
+}
 
 pub fn global(hid: &crate::hid::HidService) -> &'static MacroRunner {
     RUNNER.get_or_init(|| {
+        let _ = HID.set(hid.clone());
         let store = MacroStore::load();
         let marks = HostMarks::load();
         let pending = marks.pending(&store);
@@ -613,6 +641,8 @@ pub fn running() -> Option<&'static MacroRunner> {
 }
 
 pub fn shutdown() {
+    static BUTTONS: std::sync::Once = std::sync::Once::new();
+    BUTTONS.call_once(give_buttons_back);
     triggers::shutdown();
     if let Some(runner) = RUNNER.get() {
         runner.shutdown();
@@ -623,6 +653,23 @@ pub fn shutdown() {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[test]
+    fn a_stored_button_has_a_number_of_its_own_and_only_back_and_forward_work_without_a_key() {
+        assert_eq!((2..16).map(|row| stored_row(1 << row)).collect::<Vec<_>>(), (2..16).map(Some).collect::<Vec<_>>());
+        assert_eq!([0, 1, 2, 0x50, 0xc3, 0xfd].map(stored_row), [None; 6]);
+        assert_eq!([0x04, 0x08, 0x10, 0x20, 0x400, 0xc3].map(needs_key), [true, false, false, true, true, false]);
+    }
+
+    #[test]
+    fn a_borrowed_key_without_a_macro_presses_nothing() {
+        let mut player = player_for(&TakeoverMacro::default());
+        let now = Instant::now();
+        player.press(now);
+        assert!(player.due(now).is_empty() && player.next_deadline().is_none());
+        player.release(now);
+        assert!(player.due(now).is_empty());
+    }
     use std::sync::Mutex;
     use std::time::{Duration, Instant};
 

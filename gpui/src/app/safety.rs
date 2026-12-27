@@ -438,6 +438,7 @@ impl AppView {
             Pending::ClearProfile { game, device } => {
                 self.profiles.clear(&game, &device);
                 self.profiles.save();
+                self.sync_running_profiles(cx);
             }
         }
     }

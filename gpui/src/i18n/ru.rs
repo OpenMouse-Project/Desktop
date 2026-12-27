@@ -531,6 +531,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Game notifications", "Игровые уведомления"),
     ("Game notifications are on.", "Уведомления об играх включены."),
     ("Games", "Игры"),
+    ("Games can use macros on {n} buttons at a time. Remove one from another button first.", "В играх макросы могут работать не более чем на {n} кнопках одновременно. Сначала удалите макрос с другой кнопки."),
     ("Games rescanned — already up to date", "Игры пересканированы — всё актуально"),
     ("Games rescanned — no changes found", "Игры пересканированы — изменений не найдено"),
     ("Games rescanned — {n} game updated", "Игры пересканированы — обновлена {n} игра"),

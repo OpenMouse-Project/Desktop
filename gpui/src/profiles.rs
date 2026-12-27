@@ -60,6 +60,11 @@ impl GameProfile {
             || self.lighting.is_some()
     }
 
+    pub fn take_stored_buttons(&mut self) -> GameProfile {
+        let ids: Vec<String> = self.controls.keys().filter(|id| ["logi.button.", "logi.stored."].iter().any(|kind| id.starts_with(kind))).cloned().collect();
+        GameProfile { controls: ids.iter().filter_map(|id| self.controls.remove_entry(id)).collect(), ..Default::default() }
+    }
+
     pub fn is_meaningful(&self) -> bool {
         self.has_device_overrides() || !self.button_macros.is_empty() || self.pointer_speed.is_some()
     }
@@ -336,6 +341,18 @@ impl Profiles {
 #[cfg(test)]
 mod tests {
 
+    #[test]
+    fn the_stored_buttons_can_go_back_on_their_own() {
+        let mut restore = GameProfile {
+            dpi: Some(800.0),
+            controls: [("logi.button.primary.5".to_string(), json!({ "sector": 1, "raw": [128, 1, 0, 16] })), ("perf.motionSync".to_string(), json!(true))].into(),
+            ..Default::default()
+        };
+        let buttons = restore.take_stored_buttons();
+        assert_eq!(buttons.controls.keys().collect::<Vec<_>>(), ["logi.button.primary.5"]);
+        assert_eq!((buttons.dpi, restore.dpi), (None, Some(800.0)));
+        assert_eq!(restore.controls.keys().collect::<Vec<_>>(), ["perf.motionSync"]);
+    }
     #[test]
     fn a_focus_only_profile_holds_only_while_its_game_is_in_front() {
         let plain = GameProfile::default();

@@ -531,6 +531,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Game notifications", "게임 알림"),
     ("Game notifications are on.", "게임 알림이 켜져 있습니다."),
     ("Games", "게임"),
+    ("Games can use macros on {n} buttons at a time. Remove one from another button first.", "게임에서는 한 번에 {n}개 버튼까지 매크로를 사용할 수 있습니다. 먼저 다른 버튼에서 매크로를 제거하세요."),
     ("Games rescanned — already up to date", "게임 다시 스캔 완료 — 이미 최신 상태입니다"),
     ("Games rescanned — no changes found", "게임 다시 스캔 완료 — 변경 사항 없음"),
     ("Games rescanned — {n} game updated", "게임 다시 스캔 완료 — {n}개 게임 업데이트됨"),
