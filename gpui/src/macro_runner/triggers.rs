@@ -110,10 +110,12 @@ impl Keys {
     }
 
     fn move_game_keys(&mut self, from: &str, to: &str) {
-        for (row, key) in self.game_keys().remove(from).unwrap_or_default() {
-            self.settle(&game_place(from, row), None);
-            self.settle(&game_place(to, row), Some(key));
+        let Some(moved) = self.game_keys().remove(from) else { return };
+        for (row, key) in moved {
+            self.taken.remove(&game_place(from, row));
+            self.taken.insert(game_place(to, row), key);
         }
+        self.save();
     }
 
     fn game_room(&self, device: &str, in_use: &BTreeSet<u8>) -> usize {
@@ -277,11 +279,14 @@ struct Queue {
 impl Queue {
     fn push(&self, usage: u8, down: bool) -> bool {
         let Some(bit) = usage.checked_sub(F13).filter(|i| *i < KEYS) else { return false };
+        if !down {
+            self.held.lock().unwrap_or_else(|e| e.into_inner()).remove(&usage);
+        }
         if self.watched.load(Ordering::Relaxed) & (1 << bit) == 0 {
             return false;
         }
         let now = Instant::now();
-        if self.repeats(usage, down, now) {
+        if down && self.repeats(usage, now) {
             return true;
         }
         let mut events = self.events.lock().unwrap_or_else(|e| e.into_inner());
@@ -291,12 +296,8 @@ impl Queue {
         true
     }
 
-    fn repeats(&self, usage: u8, down: bool, now: Instant) -> bool {
+    fn repeats(&self, usage: u8, now: Instant) -> bool {
         let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
-        if !down {
-            held.remove(&usage);
-            return false;
-        }
         held.insert(usage, now).is_some_and(|at| now.duration_since(at) < REPEAT)
     }
 }
@@ -568,6 +569,47 @@ mod tests {
     }
 
     #[test]
+    fn a_press_after_a_release_nobody_watched_is_a_new_press() {
+        let queue = Arc::new(Queue::default());
+        let link = KeyLink::new(queue.clone());
+        link.sync("m", &plan(&[0x68])).unwrap();
+        assert!(queue.push(0x68, true));
+        link.stop("m");
+        assert!(!queue.push(0x68, false));
+        link.sync("m", &plan(&[0x68])).unwrap();
+        assert!(queue.push(0x68, true));
+        assert_eq!(queue.events.lock().unwrap().iter().filter(|(_, down, _)| *down).count(), 2);
+    }
+
+    #[test]
+    fn keys_that_move_with_their_mouse_are_never_missing_from_the_file() {
+        let path = std::env::temp_dir().join(format!("openmouse-moved-keys-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let mut keys = Keys::read(Some(path.clone()));
+        let taken = keys.take_game_keys("radio", &(2..10).collect(), &BTreeSet::new());
+        let moving = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let reader = std::thread::spawn({
+            let (moving, path) = (moving.clone(), path.clone());
+            move || {
+                let mut fewest = usize::MAX;
+                while moving.load(Ordering::Relaxed) {
+                    let text = std::fs::read_to_string(&path).unwrap_or_default();
+                    fewest = serde_json::from_str::<BTreeMap<String, u8>>(&text).map_or(fewest, |all| fewest.min(all.len()));
+                }
+                fewest
+            }
+        });
+        for _ in 0..25 {
+            keys.move_game_keys("radio", "cable");
+            keys.move_game_keys("cable", "radio");
+        }
+        moving.store(false, Ordering::Relaxed);
+        assert_eq!(reader.join().unwrap(), taken.len());
+        assert_eq!(keys.game_keys(), BTreeMap::from([("radio".to_string(), taken)]));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
     fn a_held_button_counts_as_one_press() {
         let queue = Queue::default();
         queue.watched.store(0b11, Ordering::Relaxed);
@@ -578,8 +620,8 @@ mod tests {
         let seen: Vec<_> = queue.events.lock().unwrap().iter().map(|(usage, down, _)| (*usage, *down)).collect();
         assert_eq!(seen, [(0x68, true), (0x68, false), (0x68, true), (0x69, true)]);
         let now = Instant::now();
-        assert!(queue.repeats(0x68, true, now + REPEAT / 2));
-        assert!(!queue.repeats(0x68, true, now + REPEAT * 3));
+        assert!(queue.repeats(0x68, now + REPEAT / 2));
+        assert!(!queue.repeats(0x68, now + REPEAT * 3));
     }
 
     #[test]

@@ -15,7 +15,7 @@ const STAGES = [{ x: 800, y: 800, lod: 1 }, { x: 1600, y: 1600, lod: 1 }];
 function fakeMouse(sectors: Record<number, number[]> = {}, fails?: (values: any) => boolean) {
   const writes: any[] = [];
   const reloads: number[] = [];
-  const state = { stage: 0, onboard: true, sector: PROFILE, chosen: [] as number[], grid: GRID, rates: [125, 250, 500, 1000], refusals: 0 };
+  const state = { stage: 0, onboard: true, sector: PROFILE, chosen: [] as number[], grid: GRID, rates: [125, 250, 500, 1000], refusals: 0, unit: "11111111" as string | null, stageRefusals: 0 };
   let profile = encodeDpiStages(factoryProfileForFormat(FORMAT, 255)!, FORMAT, { stages: STAGES, defaultIndex: 0 });
   for (const link of ["wired", "wireless"] as const) profile = encodeReportRate(profile, FORMAT, link, 1000);
   const start = profile.slice();
@@ -26,10 +26,15 @@ function fakeMouse(sectors: Record<number, number[]> = {}, fails?: (values: any)
     async getDpiOptions() { return state.grid; },
     async getSupportedPollingRateOptions() { return state.rates; },
     async getFeature() { return { index: 9 }; },
+    async readIdentity() { return { unitId: state.unit }; },
     async readProfileState() { return { activeProfile: state.sector, deviceMode: state.onboard ? "Onboard" : "Host" }; },
     async request(_feature: number, fn: number, stage?: number) {
       if (fn === 0xb0) return new Uint8Array([1, 9, fn, state.stage]);
       assert.equal(fn, 0xc0);
+      if (state.stageRefusals > 0) {
+        state.stageRefusals -= 1;
+        throw new Error("The mouse did not take the stage.");
+      }
       state.chosen.push(stage!);
       state.stage = stage!;
       return new Uint8Array([1, 9, fn]);
@@ -170,6 +175,60 @@ test("a profile the mouse is not running is written and not loaded", async () =>
   }
 });
 
+test("a restore of a profile the mouse is not running says nothing about the speed it has now", async () => {
+  for (const other of [{ sector: 2 }, { onboard: false }]) {
+    const mouse = fakeMouse();
+    await writeStoredProfile(mouse.client, [[DPI, { ...SPEED, ...at(400) }], [RATE, { ...HZ, hz: 500, link: "reportRateWirelessHz" }]]);
+    Object.assign(mouse.state, other);
+    const { failed, applied } = await writeStoredProfile(mouse.client, [[DPI, SPEED], [RATE, HZ]]);
+    assert.deepEqual([failed.size, applied], [0, {}]);
+    mouse.unchanged();
+  }
+});
+
+test("a game speed whose stage the mouse refuses is skipped and its macros are kept", async () => {
+  const mouse = fakeMouse();
+  Object.assign(mouse.state, { stage: 1, stageRefusals: 2 });
+  const { failed, skipped, applied } = await writeStoredProfile(mouse.client, [[DPI, { ...SPEED, ...at(800) }], key(5)]);
+  assert.deepEqual([failed.size, [...skipped.keys()], applied, mouse.state.stage], [0, [DPI], {}, 1]);
+  assert.deepEqual(mouse.writes.map((w) => w.buttonAssignments[0].button), [5]);
+});
+
+test("a stage is asked for twice, and a restore is done without it", async () => {
+  for (const [stageRefusals, stage, applied] of [[1, 1, { dpi: 1600, dpiY: 1600 }], [Infinity, 0, {}]] as const) {
+    const mouse = fakeMouse();
+    await writeStoredProfile(mouse.client, [[DPI, { ...SPEED, ...at(400) }]]);
+    Object.assign(mouse.state, { stageRefusals });
+    const back = await writeStoredProfile(mouse.client, [[DPI, { ...SPEED, index: 1 }]]);
+    assert.deepEqual([back.failed.size, back.applied, mouse.state.stage, mouse.writes.length], [0, applied, stage, 2]);
+    mouse.unchanged();
+  }
+});
+
+test("a stage the mouse took without answering counts as taken", async () => {
+  const mouse = fakeMouse();
+  const { request } = mouse.client;
+  mouse.client.request = async (feature, fn, stage) => {
+    const reply = await request(feature, fn, stage);
+    if (fn === 0xc0) throw new Error("The mouse did not answer.");
+    return reply;
+  };
+  mouse.state.stage = 1;
+  const { skipped, applied } = await writeStoredProfile(mouse.client, [[DPI, { ...SPEED, ...at(800) }]]);
+  assert.deepEqual([skipped.size, applied, mouse.state.stage], [0, { dpi: 800, dpiY: 800 }, 0]);
+});
+
+test("a lift-off distance the profile has no place for is skipped and the speed beside it is kept", async () => {
+  const mouse = fakeMouse();
+  const stages = STAGES.map((stage) => ({ ...stage, lod: 0 }));
+  const profile = encodeDpiStages(new Uint8Array(255), 5, { stages, defaultIndex: 0 });
+  mouse.client.openActiveProfile = async (sector) => ({ featureIndex: 9, sector, sectorSize: 255, formatId: 5, profile });
+  mouse.client.writeActiveProfile = async (values) => void mouse.writes.push(values);
+  const { failed, skipped, applied } = await writeStoredProfile(mouse.client, [[DPI, { ...SPEED, stages, ...at(400), lod: "High" }]]);
+  assert.deepEqual([failed.size, applied, mouse.writes.length], [0, { dpi: 400, dpiY: 400 }, 1]);
+  assert.match(skipped.get(DPI)!, /lift-off/);
+});
+
 test("a refused speed leaves the macros working and one that could not come back is never written", async () => {
   const odd = [{ x: 825, y: 825, lod: 1 }, STAGES[1]];
   const mouse = fakeMouse({}, (values) => values.dpiStages);
@@ -203,7 +262,8 @@ test("old values the mouse did not load are tried again, and only as long as the
   const second = await writeStoredProfile(mouse.client, [[DPI, SPEED], [RATE, HZ]]);
   assert.deepEqual([second.failed.size, mouse.writes.length, mouse.reloads.length], [0, 2, 2]);
   mouse.state.refusals = Infinity;
-  assert.equal((await writeStoredProfile(mouse.client, [[DPI, SPEED]])).failed.size, 0);
+  const third = await writeStoredProfile(mouse.client, [[DPI, SPEED]]);
+  assert.deepEqual([third.failed.size, third.applied], [0, {}]);
 });
 
 test("one refused load is tried a second time", async () => {
@@ -266,6 +326,18 @@ test("the mode a mouse goes home to is no control of its own", () => {
 });
 
 test("the driver still has what a stored profile needs", () => {
-  const names = ["openActiveProfile", "readProfileSector", "writeActiveProfile", "setCurrentProfile", "getFeature", "request", "readProfileState", "ensureProfileLinkContext", "getDpiOptions", "getSupportedPollingRateOptions"];
+  const names = ["openActiveProfile", "readProfileSector", "writeActiveProfile", "setCurrentProfile", "getFeature", "request", "readProfileState", "ensureProfileLinkContext", "getDpiOptions", "getSupportedPollingRateOptions", "readIdentity"];
   for (const name of names) assert.equal(typeof (LogitechHidppClient.prototype as any)[name], "function", name);
+});
+
+test("another mouse under the same key keeps its own profile", async () => {
+  const { client, writes, state, unchanged } = fakeMouse();
+  await writeStoredProfile(client, [[id(2), { sector: PROFILE, command: "Keyboard: F13" }]], "11111111");
+  state.unit = "22222222";
+  await assert.rejects(writeStoredProfile(client, [[id(2), { sector: PROFILE, command: "Keyboard: F14" }], [DPI, SPEED]], "11111111"), /Another mouse/);
+  assert.deepEqual(writes.length, 1);
+  unchanged();
+  state.unit = null;
+  await writeStoredProfile(client, [[id(2), { sector: PROFILE, command: "Keyboard: F15" }]], "11111111");
+  assert.deepEqual(writes.length, 2);
 });

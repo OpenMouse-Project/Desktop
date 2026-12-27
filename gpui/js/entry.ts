@@ -22,7 +22,7 @@ import { Takeover, type TakeoverClient, type TakeoverPlan } from "./logitech-tak
 import { LOGITECH_BUTTON_ACTIONS, factoryDirectoryForFormat } from "@openmouse/protocol/drivers/logitech/onboard-profiles";
 import { LOGITECH_COMMANDS, commandFor } from "./lib/logitech-commands";
 import { applyGameProfile } from "./lib/game-profiles";
-import { currentStage, isStoredButton, isStoredSetting, liveSettings, runsOnboard, takeHomeMode, writeStoredProfile } from "./logitech-buttons";
+import { currentStage, isStoredButton, isStoredSetting, liveSettings, runsOnboard, takeHomeMode, unitOf, writeStoredProfile } from "./logitech-buttons";
 import { applyX11DpiEdits, type X11DpiEdits } from "./native-hid/write";
 
 /** Controls the batched X11 edit in write.ts can carry in one report write. */
@@ -61,6 +61,7 @@ const lastCaps = new Map<string, any>();
 /** What this app has set on each device, for settings a mouse cannot report. */
 const written = new Map<string, Record<string, unknown>>();
 const writtenTo = (key: string) => written.get(key) ?? written.set(key, {}).get(key)!;
+let leaving = false;
 const travel = new DepthStream(async (key, sample) => {
   const info = lastList.get(key)?.info;
   if (!info) throw new Error("The mouse isn't connected.");
@@ -345,7 +346,9 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
     await quiet(key);
     if (isMockKey(key)) return JSON.stringify({ ...mockOnboard(LOGITECH_BUTTON_ACTIONS as string[]), commands: LOGITECH_COMMANDS });
     const candidate = await resolveCandidate(key);
+    let unitId: string | null = null;
     const profiles: any[] = await withLogitechClient(candidate.info, "readOnboardProfiles", async (client: any) => {
+      unitId = await unitOf(client).catch(() => null);
       const all: any[] = await client.readOnboardProfiles();
       const running = all.find((profile) => profile.isCurrent);
       if (running) running.dpiIndex = await currentStage(client).catch(() => undefined);
@@ -356,6 +359,7 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
     // key reads as one, not as "Custom").
     const asCommands = (list: any[] = []) => list.map((a) => ({ ...a, action: commandFor(a.action, a.raw ?? []) }));
     return JSON.stringify({
+      unitId,
       profiles: profiles.map(({ raw, ...rest }) => ({ ...rest, buttonAssignments: asCommands(rest.buttonAssignments), gShiftAssignments: asCommands(rest.gShiftAssignments) })),
       actions: LOGITECH_BUTTON_ACTIONS,
       commands: LOGITECH_COMMANDS,
@@ -434,6 +438,7 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
   /** A game profile, applied in one device session (the Tauri app's own applyGameProfile), plus any extra control and lighting overrides. Resolves to the values that were applied. */
   async applyProfile(argsJson: string): Promise<string> {
     const { key, profile } = JSON.parse(argsJson) as { key: string; profile: any };
+    leaving ||= profile.leaving === true;
     await quiet(key, true);
     const candidate = await resolveCandidate(key);
     if (isMockKey(key)) return "{}";
@@ -655,7 +660,10 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
       }
       const stored = rest.filter(([id]) => isStoredButton(id) || isStoredSetting(id));
       if (stored.length > 0) {
-        const done = await withLogitechClient(candidate.info, "set buttons", (client: any) => writeStoredProfile(client, stored))
+        const done = await withLogitechClient(candidate.info, "set buttons", async (client: any) => {
+          if (leaving && !profile.leaving) throw new Error("OpenMouse is closing.");
+          return writeStoredProfile(client, stored, profile.unit);
+        })
           .catch((error: unknown) => ({ failed: new Map(stored.map(([id]) => [id, error instanceof Error ? error.message : String(error)])), skipped: new Map<string, string>(), applied: {} }));
         for (const [id, value] of stored) {
           if (done.failed.has(id)) errors.push(`${id}: ${done.failed.get(id)}`);

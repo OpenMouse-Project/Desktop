@@ -28,8 +28,9 @@ export function takeHomeMode(controls: Record<string, unknown> | undefined): boo
 type Applied = { dpi?: number; dpiY?: number; pollingRateHz?: number; liftOffDistance?: string };
 type Stage = { x: number; y: number; lod: number };
 type Link = "reportRateWiredHz" | "reportRateWirelessHz";
-type Setting = { values: Record<string, unknown>; applied: Applied; stage?: number };
+type Setting = { values: Record<string, unknown>; applied: Applied; stage?: number; missing?: string };
 
+const FIRMWARE = 0x0003;
 const ONBOARD_PROFILES = 0x8100;
 const LINKS: Link[] = ["reportRateWiredHz", "reportRateWirelessHz"];
 const isEdit = (value: any): boolean => ["dpi", "lod", "hz"].some((field) => value[field] !== undefined);
@@ -50,6 +51,11 @@ export function liveSettings(entries: [string, unknown][]): Record<string, unkno
     if (value?.lod !== undefined) live.liftOffDistance = value.lod;
   }
   return live;
+}
+
+export async function unitOf(client: any): Promise<string | null> {
+  const { index } = await client.getFeature(FIRMWARE);
+  return (await client.readIdentity(index)).unitId;
 }
 
 export async function currentStage(client: any): Promise<number | undefined> {
@@ -86,7 +92,6 @@ async function planStages(client: any, formatId: number, now: any, value: any): 
   const { dpi, lod } = value;
   const snap = (v: number) => snapDpi(options, v);
   const level = lod !== undefined && stages.some((stage) => stage.lod > 0) ? LOD[lod] : undefined;
-  if (lod !== undefined && level === undefined) console.warn("[profiles] this profile doesn't store a lift-off distance, it stays as it is");
   const next = stages.map((stage, i) => ({
     ...stage,
     ...(level !== undefined && { lod: level }),
@@ -100,6 +105,7 @@ async function planStages(client: any, formatId: number, now: any, value: any): 
     values: changed ? { dpiStages: { stages: next, defaultIndex } } : {},
     applied: { ...(dpi !== undefined && { dpi: next[defaultIndex].x, dpiY: next[defaultIndex].y }), ...(level !== undefined && { liftOffDistance: lod }) },
     stage: loads ? (changed ? defaultIndex : slots[defaultIndex]) : undefined,
+    missing: lod !== undefined && level === undefined ? "This profile does not store a lift-off distance." : undefined,
   };
 }
 
@@ -193,6 +199,7 @@ async function writeWithSettings(client: any, sector: number, changes: Change[],
   }
   const written = done.some(({ setting }) => Object.keys(setting.values).length);
   const reload = written || done.some(({ value }) => !isEdit(value));
+  let live = done;
   if (here && reload) {
     try {
       await client.setCurrentProfile(sector).catch(() => client.setCurrentProfile(sector));
@@ -202,21 +209,33 @@ async function writeWithSettings(client: any, sector: number, changes: Change[],
         for (const { id, value } of done) refuse(id, value, error);
         return;
       }
+      live = [];
     }
   }
-  Object.assign(out.applied, ...done.map(({ setting }) => setting.applied));
+  for (const { id, setting } of done) if (setting.missing) out.skipped.set(id, setting.missing);
   if (!here) return;
+  const picks = done.find(({ setting }) => setting.stage !== undefined);
+  const stage = picks?.setting.stage ?? (reload ? before : undefined);
   try {
-    const stage = done.find(({ setting }) => setting.stage !== undefined)?.setting.stage ?? (reload ? before : undefined);
-    if (stage === undefined || await currentStage(client) === stage) return;
-    const { index } = await client.getFeature(ONBOARD_PROFILES);
-    await client.request(index, PROFILE_FN.setCurrentDpiIndex, stage);
+    if (stage !== undefined && await currentStage(client) !== stage) {
+      const { index } = await client.getFeature(ONBOARD_PROFILES);
+      const pick = () => client.request(index, PROFILE_FN.setCurrentDpiIndex, stage);
+      await pick().catch(pick);
+    }
   } catch (error) {
     console.warn(`[profiles] profile ${sector} did not take its speed stage: ${text(error)}`);
+    const on = await currentStage(client).catch(() => undefined);
+    if (picks && on !== undefined && on !== stage) {
+      live = live.filter((plan) => plan !== picks);
+      if (isEdit(picks.value)) refuse(picks.id, picks.value, error);
+    }
   }
+  Object.assign(out.applied, ...live.map(({ setting }) => setting.applied));
 }
 
-export async function writeStoredProfile(client: any, entries: [string, unknown][]): Promise<Outcome> {
+export async function writeStoredProfile(client: any, entries: [string, unknown][], unit?: string): Promise<Outcome> {
+  const answers = unit ? await unitOf(client) : null;
+  if (answers && answers !== unit) throw new Error("Another mouse answers here now.");
   const out: Outcome = { failed: new Map(), skipped: new Map(), applied: {} };
   const sectors = new Map<number | undefined, Change[]>();
   const settings = new Map<number | undefined, [string, any][]>();

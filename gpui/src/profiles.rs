@@ -166,6 +166,9 @@ impl GameProfile {
         if let Some(v) = &self.lighting {
             out.insert("lighting".into(), v.clone());
         }
+        if let Some(v) = &self.unit {
+            out.insert("unit".into(), json!(v));
+        }
         out.insert("autoApply".into(), json!(self.auto_apply));
         Value::Object(out)
     }

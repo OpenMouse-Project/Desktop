@@ -876,8 +876,10 @@ impl AppView {
                 continue;
             }
             let rows = self.keyed_rows(&device);
+            let in_control = |id: &String| self.profile_overrides.iter().any(|o| o.device == device && &o.game_id == id);
             let done = self.game_buttons.get(&device).is_some_and(|b| {
-                b.written == rows || b.asked == rows && triggers::game_room(&device, &Default::default()) <= b.written.len()
+                let settled = b.written == rows || b.asked == rows && triggers::game_room(&device, &Default::default()) <= b.written.len();
+                settled && b.set_by.iter().all(in_control)
             });
             if !done && (!rows.is_empty() || self.game_buttons.contains_key(&device)) {
                 self.apply_profile(&game, &device, profile, true, cx);
@@ -948,8 +950,8 @@ impl AppView {
             let mut rest = all.remove(holder).unwrap_or_default();
             let kept = rest.take_stored_buttons().or(&all.remove(device).unwrap_or_default());
             crate::profiles::set_restore(device, kept.is_meaningful().then_some(kept));
-            crate::profiles::set_restore(holder, rest.is_meaningful().then_some(rest));
             triggers::move_game_keys(holder, device);
+            crate::profiles::set_restore(holder, rest.is_meaningful().then_some(rest));
             if let Some(moved) = self.game_buttons.remove(holder) {
                 self.game_buttons.entry(device.to_string()).or_default().written.extend(moved.written);
             }
@@ -965,8 +967,8 @@ impl AppView {
             let away = format!("{device}@{other}");
             crate::logging::log(&format!("[profiles] another mouse answers as {device} now, the buttons of the first one wait for it"));
             crate::profiles::set_restore(&away, Some(rest.take_stored_buttons()));
-            crate::profiles::set_restore(&device, rest.is_meaningful().then_some(rest));
             triggers::move_game_keys(&device, &away);
+            crate::profiles::set_restore(&device, rest.is_meaningful().then_some(rest));
             self.game_buttons.remove(&device);
             self.profile_overrides.retain(|o| o.device != device);
         }
@@ -986,13 +988,15 @@ impl AppView {
         crate::macro_runner::running().map(|r| r.host_macros(device)).unwrap_or_default()
     }
 
-    pub(super) fn show_own_buttons(&self, list: &mut crate::hid::OnboardProfiles) {
-        let (keys, restores) = (triggers::game_keys(), crate::profiles::restores());
+    pub(super) fn show_own_buttons(&self, device: &str, list: &mut crate::hid::OnboardProfiles) {
+        let holder = self.holder(device);
+        let keys = triggers::game_keys().remove(&holder).unwrap_or_default();
+        let saved = crate::profiles::restores().remove(&holder).unwrap_or_default();
         let Some(running) = list.profiles.iter_mut().find(|p| p.is_current) else { return };
+        let sector = running.sector;
         for (row, shown) in running.button_assignments.iter_mut().enumerate() {
             let Some(key) = shown.get("raw").and_then(triggers::key_in) else { continue };
-            let holder = keys.iter().find(|(_, keys)| keys.get(&row) == Some(&key)).map(|(device, _)| device);
-            let old = holder.and_then(|device| restores.get(device)?.controls.get(&button_id(row)).cloned());
+            let old = saved.controls.get(&button_id(row)).filter(|old| keys.get(&row) == Some(&key) && old["sector"] == sector);
             if let Some((raw, action)) = old.and_then(|old| Some((old.get("raw")?.clone(), old.get("action")?.clone()))) {
                 shown["raw"] = raw;
                 shown["action"] = action;
@@ -1010,12 +1014,14 @@ impl AppView {
         let mut changed = false;
         if !held.is_empty() || self.game_buttons.contains_key(device) {
             let written = keyed_in(profile, &held);
+            let freed = written.len() < held.len();
             triggers::keep_game_keys(device, &written);
             let buttons = self.game_buttons.entry(device.to_string()).or_default();
             buttons.written = written;
             let asked = buttons.asked.clone();
+            let short = freed && buttons.written != asked;
             self.sync_game_macros(cx);
-            changed = self.keyed_rows(device) != asked;
+            changed = short || self.keyed_rows(device) != asked;
         }
         if changed || self.waiting(device) {
             self.resync_profiles(cx);
@@ -1047,6 +1053,7 @@ impl AppView {
         }
         self.announce(crate::i18n::tf("Couldn't apply {name} profile", &[("name", name)]), true, true, cx);
         self.profile_failed.insert((game_id.to_string(), device.to_string()));
+        self.sync_game_macros(cx);
         if self.waiting(device) || game_id.is_empty() && !self.reachable().iter().any(|d| d == device) {
             self.resync_profiles(cx);
         }
@@ -1082,8 +1089,10 @@ impl AppView {
                 .iter()
                 .filter_map(|game| Some((game, self.profile_for(game, device).filter(|p| self.in_force(game, p))?.button_macros)))
                 .collect();
-            let asks = playing.iter().flat_map(|(_, macros)| macros.keys()).any(|c| crate::macro_runner::needs_key(*c));
-            let by_key = !hosts.contains(device) && (held.contains(device) || asks && !self.runs_from_software(device));
+            let asking: Vec<_> = playing.iter().filter(|(_, macros)| macros.keys().any(|c| crate::macro_runner::needs_key(*c))).collect();
+            let failed = !asking.is_empty() && asking.iter().all(|(game, _)| self.profile_failed.contains(&(game.to_string(), device.clone())));
+            let unset = failed && self.game_buttons.get(device).is_none_or(|b| b.written.is_empty());
+            let by_key = !hosts.contains(device) && !unset && (held.contains(device) || !asking.is_empty() && !self.runs_from_software(device));
             let own = if by_key { self.own_macros(device) } else { Default::default() };
             for (row, body) in own.into_iter().filter_map(|(control, body)| Some((crate::macro_runner::stored_row(control)?, body))) {
                 keyed.entry(device.clone()).or_default().insert(row, body);
@@ -1203,6 +1212,11 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         if let Some(read) = stored.as_ref().filter(|_| auto) {
+            let tile = self.devices.tiles.iter_mut().find(|t| t.key == device);
+            if let (Some(unit), Some(TileStatus::Connected(r))) = (&read.unit, tile.map(|t| &mut t.status)) {
+                r.unit_id = Some(unit.clone());
+            }
+            self.set_aside_other_mice();
             let same = [self.holders(device), self.same_keys(device, &read.buttons)].concat();
             self.adopt(device, &same);
         }
@@ -1210,6 +1224,7 @@ impl AppView {
             self.announce(crate::i18n::t("Connect this device to apply a profile.").into(), true, auto, cx);
             return;
         };
+        profile.unit = r.unit_id.clone();
         let name = self.game_name(game_id);
         let described = profile.describe();
         let buttons_only = !profile.auto_apply;
@@ -1252,10 +1267,14 @@ impl AppView {
             for (row, key) in &keys {
                 profile.controls.insert(button_id(*row), serde_json::json!(key_command(*key)));
             }
+            let mut set_by: BTreeSet<String> = profile.live_settings().then(|| game_id.to_string()).into_iter().collect();
             if keyed {
                 let borrowed = profile.dpi.is_none();
-                for other in self.profile_overrides.iter().rev().filter(|o| o.device == device && o.game_id != game_id) {
-                    let Some(other) = self.profile_for(&other.game_id, device).filter(|p| p.auto_apply && self.in_force(&other.game_id, p)) else { continue };
+                for ProfileOverride { game_id: id, .. } in self.profile_overrides.iter().rev().filter(|o| o.device == device && o.game_id != game_id) {
+                    let Some(other) = self.profile_for(id, device).filter(|p| p.auto_apply && self.in_force(id, p)) else { continue };
+                    if other.live_settings() {
+                        set_by.insert(id.clone());
+                    }
                     if profile.dpi.is_none() {
                         (profile.dpi, profile.dpi_y) = (other.dpi, other.dpi_y);
                     }
@@ -1328,6 +1347,7 @@ impl AppView {
                 }
             };
             let mut restore = saved.or(&snapshot);
+            restore.unit = self.unit_of(device).or(restore.unit);
             if keyed && self.own_macros(device).is_empty() {
                 (restore.dpi, restore.dpi_y, restore.polling, restore.lod) = Default::default();
             } else if keyed && !restore.live_settings() && r.mode.as_deref() == Some("Host") {
@@ -1365,7 +1385,9 @@ impl AppView {
                 crate::profiles::set_restore(device, None);
             }
             if !rows.is_empty() || !held.is_empty() {
-                let before = std::mem::replace(&mut self.game_buttons.entry(device.to_string()).or_default().asked, rows.clone());
+                let buttons = self.game_buttons.entry(device.to_string()).or_default();
+                buttons.set_by = set_by;
+                let before = std::mem::replace(&mut buttons.asked, rows.clone());
                 if keys.len() < rows.len() && before != rows {
                     self.missing_game_buttons(&name, device, &rows, known.len(), cx);
                 }
@@ -1997,10 +2019,12 @@ pub(super) struct AppMacros {
 pub(super) struct GameButtons {
     asked: BTreeSet<usize>,
     written: BTreeSet<usize>,
+    set_by: BTreeSet<String>,
 }
 
 #[derive(Default)]
 struct StoredProfile {
+    unit: Option<String>,
     sector: u32,
     link: &'static str,
     buttons: BTreeMap<String, serde_json::Value>,
@@ -2039,7 +2063,7 @@ fn stored_profile(list: &crate::hid::OnboardProfiles, wired: bool, home: Option<
     let first = own.button_assignments.iter().enumerate().filter_map(|(n, a)| Some((Some(n), key(a)?)));
     let keys = first.chain(own.g_shift_assignments.iter().filter_map(|a| Some((None, key(a)?)))).collect();
     let link = if wired { "reportRateWiredHz" } else { "reportRateWirelessHz" };
-    StoredProfile { sector, link, buttons: onboard_buttons(own), settings, keys }
+    StoredProfile { unit: list.unit_id.clone(), sector, link, buttons: onboard_buttons(own), settings, keys }
 }
 
 fn store_settings(profile: &mut crate::profiles::GameProfile, stored: &StoredProfile, saved: &crate::profiles::GameProfile, again: bool) {
@@ -2099,7 +2123,7 @@ fn aim_buttons(profile: &mut crate::profiles::GameProfile, restore: &crate::prof
     }
 }
 
-fn drop_covered_buttons<'a>(profile: &mut crate::profiles::GameProfile, rows: impl IntoIterator<Item = &'a usize>) {
+pub(super) fn drop_covered_buttons<'a>(profile: &mut crate::profiles::GameProfile, rows: impl IntoIterator<Item = &'a usize>) {
     for row in rows {
         profile.controls.remove(&button_id(*row));
     }

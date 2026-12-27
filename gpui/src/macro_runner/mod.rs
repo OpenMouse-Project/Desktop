@@ -625,18 +625,19 @@ fn give_buttons_back() {
         if !keys.contains_key(&device) && !restore.stored_settings() {
             continue;
         }
-        let stored = restore.take_stored_buttons();
+        let mut stored = restore.take_stored_buttons().to_js();
+        stored["leaving"] = serde_json::json!(true);
         let route = lock(&ROUTES).get(&device).cloned();
         let back = route.into_iter().chain([device.clone()]).any(|way| {
-            let done = futures::executor::block_on(hid.apply_profile(&way, stored.to_js()));
+            let done = futures::executor::block_on(hid.apply_profile(&way, stored.clone()));
             if !matches!(done, Ok(Ok(_))) {
                 crate::logging::log(&format!("[macros] {device} did not take its buttons back through {way}: {done:?}"));
             }
             matches!(done, Ok(Ok(_)))
         });
         if back {
-            crate::profiles::set_restore(&device, restore.is_meaningful().then_some(restore));
             triggers::keep_game_keys(&device, &BTreeSet::new());
+            crate::profiles::set_restore(&device, restore.is_meaningful().then_some(restore));
         }
     }
 }

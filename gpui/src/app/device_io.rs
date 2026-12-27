@@ -618,7 +618,7 @@ impl AppView {
                 }
                 match result {
                     Ok(Ok(mut list)) => {
-                        v.show_own_buttons(&mut list);
+                        v.show_own_buttons(&key, &mut list);
                         v.devices.onboard = Some(list);
                         v.devices.onboard_key = Some(key.clone());
                         if v.stage_seq == v.stage_sent && v.devices.writing.as_deref() != Some("stages") {

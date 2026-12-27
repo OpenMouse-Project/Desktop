@@ -326,6 +326,8 @@ pub struct Controls {
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct OnboardProfiles {
     pub profiles: Vec<OnboardProfile>,
+    #[serde(rename = "unitId", default)]
+    pub unit_id: Option<String>,
     #[serde(default)]
     pub actions: Vec<String>,
     /// Everything a button can be set to (actions, shortcuts, media keys), in

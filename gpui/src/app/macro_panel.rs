@@ -304,17 +304,21 @@ impl AppView {
 
     fn full_for_macro(&self, game: &str, device: &str, control: u16) -> Option<usize> {
         use crate::macro_runner::{needs_key, stored_row, triggers};
-        let profile = self.profile_for(game, device).unwrap_or_default();
-        let mut controls: Vec<u16> = profile.button_macros.into_keys().collect();
+        let mut profile = self.profile_for(game, device).unwrap_or_default();
+        let mut controls: Vec<u16> = profile.button_macros.keys().copied().collect();
         if game == HOST_PROFILE || controls.contains(&control) {
             return None;
         }
         controls.push(control);
         let rows: Vec<usize> = controls.iter().filter_map(|c| stored_row(*c)).collect();
-        let buttons = self.running_onboard().filter(|_| self.devices.onboard_key.as_deref() == Some(device)).map(|p| p.button_assignments.as_slice());
-        let sent = buttons.into_iter().flatten().enumerate().filter(|(row, _)| !rows.contains(row));
-        let in_use = sent
-            .filter_map(|(_, a)| triggers::key_in(a.get("raw")?))
+        super::profile_ui::drop_covered_buttons(&mut profile, &rows);
+        let running = self.running_onboard().filter(|_| self.devices.onboard_key.as_deref() == Some(device));
+        let kept = running.into_iter().flat_map(|p| p.button_assignments.iter().enumerate()).filter(|(row, _)| !rows.contains(row));
+        let shifted = running.into_iter().flat_map(|p| &p.g_shift_assignments);
+        let in_use = kept
+            .map(|(_, a)| a)
+            .chain(shifted)
+            .filter_map(|a| triggers::key_in(a.get("raw")?))
             .chain(profile.controls.values().filter_map(|v| triggers::key_in_command(v.as_str()?)))
             .collect();
         let room = triggers::game_room(&self.holder(device), &in_use);
@@ -1362,6 +1366,34 @@ mod tests {
         assert_eq!(offered(&view), (2..11).collect::<Vec<_>>());
         set(&mut view, "Onboard", false);
         assert_eq!(offered(&view), [3, 4]);
+    }
+
+    fn one_more_game_macro(set: impl FnOnce(&mut crate::profiles::GameProfile, &mut crate::hid::OnboardProfile, usize, u8)) -> (usize, Option<usize>) {
+        use crate::macro_runner::triggers::game_room;
+        let mouse = "046d:c54f";
+        let room = game_room(mouse, &Default::default());
+        let key = (0x68..0x74).find(|key| game_room(mouse, &[*key].into()) < room).unwrap();
+        let last = 1 + room;
+        let mut view = onboard_view(1, &["Left click"; 16]);
+        let mut profile = crate::profiles::GameProfile { button_macros: (2..last).map(|row| (1 << row, Default::default())).collect(), ..Default::default() };
+        set(&mut profile, &mut view.devices.onboard.as_mut().unwrap().profiles[0], last, key);
+        view.profiles.set("steam-1", mouse, profile, false);
+        (room, view.full_for_macro("steam-1", mouse, 1 << last))
+    }
+
+    #[test]
+    fn a_command_the_new_macro_replaces_takes_no_spare_key() {
+        let command = |row: usize, key: u8| (format!("logi.button.primary.{row}"), super::json!(format!("Keyboard: {}", crate::macro_runner::triggers::key_name(key))));
+        assert_eq!(one_more_game_macro(|_, _, _, _| {}).1, None);
+        assert_eq!(one_more_game_macro(|profile, _, last, key| profile.controls.extend([command(last, key)])).1, None);
+        let (room, full) = one_more_game_macro(|profile, _, last, key| profile.controls.extend([command(last + 1, key)]));
+        assert_eq!(full, Some(room - 1));
+    }
+
+    #[test]
+    fn a_spare_key_on_the_g_shift_layer_leaves_one_macro_less() {
+        let (room, full) = one_more_game_macro(|_, mouse, _, key| mouse.g_shift_assignments = vec![super::json!({ "raw": [0x80, 2, 0, key] })]);
+        assert_eq!(full, Some(room - 1));
     }
 
     #[test]
