@@ -374,6 +374,8 @@ pub struct OnboardProfile {
     pub dpi_stages: Vec<Value>,
     #[serde(rename = "defaultDpiIndex", default)]
     pub default_dpi_index: Option<u32>,
+    #[serde(rename = "dpiIndex", default)]
+    pub dpi_index: Option<u32>,
     #[serde(rename = "reportRateWireless", default)]
     pub report_rate_wireless: Option<u32>,
     #[serde(rename = "reportRateWired", default)]

@@ -317,7 +317,7 @@ impl AppView {
             .filter_map(|(_, a)| triggers::key_in(a.get("raw")?))
             .chain(profile.controls.values().filter_map(|v| triggers::key_in_command(v.as_str()?)))
             .collect();
-        let room = triggers::game_room(device, &in_use);
+        let room = triggers::game_room(&self.holder(device), &in_use);
         (controls.iter().any(|c| needs_key(*c)) && rows.len() > room).then_some(room)
     }
 

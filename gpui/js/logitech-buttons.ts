@@ -1,4 +1,7 @@
-import { isBlankSector, macroJumpTargets, macroSectorOf, parseDirectory } from "@openmouse/protocol/drivers/logitech/onboard-profiles";
+import {
+  PROFILE_FN, capabilitiesForFormat, decodeOnboardProfile, dpiStageCapabilitiesForOptions, isBaseV6, isBlankSector, layoutForFormat,
+  macroJumpTargets, macroSectorOf, parseDirectory, reportRateCapabilitiesFor, reportRatesForDevice, validateDpiStagePlan,
+} from "@openmouse/protocol/drivers/logitech/onboard-profiles";
 import type { LogitechButtonAction, LogitechButtonBinding } from "@openmouse/protocol/drivers/logitech/onboard-profiles";
 import { snapDpi } from "@openmouse/protocol/logitech";
 import { bindingFor } from "./lib/logitech-commands";
@@ -23,27 +26,79 @@ export function takeHomeMode(controls: Record<string, unknown> | undefined): boo
 }
 
 type Applied = { dpi?: number; dpiY?: number; pollingRateHz?: number; liftOffDistance?: string };
-type Settings = { ids: string[]; values: Record<string, unknown>; applied: Applied; reload: boolean };
+type Stage = { x: number; y: number; lod: number };
+type Link = "reportRateWiredHz" | "reportRateWirelessHz";
+type Setting = { values: Record<string, unknown>; applied: Applied; stage?: number };
 
-function stagesFor(value: any, options: readonly number[] | undefined): { plan: { stages: any[]; defaultIndex: number }; applied: Applied; changed: boolean } {
-  const { stages, dpi, lod } = value;
-  const index = Math.min(value.defaultIndex ?? 0, stages.length - 1);
-  const snap = (v: number) => (options?.length ? snapDpi(options as number[], v) : Math.round(v));
-  const level = lod !== undefined && stages.some((stage: any) => stage.lod > 0) ? LOD[lod] : undefined;
+const ONBOARD_PROFILES = 0x8100;
+const LINKS: Link[] = ["reportRateWiredHz", "reportRateWirelessHz"];
+const isEdit = (value: any): boolean => ["dpi", "lod", "hz"].some((field) => value[field] !== undefined);
+const sameStages = (a: Stage[], b: Stage[]) => a.length === b.length && a.every((s, i) => s.x === b[i].x && s.y === b[i].y && s.lod === b[i].lod);
+
+export async function currentStage(client: any): Promise<number | undefined> {
+  const { index } = await client.getFeature(ONBOARD_PROFILES);
+  return (await client.request(index, PROFILE_FN.getCurrentDpiIndex).catch(() => null))?.[3];
+}
+
+export async function runsOnboard(client: any): Promise<{ onboard: boolean; sector: number | null }> {
+  const { index } = await client.getFeature(ONBOARD_PROFILES);
+  const { deviceMode, activeProfile } = await client.readProfileState(index);
+  return { onboard: deviceMode === "Onboard", sector: activeProfile };
+}
+
+async function planStages(client: any, formatId: number, now: any, value: any): Promise<Setting> {
+  const stages: Stage[] = value.stages;
+  const options: number[] = await client.getDpiOptions();
+  const capabilities = dpiStageCapabilitiesForOptions(capabilitiesForFormat(formatId).dpiStages, options);
+  const defaultIndex = Math.min(value.defaultIndex ?? 0, stages.length - 1);
+  const refused = (list: Stage[]) => validateDpiStagePlan({ stages: list, defaultIndex }, capabilities, !isBaseV6(formatId), layoutForFormat(formatId).dpiY !== null)
+    ?? (list.every((s) => options.includes(s.x) && options.includes(s.y)) ? null : "The mouse does not offer that DPI.");
+  const stored = sameStages(now.dpiStages, stages) && Math.min(now.defaultDpiIndex ?? 0, stages.length - 1) === defaultIndex;
+  if (!isEdit(value)) {
+    const why = stored ? null : refused(stages);
+    if (why) throw new Error(why);
+    const stage = value.index < stages.length ? value.index : undefined;
+    const shown = stages[stage ?? defaultIndex];
+    return { values: stored ? {} : { dpiStages: { stages, defaultIndex } }, applied: { dpi: shown.x, dpiY: shown.y }, stage: stage ?? undefined };
+  }
+  if (refused(stages)) throw new Error(`The mouse stores ${stages.map((s) => s.x).join(", ")} DPI, which it could not take back after the game.`);
+  const { dpi, lod } = value;
+  const snap = (v: number) => snapDpi(options, v);
+  const level = lod !== undefined && stages.some((stage) => stage.lod > 0) ? LOD[lod] : undefined;
   if (lod !== undefined && level === undefined) console.warn("[profiles] this profile doesn't store a lift-off distance, it stays as it is");
-  const next = stages.map((stage: any, i: number) => ({
+  const next = stages.map((stage, i) => ({
     ...stage,
     ...(level !== undefined && { lod: level }),
-    ...(dpi !== undefined && i === index && { x: snap(dpi.x), y: snap(dpi.y) }),
+    ...(dpi !== undefined && i === defaultIndex && { x: snap(dpi.x), y: snap(dpi.y) }),
   }));
-  const edited = dpi !== undefined || lod !== undefined;
-  const stray = stages.find((stage: any) => options?.length && !(options.includes(stage.x) && options.includes(stage.y)));
-  if (edited && stray) throw new Error(`The mouse stores ${stray.x} DPI, which it could not take back after the game.`);
+  const why = refused(next);
+  if (why) throw new Error(why);
+  const changed = !sameStages(now.dpiStages, next);
   return {
-    plan: { stages: next, defaultIndex: index },
-    applied: { dpi: next[index].x, dpiY: next[index].y, ...(level !== undefined && { liftOffDistance: lod }) },
-    changed: !edited || JSON.stringify(next) !== JSON.stringify(stages),
+    values: changed ? { dpiStages: { stages: next, defaultIndex } } : {},
+    applied: { ...(dpi !== undefined && { dpi: next[defaultIndex].x, dpiY: next[defaultIndex].y }), ...(level !== undefined && { liftOffDistance: lod }) },
+    stage: dpi !== undefined && (changed || !value.again) ? defaultIndex : undefined,
   };
+}
+
+async function planRate(client: any, formatId: number, now: any, value: any): Promise<Setting> {
+  const rates: number[] = await client.getSupportedPollingRateOptions();
+  const wired = client.wiredConnection ? "wired" : "wireless";
+  const offers = (link: Link, hz: number) => reportRatesForDevice(
+    reportRateCapabilitiesFor(formatId, client.usbTransportId), link === "reportRateWiredHz" ? "wired" : "wireless", rates, wired, !isBaseV6(formatId),
+  ).includes(hz);
+  const stored: Record<Link, number | null> = { reportRateWiredHz: now.reportRateWired, reportRateWirelessHz: now.reportRateWireless };
+  if (!isEdit(value)) {
+    const back = LINKS.filter((link) => value[link] != null && value[link] !== stored[link]);
+    const missing = back.find((link) => !offers(link, value[link]));
+    if (missing) throw new Error(`The mouse does not offer ${value[missing]} Hz.`);
+    const shown = value[wired === "wired" ? "reportRateWiredHz" : "reportRateWirelessHz"];
+    return { values: Object.fromEntries(back.map((link) => [link, value[link]])), applied: shown != null ? { pollingRateHz: shown } : {} };
+  }
+  const link = value.link as Link;
+  if (value[link] == null || !offers(link, value[link])) throw new Error(`The mouse stores ${value[link] ?? "no"} Hz, which it could not take back after the game.`);
+  if (!offers(link, value.hz)) throw new Error(`The mouse does not offer ${value.hz} Hz.`);
+  return { values: value.hz === stored[link] ? {} : { [link]: value.hz }, applied: { pollingRateHz: value.hz } };
 }
 
 function changeFor(id: string, value: unknown): { sector?: number; change: Change } {
@@ -80,55 +135,76 @@ async function writeSector(client: any, sector: number | undefined, changes: Cha
   await client.writeActiveProfile({ sector, ...settings, ...(kept.length > 0 && { buttonAssignments }) });
 }
 
-async function writeWithSettings(client: any, sector: number | undefined, changes: Change[], settings: Settings): Promise<string | undefined> {
+type Outcome = { failed: Map<string, string>; skipped: Map<string, string>; applied: Applied };
+
+async function writeWithSettings(client: any, sector: number, changes: Change[], wanted: [string, any][], out: Outcome): Promise<void> {
+  const refuse = (id: string, value: any, error: unknown) => (isEdit(value) ? out.skipped : out.failed).set(id, text(error));
+  const { formatId, profile } = await client.openActiveProfile(sector);
+  await client.ensureProfileLinkContext(formatId);
+  const now = decodeOnboardProfile(profile, formatId, { sector, enabled: true }, true);
+  const plans: { id: string; value: any; setting: Setting }[] = [];
+  for (const [id, value] of wanted) {
+    try {
+      plans.push({ id, value, setting: await (value.stages ? planStages : planRate)(client, formatId, now, value) });
+    } catch (error) {
+      refuse(id, value, error);
+    }
+  }
+  const running = await runsOnboard(client);
+  const here = running.onboard && running.sector === sector;
+  const before = here ? await currentStage(client) : undefined;
+  let done = plans;
   try {
-    await writeSector(client, sector, changes, settings.values);
+    await writeSector(client, sector, changes, Object.assign({}, ...plans.map(({ setting }) => setting.values)));
   } catch (error) {
-    if (changes.length > 0) await writeSector(client, sector, changes);
-    return text(error);
+    if (!plans.some(({ setting }) => Object.keys(setting.values).length)) throw error;
+    await writeSector(client, sector, changes);
+    done = [];
+    for (const plan of plans) {
+      try {
+        await writeSector(client, sector, [], plan.setting.values);
+        done.push(plan);
+      } catch (error) {
+        refuse(plan.id, plan.value, error);
+      }
+    }
   }
-  if (settings.reload) {
-    await client.setCurrentProfile(sector).catch((error: unknown) => console.warn(`[profiles] profile ${sector} was not reloaded: ${text(error)}`));
+  Object.assign(out.applied, ...done.map(({ setting }) => setting.applied));
+  if (!here) return;
+  try {
+    const reload = done.some(({ setting }) => Object.keys(setting.values).length);
+    if (reload) await client.setCurrentProfile(sector);
+    const stage = done.find(({ setting }) => setting.stage !== undefined)?.setting.stage ?? (reload ? before : undefined);
+    if (stage === undefined || await currentStage(client) === stage) return;
+    const { index } = await client.getFeature(ONBOARD_PROFILES);
+    await client.request(index, PROFILE_FN.setCurrentDpiIndex, stage);
+  } catch (error) {
+    console.warn(`[profiles] profile ${sector} was not reloaded: ${text(error)}`);
   }
-  return undefined;
 }
 
-export async function writeStoredProfile(client: any, entries: [string, unknown][], options?: readonly number[]): Promise<{ failed: Map<string, string>; applied: Applied }> {
-  const failed = new Map<string, string>();
-  const applied: Applied = {};
+export async function writeStoredProfile(client: any, entries: [string, unknown][]): Promise<Outcome> {
+  const out: Outcome = { failed: new Map(), skipped: new Map(), applied: {} };
   const sectors = new Map<number | undefined, Change[]>();
-  const settings = new Map<number | undefined, Settings>();
+  const settings = new Map<number | undefined, [string, any][]>();
   for (const [id, value] of entries) {
     try {
-      if (isStoredSetting(id)) {
-        const { sector, ...fields } = value as any;
-        const stages = fields.stages ? stagesFor(fields, options) : undefined;
-        const own: Settings = settings.get(sector) ?? { ids: [], values: {}, applied: {}, reload: false };
-        const rate = fields.reportRateWiredHz ?? fields.reportRateWirelessHz;
-        settings.set(sector, {
-          ids: [...own.ids, id],
-          values: { ...own.values, ...(stages ? { dpiStages: stages.plan } : fields) },
-          applied: { ...own.applied, ...(stages ? stages.applied : { pollingRateHz: rate }) },
-          reload: own.reload || !stages || stages.changed,
-        });
-        if (!sectors.has(sector)) sectors.set(sector, []);
-        continue;
-      }
-      const { sector, change } = changeFor(id, value);
-      sectors.set(sector, [...(sectors.get(sector) ?? []), change]);
+      const setting = isStoredSetting(id);
+      const { sector, change } = setting ? { sector: (value as any).sector as number, change: [] } : changeFor(id, value);
+      sectors.set(sector, (sectors.get(sector) ?? []).concat(change));
+      if (setting) settings.set(sector, [...(settings.get(sector) ?? []), [id, value]]);
     } catch (error) {
-      failed.set(id, text(error));
+      out.failed.set(id, text(error));
     }
   }
   for (const [sector, changes] of sectors) {
-    const extra = settings.get(sector);
+    const wanted = settings.get(sector) ?? [];
     try {
-      const refused = extra ? await writeWithSettings(client, sector, changes, extra) : await writeSector(client, sector, changes);
-      if (refused) for (const id of extra!.ids) failed.set(id, refused);
-      else Object.assign(applied, extra?.applied);
+      if (wanted.length) await writeWithSettings(client, sector!, changes, wanted, out);
+      else await writeSector(client, sector, changes);
     } catch (error) {
-      for (const id of [...changes.map((change) => change.id), ...(extra?.ids ?? [])]) failed.set(id, text(error));
+      for (const id of [...changes.map((change) => change.id), ...wanted.map(([id]) => id)]) out.failed.set(id, text(error));
     }
   }
-  return { failed, applied };
+  return out;
 }

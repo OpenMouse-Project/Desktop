@@ -131,7 +131,7 @@ impl AppView {
         self.host_chosen(key) && plays()
     }
 
-    fn game_owns(&self, key: &str) -> bool {
+    pub(super) fn game_owns(&self, key: &str) -> bool {
         self.profile_overrides.iter().any(|o| o.device == key) || self.profile_inflight.iter().any(|(_, d)| d == key)
     }
 

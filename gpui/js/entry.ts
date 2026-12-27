@@ -22,7 +22,7 @@ import { Takeover, type TakeoverClient, type TakeoverPlan } from "./logitech-tak
 import { LOGITECH_BUTTON_ACTIONS, factoryDirectoryForFormat } from "@openmouse/protocol/drivers/logitech/onboard-profiles";
 import { LOGITECH_COMMANDS, commandFor } from "./lib/logitech-commands";
 import { applyGameProfile } from "./lib/game-profiles";
-import { isStoredButton, isStoredSetting, takeHomeMode, writeStoredProfile } from "./logitech-buttons";
+import { currentStage, isStoredButton, isStoredSetting, runsOnboard, takeHomeMode, writeStoredProfile } from "./logitech-buttons";
 import { applyX11DpiEdits, type X11DpiEdits } from "./native-hid/write";
 
 /** Controls the batched X11 edit in write.ts can carry in one report write. */
@@ -345,7 +345,12 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
     await quiet(key);
     if (isMockKey(key)) return JSON.stringify({ ...mockOnboard(LOGITECH_BUTTON_ACTIONS as string[]), commands: LOGITECH_COMMANDS });
     const candidate = await resolveCandidate(key);
-    const profiles: any[] = await withLogitechClient(candidate.info, "readOnboardProfiles", (client: any) => client.readOnboardProfiles());
+    const profiles: any[] = await withLogitechClient(candidate.info, "readOnboardProfiles", async (client: any) => {
+      const all: any[] = await client.readOnboardProfiles();
+      const running = all.find((profile) => profile.isCurrent);
+      if (running) running.dpiIndex = await currentStage(client).catch(() => undefined);
+      return all;
+    });
     // `raw` is a Uint8Array kept for maintainers' captures; the page has no use for it.
     // Each button's `action` becomes the page's command value (a shortcut or media
     // key reads as one, not as "Custom").
@@ -493,6 +498,7 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
       liveStatus().deviceMode = "Host";
     }
     const homeMode = takeHomeMode(profile.controls);
+    const skipped: string[] = [];
     if (profile.stayOnboard) {
       for (const field of ["dpi", "dpiY", "pollingRateHz", "liftOffDistance"]) {
         if (profile[field] === undefined) continue;
@@ -649,12 +655,13 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
       }
       const stored = rest.filter(([id]) => isStoredButton(id) || isStoredSetting(id));
       if (stored.length > 0) {
-        const done = await withLogitechClient(candidate.info, "set buttons", (client: any) => writeStoredProfile(client, stored, options))
-          .catch((error: unknown) => ({ failed: new Map(stored.map(([id]) => [id, error instanceof Error ? error.message : String(error)])), applied: {} }));
+        const done = await withLogitechClient(candidate.info, "set buttons", (client: any) => writeStoredProfile(client, stored))
+          .catch((error: unknown) => ({ failed: new Map(stored.map(([id]) => [id, error instanceof Error ? error.message : String(error)])), skipped: new Map<string, string>(), applied: {} }));
         for (const [id, value] of stored) {
           if (done.failed.has(id)) errors.push(`${id}: ${done.failed.get(id)}`);
-          else recordConfirmed(id, true, value);
+          else if (!done.skipped.has(id)) recordConfirmed(id, true, value);
         }
+        skipped.push(...done.skipped.values());
         Object.assign(applied, done.applied);
         confirmInto(status, done.applied as Record<string, unknown>);
       }
@@ -680,14 +687,16 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
     }
     if (homeMode && candidate.info.vendorId === 0x046d) {
       try {
-        await withLogitechClient(candidate.info, "setOnboardMode", (client: any) => client.setOnboardMode("Onboard"));
+        await withLogitechClient(candidate.info, "setOnboardMode", async (client: any) => {
+          if (!(await runsOnboard(client)).onboard) await client.setOnboardMode("Onboard");
+        });
         liveStatus().deviceMode = "Onboard";
       } catch (error) {
         errors.push(`Onboard mode: ${error instanceof Error ? error.message : String(error)}`);
       }
     }
     if (errors.length > 0) throw new Error(errors.join("; "));
-    return JSON.stringify(Object.keys(appliedControls).length ? { ...applied, controls: appliedControls } : applied);
+    return JSON.stringify({ ...applied, ...(Object.keys(appliedControls).length && { controls: appliedControls }), ...(skipped.length && { skipped }) });
   },
   /**
    * One live setting. Logitech goes through its receiver-aware module, every

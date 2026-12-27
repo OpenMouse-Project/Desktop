@@ -92,11 +92,11 @@ impl Keys {
         all
     }
 
-    fn take_game_keys(&mut self, device: &str, rows: &BTreeSet<usize>, shared: &GameKeys, in_use: &BTreeSet<u8>) -> GameKeys {
+    fn take_game_keys(&mut self, device: &str, rows: &BTreeSet<usize>, in_use: &BTreeSet<u8>) -> GameKeys {
         rows.iter()
             .filter_map(|row| {
                 let place = game_place(device, *row);
-                let key = shared.get(row).copied().or_else(|| self.pick(&place, in_use))?;
+                let key = self.pick(&place, in_use)?;
                 self.settle(&place, Some(key));
                 Some((*row, key))
             })
@@ -217,9 +217,9 @@ pub fn game_keys() -> BTreeMap<String, GameKeys> {
     keys().game_keys()
 }
 
-pub fn take_game_keys(device: &str, rows: &BTreeSet<usize>, shared: &GameKeys, in_use: &BTreeSet<u8>) -> GameKeys {
+pub fn take_game_keys(device: &str, rows: &BTreeSet<usize>, in_use: &BTreeSet<u8>) -> GameKeys {
     let in_use = &bridge_keys(bridge_config()) | in_use;
-    keys().take_game_keys(device, rows, shared, &in_use)
+    keys().take_game_keys(device, rows, &in_use)
 }
 
 pub fn move_game_keys(from: &str, to: &str) {
@@ -504,13 +504,13 @@ mod tests {
         let bridge = BTreeSet::from([0x69]);
         let mut keys = Keys { taken: BTreeMap::from([("m:1/1/3".to_string(), 0x68)]), ..Keys::read(Some(path.clone())) };
         assert_eq!(keys.game_room("m:1", &bridge), usize::from(KEYS) - 2);
-        let taken = keys.take_game_keys("m:1", &BTreeSet::from([2, 5]), &GameKeys::new(), &bridge);
+        let taken = keys.take_game_keys("m:1", &BTreeSet::from([2, 5]), &bridge);
         assert_eq!(taken, BTreeMap::from([(2, 0x6a), (5, 0x6b)]));
         assert_eq!(keys.game_room("m:1", &bridge), usize::from(KEYS) - 2);
         assert_eq!(keys.game_room("m:2", &bridge), usize::from(KEYS) - 4);
         let mut keys = Keys::read(Some(path.clone()));
         assert_eq!(keys.game_keys(), BTreeMap::from([("m:1".to_string(), taken)]));
-        assert_eq!(keys.take_game_keys("m:1", &BTreeSet::from([5, 6]), &GameKeys::new(), &bridge), BTreeMap::from([(5, 0x6b), (6, 0x6c)]));
+        assert_eq!(keys.take_game_keys("m:1", &BTreeSet::from([5, 6]), &bridge), BTreeMap::from([(5, 0x6b), (6, 0x6c)]));
         keys.keep_game_keys("m:1", &BTreeSet::from([5]));
         assert_eq!(keys.game_keys()["m:1"], BTreeMap::from([(5, 0x6b)]));
         keys.keep_game_keys("m:1", &BTreeSet::new());
@@ -522,7 +522,7 @@ mod tests {
     #[test]
     fn a_game_gets_no_more_keys_than_are_free() {
         let rows: BTreeSet<usize> = (2..16).collect();
-        let taken = Keys::read(None).take_game_keys("m:1", &rows, &GameKeys::new(), &BTreeSet::new());
+        let taken = Keys::read(None).take_game_keys("m:1", &rows, &BTreeSet::new());
         assert_eq!(taken.keys().copied().collect::<Vec<_>>(), (2..2 + usize::from(KEYS)).collect::<Vec<_>>());
     }
 
@@ -535,24 +535,20 @@ mod tests {
         let in_use = BTreeSet::from([0x68, 0x6a]);
         let mut keys = Keys::read(None);
         assert_eq!(keys.game_room("m:1", &in_use), usize::from(KEYS) - 2);
-        assert_eq!(keys.take_game_keys("m:1", &BTreeSet::from([2, 5]), &GameKeys::new(), &in_use), BTreeMap::from([(2, 0x69), (5, 0x6b)]));
+        assert_eq!(keys.take_game_keys("m:1", &BTreeSet::from([2, 5]), &in_use), BTreeMap::from([(2, 0x69), (5, 0x6b)]));
     }
 
     #[test]
-    fn one_mouse_on_two_connections_shares_its_keys_and_each_plays_once() {
+    fn a_mouse_on_another_connection_brings_its_keys_and_each_plays_once() {
         let mut keys = Keys::read(None);
-        let first = keys.take_game_keys("radio", &BTreeSet::from([2, 5]), &GameKeys::new(), &BTreeSet::new());
-        let shared = BTreeMap::from([(2, first[&2])]);
-        assert_eq!(keys.take_game_keys("cable", &BTreeSet::from([2]), &shared, &BTreeSet::new()), shared);
+        let first = keys.take_game_keys("radio", &BTreeSet::from([2, 5]), &BTreeSet::new());
         let body = super::super::TakeoverMacro { mode: super::super::player::Mode::Hold, ..Default::default() };
         let playing = |device: &str| BTreeMap::from([(device.to_string(), BTreeMap::from([(2, body.clone())]))]);
-        for device in ["radio", "cable"] {
-            let armed = armed(keys.game_keys(), &playing(device));
-            assert_eq!(armed[device][&0x68], body);
-            assert_eq!(armed.values().filter(|macros| macros.contains_key(&0x68)).count(), 1);
-        }
+        assert_eq!(armed(keys.game_keys(), &playing("radio"))["radio"][&0x68], body);
         keys.move_game_keys("radio", "cable");
         assert_eq!(keys.game_keys(), BTreeMap::from([("cable".to_string(), first)]));
+        let armed = armed(keys.game_keys(), &playing("cable"));
+        assert_eq!((armed.len(), &armed["cable"][&0x68]), (1, &body));
     }
 
     #[test]

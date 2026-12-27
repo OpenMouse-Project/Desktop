@@ -41,7 +41,13 @@ pub struct GameProfile {
     pub auto_apply: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub focus_only: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
 }
+
+pub const HOME_MODE: &str = "logi.stored.mode";
+pub const STORED_DPI: &str = "logi.stored.dpi";
+pub const STORED_RATE: &str = "logi.stored.rate";
 
 impl GameProfile {
     /// True if the profile overrides at least one setting.
@@ -62,7 +68,23 @@ impl GameProfile {
 
     pub fn take_stored_buttons(&mut self) -> GameProfile {
         let ids: Vec<String> = self.controls.keys().filter(|id| ["logi.button.", "logi.stored."].iter().any(|kind| id.starts_with(kind))).cloned().collect();
-        GameProfile { controls: ids.iter().filter_map(|id| self.controls.remove_entry(id)).collect(), ..Default::default() }
+        let mut controls: BTreeMap<String, Value> = ids.iter().filter_map(|id| self.controls.remove_entry(id)).collect();
+        if self.has_device_overrides() {
+            self.controls.extend(controls.remove_entry(HOME_MODE));
+        }
+        GameProfile { controls, unit: self.unit.clone(), ..Default::default() }
+    }
+
+    pub fn stored_settings(&self) -> bool {
+        [STORED_DPI, STORED_RATE].iter().any(|id| self.controls.contains_key(*id))
+    }
+
+    pub fn stored_records(&self) -> bool {
+        self.stored_settings() || self.controls.keys().any(|id| id.starts_with("logi.button."))
+    }
+
+    pub fn live_settings(&self) -> bool {
+        self.dpi.is_some() || self.dpi_y.is_some() || self.polling.is_some() || self.lod.is_some()
     }
 
     pub fn is_meaningful(&self) -> bool {
@@ -267,6 +289,7 @@ impl GameProfile {
         }
         self.lighting = self.lighting.or_else(|| other.lighting.clone());
         self.pointer_speed = self.pointer_speed.or(other.pointer_speed);
+        self.unit = self.unit.or_else(|| other.unit.clone());
         self
     }
 }
@@ -352,6 +375,19 @@ mod tests {
         assert_eq!(buttons.controls.keys().collect::<Vec<_>>(), ["logi.button.primary.5"]);
         assert_eq!((buttons.dpi, restore.dpi), (None, Some(800.0)));
         assert_eq!(restore.controls.keys().collect::<Vec<_>>(), ["perf.motionSync"]);
+    }
+
+    #[test]
+    fn a_mouse_that_still_gets_a_live_setting_back_goes_home_with_it() {
+        let both = [(super::HOME_MODE.to_string(), json!("Onboard")), (super::STORED_DPI.to_string(), json!({ "sector": 1 }))];
+        let mut live = GameProfile { dpi: Some(800.0), controls: both.clone().into(), unit: Some("A".into()), ..Default::default() };
+        let stored = live.take_stored_buttons();
+        assert_eq!((stored.controls.len(), stored.stored_settings(), stored.unit.as_deref()), (1, true, Some("A")));
+        assert_eq!(live.controls.keys().collect::<Vec<_>>(), [super::HOME_MODE]);
+        let mut only = GameProfile { controls: both.into(), ..Default::default() };
+        assert_eq!(only.take_stored_buttons().controls.len(), 2);
+        assert!(!only.is_meaningful());
+        assert!(!GameProfile { unit: Some("A".into()), ..Default::default() }.is_meaningful());
     }
     #[test]
     fn a_focus_only_profile_holds_only_while_its_game_is_in_front() {

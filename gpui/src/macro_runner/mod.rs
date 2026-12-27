@@ -215,6 +215,7 @@ struct Shared {
     store: MacroStore,
     game: BTreeMap<String, Macros>,
     hosts: BTreeSet<String>,
+    keyed: BTreeSet<String>,
     woke: BTreeSet<String>,
     active: Vec<String>,
     quit: bool,
@@ -285,7 +286,7 @@ fn plan_for(macros: &Macros, from_host: bool) -> Plan {
 
 impl MacroRunner {
     pub fn start(link: Arc<dyn Link>, store: MacroStore) -> Self {
-        let shared = Arc::new(Mutex::new(Shared { store, game: BTreeMap::new(), hosts: BTreeSet::new(), woke: BTreeSet::new(), active: Vec::new(), quit: false }));
+        let shared = Arc::new(Mutex::new(Shared { store, game: BTreeMap::new(), hosts: BTreeSet::new(), keyed: BTreeSet::new(), woke: BTreeSet::new(), active: Vec::new(), quit: false }));
         let wake = Arc::new(std::sync::Condvar::new());
         let (tx, rx) = mpsc::channel();
         let player = {
@@ -323,10 +324,15 @@ impl MacroRunner {
     }
 
     pub fn set_all_game_macros(&self, all: BTreeMap<String, Macros>, hosts: BTreeSet<String>) {
+        self.set_games(all, hosts, BTreeSet::new());
+    }
+
+    pub fn set_games(&self, all: BTreeMap<String, Macros>, hosts: BTreeSet<String>, keyed: BTreeSet<String>) {
         {
             let mut shared = lock(&self.shared);
             shared.game = all.into_iter().filter(|(_, m)| !m.is_empty()).collect();
             shared.hosts = hosts;
+            shared.keyed = keyed;
         }
         let _ = lock(&self.tx).send(Msg::Changed);
     }
@@ -338,6 +344,12 @@ impl MacroRunner {
 
     pub fn device_macros(&self, device: &str) -> Macros {
         lock(&self.shared).store.get(device)
+    }
+
+    pub fn host_macros(&self, device: &str) -> Macros {
+        let mut macros = self.device_macros(device);
+        macros.retain(|control, _| HOST_BUTTONS.contains(control));
+        macros
     }
 
     pub fn shutdown(&self) {
@@ -444,7 +456,11 @@ fn play(
                 {
                     let shared = lock(&shared);
                     for device in shared.store.devices() {
-                        wanted.entry(device.clone()).or_default().0 = shared.store.get(device);
+                        let mut own = shared.store.get(device);
+                        own.retain(|control, _| !shared.keyed.contains(device) || !HOST_BUTTONS.contains(control));
+                        if !own.is_empty() {
+                            wanted.entry(device.clone()).or_default().0 = own;
+                        }
                     }
                     for (device, macros) in &shared.game {
                         wanted.entry(device.clone()).or_default().0.extend(macros.clone());
@@ -588,21 +604,31 @@ impl Link for HidLink {
 
 static RUNNER: OnceLock<MacroRunner> = OnceLock::new();
 static HID: OnceLock<crate::hid::HidService> = OnceLock::new();
+static ROUTES: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
+
+pub fn set_routes(routes: BTreeMap<String, String>) {
+    *lock(&ROUTES) = routes;
+}
 
 fn give_buttons_back() {
     let Some(hid) = HID.get() else { return };
-    for device in triggers::game_keys().into_keys() {
-        let Some(mut restore) = crate::profiles::restores().remove(&device) else { continue };
-        let buttons = restore.take_stored_buttons();
-        if !buttons.has_device_overrides() {
+    let keys = triggers::game_keys();
+    for (device, mut restore) in crate::profiles::restores() {
+        if !keys.contains_key(&device) && !restore.stored_settings() {
             continue;
         }
-        match futures::executor::block_on(hid.apply_profile(&device, buttons.to_js())) {
-            Ok(Ok(_)) => {
-                crate::profiles::set_restore(&device, restore.is_meaningful().then_some(restore));
-                triggers::keep_game_keys(&device, &BTreeSet::new());
+        let stored = restore.take_stored_buttons();
+        let route = lock(&ROUTES).get(&device).cloned();
+        let back = route.into_iter().chain([device.clone()]).any(|way| {
+            let done = futures::executor::block_on(hid.apply_profile(&way, stored.to_js()));
+            if !matches!(done, Ok(Ok(_))) {
+                crate::logging::log(&format!("[macros] {device} did not take its buttons back through {way}: {done:?}"));
             }
-            other => crate::logging::log(&format!("[macros] {device} keeps its game buttons until the app starts again: {other:?}")),
+            matches!(done, Ok(Ok(_)))
+        });
+        if back {
+            crate::profiles::set_restore(&device, restore.is_meaningful().then_some(restore));
+            triggers::keep_game_keys(&device, &BTreeSet::new());
         }
     }
 }
@@ -887,6 +913,23 @@ mod tests {
         link.press("m", 0x00c3, true);
         assert!(wait_for(|| !link.sent().is_empty()));
         assert_eq!(link.sent()[0], A);
+        runner.shutdown();
+    }
+
+    #[test]
+    fn a_mouse_whose_buttons_moved_to_spare_keys_is_handed_back_until_the_game_ends() {
+        let (link, runner) = runner();
+        runner.set_device_macro("m", 0x08, Some(tap("A", Mode::Once)));
+        assert!(wait_for(|| link.log() == ["sync m [] [8]"]), "{:?}", link.log());
+        let keyed = || BTreeSet::from(["m".to_string()]);
+        runner.set_games(BTreeMap::new(), BTreeSet::new(), keyed());
+        assert!(wait_for(|| link.log().last().is_some_and(|l| l == "stop m")), "{:?}", link.log());
+        assert_eq!(runner.host_macros("m").len(), 1);
+        runner.set_all_game_macros(BTreeMap::new(), BTreeSet::new());
+        assert!(wait_for(|| link.log() == ["sync m [] [8]", "stop m", "sync m [] [8]"]), "{:?}", link.log());
+        runner.set_device_macro("m", 0x00c3, Some(tap("B", Mode::Once)));
+        runner.set_games(BTreeMap::new(), BTreeSet::new(), keyed());
+        assert!(wait_for(|| link.log().last().is_some_and(|l| l == "sync m [195] []")), "{:?}", link.log());
         runner.shutdown();
     }
 
