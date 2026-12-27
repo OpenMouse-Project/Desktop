@@ -22,7 +22,7 @@ import { Takeover, type TakeoverClient, type TakeoverPlan } from "./logitech-tak
 import { LOGITECH_BUTTON_ACTIONS, factoryDirectoryForFormat } from "@openmouse/protocol/drivers/logitech/onboard-profiles";
 import { LOGITECH_COMMANDS, commandFor } from "./lib/logitech-commands";
 import { applyGameProfile } from "./lib/game-profiles";
-import { currentStage, isStoredButton, isStoredSetting, liveSettings, runsOnboard, takeHomeMode, unitOf, writeStoredProfile } from "./logitech-buttons";
+import { currentStage, isStoredButton, isStoredSetting, liveSettings, runsOnboard, sameMouse, takeHomeMode, unitOf, withoutLiftOff, writeStoredProfile } from "./logitech-buttons";
 import { applyX11DpiEdits, type X11DpiEdits } from "./native-hid/write";
 
 /** Controls the batched X11 edit in write.ts can carry in one report write. */
@@ -658,7 +658,11 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
           errors.push(`DPI settings: ${error instanceof Error ? error.message : String(error)}`);
         }
       }
-      const stored = rest.filter(([id]) => isStoredButton(id) || isStoredSetting(id));
+      let stored = rest.filter(([id]) => isStoredButton(id) || isStoredSetting(id));
+      if ((status.supportedLiftOffDistances as unknown[] | undefined)?.length === 0 && stored.some(([, value]: [string, any]) => value?.lod !== undefined)) {
+        stored = withoutLiftOff(stored);
+        (profile.stayOnboard ? skipped : errors).push("This mouse has no lift-off distance setting.");
+      }
       if (stored.length > 0) {
         const done = await withLogitechClient(candidate.info, "set buttons", async (client: any) => {
           if (leaving && !profile.leaving) throw new Error("OpenMouse is closing.");
@@ -708,6 +712,7 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
     if (homeMode && candidate.info.vendorId === 0x046d) {
       try {
         await withLogitechClient(candidate.info, "setOnboardMode", async (client: any) => {
+          await sameMouse(client, profile.unit);
           if (!(await runsOnboard(client)).onboard) await client.setOnboardMode("Onboard");
         });
         liveStatus().deviceMode = "Onboard";

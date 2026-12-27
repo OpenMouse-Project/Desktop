@@ -43,6 +43,14 @@ const usedSlots = (bytes: Uint8Array, formatId: number): number[] => {
   return [0, 1, 2, 3, 4].filter((slot) => speed(slot) !== 0 && speed(slot) !== 0xffff);
 };
 
+export function withoutLiftOff(entries: [string, unknown][]): [string, unknown][] {
+  return entries.flatMap(([id, value]: [string, any]): [string, unknown][] => {
+    if (value?.lod === undefined) return [[id, value]];
+    const { lod, ...rest } = value;
+    return isEdit(rest) ? [[id, rest]] : [];
+  });
+}
+
 export function liveSettings(entries: [string, unknown][]): Record<string, unknown> {
   const live: Record<string, unknown> = {};
   for (const [, value] of entries as [string, any][]) {
@@ -56,6 +64,11 @@ export function liveSettings(entries: [string, unknown][]): Record<string, unkno
 export async function unitOf(client: any): Promise<string | null> {
   const { index } = await client.getFeature(FIRMWARE);
   return (await client.readIdentity(index)).unitId;
+}
+
+export async function sameMouse(client: any, unit?: string): Promise<void> {
+  const answers = unit ? await unitOf(client) : null;
+  if (answers && answers !== unit) throw new Error("Another mouse answers here now.");
 }
 
 export async function currentStage(client: any): Promise<number | undefined> {
@@ -234,8 +247,7 @@ async function writeWithSettings(client: any, sector: number, changes: Change[],
 }
 
 export async function writeStoredProfile(client: any, entries: [string, unknown][], unit?: string): Promise<Outcome> {
-  const answers = unit ? await unitOf(client) : null;
-  if (answers && answers !== unit) throw new Error("Another mouse answers here now.");
+  await sameMouse(client, unit);
   const out: Outcome = { failed: new Map(), skipped: new Map(), applied: {} };
   const sectors = new Map<number | undefined, Change[]>();
   const settings = new Map<number | undefined, [string, any][]>();

@@ -386,6 +386,7 @@ mod tests {
         let mut live = GameProfile { dpi: Some(800.0), controls: both.clone().into(), unit: Some("A".into()), ..Default::default() };
         let stored = live.take_stored_buttons();
         assert_eq!((stored.controls.len(), stored.stored_settings(), stored.unit.as_deref()), (1, true, Some("A")));
+        assert_eq!(stored.to_js()["unit"], json!("A"));
         assert_eq!(live.controls.keys().collect::<Vec<_>>(), [super::HOME_MODE]);
         let mut only = GameProfile { controls: both.into(), ..Default::default() };
         assert_eq!(only.take_stored_buttons().controls.len(), 2);
