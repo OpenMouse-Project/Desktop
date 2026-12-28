@@ -1100,18 +1100,21 @@ impl AppView {
         }
     }
 
-    pub(super) fn check_low_battery_alerts(&mut self, cx: &mut Context<Self>) {
-        let threshold = self.settings.low_battery_threshold;
-        let readings: Vec<(String, String, u8, bool, bool)> = self
-            .devices
+    fn fresh_levels(&self) -> Vec<(String, String, u8, bool, bool)> {
+        self.devices
             .tiles
             .iter()
             .filter_map(|t| {
                 let TileStatus::Connected(r) = &t.status else { return None };
-                let percent = r.battery?.round().clamp(0.0, 100.0) as u8;
+                let percent = r.battery.filter(|_| !r.level_due)?.round().clamp(0.0, 100.0) as u8;
                 Some((t.key.clone(), t.name.clone(), percent, r.charging, r.full))
             })
-            .collect();
+            .collect()
+    }
+
+    pub(super) fn check_low_battery_alerts(&mut self, cx: &mut Context<Self>) {
+        let threshold = self.settings.low_battery_threshold;
+        let readings = self.fresh_levels();
         if !self.settings.low_battery_alert {
             self.battery.reset_alerts();
         }
@@ -1220,7 +1223,7 @@ impl AppView {
                 continue;
             }
 
-            let low_battery = !r.charging && percent <= threshold;
+            let low_battery = r.is_low(threshold);
 
             if low_battery {
                 if let Some(target) = pick_rate(saver_hz) {
@@ -1352,7 +1355,7 @@ impl AppView {
         if r.battery.is_none() || (r.charging, r.full) == (charge.charging, charge.full) {
             return false;
         }
-        (r.charging, r.full) = (charge.charging, charge.full);
+        (r.charging, r.full, r.level_due) = (charge.charging, charge.full, true);
         if charge.charging {
             self.battery.note_charging(&charge.key);
         }
@@ -1496,6 +1499,7 @@ impl AppView {
                                 r.battery = readout.battery;
                                 r.charging = readout.charging;
                                 r.full = readout.full;
+                                r.level_due = false;
                                 if keyboard {
                                     if let Some(fresh) = device.tabs.as_ref().and_then(|tabs| {
                                         tabs.advanced
@@ -1584,7 +1588,8 @@ impl AppView {
         .detach();
     }
 
-    pub(super) fn render_battery_graph(&self, key: &str, charging: bool, cx: &mut Context<Self>) -> Div {
+    pub(super) fn render_battery_graph(&self, key: &str, r: &DeviceReadout, cx: &mut Context<Self>) -> Div {
+        let charging = r.charging;
         let fg = cx.theme().foreground;
         let muted = cx.theme().muted_foreground;
         let accent = cx.theme().primary;
@@ -1725,9 +1730,7 @@ impl AppView {
         let insights = compute_battery_insights(&full_samples, now, latest_level, charging);
         let is_low = !charging
             && latest_level.is_some_and(|pct| pct <= f64::from(low_threshold));
-        let is_full = (charging && latest_level.is_some_and(|pct| pct >= 99.5))
-            || self.connected_battery_devices().iter().any(|(k, r)| k == key && r.full)
-            || full_samples.last().is_some_and(|s| s.full);
+        let is_full = r.is_full(latest_level);
 
         let primary_stat: Option<Div> = if charging || is_full {
             if is_full {
@@ -2155,11 +2158,34 @@ mod tests {
         assert!(due.try_recv().is_err());
         assert!(view.take_charge(&charge(key, false, true)));
         assert_eq!((shown(&view), due.try_recv().ok().as_deref()), ((Some(60.0), false, true), Some(key)));
+        assert!(view.fresh_levels().is_empty());
+        view.devices.tiles[0].status = status("Full", Some(100));
+        let [(_, _, percent, charging, full)] = view.fresh_levels().try_into().unwrap();
+        assert!(view.battery.should_alert_full(key, percent, charging, full));
         for unread in [status("Unknown", None), TileStatus::Idle] {
             view.devices.tiles[0].status = unread;
             assert!(!view.take_charge(&charge(key, true, false)));
         }
         assert!(due.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_level_from_before_the_charge_says_neither_low_nor_full() {
+        use super::super::DeviceReadout;
+        let read = |state: &str, percent: u8| {
+            let status = serde_json::json!({ "brand": "Logitech", "batteryState": state, "batteryPercent": percent });
+            DeviceReadout::from_status(&status, None, Default::default())
+        };
+        let mut lifted = read("Discharging", 15);
+        assert!(lifted.is_low(20) && !lifted.is_low(14));
+        lifted.level_due = true;
+        assert!(!lifted.is_low(20));
+        let mut docked = read("Charging", 100);
+        assert!(docked.is_full(Some(100.0)) && !docked.is_full(Some(98.0)));
+        docked.level_due = true;
+        assert!(!docked.is_full(Some(100.0)));
+        assert!(read("Full", 100).is_full(None));
+        assert!(!read("Discharging", 100).is_full(Some(100.0)));
     }
 
     const T0: u64 = 1_800_000_000;

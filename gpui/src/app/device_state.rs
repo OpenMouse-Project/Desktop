@@ -210,6 +210,7 @@ pub(super) struct DeviceReadout {
     pub(super) battery: Option<f64>,
     pub(super) charging: bool,
     pub(super) full: bool,
+    pub(super) level_due: bool,
     pub(super) dpi: Option<f64>,
     pub(super) polling_hz: Option<f64>,
     pub(super) connection: Option<String>,
@@ -227,6 +228,14 @@ pub(super) struct DeviceReadout {
 }
 
 impl DeviceReadout {
+    pub(super) fn is_low(&self, threshold: u8) -> bool {
+        !self.charging && !self.level_due && self.battery.is_some_and(|level| level.round() <= f64::from(threshold))
+    }
+
+    pub(super) fn is_full(&self, latest: Option<f64>) -> bool {
+        self.full || self.charging && !self.level_due && latest.is_some_and(|level| level >= 99.5)
+    }
+
     pub(super) fn status_banner_text(&self) -> Option<String> {
         if let Some(note) = self.status_note.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             return Some(crate::i18n::lookup(note).map(str::to_string).unwrap_or_else(|| note.to_string()));
@@ -296,6 +305,7 @@ impl DeviceReadout {
             battery: num("batteryPercent"),
             charging: battery_state.starts_with("Charging") || battery_state == "Almost full",
             full: battery_state == "Full",
+            level_due: false,
             dpi: num("dpi"),
             polling_hz: num("pollingRateHz"),
             connection: s.get("connectionType").and_then(|v| v.as_str()).map(str::to_string),
