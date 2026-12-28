@@ -2,6 +2,7 @@ use super::controls::{BUTTON_DEFAULTS, BUTTON_NAMES};
 use super::*;
 
 const HEIGHT: f32 = 380.0;
+const SIDE_HEIGHT: f32 = 340.0;
 const LABEL_WIDTH: f32 = 120.0;
 const DOT: f32 = 24.0;
 const INSET: f32 = 0.14;
@@ -12,6 +13,7 @@ type Labels = &'static [(usize, Side, f32)];
 pub(super) type MacroOffer = Option<(crate::hid::MacroPanel, i64, String)>;
 
 pub(super) struct ButtonMap {
+    height: f32,
     aspect: f32,
     inset: bool,
     points: Points,
@@ -98,8 +100,18 @@ pub(super) struct MapButton {
     pub(super) offer: MacroOffer,
 }
 
+fn art_name(path: &std::path::Path) -> Option<&str> {
+    path.file_stem()?.to_str()?.split('@').next()
+}
+
+pub(super) fn side_view(stock_art: &std::path::Path) -> Option<crate::hid::DeviceArt> {
+    let name = art_name(stock_art).filter(|name| matches!(*name, "logitech-g502-x" | "logitech-g502-x-plus"))?;
+    let filename = format!("{name}-side.png");
+    Some(crate::hid::DeviceArt { url: format!("https://img.openmouse.app/{filename}"), filename, art: None, fallbacks: Vec::new() })
+}
+
 pub(super) fn map_for(path: &std::path::Path) -> Option<ButtonMap> {
-    let name = path.file_stem()?.to_str()?.split('@').next()?;
+    let name = art_name(path)?;
     let (aspect, inset, points): (f32, bool, Points) = match name {
         "logitech-pro-x3-superstrike" => (2500.0 / 2160.0, false, &[(0, 0.43, 0.3), (1, 0.575, 0.3), (2, 0.5, 0.272), (3, 0.351, 0.544), (4, 0.3475, 0.399)]),
         "logitech-pro-x2-superstrike" => (4886.0 / 2748.0, false, &[(0, 0.445, 0.302), (1, 0.55, 0.302), (2, 0.5015, 0.293), (3, 0.404, 0.533), (4, 0.4015, 0.4)]),
@@ -124,6 +136,7 @@ pub(super) fn map_for(path: &std::path::Path) -> Option<ButtonMap> {
             true,
             &[(0, 0.42, 0.15), (1, 0.655, 0.15), (2, 0.538, 0.283), (6, 0.462, 0.283), (7, 0.614, 0.283), (8, 0.541, 0.47), (9, 0.35, 0.225), (10, 0.335, 0.39)],
         ),
+        "logitech-g502-x-side" | "logitech-g502-x-plus-side" => (1.0, false, &[(3, 0.55, 0.625), (4, 0.42, 0.385), (5, 0.52, 0.475)]),
         "logitech-g903" => (1.0, true, &[(0, 0.378, 0.216), (1, 0.622, 0.216), (2, 0.497, 0.23)]),
         _ => return None,
     };
@@ -146,9 +159,11 @@ pub(super) fn map_for(path: &std::path::Path) -> Option<ButtonMap> {
             (7, Side::Right, 146.0),
             (8, Side::Right, 214.0),
         ],
+        "logitech-g502-x-side" | "logitech-g502-x-plus-side" => &[(4, Side::Left, 112.0), (5, Side::Left, 0.475 * SIDE_HEIGHT)],
         _ => &[],
     };
-    Some(ButtonMap { aspect, inset, points, labels })
+    let height = if name.ends_with("-side") { SIDE_HEIGHT } else { HEIGHT };
+    Some(ButtonMap { height, aspect, inset, points, labels })
 }
 
 impl ButtonMap {
@@ -157,11 +172,11 @@ impl ButtonMap {
     }
 
     fn art_top(&self) -> f32 {
-        if self.inset { INSET * HEIGHT } else { 0.0 }
+        if self.inset { INSET * self.height } else { 0.0 }
     }
 
     fn art_height(&self) -> f32 {
-        HEIGHT - self.art_top()
+        self.height - self.art_top()
     }
 
     fn place(&self, n: usize) -> Option<(f32, f32, Side, f32)> {
@@ -194,14 +209,11 @@ impl AppView {
         StoredButtons::of(shown.filter(|name| !name.is_empty()).or(known).unwrap_or_default())
     }
 
-    pub(super) fn open_button_map(&self) -> Option<(std::path::PathBuf, ButtonMap)> {
-        let key = match self.editing_profile() {
-            Some((_, device)) => device,
-            None => self.devices.open.clone()?,
-        };
-        let path = self.devices.tiles.iter().find(|t| t.key == key)?.stock_art.clone()?;
-        let map = map_for(&path)?;
-        Some((path, map))
+    pub(super) fn open_button_maps(&self) -> Vec<(std::path::PathBuf, ButtonMap)> {
+        let key = self.editing_profile().map(|(_, device)| device).or_else(|| self.devices.open.clone());
+        let tile = key.and_then(|key| self.devices.tiles.iter().find(|t| t.key == key));
+        let art = tile.map(|t| [&t.stock_art, &t.side_art]);
+        art.into_iter().flatten().flatten().filter_map(|path| Some((path.clone(), map_for(path)?))).collect()
     }
 
     pub(super) fn pick_button(&mut self, n: usize, gshift: bool, offer: MacroOffer, cx: &mut Context<Self>) {
@@ -221,7 +233,7 @@ impl AppView {
         let (surface, edge) = (cx.theme().background, cx.theme().border);
         let hover = Hsla { a: 0.06, ..fg };
         let (art_w, art_h) = (map.art_height() * map.aspect, map.art_height());
-        let mut canvas = div().relative().w_full().h(px(HEIGHT)).overflow_hidden().child(
+        let mut canvas = div().relative().w_full().h(px(map.height)).overflow_hidden().child(
             img(path)
                 .absolute()
                 .top(px(map.art_top()))
@@ -314,7 +326,7 @@ fn slope(from: (f32, f32), to: (f32, f32), color: Hsla) -> impl IntoElement {
 
 #[cfg(test)]
 mod tests {
-    use super::{DOT, Side, StoredButtons, map_for};
+    use super::{DOT, Side, StoredButtons, map_for, side_view};
     use std::path::Path;
 
     #[test]
@@ -332,6 +344,24 @@ mod tests {
             }
             assert_eq!(places.iter().filter(|(_, p)| p.2 == Side::Right).map(|(n, _)| *n).collect::<Vec<_>>(), [1, 7, 8]);
         }
+    }
+
+    #[test]
+    fn the_side_view_of_the_g502_x_marks_the_buttons_hidden_from_above() {
+        for art in ["logitech-g502-x.png", "logitech-g502-x-plus@768p.png"] {
+            let side = side_view(Path::new(art)).unwrap();
+            assert_eq!(side.url, format!("https://img.openmouse.app/{}", side.filename));
+            let (top, map) = (map_for(Path::new(art)).unwrap(), map_for(Path::new(&side.filename)).unwrap());
+            let marked: Vec<usize> = (0..16).filter(|n| map.marks(*n)).collect();
+            assert_eq!(marked, [3, 4, 5], "{art}");
+            assert!((0..11).all(|n| top.marks(n) != map.marks(n)));
+            let [back, shift, forward] = [3, 4, 5].map(|n| map.place(n).unwrap());
+            assert!([back, shift, forward].iter().all(|place| place.2 == Side::Left));
+            assert!(shift.3 + 44.0 <= forward.3 && forward.3 + 44.0 <= back.3);
+            assert!(shift.1 + DOT / 2.0 < forward.3 && (shift.0 - forward.0).hypot(shift.1 - forward.1) >= DOT);
+        }
+        assert!(side_view(Path::new("logitech-g502.png")).is_none());
+        assert!(side_view(Path::new("logitech-g502-x-side.png")).is_none());
     }
 
     #[test]

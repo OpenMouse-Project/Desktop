@@ -1202,6 +1202,7 @@ mod tests {
             display_brand: "Logitech".into(),
             art: None,
             stock_art: None,
+            side_art: None,
             status: super::TileStatus::Connected(super::DeviceReadout::from_status(&status, None, Default::default())),
         }];
         view.devices.open = Some("046d:c54f".into());

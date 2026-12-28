@@ -274,6 +274,7 @@ impl AppView {
             return;
         };
         let key = key.to_string();
+        let side = super::button_map::side_view(&path);
         let _ = view.update(cx, |v: &mut Self, cx| {
             let custom = v
                 .settings
@@ -286,6 +287,14 @@ impl AppView {
                 if !custom {
                     tile.art = Some(LoadedArt { path, placement });
                 }
+                cx.notify();
+            }
+        });
+        let Some(side) = side else { return };
+        let Some(path) = cx.background_executor().spawn(async move { side.fetch() }).await else { return };
+        let _ = view.update(cx, |v: &mut Self, cx| {
+            if let Some(tile) = v.devices.tiles.iter_mut().find(|t| t.key == key) {
+                tile.side_art = Some(path);
                 cx.notify();
             }
         });

@@ -583,8 +583,8 @@ impl AppView {
             );
         // Macros and the button picture work on the standard layer only.
         let button_macros = self.button_macro_spec(r).filter(|_| !gshift);
-        let map = self.open_button_map().filter(|_| r.onboard_profiles_writable && !gshift);
-        let mut marked: Vec<super::button_map::MapButton> = Vec::new();
+        let maps = if r.onboard_profiles_writable && !gshift { self.open_button_maps() } else { Vec::new() };
+        let mut marked: Vec<Vec<super::button_map::MapButton>> = maps.iter().map(|_| Vec::new()).collect();
         let mut rows: Vec<AnyElement> = Vec::new();
         let mut shown_order: Vec<(usize, &String)> = currents.iter().enumerate().collect();
         shown_order.sort_by_key(|(n, _)| buttons.printed(*n));
@@ -603,8 +603,8 @@ impl AppView {
                 Some((spec, target, _)) => self.macro_label(spec, *target),
                 None => shown,
             };
-            if map.as_ref().is_some_and(|(_, map)| map.marks(n)) {
-                marked.push(super::button_map::MapButton { n, printed: buttons.printed(n), label, shown, offer });
+            if let Some(at) = maps.iter().position(|(_, map)| map.marks(n)) {
+                marked[at].push(super::button_map::MapButton { n, printed: buttons.printed(n), label, shown, offer });
             } else if r.onboard_profiles_writable {
                 // The whole row opens the button's picker (render_button_modal).
                 let id = format!("{prefix}{n}");
@@ -638,8 +638,8 @@ impl AppView {
                 );
             }
         }
-        if let Some((path, map)) = map.filter(|_| !marked.is_empty()) {
-            card = card.child(self.render_button_map(path, &map, marked, cx));
+        for ((path, map), buttons) in maps.into_iter().zip(marked).filter(|(_, buttons)| !buttons.is_empty()) {
+            card = card.child(self.render_button_map(path, &map, buttons, cx));
         }
         card = card.children(rows);
         if r.onboard_profiles_writable && !gshift {

@@ -2203,6 +2203,7 @@ mod tests {
             display_brand: "Logitech".into(),
             art: None,
             stock_art: None,
+            side_art: None,
             status: super::TileStatus::Idle,
         }];
         view
