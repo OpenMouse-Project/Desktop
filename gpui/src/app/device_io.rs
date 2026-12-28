@@ -1609,11 +1609,13 @@ fn is_all_zones_scope(zone: &str) -> bool {
     zone == super::controls::ALL_ZONES || zone.eq_ignore_ascii_case("All zones")
 }
 
-/// Returns the latest exact pending payload for `(device_key, zone)` plus the
-/// latest pending brightness that actually targets `zone` (either the same
-/// zone, or an all-zones write whose mode is supported by `target_modes`,
-/// matching `writeLighting` and `patch_readout`). Does not leak a single named
-/// zone's brightness into an all-zones edit or onto unrelated named zones.
+/// Returns the latest pending payload that applies to `(device_key, zone)`
+/// plus the latest pending brightness from an applicable write: the same zone,
+/// or an all-zones write whose mode is supported by `target_modes`, matching
+/// `writeLighting` and `patch_readout`. Later writes win over earlier ones, so
+/// a named-zone brightness edit after an all-zones effect change keeps that
+/// effect's mode/colors/speed. Does not leak a single named zone into an
+/// all-zones edit or onto unrelated named zones.
 /// `entries` is in chronological order (in-flight write first, then queued writes).
 fn pending_lighting_for<'a>(
     entries: &[(String, &'a serde_json::Value)],
@@ -1621,26 +1623,31 @@ fn pending_lighting_for<'a>(
     zone: Option<&str>,
     target_modes: &[String],
 ) -> (Option<&'a serde_json::Value>, Option<f64>) {
-    let exact_key = light_pending_key(device_key, zone);
-    let exact = entries.iter().rev().find(|(k, _)| k == &exact_key).map(|(_, v)| *v);
     let target_zone = zone.unwrap_or("");
+    let target_is_all = is_all_zones_scope(target_zone);
     let prefix = format!("{device_key}\n");
+    let applies = |other_zone: &str, val: &serde_json::Value| -> bool {
+        if other_zone == target_zone {
+            return true;
+        }
+        if target_is_all || !is_all_zones_scope(other_zone) {
+            return false;
+        }
+        let pending_mode = val.get("mode").and_then(|v| v.as_str());
+        pending_mode.is_none_or(|m| target_modes.iter().any(|x| x == m))
+    };
+    let pending = entries.iter().rev().find_map(|(k, val)| {
+        let other_zone = k.strip_prefix(&prefix)?;
+        applies(other_zone, val).then_some(*val)
+    });
     let brightness = entries.iter().rev().find_map(|(k, val)| {
         let other_zone = k.strip_prefix(&prefix)?;
-        let targets_zone = if other_zone == target_zone {
-            true
-        } else if is_all_zones_scope(other_zone) {
-            let pending_mode = val.get("mode").and_then(|v| v.as_str());
-            pending_mode.is_none_or(|m| target_modes.iter().any(|x| x == m))
-        } else {
-            false
-        };
-        if !targets_zone {
+        if !applies(other_zone, val) {
             return None;
         }
         val.get("brightness").and_then(|v| v.as_f64())
     });
-    (exact, brightness)
+    (pending, brightness)
 }
 
 fn rekey_in_flight_light(
@@ -1731,6 +1738,38 @@ mod tests {
         assert_eq!(pending_lighting_for(&both, "mouse", Some("front"), &static_modes).1, Some(66.0));
         assert_eq!(pending_lighting_for(&both, "mouse", Some("logo"), &static_modes).1, Some(66.0));
         assert_eq!(pending_lighting_for(&both, "mouse", Some("logo"), &spectrum_only).1, None);
+    }
+
+    #[test]
+    fn pending_all_zones_effect_applies_to_a_later_named_zone_edit() {
+        let static_modes = vec!["Off".to_string(), "Static".to_string()];
+        let all = serde_json::json!({
+            "zone": "*", "mode": "Static", "color": "#0000ff", "color2": null,
+            "speed": null, "brightness": 66,
+        });
+        let entries = vec![(light_pending_key("mouse", Some("*")), &all)];
+        let (pending, brightness) = pending_lighting_for(&entries, "mouse", Some("front"), &static_modes);
+        let pending = pending.expect("all-zones effect applies to the named zone");
+        assert_eq!(pending.get("mode").and_then(|v| v.as_str()), Some("Static"));
+        assert_eq!(pending.get("color").and_then(|v| v.as_str()), Some("#0000ff"));
+        assert_eq!(brightness, Some(66.0));
+
+        let spec: crate::hid::LightingSpec = serde_json::from_str(
+            r##"{"modes":["Off","Static"],"mode":"Spectrum","color":"#ff0000","brightness":100}"##,
+        )
+        .unwrap();
+        let staged = super::LightEdit { brightness: Some(33.0), ..Default::default() };
+        let merged = merge_lighting_payload(Some("front".to_string()), &staged, Some(pending), brightness, &spec);
+        assert_eq!(merged["mode"], "Static");
+        assert_eq!(merged["color"], "#0000ff");
+        assert_eq!(merged["brightness"], 33.0);
+
+        // A named zone's pending effect never leaks back into an all-zones edit.
+        let front = serde_json::json!({ "zone": "front", "mode": "Static", "brightness": 33 });
+        let named_entries = vec![(light_pending_key("mouse", Some("front")), &front)];
+        let (pending, brightness) = pending_lighting_for(&named_entries, "mouse", Some("*"), &static_modes);
+        assert!(pending.is_none());
+        assert_eq!(brightness, None);
     }
 
     #[test]
