@@ -231,7 +231,10 @@ pub(super) struct DeviceReadout {
 impl DeviceReadout {
     pub(super) fn keep_newer_charge(&mut self, shown: &Self, read_since: std::time::Instant) {
         if shown.charge_heard.is_some_and(|heard| heard >= read_since) {
-            (self.charging, self.full, self.level_due, self.charge_heard) = (shown.charging, shown.full, true, shown.charge_heard);
+            (self.charging, self.full, self.level_due, self.charge_heard) = (shown.charging, shown.full, shown.level_due, shown.charge_heard);
+            if !shown.level_due {
+                self.battery = shown.battery;
+            }
         }
     }
 

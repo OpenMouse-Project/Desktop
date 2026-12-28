@@ -339,6 +339,7 @@ impl BatteryLog {
     }
 
     fn note_charging(&mut self, key: &str) {
+        self.alerted.remove(key);
         self.charging.insert(key.to_string());
     }
 
@@ -2185,6 +2186,10 @@ mod tests {
         let mut old = read("Discharging", 15);
         old.keep_newer_charge(&docked, before);
         assert!(old.charging && old.level_due && !old.is_low(20));
+        docked.level_due = false;
+        let mut late = read("Discharging", 15);
+        late.keep_newer_charge(&docked, before);
+        assert!(late.charging && !late.level_due && late.battery == Some(100.0));
         let mut next = read("Discharging", 15);
         next.keep_newer_charge(&docked, before + std::time::Duration::from_millis(1));
         assert!(!next.charging && next.is_low(20));
@@ -2658,6 +2663,10 @@ mod tests {
         assert!(!log.should_alert_full("full-at-start", 100, false, true));
         log.note_charging("charged-unread");
         assert!(log.should_alert_full("charged-unread", 100, false, true));
+        assert!(log.should_alert("lifted-early", 15, false, 20));
+        assert!(!log.should_alert("lifted-early", 15, false, 20));
+        log.note_charging("lifted-early");
+        assert!(log.should_alert("lifted-early", 15, false, 20));
         log.note_charging("taken-off");
         assert!(!log.should_alert_full("taken-off", 97, false, false));
         assert!(!log.should_alert_full("taken-off", 100, false, true));
