@@ -644,7 +644,7 @@ impl AppView {
                 draft.set_lod(lod);
             }
         }
-        if into_profile && matches!(action, "dpi" | "pollingRate" | "liftOff") {
+        if into_profile && selected && matches!(action, "dpi" | "pollingRate" | "liftOff") {
             self.load_onboard_profiles(cx);
         }
     }
@@ -1724,6 +1724,18 @@ mod tests {
         view.devices.selected = 0;
         view.revert_staged();
         assert!(view.devices.queued.is_empty());
+    }
+
+    #[test]
+    fn a_failed_write_only_drops_what_waits_for_its_own_mouse() {
+        use super::{AppView, Queued, Staged};
+        let mut view = AppView::new();
+        for key in ["a", "b"] {
+            let staged = Staged { polling: Some(500), ..Staged::default() };
+            view.queue(Queued::Apply { key: key.into(), staged, light: None });
+        }
+        view.drop_waiting("b");
+        assert!(matches!(view.devices.queued.as_slice(), [Queued::Apply { key, .. }] if key == "a"));
     }
 
     #[test]

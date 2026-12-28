@@ -73,6 +73,10 @@ impl AppView {
         self.devices.queued.push(edit);
     }
 
+    pub(super) fn drop_waiting(&mut self, key: &str) {
+        self.devices.queued.retain(|edit| edit.is_rescue() || edit.target().0 != key);
+    }
+
     /// Writes the oldest waiting edit, once the device is free.
     pub(super) fn next_write(&mut self, cx: &mut Context<Self>) {
         if self.devices.writing.is_some() {
@@ -185,7 +189,7 @@ impl AppView {
         self.devices.dpi_pending = None;
         self.devices.dpi_pending_y = None;
         // Later edits were made expecting this one; writing them could mislead.
-        self.devices.queued.retain(Queued::is_rescue);
+        self.drop_waiting(key);
         self.drop_unsaved();
         let problem = { let p = write_safety::problem(error); crate::i18n::lookup(&p).map(str::to_string).unwrap_or(p) };
         let on_its_page = self.page == Page::Overview && self.devices.open.as_deref() == Some(key);
