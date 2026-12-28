@@ -338,6 +338,10 @@ impl BatteryLog {
         self.alerted.clear();
     }
 
+    fn note_charging(&mut self, key: &str) {
+        self.charging.insert(key.to_string());
+    }
+
     pub(super) fn should_alert_full(&mut self, key: &str, percent: u8, charging: bool, full: bool) -> bool {
         let was_charging = if charging { !self.charging.insert(key.to_string()) } else { self.charging.remove(key) };
         if percent < 95 {
@@ -1349,6 +1353,9 @@ impl AppView {
             return false;
         }
         (r.charging, r.full) = (charge.charging, charge.full);
+        if charge.charging {
+            self.battery.note_charging(&charge.key);
+        }
         crate::logging::log(&format!("[logitech] {} says it is {}", charge.key, match (charge.charging, charge.full) {
             (true, _) => "charging",
             (_, true) => "full",
@@ -1719,6 +1726,7 @@ impl AppView {
         let is_low = !charging
             && latest_level.is_some_and(|pct| pct <= f64::from(low_threshold));
         let is_full = (charging && latest_level.is_some_and(|pct| pct >= 99.5))
+            || self.connected_battery_devices().iter().any(|(k, r)| k == key && r.full)
             || full_samples.last().is_some_and(|s| s.full);
 
         let primary_stat: Option<Div> = if charging || is_full {
@@ -2618,6 +2626,11 @@ mod tests {
         assert!(log.should_alert_full("ends-early", 99, false, true));
         assert!(!log.should_alert_full("ends-early", 100, false, true));
         assert!(!log.should_alert_full("full-at-start", 100, false, true));
+        log.note_charging("charged-unread");
+        assert!(log.should_alert_full("charged-unread", 100, false, true));
+        log.note_charging("taken-off");
+        assert!(!log.should_alert_full("taken-off", 97, false, false));
+        assert!(!log.should_alert_full("taken-off", 100, false, true));
     }
 
     #[test]
