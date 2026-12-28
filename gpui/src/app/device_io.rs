@@ -164,6 +164,9 @@ impl AppView {
             }
             let _ = view.update(cx, |v: &mut Self, cx| {
                 v.reconnect(cx);
+                if let Some(key) = v.idle_profile_mouse() {
+                    v.connect_tile(&key, false, cx);
+                }
                 if let Some(key) = v.devices.wake_connect.take() {
                     let waiting = v.devices.tiles.iter().any(|t| t.key == key && !matches!(t.status, TileStatus::Connected(_) | TileStatus::Connecting));
                     if waiting {
@@ -473,7 +476,14 @@ impl AppView {
     pub(super) fn close_device(&mut self) {
         self.devices.open = None;
         self.devices.write_error = None;
-        self.devices.staged = Staged::default();
+        self.drop_unsaved();
+    }
+
+    pub(super) fn drop_unsaved(&mut self) {
+        let waiting = self.devices.queued.iter().any(|edit| matches!(edit, Queued::Apply { .. }));
+        if self.devices.open.is_none() && !waiting {
+            self.devices.staged = Staged::default();
+        }
     }
 
     pub(super) fn page_error(&self) -> Option<&String> {
@@ -1196,6 +1206,7 @@ impl AppView {
                         v.devices.staged.light = LightEdit::default();
                     }
                 }
+                v.drop_unsaved();
                 match &failure {
                     Some(error) => v.write_failed(&key, error, cx),
                     None => v.saved("Changes", cx),
@@ -1681,5 +1692,22 @@ mod tests {
         view.devices.write_error = Some("no".into());
         view.close_device();
         assert!(view.devices.open.is_none() && view.devices.staged.is_empty() && view.devices.write_error.is_none());
+    }
+
+    #[test]
+    fn changes_waiting_to_be_written_survive_closing_the_mouse() {
+        let mut view = super::AppView::new();
+        view.devices.open = Some("a".into());
+        view.devices.staged.polling = Some(500);
+        view.devices.queued.push(super::Queued::Apply { key: "a".into() });
+        view.close_device();
+        assert_eq!(view.devices.staged.polling, Some(500));
+        view.devices.queued.clear();
+        view.drop_unsaved();
+        assert!(view.devices.staged.is_empty());
+        view.devices.open = Some("a".into());
+        view.devices.staged.polling = Some(500);
+        view.drop_unsaved();
+        assert_eq!(view.devices.staged.polling, Some(500));
     }
 }

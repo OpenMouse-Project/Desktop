@@ -157,7 +157,13 @@ impl AppView {
                     format!("{preset:.0}"),
                     (now - preset).abs() < 0.5,
                     cx,
-                    move |this, cx| this.set_control(id.clone(), serde_json::json!(preset), cx),
+                    move |this, cx| {
+                        if let Some(key) = this.live_key(&id) {
+                            this.control_sliders.remove(&key);
+                            this.slider_live.remove(&key);
+                        }
+                        this.set_control(id.clone(), serde_json::json!(preset), cx)
+                    },
                 ));
             }
             editor = editor.child(h_flex().pl(px(60.)).child(row));

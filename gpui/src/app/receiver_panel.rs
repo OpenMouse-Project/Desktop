@@ -27,8 +27,14 @@ pub(super) struct ReceiverPanel {
     heard: Option<String>,
     /// Receiver pictures by name; `None` while loading or if there is none.
     art: std::collections::HashMap<String, Option<std::path::PathBuf>>,
-    /// The colour picker and the colour it was made for.
-    pub(super) colour: Option<(String, Entity<ColorPickerState>, Subscription)>,
+    pub(super) colour: Option<(ColourSource, Entity<ColorPickerState>, Subscription)>,
+}
+
+#[derive(PartialEq)]
+pub(super) struct ColourSource {
+    game: Option<(String, String)>,
+    device: String,
+    colour: String,
 }
 
 #[derive(Default, Clone, Copy, PartialEq)]
@@ -95,6 +101,7 @@ impl AppView {
         if self.receiver.listen.is_none() {
             self.receiver.listen = Some(cx.focus_handle());
         }
+        let picker_key = key.clone();
         if !self.receiver.art.contains_key(&name) {
             self.receiver.art.insert(name.clone(), None);
             let service = self.hid_service();
@@ -112,10 +119,11 @@ impl AppView {
             self.receiver.colour = None;
             return;
         };
-        if self.receiver.colour.as_ref().is_some_and(|(made_for, ..)| *made_for == colour) {
+        let source = ColourSource { game: self.editing_profile(), device: picker_key, colour };
+        if self.receiver.colour.as_ref().is_some_and(|(made_for, ..)| *made_for == source) {
             return;
         }
-        let start = super::controls::hex_color(&colour);
+        let start = super::controls::hex_color(&source.colour);
         let state = cx.new(|cx| ColorPickerState::new(window, cx).default_value(start));
         let changed = cx.subscribe(&state, |this: &mut Self, _, event: &ColorPickerEvent, cx| {
             let ColorPickerEvent::Change(Some(colour)) = event else { return };
@@ -124,12 +132,12 @@ impl AppView {
             let hex = format!("#{:02x}{:02x}{:02x}", part(rgb.r), part(rgb.g), part(rgb.b));
             if this.editing_profile().is_some() {
                 if let Some((made_for, ..)) = &mut this.receiver.colour {
-                    *made_for = hex.clone();
+                    made_for.colour = hex.clone();
                 }
             }
             this.set_control(COLOUR_ID.to_string(), serde_json::json!(hex), cx);
         });
-        self.receiver.colour = Some((colour, state, changed));
+        self.receiver.colour = Some((source, state, changed));
     }
 
     fn receiver_colour(&self, sections: &[Section]) -> Option<String> {

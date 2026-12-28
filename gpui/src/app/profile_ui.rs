@@ -98,6 +98,7 @@ fn tile_with_profile(tile: &Tile, profile: &crate::profiles::GameProfile) -> Til
     };
     if let Some(dpi) = profile.dpi {
         r.dpi = Some(dpi);
+        r.dpi_y = r.dpi_y.map(|_| dpi);
     }
     if let Some(dpi_y) = profile.dpi_y {
         r.dpi_y = Some(dpi_y);
@@ -292,10 +293,18 @@ impl AppView {
     pub(super) fn follow_profile_target(&mut self) {
         let Some(target) = self.profile_target() else { return };
         self.devices.selected = target;
-        let tile = &self.devices.tiles[target];
-        if self.profile_device.is_none() && matches!(tile.status, TileStatus::Connected(_)) {
-            self.profile_device = Some(tile.key.clone());
+        let tiles = &self.devices.tiles;
+        let wireless = (0..tiles.len()).find(|&i| self.wired_twin(i) == Some(target));
+        let found = !tiles[target].keyboard && matches!(tiles[target].status, TileStatus::Connected(_));
+        if wireless.is_some() || (self.profile_device.is_none() && found) {
+            self.profile_device = Some(tiles[wireless.unwrap_or(target)].key.clone());
         }
+    }
+
+    pub(super) fn idle_profile_mouse(&self) -> Option<String> {
+        let (_, device) = self.editing_profile()?;
+        let tile = self.devices.tiles.iter().find(|t| t.key == device)?;
+        matches!(tile.status, TileStatus::Idle).then_some(device)
     }
 
     pub(super) fn edited_profile(&self) -> Option<crate::profiles::GameProfile> {
@@ -1796,8 +1805,8 @@ impl AppView {
         self.profile_device
             .as_ref()
             .and_then(|key| tiles.iter().position(|t| &t.key == key))
-            .map(|i| if matches!(tiles[i].status, TileStatus::Connected(_)) { i } else { self.wired_twin(i).unwrap_or(i) })
             .or_else(|| tiles.iter().position(|t| matches!(t.status, TileStatus::Connected(_))))
+            .map(|i| self.wired_twin(i).unwrap_or(i))
             .or(if tiles.is_empty() { None } else { Some(0) })
     }
 
@@ -2673,6 +2682,60 @@ mod tests {
         assert_eq!(view.profile_target(), Some(1));
         view.devices.tiles[1].status = TileStatus::Idle;
         assert_eq!(view.profile_target(), Some(2));
+        view.devices.tiles[1] = Tile::test_mouse("receiver", None);
+        let TileStatus::Connected(r) = &mut view.devices.tiles[1].status else { unreachable!() };
+        r.unit_id = Some("1".into());
+        assert_eq!(view.profile_target(), Some(2));
+        view.profile_device = Some("wired".into());
+        view.follow_profile_target();
+        assert_eq!((view.devices.selected, view.profile_device.as_deref()), (2, Some("receiver")));
+        view.devices.tiles.remove(2);
+        assert_eq!(view.profile_target(), Some(1));
+    }
+
+    #[test]
+    fn a_game_profile_does_not_settle_on_a_keyboard() {
+        use super::{AppView, Tile, TileStatus};
+        let mut view = AppView::new();
+        view.devices.tiles = vec![Tile::test_mouse("mouse", None), Tile::test_mouse("keyboard", None)];
+        view.devices.tiles[1].keyboard = true;
+        view.devices.tiles[0].status = TileStatus::Connecting;
+        view.follow_profile_target();
+        assert_eq!((view.devices.selected, view.profile_device.as_deref()), (1, None));
+        view.devices.tiles[0] = Tile::test_mouse("mouse", None);
+        view.follow_profile_target();
+        assert_eq!((view.devices.selected, view.profile_device.as_deref()), (0, Some("mouse")));
+    }
+
+    #[test]
+    fn a_plugged_in_mouse_is_connected_for_its_game_profile() {
+        use super::{AppView, Page, Tile, TileStatus};
+        let mut view = AppView::new();
+        view.devices.tiles = vec![Tile::test_mouse("a", None), Tile::test_mouse("b", None)];
+        view.profile_device = Some("a".into());
+        view.profile_editor = Some("one".into());
+        view.devices.tiles[0].status = TileStatus::Idle;
+        assert_eq!(view.idle_profile_mouse(), None);
+        view.page = Page::Games;
+        assert_eq!(view.idle_profile_mouse().as_deref(), Some("a"));
+        view.devices.tiles[0].status = TileStatus::Failed("asleep".into());
+        assert_eq!(view.idle_profile_mouse(), None);
+    }
+
+    #[test]
+    fn one_dpi_in_a_game_profile_counts_for_both_axes() {
+        use super::{tile_with_profile, Tile, TileStatus};
+        let shown = |own_y: Option<f64>, dpi_y: Option<f64>| {
+            let mut tile = Tile::test_mouse("a", None);
+            let TileStatus::Connected(r) = &mut tile.status else { unreachable!() };
+            (r.dpi, r.dpi_y) = (Some(800.0), own_y);
+            let profile = crate::profiles::GameProfile { dpi: Some(400.0), dpi_y, ..Default::default() };
+            let TileStatus::Connected(r) = tile_with_profile(&tile, &profile).status else { unreachable!() };
+            (r.dpi, r.dpi_y)
+        };
+        assert_eq!(shown(Some(1600.0), None), (Some(400.0), Some(400.0)));
+        assert_eq!(shown(Some(1600.0), Some(900.0)), (Some(400.0), Some(900.0)));
+        assert_eq!(shown(None, None), (Some(400.0), None));
     }
 
     #[test]

@@ -104,11 +104,13 @@ impl AppView {
         // Writes go to the selected device; an edit for another is out of date.
         if self.devices.tiles.get(self.devices.selected).map(|t| t.key.as_str()) != Some(edit.target().0) {
             crate::logging::log("[device] dropped a waiting edit for a device no longer selected");
+            self.drop_unsaved();
             return self.next_write(cx);
         }
         match edit {
             Queued::Setting { action, value, .. } => self.write_setting(action, value, cx),
             Queued::Control { id, value, .. } => self.write_control(id, value, cx),
+            Queued::Apply { .. } if self.devices.staged.is_empty() => self.next_write(cx),
             Queued::Apply { .. } => self.apply_staged(cx),
         }
     }
@@ -442,6 +444,7 @@ impl AppView {
             Pending::ClearProfile { game, device } => {
                 self.profiles.clear(&game, &device);
                 self.profiles.save();
+                self.reset_sliders(&device);
                 self.sync_running_profiles(cx);
             }
         }
