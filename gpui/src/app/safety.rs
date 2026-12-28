@@ -85,7 +85,7 @@ impl AppView {
                 sync |= d.write_rounds.get(&key) == Some(&round) && d.sync_after_read.remove(&key);
             }
             if sync {
-                self.sync_running_profiles(cx);
+                self.resync_profiles(cx);
             }
             return;
         }
@@ -264,7 +264,7 @@ impl AppView {
                     }
                 }
                 if v.devices.sync_after_read.remove(&key) {
-                    v.sync_running_profiles(cx);
+                    v.resync_profiles(cx);
                 }
                 v.next_write(cx);
                 cx.notify();
@@ -438,6 +438,7 @@ impl AppView {
             Pending::ClearProfile { game, device } => {
                 self.profiles.clear(&game, &device);
                 self.profiles.save();
+                self.sync_running_profiles(cx);
             }
         }
     }

@@ -133,6 +133,9 @@ impl AppView {
                 let refreshed = v.follow_wired_twin(cx);
                 v.recheck_battery(&before, &after, refreshed.as_deref());
                 v.close_unplugged_page(&old, cx);
+                for tile in &old {
+                    crate::macro_runner::triggers::mouse_left(&tile.key);
+                }
                 cx.notify();
                 if std::mem::take(&mut v.devices.rescan) {
                     v.scan_devices(cx);
@@ -614,7 +617,8 @@ impl AppView {
                     return;
                 }
                 match result {
-                    Ok(Ok(list)) => {
+                    Ok(Ok(mut list)) => {
+                        v.show_own_buttons(&key, &mut list);
                         v.devices.onboard = Some(list);
                         v.devices.onboard_key = Some(key.clone());
                         if v.stage_seq == v.stage_sent && v.devices.writing.as_deref() != Some("stages") {
@@ -669,7 +673,11 @@ impl AppView {
                         }
                         if !matches!(action, "enable" | "rename") {
                             v.remember_host(&key, "mode", &applied);
-                            v.sync_game_macros(cx);
+                            if action == "mode" {
+                                v.sync_running_profiles(cx);
+                            } else {
+                                v.sync_game_macros(cx);
+                            }
                         }
                         if action == "stages" {
                             v.saved("DPI stages", cx);
@@ -721,10 +729,15 @@ impl AppView {
             return;
         }
         if let Some((gid, dev)) = self.editing_profile() {
+            let control = id.strip_prefix("logi.button.primary.").and_then(|n| n.parse::<u32>().ok()).and_then(|row| 1u16.checked_shl(row));
+            let had_macro = control.filter(|c| self.profile_for(&gid, &dev).is_some_and(|p| p.button_macros.contains_key(c)));
             self.edit_profile(
                 &gid,
                 &dev,
                 |p| {
+                    if let Some(control) = had_macro {
+                        p.button_macros.remove(&control);
+                    }
                     // Writing a `mag.<field>.both` override supersedes per-button overrides for that field.
                     if let Some(prefix) = id.strip_suffix(".both") {
                         if prefix.starts_with("mag.") {
@@ -736,6 +749,10 @@ impl AppView {
                 },
                 cx,
             );
+            if let Some(control) = had_macro {
+                self.library().set_used(&format!("{gid}/{dev}/{control}"), None);
+                self.sync_running_profiles(cx);
+            }
             return;
         }
         if id.starts_with("perf.") && self.blocked_by_profile(cx) {
@@ -1170,7 +1187,7 @@ impl AppView {
             return None;
         }
         let key = &self.devices.tiles.get(self.devices.selected)?.key;
-        self.profile_overrides.iter().find(|o| &o.device == key).map(|o| o.game_name.clone())
+        self.profile_overrides.iter().find(|o| &o.device == key && !o.buttons_only).map(|o| o.game_name.clone())
     }
 
     /// Refuses an edit with a note when [`Self::locked_game`] applies.

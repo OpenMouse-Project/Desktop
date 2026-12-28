@@ -326,6 +326,8 @@ pub struct Controls {
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct OnboardProfiles {
     pub profiles: Vec<OnboardProfile>,
+    #[serde(rename = "unitId", default)]
+    pub unit_id: Option<String>,
     #[serde(default)]
     pub actions: Vec<String>,
     /// Everything a button can be set to (actions, shortcuts, media keys), in
@@ -374,6 +376,8 @@ pub struct OnboardProfile {
     pub dpi_stages: Vec<Value>,
     #[serde(rename = "defaultDpiIndex", default)]
     pub default_dpi_index: Option<u32>,
+    #[serde(rename = "dpiIndex", default)]
+    pub dpi_index: Option<u32>,
     #[serde(rename = "reportRateWireless", default)]
     pub report_rate_wireless: Option<u32>,
     #[serde(rename = "reportRateWired", default)]

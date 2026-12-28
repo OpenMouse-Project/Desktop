@@ -724,7 +724,7 @@ impl AppView {
         let key = self.devices.open.as_ref()?;
         self.lent_to_game.get(key).cloned().or_else(|| {
             let held = crate::profiles::restores().get(key).is_some_and(|p| p.controls.keys().any(|id| id.starts_with(BUTTON_ID)));
-            self.locked_game().filter(|_| held)
+            self.profile_overrides.iter().find(|o| &o.device == key).map(|o| o.game_name.clone()).filter(|_| held)
         })
     }
 
