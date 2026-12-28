@@ -32,7 +32,7 @@ pub(super) struct Confirm {
 pub(super) enum Queued {
     Setting { key: String, action: &'static str, value: Value },
     Control { key: String, id: String, value: Value, rescue: bool },
-    Apply { key: String, staged: Staged },
+    Apply { key: String, staged: Staged, light: Option<Value> },
 }
 
 impl Queued {
@@ -110,7 +110,7 @@ impl AppView {
         match edit {
             Queued::Setting { action, value, .. } => self.write_setting(action, value, cx),
             Queued::Control { id, value, .. } => self.write_control(id, value, cx),
-            Queued::Apply { staged, .. } => self.write_staged(staged, cx),
+            Queued::Apply { staged, light, .. } => self.write_staged(staged, light, cx),
         }
     }
 

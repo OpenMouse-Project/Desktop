@@ -486,6 +486,12 @@ impl AppView {
         self.devices.write_error = None;
     }
 
+    fn drop_repeated_apply(&mut self, written: &str, values: &Staged, lighting: &Option<serde_json::Value>) {
+        self.devices.queued.retain(|edit| {
+            !matches!(edit, Queued::Apply { key, staged, light } if key == written && staged == values && light == lighting)
+        });
+    }
+
     pub(super) fn relinked_dpi(&self, x: f64, y: f64) -> Option<f64> {
         let x = self.unsaved_dpi().0.unwrap_or(x);
         let waiting = self.devices.dpi_pending_y.filter(|_| self.editing_profile().is_none());
@@ -1122,17 +1128,25 @@ impl AppView {
     /// what the mouse confirmed. Stops at the first failure and keeps the rest
     /// staged so nothing is silently dropped.
     pub(super) fn apply_staged(&mut self, cx: &mut Context<Self>) {
-        self.write_staged(self.devices.staged.clone(), cx);
+        self.write_staged(self.devices.staged.clone(), self.staged_lighting(), cx);
     }
 
-    pub(super) fn write_staged(&mut self, staged: Staged, cx: &mut Context<Self>) {
+    fn staged_lighting(&self) -> Option<serde_json::Value> {
+        if self.devices.staged.light == LightEdit::default() {
+            return None;
+        }
+        let TileStatus::Connected(r) = &self.devices.tiles.get(self.devices.selected)?.status else { return None };
+        self.light_spec(r).map(|spec| self.effective_lighting(&spec))
+    }
+
+    pub(super) fn write_staged(&mut self, staged: Staged, light: Option<serde_json::Value>, cx: &mut Context<Self>) {
         if staged.is_empty() {
             return;
         }
         let Some(tile) = self.devices.tiles.get(self.devices.selected) else { return };
         let (key, brand) = (tile.key.clone(), tile.brand.clone());
         if self.devices.writing.is_some() {
-            self.queue(Queued::Apply { key, staged });
+            self.queue(Queued::Apply { key, staged, light });
             return;
         }
         let mut jobs: Vec<(&'static str, serde_json::Value)> = Vec::new();
@@ -1156,18 +1170,7 @@ impl AppView {
         if let Some(v) = staged.surface.clone() {
             jobs.push(("surface", serde_json::json!(v)));
         }
-        let shown = std::mem::replace(&mut self.devices.staged, staged.clone());
-        let light_job = if staged.light == LightEdit::default() {
-            None
-        } else {
-            match &self.devices.tiles.get(self.devices.selected).map(|t| &t.status) {
-                Some(TileStatus::Connected(r)) => self.light_spec(r).map(|spec| self.effective_lighting(&spec)),
-                _ => None,
-            }
-        };
-        self.devices.staged = shown;
-        let light_zone = self.light_zone();
-        if let Some(value) = light_job {
+        if let Some(value) = light.clone() {
             jobs.push(("lighting", value));
         }
         self.devices.writing = Some("apply".into());
@@ -1206,18 +1209,17 @@ impl AppView {
             let _ = view.update(cx, |v: &mut Self, cx| {
                 v.devices.writing = None;
                 if v.selected_key().as_deref() == Some(key.as_str()) {
-                    let s = &mut v.devices.staged;
-                    if done.dpi.is_some() && s.dpi == done.dpi { s.dpi = None; }
-                    if done.dpi_y.is_some() && s.dpi_y == done.dpi_y { s.dpi_y = None; }
-                    if done.polling.is_some() && s.polling == done.polling { s.polling = None; }
-                    if done.lod.is_some() && s.lod == done.lod { s.lod = None; }
-                    if done.surface.is_some() && s.surface == done.surface { s.surface = None; }
+                    v.devices.staged.clear_written(&done);
                     // A zone switched mid-write may hold an equal edit that was never sent.
-                    if done.light != LightEdit::default() && s.light == done.light && v.light_zone() == light_zone {
+                    let same_zone = light.as_ref().is_some_and(|light| light["zone"].as_str() == v.light_zone().as_deref());
+                    if same_zone && v.devices.staged.light == done.light {
                         v.devices.staged.light = LightEdit::default();
                     }
                 }
                 v.drop_unsaved();
+                if failure.is_none() {
+                    v.drop_repeated_apply(&key, &staged, &light);
+                }
                 match &failure {
                     Some(error) => v.write_failed(&key, error, cx),
                     None => v.saved("Changes", cx),
@@ -1707,7 +1709,7 @@ mod tests {
         view.devices.open = Some("a".into());
         view.devices.staged.polling = Some(500);
         let staged = view.devices.staged.clone();
-        view.queue(Queued::Apply { key: "a".into(), staged });
+        view.queue(Queued::Apply { key: "a".into(), staged, light: None });
         view.devices.staged.polling = Some(1000);
         view.drop_unsaved();
         assert_eq!(view.devices.staged.polling, Some(1000));
@@ -1716,6 +1718,48 @@ mod tests {
         assert!(matches!(view.devices.queued.as_slice(), [Queued::Apply { staged, .. }] if staged.polling == Some(500)));
         view.revert_staged();
         assert!(view.devices.queued.is_empty());
+    }
+
+    #[test]
+    fn applying_twice_writes_once() {
+        use super::{AppView, Queued, Staged};
+        let mut view = AppView::new();
+        let first = Staged { polling: Some(500), ..Staged::default() };
+        let newer = Staged { polling: Some(1000), ..Staged::default() };
+        for (staged, left) in [(first.clone(), 0), (newer, 1)] {
+            view.queue(Queued::Apply { key: "a".into(), staged, light: None });
+            view.drop_repeated_apply("a", &first, &None);
+            assert_eq!(view.devices.queued.len(), left);
+        }
+    }
+
+    #[test]
+    fn a_newer_sensitivity_keeps_both_axes_after_an_older_one_is_written() {
+        use super::Staged;
+        let pair = |x: f64, y: Option<f64>| Staged { dpi: Some(x), dpi_y: y, ..Staged::default() };
+        let done = pair(800.0, Some(1600.0));
+        for (x, y, left) in [(900.0, Some(1600.0), true), (800.0, None, true), (800.0, Some(1600.0), false)] {
+            let mut staged = pair(x, y);
+            staged.clear_written(&done);
+            assert_eq!(staged == pair(x, y), left);
+            assert_eq!(staged.is_empty(), !left);
+        }
+    }
+
+    #[test]
+    fn an_applied_colour_stays_on_its_zone() {
+        use super::{AppView, Tile, TileStatus};
+        let zone = |name: &str| -> crate::hid::LightingSpec { serde_json::from_value(serde_json::json!({ "zone": name, "mode": "static", "modes": [] })).unwrap() };
+        let mut view = AppView::new();
+        view.devices.tiles = vec![Tile::test_mouse("a", None)];
+        let TileStatus::Connected(r) = &mut view.devices.tiles[0].status else { unreachable!() };
+        r.tabs.lighting = Some(zone("logo"));
+        r.tabs.lighting_zones = vec![zone("logo"), zone("wheel")];
+        assert_eq!(view.staged_lighting(), None);
+        view.devices.light_zone = Some("logo".into());
+        view.devices.staged.light.color = Some("#ff0000".into());
+        let light = view.staged_lighting().unwrap();
+        assert_eq!((light["zone"].as_str(), light["color"].as_str()), (Some("logo"), Some("#ff0000")));
     }
 
     #[test]
