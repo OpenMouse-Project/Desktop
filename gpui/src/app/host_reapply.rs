@@ -121,16 +121,17 @@ impl AppView {
         if let Some(TileStatus::Connected(r)) = self.devices.tiles.iter_mut().find(|t| t.key == key).map(|t| &mut t.status) {
             r.mode = Some(mode);
         }
+        self.devices.sync_after_read.insert(key.to_string());
         self.read_back(key, Vec::new(), cx);
     }
 
     pub(super) fn plays_host_macros(&self, key: &str) -> bool {
         let hosts = [key.to_string()].into();
-        let plays = || self.app_macros(&hosts).0.get(key).is_some_and(|m| m.keys().any(|c| crate::macro_runner::HOST_BUTTONS.contains(c)));
+        let plays = || self.app_macros(&hosts, &Default::default()).all.get(key).is_some_and(|m| m.keys().any(|c| crate::macro_runner::HOST_BUTTONS.contains(c)));
         self.host_chosen(key) && plays()
     }
 
-    fn game_owns(&self, key: &str) -> bool {
+    pub(super) fn game_owns(&self, key: &str) -> bool {
         self.profile_overrides.iter().any(|o| o.device == key) || self.profile_inflight.iter().any(|(_, d)| d == key)
     }
 

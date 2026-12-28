@@ -531,6 +531,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Game notifications", "ゲーム通知"),
     ("Game notifications are on.", "ゲーム通知がオンです。"),
     ("Games", "ゲーム"),
+    ("Games can use macros on {n} buttons at a time. Remove one from another button first.", "ゲームで同時にマクロを使えるボタンは {n} 個までです。先に別のボタンからマクロを削除してください。"),
     ("Games rescanned — already up to date", "ゲームを再スキャンしました — 最新です"),
     ("Games rescanned — no changes found", "ゲームを再スキャンしました — 変更なし"),
     ("Games rescanned — {n} game updated", "ゲームを再スキャンしました — {n} 件のゲームを更新"),

@@ -6,8 +6,8 @@
   "type": "module",
   "description": "Build tooling for the native GPUI app: gpui/build.rs bundles the protocol drivers with esbuild.",
   "dependencies": {
-    "@openmouse/keyboard-protocol": "1.25.0",
-    "@openmouse/protocol": "0.92.0"
+    "@openmouse/keyboard-protocol": "1.29.0",
+    "@openmouse/protocol": "0.94.1"
   },
   "devDependencies": {
     "esbuild": "^0.25.12",

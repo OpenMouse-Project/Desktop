@@ -7,6 +7,7 @@
 // VIA, so those are found by VIA's own collection.
 
 import { invoke } from "@tauri-apps/api/core";
+import { AULA_F99_PRO_LIGHTING_EFFECTS } from "@openmouse/keyboard-protocol/aula";
 import { VIA_USAGE, VIA_USAGE_PAGE } from "@openmouse/keyboard-protocol/via";
 import { WUQUE_FEATURES, wuqueOp } from "./keyboard-wuque";
 import { VIA_FEATURES, viaMacroOp, viaMacroPanel, viaOp, viaSections, viaWrite } from "./keyboard-via";
@@ -277,6 +278,11 @@ function keyboardBatteryFields(status: any): Record<string, unknown> {
   return {};
 }
 
+// Several unrelated AULA drivers share a brand. Only the HERO reports this state.
+function isAulaHero(brand: string, status: any): boolean {
+  return brand === "AULA" && Boolean(status.aula);
+}
+
 /** A board's status in the shape the app's pages read. */
 export function describeKeyboard(key: string, brand: string, status: any) {
   const info = status.wuque?.device?.info;
@@ -302,8 +308,15 @@ export function describeKeyboard(key: string, brand: string, status: any) {
     facts.push(["VIA protocol", String(status.via.protocolVersion)]);
     facts.push(["Layers", status.via.layerCount == null ? null : String(status.via.layerCount)]);
   }
-  if (status.aula) {
+  if (isAulaHero(brand, status)) {
     facts.push(["Model ID", status.aula.modelId]);
+  }
+  if (status.aulaF99Pro) {
+    const { batteryPercent, custom, effect, brightness, speed } = status.aulaF99Pro;
+    facts.push(["Connection", status.connectionDetail]);
+    facts.push(["Battery", batterySummary({ percent: batteryPercent, status: status.batteryState })]);
+    facts.push(["Lighting effect", custom ? "Custom" : AULA_F99_PRO_LIGHTING_EFFECTS[effect]]);
+    facts.push(["Brightness", String(brightness)], ["Speed", String(speed)]);
   }
   const controls = facts
     .filter(([, value]) => value)
@@ -318,7 +331,7 @@ export function describeKeyboard(key: string, brand: string, status: any) {
       ...status,
       firmware: version ? [version] : status.firmware ?? [],
       ...keyboardBatteryFields(status),
-      keyboardFeatures: brand === "Wuque Studio" ? WUQUE_FEATURES : brand === "VIA" ? VIA_FEATURES : brand === "MCHOSE" ? MCHOSE_FEATURES : brand === "AULA" ? AULA_FEATURES : brand === "Keychron" ? KEYCHRON_FEATURES : brand === "SteelSeries" ? steelseriesFeatures(status) : brand === "Wooting" ? wootingFeatures(status) : brand === "Attack Shark" ? attacksharkFeatures(status) : null,
+      keyboardFeatures: brand === "Wuque Studio" ? WUQUE_FEATURES : brand === "VIA" ? VIA_FEATURES : brand === "MCHOSE" ? MCHOSE_FEATURES : isAulaHero(brand, status) ? AULA_FEATURES : brand === "Keychron" ? KEYCHRON_FEATURES : brand === "SteelSeries" ? steelseriesFeatures(status) : brand === "Wooting" ? wootingFeatures(status) : brand === "Attack Shark" ? attacksharkFeatures(status) : null,
     },
     controls: null,
     tabs: {
@@ -346,7 +359,7 @@ export async function connectKeyboard(info: KeyboardInterface) {
     const brandSections = status.logitech?.onboardMemory
       ? await logitechKeyboardSections(client, info.key, status.logitech)
       : brand === "MCHOSE" ? await mchoseSections(client)
-      : brand === "AULA" ? aulaSections(status) : [];
+      : isAulaHero(brand, status) ? aulaSections(status) : [];
     const sections = brandSections.length || brand === "VIA" ? brandSections : await genericSections(client, brand, status, connectionScope(info));
     const readout = describeKeyboard(info.key, brand, {
       ...status, pollingRateHz: rates.pollingRateHz, supportedPollingRates: rates.supportedPollingRates,
@@ -355,7 +368,7 @@ export async function connectKeyboard(info: KeyboardInterface) {
         : status.ui,
     });
     readout.tabs.advanced.unshift(...sections);
-    if (brand === "AULA") {
+    if (isAulaHero(brand, status)) {
       (readout.tabs as any).keyboardLighting = aulaLightingSections(status);
     }
     if (brand === "VIA") {
@@ -382,7 +395,7 @@ export async function keyboardOp(info: HidInterfaceInfo, op: string, args: any):
     if (brand === "VIA") return viaOp(client, info, op, args);
     if (brand === "Wuque Studio") return wuqueOp(client, op, args);
     if (brand === "MCHOSE") return mchoseOp(client, op, args);
-    if (brand === "AULA") return aulaOp(client, op, args);
+    if (brand === "AULA" && (await client.readStatus()).aula) return aulaOp(client, op, args);
     if (brand === "Keychron") return keychronOp(client, op, args, connectionScope(info));
     if (brand === "SteelSeries") return steelseriesOp(client, op, args, connectionScope(info));
     if (brand === "Wooting") return wootingOp(client, op, args);
@@ -426,8 +439,11 @@ export async function writeKeyboard(info: KeyboardInterface, action: string, val
   if (isAulaKeyboardControl(action)) {
     return withKeyboard(info, async (client, brand) => {
       if (brand !== "AULA") throw new Error("This control requires an AULA keyboard.");
-      await writeAulaKeyboard(client, action, value);
+      const current = await client.readStatus();
+      if (!isAulaHero(brand, current)) throw new Error("This control requires an AULA HERO 68 XS.");
+      await writeAulaKeyboard(client, action, value, current);
       const status = await client.readStatus();
+      if (!isAulaHero(brand, status)) throw new Error("The connected AULA keyboard changed.");
       const readout = describeKeyboard(info.key, brand, status);
       return {
         tabs: {
