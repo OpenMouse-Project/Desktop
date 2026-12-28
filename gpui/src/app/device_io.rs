@@ -283,6 +283,9 @@ impl AppView {
                 .and_then(|o| o.image_path.as_ref())
                 .is_some_and(|p| std::path::Path::new(p).is_file());
             if let Some(tile) = v.devices.tiles.iter_mut().find(|t| t.key == key) {
+                if tile.stock_art.as_ref() != Some(&path) {
+                    tile.side_art = None;
+                }
                 tile.stock_art = Some(path.clone());
                 if !custom {
                     tile.art = Some(LoadedArt { path, placement });
