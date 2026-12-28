@@ -156,6 +156,40 @@ pub(super) struct Tile {
     pub(super) status: TileStatus,
 }
 
+impl Tile {
+    pub(super) fn keyboard_features(&self) -> KeyboardFeatures {
+        match &self.status {
+            TileStatus::Connected(r) if self.keyboard => r.keyboard,
+            _ => Default::default(),
+        }
+    }
+
+    pub(super) fn tabs(&self, game_profile: bool) -> Vec<DeviceTab> {
+        let features = self.keyboard_features();
+        let read = match &self.status {
+            TileStatus::Connected(r) => Some(r),
+            _ => None,
+        };
+        let has = |test: fn(&DeviceReadout) -> bool| read.is_some_and(test);
+        let lighting = has(|r| r.tabs.lighting.is_some() || !r.tabs.keyboard_lighting.is_empty());
+        [
+            (DeviceTab::Overview, !game_profile),
+            (DeviceTab::Performance, !self.keyboard),
+            (DeviceTab::Actuation, features.actuation),
+            (DeviceTab::Keys, features.remap),
+            (DeviceTab::Lighting, features.lighting),
+            (DeviceTab::Buttons, has(|r| !r.tabs.buttons.is_empty() || r.onboard_profiles || r.tabs.macros.is_some())),
+            (DeviceTab::Lighting, lighting && !features.lighting),
+            (DeviceTab::Receiver, has(|r| !r.tabs.receiver.is_empty())),
+            (DeviceTab::Advanced, has(|r| !r.tabs.advanced.is_empty())),
+            (DeviceTab::Profiles, has(|r| r.onboard_profiles) && !game_profile),
+        ]
+        .into_iter()
+        .filter_map(|(tab, shown)| shown.then_some(tab))
+        .collect()
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct LoadedArt {
     pub(super) path: std::path::PathBuf,
@@ -323,6 +357,26 @@ impl DeviceReadout {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(str::to_string),
+        }
+    }
+}
+
+#[cfg(test)]
+impl Tile {
+    pub(super) fn test_mouse(key: &str, lighting: Option<crate::hid::LightingSpec>) -> Self {
+        let mut read = DeviceReadout::from_status(&serde_json::json!({}), None, Default::default());
+        read.tabs.lighting = lighting;
+        Self {
+            keyboard: false,
+            key: key.into(),
+            name: String::new(),
+            default_name: String::new(),
+            brand: "Logitech".into(),
+            display_brand: "Logitech".into(),
+            art: None,
+            stock_art: None,
+            side_art: None,
+            status: TileStatus::Connected(read),
         }
     }
 }

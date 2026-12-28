@@ -1341,9 +1341,7 @@ impl Render for AppView {
             if let Some(target) = self.profile_target() {
                 self.devices.selected = target;
             }
-            if matches!(self.devices.tab, DeviceTab::Overview | DeviceTab::Profiles) {
-                self.devices.tab = DeviceTab::Performance;
-            }
+            self.leave_missing_tab();
         }
         let goxlr_on = self.settings.is_plugin_enabled(crate::plugins::PLUGIN_ID_GOXLR);
         if !goxlr_on {

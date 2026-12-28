@@ -1316,7 +1316,7 @@ impl AppView {
                 col = col.child(self.render_macros(macros, cx));
             }
         } else if let Some(spec) = self.light_spec(r) {
-            let e = &self.devices.staged.light;
+            let e = self.light_edit(&spec);
             let mode = e.mode.clone().or_else(|| spec.mode.clone());
             let in_mode = |list: &[String]| mode.as_ref().is_some_and(|m| list.contains(m));
             let card = |title: &str| {

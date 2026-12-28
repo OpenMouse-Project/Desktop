@@ -164,10 +164,7 @@ impl AppView {
         let spec = self.light_spec(r)?;
         let game = editing.as_ref().map(|(game, _)| game.as_str()).unwrap_or_default();
         let owner = format!("{}/{}/{game}", tile.key, spec.zone.as_deref().unwrap_or_default());
-        let edit = match &editing {
-            Some((game, device)) => self.profile_light_edit(game, device, &spec),
-            None => self.devices.staged.light.clone(),
-        };
+        let edit = self.light_edit(&spec);
         let whole = editing.is_some()
             || self.devices.light_zone.as_deref().is_none_or(|zone| zone == ALL_ZONES)
             || r.tabs.lighting.as_ref().is_some_and(|first| first.zone == spec.zone);
@@ -564,6 +561,43 @@ mod tests {
         assert_eq!(Slot::Second.of(&edit, &spec()), [0, 0, 255]);
         edit.color = Some("#ff00d8".into());
         assert_eq!(Slot::First.of(&edit, &spec()), [255, 0, 216]);
+    }
+
+    #[test]
+    fn a_game_profile_shows_its_own_effect_over_an_unsaved_one() {
+        let mouse = "046d:c095";
+        let mut view = super::AppView::new();
+        view.devices.tiles = vec![super::Tile::test_mouse(mouse, Some(spec()))];
+        view.devices.staged.light.mode = Some("Cycling".into());
+        view.devices.staged.light.speed = Some(1000.0);
+        let saved = crate::profiles::GameProfile {
+            lighting: Some(serde_json::json!({ "mode": "Static", "color": "#ff00d8", "speed": 5000.0 })),
+            ..Default::default()
+        };
+        view.profiles.set("steam-1", mouse, saved, false);
+        assert_eq!(view.light_edit(&spec()).mode.as_deref(), Some("Cycling"));
+        view.page = super::Page::Games;
+        view.profile_editor = Some("steam-1".into());
+        let shown = view.light_edit(&spec());
+        assert_eq!((shown.mode.as_deref(), shown.color.as_deref(), shown.speed), (Some("Static"), Some("#ff00d8"), Some(5000.0)));
+        view.profile_editor = Some("steam-2".into());
+        assert_eq!(view.light_edit(&spec()).mode, spec().mode);
+    }
+
+    #[test]
+    fn a_game_profile_leaves_the_lighting_tab_only_for_a_mouse_without_lighting() {
+        use super::{DeviceTab, TileStatus};
+        let mut view = super::AppView::new();
+        view.devices.tiles = vec![super::Tile::test_mouse("a", Some(spec())), super::Tile::test_mouse("b", None)];
+        let shown = |view: &mut super::AppView, selected: usize| {
+            (view.devices.selected, view.devices.tab) = (selected, DeviceTab::Lighting);
+            view.leave_missing_tab();
+            view.devices.tab
+        };
+        assert!(shown(&mut view, 0) == DeviceTab::Lighting);
+        assert!(shown(&mut view, 1) == DeviceTab::Performance);
+        view.devices.tiles[1].status = TileStatus::Connecting;
+        assert!(shown(&mut view, 1) == DeviceTab::Lighting);
     }
 
     #[test]
