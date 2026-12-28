@@ -137,12 +137,7 @@ impl AppView {
                 match result {
                     Ok(Ok(device)) => {
                         v.twins.failed.remove(&key);
-                        if let Some(name) = device
-                            .status
-                            .get("name")
-                            .and_then(|n| n.as_str())
-                            .filter(|n| !n.is_empty() && *n != tile.default_name)
-                        {
+                        if let Some(name) = super::reconnect::changed_name(&device.status, &tile.default_name) {
                             tile.default_name = name.to_string();
                             tile.name = custom_name.unwrap_or_else(|| name.to_string());
                             new_name = Some(tile.default_name.clone());

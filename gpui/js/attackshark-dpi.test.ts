@@ -37,13 +37,13 @@ const info = {
   ],
 } as unknown as HidInterfaceInfo;
 
-async function plugIn(blocks: Record<number, string>) {
+async function plugIn(blocks: Record<number, string>, model = 0x10) {
   resetAttackSharkX11DpiState();
   resetAttackSharkX11RuntimeState();
   const reports = new Map(Object.entries(blocks).map(([id, text]) => [Number(id), bytes(text)]));
   const writes: number[] = [];
   let staged = 0;
-  const move = () => (globalThis as any).__dispatchInputReport(info.key, 0x03, Uint8Array.of(0x10, 0x40, 0x01, 0x06));
+  const move = () => (globalThis as any).__dispatchInputReport(info.key, 0x03, Uint8Array.of(model, 0x40, 0x01, 0x06));
   (globalThis as any).__host = {
     async invoke(command: string, argsJson: string) {
       const { reportId, data } = JSON.parse(argsJson);
@@ -62,16 +62,36 @@ async function plugIn(blocks: Record<number, string>) {
   const client = new AttackSharkHidClient(new TauriHidDevice(info), { batteryWaitMs: 0, receiverWriteGapMs: 0, x3BurstGapMs: 0, x11QueryWaitMs: 0 });
   await client.open();
   move();
-  const { name } = await client.readX11Configuration();
+  const { name } = await (model === 0x10 ? client.readX11Configuration() : client.readStatus());
   await client.close();
   writes.length = 0;
-  return { name, writes };
+  return { name, writes, client };
 }
 
-test("a game profile's DPI stages do not go to an X3 in the X11's format", async () => {
-  const { name, writes } = await plugIn(X3);
+test("a game profile's DPI settings reach an X3 in its own format and in one write", async () => {
+  const { name, writes, client } = await plugIn(X3);
   assert.equal(name, "Attack Shark X3");
-  assert.equal(await applyX11DpiEdits(info, { stageValues: { 0: 1600 }, activeStage: 1 }), null);
+  const edits = { stageValues: { 0: 1650, 2: 3000 }, activeStage: 0, angleSnap: true, rippleControl: false, motionSync: true };
+  assert.deepEqual(await applyX11DpiEdits(info, edits), edits);
+  assert.equal(writes.filter((reportId) => reportId === 0x04).length, 1);
+  await client.open();
+  const status = await client.readX11Configuration();
+  await client.close();
+  assert.deepEqual(status.dpiStages, [1650, 1600, 3000, 3200, 5000, 26000]);
+  assert.equal(status.activeDpiStage, 0);
+  assert.deepEqual([status.angleSnapping, status.rippleControl, status.motionSync], [true, false, true]);
+});
+
+test("an X3 without that DPI stage is left alone", async () => {
+  const { writes } = await plugIn(X3);
+  await assert.rejects(applyX11DpiEdits(info, { stageValues: { 6: 800 } }), /no DPI stage 7/);
+  assert.deepEqual(writes, []);
+});
+
+test("a game profile's DPI settings go one by one to another brand's mouse on this receiver", async () => {
+  const { name, writes } = await plugIn(X3, 0xbc);
+  assert.match(name, /IGNIX F3 Pro/);
+  assert.equal(await applyX11DpiEdits(info, { activeStage: 1 }), null);
   assert.deepEqual(writes, []);
 });
 

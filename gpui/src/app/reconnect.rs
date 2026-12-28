@@ -248,9 +248,27 @@ impl AppView {
     }
 }
 
+pub(super) fn changed_name<'a>(status: &'a serde_json::Value, known: &str) -> Option<&'a str> {
+    let name = status.get("name")?.as_str()?;
+    let unidentified = name == "Attack Shark mouse (2.4 GHz receiver)"
+        && matches!(known, "Attack Shark X3" | "Attack Shark X6" | "Attack Shark X11");
+    (!name.is_empty() && name != known && !unidentified).then_some(name)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{eligible, listed_label, order, preferred_selection, TileStatus};
+    use super::{changed_name, eligible, listed_label, order, preferred_selection, TileStatus};
+
+    #[test]
+    fn a_mouse_keeps_its_model_name_while_the_receiver_cannot_tell() {
+        let unidentified = serde_json::json!({ "name": "Attack Shark mouse (2.4 GHz receiver)" });
+        assert_eq!(changed_name(&unidentified, "Attack Shark X11"), None);
+        assert_eq!(changed_name(&unidentified, "2.4G Wireless Device"), Some("Attack Shark mouse (2.4 GHz receiver)"));
+        let x3 = serde_json::json!({ "name": "Attack Shark X3" });
+        assert_eq!(changed_name(&x3, "Attack Shark X11"), Some("Attack Shark X3"));
+        assert_eq!(changed_name(&x3, "Attack Shark X3"), None);
+        assert_eq!(changed_name(&serde_json::json!({ "name": "" }), "Attack Shark X3"), None);
+    }
 
     fn listed(known: Option<&str>, brands: &[&str], display_brand: Option<&str>) -> (String, String) {
         let known = known.map(|json| serde_json::from_str(json).unwrap());
