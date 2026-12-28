@@ -500,6 +500,7 @@ impl AppView {
         view.watch_devices(cx);
         view.watch_battery(cx);
         view.watch_wakes(cx);
+        view.watch_charging(cx);
         view.refresh_macro_library(cx);
         cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(std::time::Duration::from_millis(500)).await;

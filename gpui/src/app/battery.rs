@@ -160,6 +160,7 @@ pub(super) struct BatteryLog {
     /// start charging or rise comfortably above the threshold.
     alerted: std::collections::HashSet<String>,
     charged: std::collections::HashSet<String>,
+    charging: std::collections::HashSet<String>,
     use_base: HashMap<String, u64>,
     /// Whether changes should be written to disk (off in `Default::default()` for tests).
     persist: bool,
@@ -337,12 +338,14 @@ impl BatteryLog {
         self.alerted.clear();
     }
 
-    pub(super) fn should_alert_full(&mut self, key: &str, percent: u8, charging: bool) -> bool {
+    pub(super) fn should_alert_full(&mut self, key: &str, percent: u8, charging: bool, full: bool) -> bool {
+        let was_charging = if charging { !self.charging.insert(key.to_string()) } else { self.charging.remove(key) };
         if percent < 95 {
             self.charged.remove(key);
             return false;
         }
-        charging && percent >= 100 && self.charged.insert(key.to_string())
+        let done = (charging && percent >= 100) || (full && was_charging);
+        done && self.charged.insert(key.to_string())
     }
 }
 
@@ -1095,23 +1098,23 @@ impl AppView {
 
     pub(super) fn check_low_battery_alerts(&mut self, cx: &mut Context<Self>) {
         let threshold = self.settings.low_battery_threshold;
-        let readings: Vec<(String, String, u8, bool)> = self
+        let readings: Vec<(String, String, u8, bool, bool)> = self
             .devices
             .tiles
             .iter()
             .filter_map(|t| {
                 let TileStatus::Connected(r) = &t.status else { return None };
                 let percent = r.battery?.round().clamp(0.0, 100.0) as u8;
-                Some((t.key.clone(), t.name.clone(), percent, r.charging))
+                Some((t.key.clone(), t.name.clone(), percent, r.charging, r.full))
             })
             .collect();
         if !self.settings.low_battery_alert {
             self.battery.reset_alerts();
         }
-        for (key, name, percent, charging) in readings {
+        for (key, name, percent, charging, full) in readings {
             let overlay_open = self.overlay.is_some_and(|handle| handle.update(cx, |_, _, _| ()).is_ok());
             let hold_full = self.settings.full_charge_alert && overlay_open;
-            if !hold_full && self.battery.should_alert_full(&key, percent, charging) && self.settings.full_charge_alert {
+            if !hold_full && self.battery.should_alert_full(&key, percent, charging, full) && self.settings.full_charge_alert {
                 self.notify_full_charge(&name, cx);
             }
             if self.settings.low_battery_alert && self.battery.should_alert(&key, percent, charging, threshold) {
@@ -1317,6 +1320,44 @@ impl AppView {
                 let _ = due.unbounded_send(key);
             }
         }
+    }
+
+    pub(super) fn watch_charging(&mut self, cx: &mut Context<Self>) {
+        use futures::StreamExt as _;
+        let mut charges = crate::logitech_wake::subscribe_charge();
+        cx.spawn(async move |view, cx| {
+            while let Some(charge) = charges.next().await {
+                let shown = view.update(cx, |v: &mut Self, cx| {
+                    if v.take_charge(&charge) {
+                        v.notify_plugins();
+                        v.refresh_tray_battery();
+                        cx.notify();
+                    }
+                });
+                if shown.is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn take_charge(&mut self, charge: &crate::logitech_wake::Charge) -> bool {
+        let Some(tile) = self.devices.tiles.iter_mut().find(|t| t.key == charge.key && !t.keyboard) else { return false };
+        let TileStatus::Connected(r) = &mut tile.status else { return false };
+        if r.battery.is_none() || (r.charging, r.full) == (charge.charging, charge.full) {
+            return false;
+        }
+        (r.charging, r.full) = (charge.charging, charge.full);
+        crate::logging::log(&format!("[logitech] {} says it is {}", charge.key, match (charge.charging, charge.full) {
+            (true, _) => "charging",
+            (_, true) => "full",
+            _ => "not charging",
+        }));
+        if let Some(due) = &self.battery_due {
+            let _ = due.unbounded_send(charge.key.clone());
+        }
+        true
     }
 
     /// Reads connected wireless devices again from time to time: their level is
@@ -2070,6 +2111,49 @@ mod tests {
         assert!(changed_vendors(&dongle, &dongle).is_empty());
     }
 
+    #[test]
+    fn a_mouse_that_says_it_charges_shows_it_at_once_and_is_read_again() {
+        use super::super::{AppView, DeviceReadout, Tile, TileStatus};
+        let key = "046d:c547";
+        let status = |state: &str, percent: Option<u8>| {
+            let status = serde_json::json!({ "brand": "Logitech", "batteryState": state, "batteryPercent": percent });
+            TileStatus::Connected(DeviceReadout::from_status(&status, None, Default::default()))
+        };
+        let mut view = AppView::new();
+        view.devices.tiles = vec![Tile {
+            keyboard: false,
+            key: key.into(),
+            name: String::new(),
+            default_name: String::new(),
+            brand: "Logitech".into(),
+            display_brand: "Logitech".into(),
+            art: None,
+            stock_art: None,
+            status: status("Discharging", Some(60)),
+        }];
+        let (tx, mut due) = futures::channel::mpsc::unbounded();
+        view.battery_due = Some(tx);
+        let charge = |key: &str, charging, full| crate::logitech_wake::Charge { key: key.into(), charging, full };
+        let shown = |view: &AppView| match &view.devices.tiles[0].status {
+            TileStatus::Connected(r) => (r.battery, r.charging, r.full),
+            _ => (None, false, false),
+        };
+        assert!(!view.take_charge(&charge(key, false, false)));
+        assert!(!view.take_charge(&charge("046d:c539", true, false)));
+        assert!(due.try_recv().is_err());
+        assert!(view.take_charge(&charge(key, true, false)));
+        assert_eq!((shown(&view), due.try_recv().ok().as_deref()), ((Some(60.0), true, false), Some(key)));
+        assert!(!view.take_charge(&charge(key, true, false)));
+        assert!(due.try_recv().is_err());
+        assert!(view.take_charge(&charge(key, false, true)));
+        assert_eq!((shown(&view), due.try_recv().ok().as_deref()), ((Some(60.0), false, true), Some(key)));
+        for unread in [status("Unknown", None), TileStatus::Idle] {
+            view.devices.tiles[0].status = unread;
+            assert!(!view.take_charge(&charge(key, true, false)));
+        }
+        assert!(due.try_recv().is_err());
+    }
+
     const T0: u64 = 1_800_000_000;
 
     #[derive(Clone, Copy, PartialEq)]
@@ -2520,16 +2604,20 @@ mod tests {
     #[test]
     fn full_charge_alert_fires_once_and_rearms_below_95() {
         let mut log = BatteryLog::default();
-        assert!(!log.should_alert_full("m", 99, true));
-        assert!(!log.should_alert_full("m", 100, false));
-        assert!(log.should_alert_full("m", 100, true));
-        assert!(!log.should_alert_full("m", 100, true));
-        assert!(!log.should_alert_full("m", 100, false));
-        assert!(!log.should_alert_full("m", 97, false));
-        assert!(!log.should_alert_full("m", 100, true));
-        assert!(!log.should_alert_full("m", 94, false));
-        assert!(log.should_alert_full("m", 100, true));
-        assert!(log.should_alert_full("other", 100, true));
+        assert!(!log.should_alert_full("m", 99, true, false));
+        assert!(!log.should_alert_full("m", 100, false, false));
+        assert!(log.should_alert_full("m", 100, true, false));
+        assert!(!log.should_alert_full("m", 100, true, false));
+        assert!(!log.should_alert_full("m", 100, false, false));
+        assert!(!log.should_alert_full("m", 97, false, false));
+        assert!(!log.should_alert_full("m", 100, true, false));
+        assert!(!log.should_alert_full("m", 94, false, false));
+        assert!(log.should_alert_full("m", 100, true, false));
+        assert!(log.should_alert_full("other", 100, true, false));
+        assert!(!log.should_alert_full("ends-early", 98, true, false));
+        assert!(log.should_alert_full("ends-early", 99, false, true));
+        assert!(!log.should_alert_full("ends-early", 100, false, true));
+        assert!(!log.should_alert_full("full-at-start", 100, false, true));
     }
 
     #[test]

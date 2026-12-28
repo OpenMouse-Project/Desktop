@@ -86,10 +86,12 @@ fn remember(p: &mut GameProfile, action: &str, applied: &Value, zones: usize) ->
     true
 }
 
-fn watch_link(key: &str, status: &Value) {
+pub(super) fn watch_link(key: &str, status: &Value) {
     let index = |k: &str| status.get(k).and_then(Value::as_u64).and_then(|n| u8::try_from(n).ok());
+    let battery = |k: &str| status.get("batteryFeature")?.get(k)?.as_u64();
+    let battery = battery("id").and_then(|id| u16::try_from(id).ok()).zip(battery("index").and_then(|n| u8::try_from(n).ok()));
     if let (Some(slot), Some(feature)) = (index("hidppIndex"), index("wirelessStatusIndex")) {
-        crate::logitech_wake::watch(key, slot, feature);
+        crate::logitech_wake::watch(key, slot, feature, battery);
     }
 }
 
