@@ -192,6 +192,7 @@ pub struct AppView {
     /// The device being edited on the profile screen (None: the first connected).
     profile_device: Option<String>,
     profile_twin: Option<(String, String)>,
+    profile_receiver: bool,
     toast: Option<Toast>,
     toast_seq: u64,
     rescue_hotkey_gen: u64,
@@ -401,6 +402,7 @@ impl AppView {
             host_tries: Default::default(),
             profile_device: None,
             profile_twin: None,
+            profile_receiver: false,
             toast: None,
             toast_seq: 0,
             rescue_hotkey_gen: 0,
@@ -679,6 +681,7 @@ impl Default for AppView {
             host_tries: Default::default(),
             profile_device: None,
             profile_twin: None,
+            profile_receiver: false,
             toast: None,
             toast_seq: 0,
             rescue_hotkey_gen: 0,

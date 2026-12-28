@@ -32,7 +32,7 @@ pub(super) struct Confirm {
 pub(super) enum Queued {
     Setting { key: String, action: &'static str, value: Value },
     Control { key: String, id: String, value: Value, rescue: bool },
-    Apply { key: String },
+    Apply { key: String, staged: Staged },
 }
 
 impl Queued {
@@ -45,13 +45,13 @@ impl Queued {
         match self {
             Queued::Setting { key, action, value } => (key, action, value.get("zone").and_then(|z| z.as_str()).unwrap_or("")),
             Queued::Control { key, id, .. } => (key, id, ""),
-            Queued::Apply { key } => (key, "", ""),
+            Queued::Apply { key, .. } => (key, "", ""),
         }
     }
 
     pub(super) fn rekey(&mut self, from: &str, to: &str) {
         let key = match self {
-            Queued::Setting { key, .. } | Queued::Control { key, .. } | Queued::Apply { key } => key,
+            Queued::Setting { key, .. } | Queued::Control { key, .. } | Queued::Apply { key, .. } => key,
         };
         if key == from {
             *key = to.to_string();
@@ -110,8 +110,7 @@ impl AppView {
         match edit {
             Queued::Setting { action, value, .. } => self.write_setting(action, value, cx),
             Queued::Control { id, value, .. } => self.write_control(id, value, cx),
-            Queued::Apply { .. } if self.devices.staged.is_empty() => self.next_write(cx),
-            Queued::Apply { .. } => self.apply_staged(cx),
+            Queued::Apply { staged, .. } => self.write_staged(staged, cx),
         }
     }
 

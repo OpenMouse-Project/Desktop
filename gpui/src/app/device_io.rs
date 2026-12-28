@@ -475,10 +475,21 @@ impl AppView {
     }
 
     pub(super) fn drop_unsaved(&mut self) {
-        let waiting = self.devices.queued.iter().any(|edit| matches!(edit, Queued::Apply { .. }));
-        if self.devices.open.is_none() && !waiting {
+        if self.devices.open.is_none() {
             self.devices.staged = Staged::default();
         }
+    }
+
+    pub(super) fn revert_staged(&mut self) {
+        self.devices.staged = Staged::default();
+        self.devices.queued.retain(|edit| !matches!(edit, Queued::Apply { .. }));
+        self.devices.write_error = None;
+    }
+
+    pub(super) fn relinked_dpi(&self, x: f64, y: f64) -> Option<f64> {
+        let x = self.unsaved_dpi().0.unwrap_or(x);
+        let waiting = self.devices.dpi_pending_y.filter(|_| self.editing_profile().is_none());
+        ((waiting.unwrap_or(y) - x).abs() > 0.5).then_some(x)
     }
 
     pub(super) fn page_error(&self) -> Option<&String> {
@@ -1111,16 +1122,19 @@ impl AppView {
     /// what the mouse confirmed. Stops at the first failure and keeps the rest
     /// staged so nothing is silently dropped.
     pub(super) fn apply_staged(&mut self, cx: &mut Context<Self>) {
-        if self.devices.staged.is_empty() {
+        self.write_staged(self.devices.staged.clone(), cx);
+    }
+
+    pub(super) fn write_staged(&mut self, staged: Staged, cx: &mut Context<Self>) {
+        if staged.is_empty() {
             return;
         }
         let Some(tile) = self.devices.tiles.get(self.devices.selected) else { return };
         let (key, brand) = (tile.key.clone(), tile.brand.clone());
         if self.devices.writing.is_some() {
-            self.queue(Queued::Apply { key });
+            self.queue(Queued::Apply { key, staged });
             return;
         }
-        let staged = self.devices.staged.clone();
         let mut jobs: Vec<(&'static str, serde_json::Value)> = Vec::new();
         if staged.dpi.is_some() || staged.dpi_y.is_some() {
             let current_x = match self.devices.tiles.get(self.devices.selected).map(|t| &t.status) {
@@ -1142,6 +1156,7 @@ impl AppView {
         if let Some(v) = staged.surface.clone() {
             jobs.push(("surface", serde_json::json!(v)));
         }
+        let shown = std::mem::replace(&mut self.devices.staged, staged.clone());
         let light_job = if staged.light == LightEdit::default() {
             None
         } else {
@@ -1150,6 +1165,7 @@ impl AppView {
                 _ => None,
             }
         };
+        self.devices.staged = shown;
         let light_zone = self.light_zone();
         if let Some(value) = light_job {
             jobs.push(("lighting", value));
@@ -1685,19 +1701,32 @@ mod tests {
     }
 
     #[test]
-    fn changes_waiting_to_be_written_survive_closing_the_mouse() {
-        let mut view = super::AppView::new();
+    fn only_applied_changes_are_still_written_after_closing_the_mouse() {
+        use super::{AppView, Queued};
+        let mut view = AppView::new();
         view.devices.open = Some("a".into());
         view.devices.staged.polling = Some(500);
-        view.devices.queued.push(super::Queued::Apply { key: "a".into() });
+        let staged = view.devices.staged.clone();
+        view.queue(Queued::Apply { key: "a".into(), staged });
+        view.devices.staged.polling = Some(1000);
+        view.drop_unsaved();
+        assert_eq!(view.devices.staged.polling, Some(1000));
         view.close_device();
-        assert_eq!(view.devices.staged.polling, Some(500));
-        view.devices.queued.clear();
-        view.drop_unsaved();
         assert!(view.devices.staged.is_empty());
-        view.devices.open = Some("a".into());
-        view.devices.staged.polling = Some(500);
-        view.drop_unsaved();
-        assert_eq!(view.devices.staged.polling, Some(500));
+        assert!(matches!(view.devices.queued.as_slice(), [Queued::Apply { staged, .. }] if staged.polling == Some(500)));
+        view.revert_staged();
+        assert!(view.devices.queued.is_empty());
+    }
+
+    #[test]
+    fn linking_the_axes_replaces_a_y_value_that_is_not_written_yet() {
+        let mut view = super::AppView::new();
+        assert_eq!(view.relinked_dpi(800.0, 800.0), None);
+        assert_eq!(view.relinked_dpi(800.0, 1600.0), Some(800.0));
+        view.devices.dpi_pending = Some(800.0);
+        view.devices.dpi_pending_y = Some(1600.0);
+        assert_eq!(view.relinked_dpi(800.0, 800.0), Some(800.0));
+        view.devices.dpi_pending = Some(1200.0);
+        assert_eq!(view.relinked_dpi(800.0, 800.0), Some(1200.0));
     }
 }

@@ -293,6 +293,7 @@ impl AppView {
     pub(super) fn follow_profile_target(&mut self) {
         let Some(target) = self.profile_target() else { return };
         self.devices.selected = target;
+        self.profile_receiver &= self.wired_twin(target).is_some();
         let tiles = &self.devices.tiles;
         let tile = &tiles[target];
         if !matches!(tile.status, TileStatus::Connected(_)) {
@@ -1814,8 +1815,14 @@ impl AppView {
             .as_ref()
             .and_then(|key| place(key).or_else(|| off_the_cable(key)))
             .or_else(|| tiles.iter().position(|t| matches!(t.status, TileStatus::Connected(_))))
-            .map(|i| self.wired_twin(i).unwrap_or(i))
+            .map(|i| self.wired_twin(i).filter(|_| !self.profile_receiver).unwrap_or(i))
             .or(if tiles.is_empty() { None } else { Some(0) })
+    }
+
+    fn profile_choices(&self, game: &str) -> Vec<usize> {
+        let target = self.profile_target();
+        let saved = |i: usize| self.profile_for(game, &self.devices.tiles[i].key).is_some_and(|p| p.is_meaningful());
+        (0..self.devices.tiles.len()).filter(|&i| self.wired_twin(i).is_none() || target == Some(i) || saved(i)).collect()
     }
 
     /// One game's device profile: renders the exact 1:1 Devices page UI for the
@@ -2013,7 +2020,7 @@ impl AppView {
             .when(has_toolbar, |row| row.child(toolbar));
 
         // Device picker: only shown when there are multiple devices to choose from.
-        let choices: Vec<usize> = (0..self.devices.tiles.len()).filter(|&i| self.wired_twin(i).is_none()).collect();
+        let choices = self.profile_choices(game_id);
         let picker: Option<AnyElement> = (choices.len() > 1).then(|| {
             let mut row = segmented(cx);
             for i in choices {
@@ -2025,6 +2032,8 @@ impl AppView {
                     ("", brand) => crate::i18n::tf("{brand} device", &[("brand", brand)]),
                     (name, _) => name.to_string(),
                 };
+                let receiver = self.wired_twin(i).is_some();
+                let label = if receiver { format!("{label} ({})", crate::i18n::t("Receiver")) } else { label };
                 row = row.child(self.chip(
                     format!("pf-device-{}", tile.key),
                     if has_profile { format!("{label} ●") } else { label },
@@ -2032,6 +2041,7 @@ impl AppView {
                     cx,
                     move |this, cx| {
                         this.profile_device = Some(key.clone());
+                        this.profile_receiver = receiver;
                         if let Some(t) = this.devices.tiles.iter().find(|t| t.key == key) {
                             if matches!(t.status, TileStatus::Idle | TileStatus::Failed(_)) {
                                 this.connect_tile(&key, false, cx);
@@ -2707,6 +2717,31 @@ mod tests {
         assert_eq!(view.devices.selected, 2);
         view.devices.tiles.remove(2);
         assert_eq!(view.profile_target(), Some(1));
+    }
+
+    #[test]
+    fn a_profile_saved_for_the_receiver_stays_reachable_on_the_cable() {
+        use super::{AppView, Tile, TileStatus};
+        let mouse = |key: &str, link: &str| {
+            let mut tile = Tile::test_mouse(key, None);
+            let TileStatus::Connected(r) = &mut tile.status else { unreachable!() };
+            (r.unit_id, r.connection) = (Some("1".into()), Some(link.into()));
+            tile
+        };
+        let mut view = AppView::new();
+        view.devices.tiles = vec![mouse("receiver", "Wireless"), mouse("wired", "Wired")];
+        assert_eq!(view.profile_choices("one"), [1]);
+        let profile = crate::profiles::GameProfile { dpi: Some(1600.0), ..Default::default() };
+        view.profiles.set("one", "receiver", profile, false);
+        assert_eq!(view.profile_choices("one"), [0, 1]);
+        (view.profile_device, view.profile_receiver) = (Some("receiver".into()), true);
+        view.follow_profile_target();
+        assert_eq!(view.devices.selected, 0);
+        let wired = view.devices.tiles.remove(1);
+        view.follow_profile_target();
+        view.devices.tiles.push(wired);
+        view.follow_profile_target();
+        assert_eq!(view.devices.selected, 1);
     }
 
     #[test]

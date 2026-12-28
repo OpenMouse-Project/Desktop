@@ -79,8 +79,7 @@ impl AppView {
                             .compact()
                             .label(crate::i18n::t("Revert"))
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.devices.staged = Staged::default();
-                                this.devices.write_error = None;
+                                this.revert_staged();
                                 cx.notify();
                             })),
                     )
@@ -279,12 +278,12 @@ impl AppView {
                                     Switch::new("dpi-link").checked(!unlinked).on_change(cx.listener(move |this, linked: &bool, _, cx| {
                                         if *linked {
                                             // Re-linking puts Y back on X, so what is written is what is shown.
-                                            let x = this.unsaved_dpi().0.unwrap_or(current);
+                                            let x = this.relinked_dpi(current, cur_y);
                                             this.devices.unlinked_axes = false;
                                             if !profile_mode {
                                                 this.devices.staged.dpi_y = None;
                                             }
-                                            if (cur_y - x).abs() > 0.5 {
+                                            if let Some(x) = x {
                                                 this.edit_dpi(x, None, cx);
                                             }
                                         } else {
