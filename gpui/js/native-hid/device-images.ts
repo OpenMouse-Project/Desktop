@@ -173,12 +173,10 @@ const DEVICE_IMAGE_BASE_URL = "https://img.openmouse.app/";
  */
 const LOCAL_OVERRIDES: Readonly<Record<string, string>> = {
   "attackshark-x11.png": "/devices/attackshark-x11.png",
-  "irok-mg68.png": "/devices/irok-mg68.png",
   "keychron-nape-pro.png": "/devices/keychron-nape-pro.png",
   "logitech-mx-master-4.png": "/devices/logitech-mx-master-4.png",
   "mchose-ace68-v2.png": "/devices/mchose-ace68-v2.png",
   "pulsar-pro-dongle.png": "/devices/pulsar-pro-dongle.png",
-  "redragon-m910-ks.png": "/devices/redragon-m910-ks.png",
 };
 
 function imageUrl(filename: string): string {
