@@ -211,6 +211,7 @@ pub(super) struct DeviceReadout {
     pub(super) charging: bool,
     pub(super) full: bool,
     pub(super) level_due: bool,
+    pub(super) charge_heard: Option<std::time::Instant>,
     pub(super) dpi: Option<f64>,
     pub(super) polling_hz: Option<f64>,
     pub(super) connection: Option<String>,
@@ -228,6 +229,12 @@ pub(super) struct DeviceReadout {
 }
 
 impl DeviceReadout {
+    pub(super) fn keep_newer_charge(&mut self, shown: &Self, read_since: std::time::Instant) {
+        if shown.charge_heard.is_some_and(|heard| heard >= read_since) {
+            (self.charging, self.full, self.level_due, self.charge_heard) = (shown.charging, shown.full, true, shown.charge_heard);
+        }
+    }
+
     pub(super) fn is_low(&self, threshold: u8) -> bool {
         !self.charging && !self.level_due && self.battery.is_some_and(|level| level.round() <= f64::from(threshold))
     }
@@ -306,6 +313,7 @@ impl DeviceReadout {
             charging: battery_state.starts_with("Charging") || battery_state == "Almost full",
             full: battery_state == "Full",
             level_due: false,
+            charge_heard: None,
             dpi: num("dpi"),
             polling_hz: num("pollingRateHz"),
             connection: s.get("connectionType").and_then(|v| v.as_str()).map(str::to_string),

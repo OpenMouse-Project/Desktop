@@ -1312,6 +1312,7 @@ impl AppView {
         service.set_prefs(self.settings.link_left_right);
         let key = key.to_string();
         Some(cx.spawn(async move |view, cx| {
+            let read_since = std::time::Instant::now();
             let connected = service.connect(&key).await;
             let answered = matches!(connected, Ok(Ok(_)));
             let mut new_name = None;
@@ -1334,11 +1335,14 @@ impl AppView {
                         tile.brand = device.brand.clone();
                         tile.display_brand = device.display_brand.clone().filter(|b| !b.is_empty()).unwrap_or_else(|| device.brand.clone());
                         connected_now = Some(device.status.clone());
-                        let readout = DeviceReadout::from_status(
+                        let mut readout = DeviceReadout::from_status(
                             &device.status,
                             device.controls.clone(),
                             device.tabs.clone().unwrap_or_default(),
                         );
+                        if let TileStatus::Connected(shown) = &tile.status {
+                            readout.keep_newer_charge(shown, read_since);
+                        }
                         if let Some(note) = readout.status_banner_text() {
                             crate::logging::log(&format!(
                                 "[device] {} ({}) {} (settingsReady={}): {}",

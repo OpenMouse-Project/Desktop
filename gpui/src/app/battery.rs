@@ -1356,6 +1356,7 @@ impl AppView {
             return false;
         }
         (r.charging, r.full, r.level_due) = (charge.charging, charge.full, true);
+        r.charge_heard = Some(Instant::now());
         if charge.charging {
             self.battery.note_charging(&charge.key);
         }
@@ -1480,9 +1481,10 @@ impl AppView {
                         break;
                     }
                     kicked.remove(&key);
+                    let read_since = Instant::now();
                     let error = match service.connect_battery(&key).await {
                         Ok(Ok(device)) => {
-                            let readout = DeviceReadout::from_status(&device.status, None, Default::default());
+                            let mut readout = DeviceReadout::from_status(&device.status, None, Default::default());
                             let woke = readout.battery.is_some() && sleeping.remove(&key);
                             let missed_again = readout.battery.is_none() && !sleeping.insert(key.clone());
                             let updated = view.update(cx, |v: &mut Self, cx| {
@@ -1496,10 +1498,11 @@ impl AppView {
                                 if readout.battery.is_none() && (!missed_again || r.battery.is_none()) {
                                     return;
                                 }
+                                readout.keep_newer_charge(r, read_since);
                                 r.battery = readout.battery;
                                 r.charging = readout.charging;
                                 r.full = readout.full;
-                                r.level_due = false;
+                                r.level_due = readout.level_due;
                                 if keyboard {
                                     if let Some(fresh) = device.tabs.as_ref().and_then(|tabs| {
                                         tabs.advanced
@@ -2184,6 +2187,14 @@ mod tests {
         assert!(docked.is_full(Some(100.0)) && !docked.is_full(Some(98.0)));
         docked.level_due = true;
         assert!(!docked.is_full(Some(100.0)));
+        let before = std::time::Instant::now();
+        docked.charge_heard = Some(before);
+        let mut old = read("Discharging", 15);
+        old.keep_newer_charge(&docked, before);
+        assert!(old.charging && old.level_due && !old.is_low(20));
+        let mut next = read("Discharging", 15);
+        next.keep_newer_charge(&docked, before + std::time::Duration::from_millis(1));
+        assert!(!next.charging && next.is_low(20));
         assert!(read("Full", 100).is_full(None));
         assert!(!read("Discharging", 100).is_full(Some(100.0)));
     }
