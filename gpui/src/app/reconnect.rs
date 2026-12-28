@@ -104,7 +104,8 @@ impl AppView {
                         .any(|t| t.keyboard && matches!(t.status, TileStatus::Connected(_)));
                     Some((keyboard, mouse_connected, keyboard_connected))
                 });
-                let Ok(Some((keyboard, mouse_connected, keyboard_connected))) = state else { return };
+                let Ok(state) = state else { return };
+                let Some((keyboard, mouse_connected, keyboard_connected)) = state else { continue };
                 // A receiver can present both a mouse and a keyboard. One
                 // connection of each kind is the whole setup; other idle mice
                 // must not take the turn meant for the missing keyboard. The

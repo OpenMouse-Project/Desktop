@@ -302,9 +302,15 @@ impl AppView {
         if self.profile_device.is_none() && !tile.keyboard {
             self.profile_device = Some(tile.key.clone());
         }
+        if let Some(unit) = super::mouse_twins::unit_id(tile) {
+            self.profile_unit = Some((tile.key.clone(), unit.clone()));
+        }
         if self.profile_device.as_deref() == Some(tile.key.as_str()) {
             let wireless = (0..tiles.len()).find(|&i| self.wired_twin(i) == Some(target));
-            self.profile_twin = wireless.map(|i| (tile.key.clone(), tiles[i].key.clone()));
+            let unplugged = |(wired, wireless): &(String, String)| *wired == tile.key && !tiles.iter().any(|t| t.key == *wireless);
+            if wireless.is_some() || !self.profile_twin.as_ref().is_some_and(unplugged) {
+                self.profile_twin = wireless.map(|i| (tile.key.clone(), tiles[i].key.clone()));
+            }
         }
     }
 
@@ -1810,12 +1816,16 @@ impl AppView {
     pub(super) fn profile_target(&self) -> Option<usize> {
         let tiles = &self.devices.tiles;
         let place = |key: &String| tiles.iter().position(|t| &t.key == key);
+        let another_mouse = |i: usize, wired: usize| {
+            let seen = self.profile_unit.as_ref().filter(|(key, _)| *key == tiles[i].key);
+            seen.is_some_and(|(_, unit)| super::mouse_twins::unit_id(&tiles[wired]).is_some_and(|other| other != unit))
+        };
         let off_the_cable = |key: &String| self.profile_twin.as_ref().filter(|(wired, _)| wired == key).and_then(|(_, wireless)| place(wireless));
         self.profile_device
             .as_ref()
             .and_then(|key| place(key).or_else(|| off_the_cable(key)))
             .or_else(|| tiles.iter().position(|t| matches!(t.status, TileStatus::Connected(_))))
-            .map(|i| self.wired_twin(i).filter(|_| !self.profile_receiver).unwrap_or(i))
+            .map(|i| self.wired_twin(i).filter(|&wired| !self.profile_receiver && !another_mouse(i, wired)).unwrap_or(i))
             .or(if tiles.is_empty() { None } else { Some(0) })
     }
 
@@ -2761,6 +2771,54 @@ mod tests {
         view.devices.tiles[1] = mouse("two", "2", "Wireless");
         view.follow_profile_target();
         assert_eq!((view.devices.selected, view.profile_twin.as_ref()), (0, None));
+    }
+
+    #[test]
+    fn a_sleeping_mouse_is_not_swapped_for_another_one_of_its_model() {
+        use super::{AppView, Tile, TileStatus};
+        let mouse = |key: &str, unit: &str, link: &str| {
+            let mut tile = Tile::test_mouse(key, None);
+            let TileStatus::Connected(r) = &mut tile.status else { unreachable!() };
+            (r.unit_id, r.connection) = (Some(unit.into()), Some(link.into()));
+            tile
+        };
+        for (wired_unit, shown) in [("1", 1), ("2", 0)] {
+            let mut view = AppView::new();
+            view.devices.tiles = vec![mouse("wired", wired_unit, "Wired"), mouse("receiver", "2", "Wireless")];
+            view.profile_device = Some("receiver".into());
+            if wired_unit == "2" {
+                let wired = view.devices.tiles.remove(0);
+                view.follow_profile_target();
+                view.devices.tiles.insert(0, wired);
+            } else {
+                view.follow_profile_target();
+            }
+            view.devices.tiles[1].status = TileStatus::Failed("asleep".into());
+            view.follow_profile_target();
+            assert_eq!(view.devices.selected, shown);
+        }
+    }
+
+    #[test]
+    fn a_game_profile_finds_its_mouse_again_when_the_receiver_comes_back_later() {
+        use super::{AppView, Tile, TileStatus};
+        let mouse = |key: &str, link: &str| {
+            let mut tile = Tile::test_mouse(key, None);
+            let TileStatus::Connected(r) = &mut tile.status else { unreachable!() };
+            (r.unit_id, r.connection) = (Some("1".into()), Some(link.into()));
+            tile
+        };
+        let mut view = AppView::new();
+        view.devices.tiles = vec![Tile::test_mouse("other", None), mouse("wired", "Wired"), mouse("receiver", "Wireless")];
+        view.devices.tiles[0].default_name = "Other".into();
+        view.profile_device = Some("wired".into());
+        view.follow_profile_target();
+        view.devices.tiles.remove(2);
+        view.follow_profile_target();
+        view.devices.tiles.remove(1);
+        view.devices.tiles.push(mouse("receiver", "Wireless"));
+        view.follow_profile_target();
+        assert_eq!(view.devices.selected, 1);
     }
 
     #[test]

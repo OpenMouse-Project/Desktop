@@ -193,6 +193,7 @@ pub struct AppView {
     profile_device: Option<String>,
     profile_twin: Option<(String, String)>,
     profile_receiver: bool,
+    profile_unit: Option<(String, String)>,
     toast: Option<Toast>,
     toast_seq: u64,
     rescue_hotkey_gen: u64,
@@ -403,6 +404,7 @@ impl AppView {
             profile_device: None,
             profile_twin: None,
             profile_receiver: false,
+            profile_unit: None,
             toast: None,
             toast_seq: 0,
             rescue_hotkey_gen: 0,
@@ -682,6 +684,7 @@ impl Default for AppView {
             profile_device: None,
             profile_twin: None,
             profile_receiver: false,
+            profile_unit: None,
             toast: None,
             toast_seq: 0,
             rescue_hotkey_gen: 0,
@@ -1019,6 +1022,9 @@ impl AppView {
     pub fn set_page(&mut self, page: Page, cx: &mut Context<Self>) {
         let leaving_marketplace = self.page == Page::Plugins && page != Page::Plugins;
         self.page = page;
+        if matches!(page, Page::Games | Page::Plugins | Page::UsbMap | Page::Supported) {
+            self.close_device();
+        }
         if leaving_marketplace {
             self.theme_studio = None;
             if self.marketplace_preview.take().is_some() {
@@ -1100,6 +1106,7 @@ impl AppView {
     /// Opens a specific plugin's configuration page on the Marketplace tab.
     pub fn open_plugin(&mut self, id: &str, cx: &mut Context<Self>) {
         self.page = Page::Plugins;
+        self.close_device();
         self.marketplace_tab = plugins_page::MarketplaceTab::Plugins;
         self.plugin_open = Some(id.to_string());
         cx.notify();

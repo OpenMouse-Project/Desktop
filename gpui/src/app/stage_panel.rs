@@ -160,7 +160,9 @@ impl AppView {
                     move |this, cx| {
                         if let Some(key) = this.live_key(&id) {
                             this.control_sliders.remove(&key);
-                            this.slider_live.remove(&key);
+                            if this.slider_live.remove(&key).is_some() {
+                                this.slider_seq += 1;
+                            }
                         }
                         this.set_control(id.clone(), serde_json::json!(preset), cx)
                     },

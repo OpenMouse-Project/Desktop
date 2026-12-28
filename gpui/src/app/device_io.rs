@@ -482,7 +482,8 @@ impl AppView {
 
     pub(super) fn revert_staged(&mut self) {
         self.devices.staged = Staged::default();
-        self.devices.queued.retain(|edit| !matches!(edit, Queued::Apply { .. }));
+        let shown = self.selected_key();
+        self.devices.queued.retain(|edit| !matches!(edit, Queued::Apply { key, .. } if shown.as_ref() == Some(key)));
         self.devices.write_error = None;
     }
 
@@ -546,7 +547,7 @@ impl AppView {
         self.macros.reset();
         self.devices.onboard = None;
         self.devices.write_error = None;
-        self.devices.queued.retain(Queued::is_rescue);
+        self.devices.queued.retain(|edit| edit.is_rescue() || matches!(edit, Queued::Apply { .. }));
         if matches!(
             self.devices.tiles[index].status,
             TileStatus::Idle | TileStatus::Failed(_)
@@ -1704,8 +1705,9 @@ mod tests {
 
     #[test]
     fn only_applied_changes_are_still_written_after_closing_the_mouse() {
-        use super::{AppView, Queued};
+        use super::{AppView, Queued, Tile};
         let mut view = AppView::new();
+        view.devices.tiles = vec![Tile::test_mouse("a", None), Tile::test_mouse("b", None)];
         view.devices.open = Some("a".into());
         view.devices.staged.polling = Some(500);
         let staged = view.devices.staged.clone();
@@ -1716,6 +1718,10 @@ mod tests {
         view.close_device();
         assert!(view.devices.staged.is_empty());
         assert!(matches!(view.devices.queued.as_slice(), [Queued::Apply { staged, .. }] if staged.polling == Some(500)));
+        view.devices.selected = 1;
+        view.revert_staged();
+        assert_eq!(view.devices.queued.len(), 1);
+        view.devices.selected = 0;
         view.revert_staged();
         assert!(view.devices.queued.is_empty());
     }

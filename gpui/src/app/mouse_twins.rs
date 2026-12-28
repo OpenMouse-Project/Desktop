@@ -31,7 +31,7 @@ fn readout(t: &Tile) -> Option<&DeviceReadout> {
     }
 }
 
-fn unit_id(t: &Tile) -> Option<&String> {
+pub(super) fn unit_id(t: &Tile) -> Option<&String> {
     readout(t).and_then(|r| r.unit_id.as_ref())
 }
 
