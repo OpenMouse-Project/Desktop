@@ -246,17 +246,13 @@ impl AppView {
         for button in buttons {
             let Some((x, y, side, at)) = map.place(button.n) else { continue };
             let n = button.n;
-            let bent = side != Side::Top && at != y;
-            let end = if bent { map.bend(side) } else { x };
             let line = div().absolute().bg(edge);
-            canvas = canvas.child(match side {
-                Side::Left => line.left(px(LABEL_WIDTH)).right(relative(0.5)).mr(px(-end)).top(px(at)).h(px(1.)),
-                Side::Right => line.left(relative(0.5)).ml(px(end)).right(px(LABEL_WIDTH)).top(px(at)).h(px(1.)),
-                Side::Top => line.left(relative(0.5)).ml(px(x)).top(px(44.)).h(px((y - 44.0).max(0.0))).w(px(1.)),
-            });
-            if bent {
-                canvas = canvas.child(slope((end, at + 0.5), (x, y), edge));
-            }
+            canvas = match side {
+                Side::Left | Side::Right if at != y => canvas.child(bent_line(map.bend(side), at + 0.5, (x, y), edge)),
+                Side::Left => canvas.child(line.left(px(LABEL_WIDTH)).right(relative(0.5)).mr(px(-x)).top(px(at)).h(px(1.))),
+                Side::Right => canvas.child(line.left(relative(0.5)).ml(px(x)).right(px(LABEL_WIDTH)).top(px(at)).h(px(1.))),
+                Side::Top => canvas.child(line.left(relative(0.5)).ml(px(x)).top(px(44.)).h(px((y - 44.0).max(0.0))).w(px(1.))),
+            };
             let label_offer = button.offer.clone();
             let label = div()
                 .id(SharedString::from(format!("map-label-{n}")))
@@ -307,13 +303,22 @@ impl AppView {
     }
 }
 
-fn slope(from: (f32, f32), to: (f32, f32), color: Hsla) -> impl IntoElement {
+fn knee(bend: f32, width: f32) -> (f32, f32) {
+    let label = (width / 2.0 - LABEL_WIDTH).max(0.0);
+    (label * bend.signum(), bend.abs().min(label) * bend.signum())
+}
+
+fn bent_line(bend: f32, height: f32, to: (f32, f32), color: Hsla) -> impl IntoElement {
     canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {
             let at = |(x, y): (f32, f32)| point(bounds.origin.x + bounds.size.width / 2.0 + px(x), bounds.origin.y + px(y));
+            let (start, turn) = knee(bend, f32::from(bounds.size.width));
             let mut path = PathBuilder::stroke(px(1.));
-            path.move_to(at(from));
+            path.move_to(at((start, height)));
+            if turn != start {
+                path.line_to(at((turn, height)));
+            }
             path.line_to(at(to));
             if let Ok(path) = path.build() {
                 window.paint_path(path, color);
@@ -326,7 +331,7 @@ fn slope(from: (f32, f32), to: (f32, f32), color: Hsla) -> impl IntoElement {
 
 #[cfg(test)]
 mod tests {
-    use super::{DOT, Side, StoredButtons, map_for, side_view};
+    use super::{DOT, Side, StoredButtons, knee, map_for, side_view};
     use std::path::Path;
 
     #[test]
@@ -364,6 +369,14 @@ mod tests {
         }
         assert!(side_view(Path::new("logitech-g502.png")).is_none());
         assert!(side_view(Path::new("logitech-g502-x-side.png")).is_none());
+    }
+
+    #[test]
+    fn a_bent_line_starts_beside_its_label_in_a_narrow_window() {
+        assert_eq!(knee(-88.0, 700.0), (-230.0, -88.0));
+        assert_eq!(knee(88.0, 700.0), (230.0, 88.0));
+        assert_eq!(knee(-88.0, 358.0), (-59.0, -59.0));
+        assert_eq!(knee(88.0, 200.0), (0.0, 0.0));
     }
 
     #[test]
