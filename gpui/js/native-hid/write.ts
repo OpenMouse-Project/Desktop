@@ -383,6 +383,8 @@ type X11Driver = {
   editX11?: (apply: (state: X11DpiState) => Promise<void>) => Promise<void>;
   writeX11Dpi?: () => Promise<void>;
   lastStatus?: Record<string, unknown> | null;
+  x3Active?: boolean;
+  x11DpiMax?: number;
 };
 
 interface X11DpiState {
@@ -427,7 +429,7 @@ export function applyX11DpiEdits(info: HidInterfaceInfo, edits: X11DpiEdits): Pr
   return withClient(info, "applyX11DpiEdits", async (client) => {
     if (!readsX11Configuration(info, client as unknown as SupportedClient)) return null;
     const x11 = client as unknown as X11Driver;
-    if (typeof x11.editX11 !== "function" || typeof x11.writeX11Dpi !== "function") return null;
+    if (x11.x3Active || typeof x11.editX11 !== "function" || typeof x11.writeX11Dpi !== "function") return null;
     const writeX11Dpi = x11.writeX11Dpi;
     const applied: X11DpiEdits = {};
     await x11.editX11(async (state) => {
@@ -443,7 +445,7 @@ export function applyX11DpiEdits(info: HidInterfaceInfo, edits: X11DpiEdits): Pr
         for (const [index, value] of Object.entries(edits.stageValues)) {
           const hw = hardware[Number(index)];
           if (hw === undefined) throw new Error(`This mouse has no DPI stage ${Number(index) + 1}.`);
-          const snapped = nearestX11Dpi(value);
+          const snapped = nearestX11Dpi(Math.min(value, x11.x11DpiMax ?? value));
           state.stages[hw] = snapped;
           applied.stageValues[Number(index)] = snapped;
         }
