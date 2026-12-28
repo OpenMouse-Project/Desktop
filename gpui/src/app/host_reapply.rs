@@ -54,7 +54,8 @@ fn host_key(key: &str, unit: Option<&str>) -> String {
     unit.map_or_else(|| key.to_string(), |unit| format!("{key}/{unit}"))
 }
 
-fn remember(p: &mut GameProfile, action: &str, applied: &Value, zones: usize) -> bool {
+fn remember(p: &mut GameProfile, action: &str, applied: &Value, zones: usize, first: Option<&str>) -> bool {
+    let zone = applied.get("zone").and_then(Value::as_str);
     match action {
         "mode" => {}
         "dpi" => {
@@ -73,7 +74,7 @@ fn remember(p: &mut GameProfile, action: &str, applied: &Value, zones: usize) ->
         "control:x.lg.hostHop" => {
             p.controls.insert("x.lg.hostHop".into(), applied.clone());
         }
-        "lighting" if zones <= 1 || applied.get("zone").and_then(Value::as_str) == Some(super::controls::ALL_ZONES) => {
+        "lighting" if zones <= 1 || zone == Some(super::controls::ALL_ZONES) || (zone.is_some() && zone == first) => {
             let light: serde_json::Map<String, Value> = ["zone", "mode", "color", "color2", "speed"]
                 .into_iter()
                 .filter_map(|f| applied.get(f).filter(|v| !v.is_null()).map(|v| (f.to_string(), v.clone())))
@@ -146,19 +147,20 @@ impl AppView {
             return;
         }
         let zones = r.tabs.lighting_zones.len().max(usize::from(r.tabs.lighting.is_some()));
+        let first = r.tabs.lighting.as_ref().and_then(|l| l.zone.clone());
         let applied = if action == "dpi" && r.separate_axes { serde_json::json!({ "x": r.dpi, "y": r.dpi_y }) } else { applied.clone() };
         if action != "mode" && (self.game_owns(key) || crate::macro_runner::HostMarks::load().get(key).is_some()) {
             return;
         }
         let mut p = crate::profiles::host_settings().remove(&entry).unwrap_or_default();
-        if remember(&mut p, action, &applied, zones) {
+        if remember(&mut p, action, &applied, zones, first.as_deref()) {
             crate::profiles::set_host_setting(&entry, Some(p));
             self.host_tries.remove(key);
         }
     }
 
     pub(super) fn host_lighting(&self, key: &str) -> Option<Value> {
-        let r = self.host_readout(key).filter(|r| r.mode.as_deref() == Some("Host"))?;
+        let r = self.host_readout(key)?;
         crate::profiles::host_settings().remove(&host_key(key, r.unit_id.as_deref()))?.lighting.filter(crate::profiles::has_light_mode)
     }
 
@@ -342,32 +344,43 @@ mod tests {
     #[test]
     fn remembers_only_host_mode_values() {
         let mut p = GameProfile::default();
-        assert!(remember(&mut p, "dpi", &json!(800), 1));
+        assert!(remember(&mut p, "dpi", &json!(800), 1, None));
         assert_eq!((p.dpi, p.dpi_y), (Some(800.0), None));
-        assert!(remember(&mut p, "dpi", &json!({ "x": 800, "y": 400 }), 1));
+        assert!(remember(&mut p, "dpi", &json!({ "x": 800, "y": 400 }), 1, None));
         assert_eq!((p.dpi, p.dpi_y), (Some(800.0), Some(400.0)));
-        assert!(remember(&mut p, "pollingRate", &json!(4000), 1));
-        assert!(remember(&mut p, "liftOff", &json!("High"), 1));
-        assert!(remember(&mut p, "control:x.lg.hostHop", &json!(30), 1));
+        assert!(remember(&mut p, "pollingRate", &json!(4000), 1, None));
+        assert!(remember(&mut p, "liftOff", &json!("High"), 1, None));
+        assert!(remember(&mut p, "control:x.lg.hostHop", &json!(30), 1, None));
         assert_eq!((p.polling, p.lod.as_deref(), &p.controls["x.lg.hostHop"]), (Some(4000), Some("High"), &json!(30)));
-        assert!(!remember(&mut p, "surface", &json!("Mat"), 1));
-        assert!(!remember(&mut p, "control:x.lg.name", &json!("x"), 1));
+        assert!(!remember(&mut p, "surface", &json!("Mat"), 1, None));
+        assert!(!remember(&mut p, "control:x.lg.name", &json!("x"), 1, None));
         assert!(p.surface.is_none() && p.controls.len() == 1);
         let light = json!({ "zone": "logo", "mode": "static", "color": "#ff0000", "color2": null, "modes": ["static"] });
-        assert!(remember(&mut p, "lighting", &light, 1));
+        assert!(remember(&mut p, "lighting", &light, 1, None));
         assert_eq!(p.lighting, Some(json!({ "zone": "logo", "mode": "static", "color": "#ff0000" })));
-        assert!(remember(&mut p, "lighting", &json!({ "zone": "*", "mode": "off" }), 3));
+        assert!(remember(&mut p, "lighting", &json!({ "zone": "*", "mode": "off" }), 3, None));
         assert_eq!(p.lighting, Some(json!({ "zone": "*", "mode": "off" })));
-        assert!(remember(&mut p, "lighting", &light, 2));
+        assert!(remember(&mut p, "lighting", &light, 2, None));
         assert_eq!(p.lighting, None);
         let profile_light = json!({ "mode": "static", "color": "#0000ff" });
-        assert!(remember(&mut p, "lighting", &json!({ "zone": "*", "mode": "off" }), 2));
-        assert!(remember(&mut p, "lighting", &profile_light, 2));
+        assert!(remember(&mut p, "lighting", &json!({ "zone": "*", "mode": "off" }), 2, None));
+        assert!(remember(&mut p, "lighting", &profile_light, 2, None));
         assert_eq!(p.lighting, None);
-        assert!(!remember(&mut p, "lighting", &profile_light, 2));
+        assert!(!remember(&mut p, "lighting", &profile_light, 2, None));
         assert_eq!(p.lighting, None);
-        assert!(remember(&mut p, "lighting", &profile_light, 1));
+        assert!(remember(&mut p, "lighting", &profile_light, 1, None));
         assert_eq!(p.lighting, Some(profile_light));
+    }
+
+    #[test]
+    fn the_first_of_several_zones_is_remembered_until_another_zone_is_changed() {
+        let mut p = GameProfile::default();
+        let combined = json!({ "zone": "Combined", "mode": "Static", "color": "#0000ff" });
+        assert!(remember(&mut p, "lighting", &combined, 9, Some("Combined")));
+        assert_eq!(p.lighting, Some(combined));
+        assert!(remember(&mut p, "lighting", &json!({ "zone": "LED 1", "mode": "Static", "color": "#ff0000" }), 9, Some("Combined")));
+        assert_eq!(p.lighting, None);
+        assert!(!remember(&mut p, "lighting", &json!({ "mode": "Static" }), 9, None));
     }
 
     #[test]

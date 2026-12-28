@@ -1362,6 +1362,9 @@ impl AppView {
                 }
             };
             let mut restore = saved.or(&snapshot);
+            if profile.lighting.is_some() && restore.lighting.is_none() {
+                crate::logging::log(&format!("[profiles] the lighting {device} had before the game is not known, so it is not restored"));
+            }
             restore.unit = self.unit_of(device).or(restore.unit);
             if keyed && self.own_macros(device).is_empty() {
                 (restore.dpi, restore.dpi_y, restore.polling, restore.lod) = Default::default();
