@@ -358,6 +358,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Cycling", "순환"),
     ("DPI & rates", "DPI 및 폴링 레이트"),
     ("DPI Loop", "DPI 순환"),
+    ("DPI Shift", "DPI 시프트"),
     ("DPI Switch", "DPI 전환"),
     ("DPI acceleration", "DPI 가속"),
     ("DPI button", "DPI 버튼"),

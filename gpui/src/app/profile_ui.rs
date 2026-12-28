@@ -1097,6 +1097,7 @@ impl AppView {
         let mut lent = BTreeMap::new();
         let mut keyed: BTreeMap<String, BTreeMap<usize, crate::macro_runner::TakeoverMacro>> = BTreeMap::new();
         for device in &devices {
+            let buttons = self.stored_buttons(device);
             let playing: Vec<(&String, crate::macro_runner::Macros)> = running
                 .iter()
                 .filter_map(|game| Some((game, self.profile_for(game, device).filter(|p| self.in_force(game, p))?.button_macros)))
@@ -1106,7 +1107,7 @@ impl AppView {
             let unset = failed && self.game_buttons.get(device).is_none_or(|b| b.written.is_empty());
             let by_key = !hosts.contains(device) && !unset && (held.contains(device) || !asking.is_empty() && !self.runs_from_software(device));
             let own = if by_key { self.own_macros(device) } else { Default::default() };
-            for (row, body) in own.into_iter().filter_map(|(control, body)| Some((crate::macro_runner::stored_row(control)?, body))) {
+            for (row, body) in own.into_iter().filter_map(|(control, body)| Some((buttons.stored_row(control)?, body))) {
                 keyed.entry(device.clone()).or_default().insert(row, body);
             }
             for (game, macros) in playing {
@@ -1114,7 +1115,7 @@ impl AppView {
                     lent.insert(device.clone(), self.game_name(game));
                 }
                 for (control, body) in macros {
-                    match crate::macro_runner::stored_row(control) {
+                    match buttons.stored_row(control) {
                         Some(row) if by_key => drop(keyed.entry(device.clone()).or_default().insert(row, body)),
                         _ if crate::macro_runner::needs_key(control) => {}
                         _ => drop(all.entry(device.clone()).or_default().insert(control, body)),
@@ -1141,10 +1142,11 @@ impl AppView {
             self.adopt(device, &holders);
         }
         let holder = self.holder(device);
+        let buttons = self.stored_buttons(device);
         let rows = if auto { self.keyed_rows(device) } else { BTreeSet::new() };
         let held: BTreeSet<usize> = triggers::game_keys().remove(&holder).unwrap_or_default().into_keys().collect();
         if auto {
-            let own: Vec<usize> = profile.button_macros.keys().filter_map(|c| crate::macro_runner::stored_row(*c)).collect();
+            let own: Vec<usize> = profile.button_macros.keys().filter_map(|c| buttons.stored_row(*c)).collect();
             drop_covered_buttons(&mut profile, own.iter().chain(&rows));
         } else {
             drop_covered_buttons(&mut profile, &held);
@@ -2211,9 +2213,36 @@ mod tests {
             display_brand: "Logitech".into(),
             art: None,
             stock_art: None,
+            side_art: None,
             status: super::TileStatus::Idle,
         }];
         view
+    }
+
+    #[test]
+    fn a_g502_x_keeps_a_forward_macro_on_the_forward_button_when_its_buttons_move_to_spare_keys() {
+        let mut view = view_with_a_mouse();
+        let none = BTreeSet::new();
+        view.games = vec![Game { running: true, ..discovered_game("a", None, None) }];
+        view.profiles.set("a", "046d:c54f", game_with_macros(&[0x10, 0x40]), false);
+        assert_eq!(rows(&view.app_macros(&none, &none)), [4, 6]);
+        view.devices.tiles[0].default_name = "G502 X PLUS".into();
+        assert_eq!(rows(&view.app_macros(&none, &none)), [5, 6]);
+        view.profiles.set("a", "046d:c54f", game_with_macros(&[0x20]), false);
+        assert_eq!(rows(&view.app_macros(&none, &none)), [4]);
+    }
+
+    #[test]
+    fn a_command_replaces_the_macro_of_its_own_button_on_a_g502_x() {
+        let mut view = view_with_a_mouse();
+        let behind = |view: &super::AppView| [3, 4, 5, 6].map(|row| view.macro_behind("a", "046d:c54f", &format!("logi.button.primary.{row}")));
+        view.profiles.set("a", "046d:c54f", game_with_macros(&[0x10]), false);
+        assert_eq!(behind(&view), [None, Some(0x10), None, None]);
+        view.devices.tiles[0].default_name = "G502 X PLUS".into();
+        assert_eq!(behind(&view), [None, None, Some(0x10), None]);
+        view.profiles.set("a", "046d:c54f", game_with_macros(&[0x20, 0x40]), false);
+        assert_eq!(behind(&view), [None, Some(0x20), None, Some(0x40)]);
+        assert_eq!(view.macro_behind("a", "046d:c54f", "perf.motionSync"), None);
     }
 
     fn game_with_macros(controls: &[u16]) -> crate::profiles::GameProfile {

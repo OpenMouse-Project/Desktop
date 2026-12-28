@@ -152,6 +152,7 @@ pub(super) struct Tile {
     pub(super) display_brand: String,
     pub(super) art: Option<LoadedArt>,
     pub(super) stock_art: Option<std::path::PathBuf>,
+    pub(super) side_art: Option<std::path::PathBuf>,
     pub(super) status: TileStatus,
 }
 
