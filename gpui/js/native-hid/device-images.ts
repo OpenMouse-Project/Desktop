@@ -368,7 +368,9 @@ export function deviceImageFallback(event: Event): void {
  * fallback for shared receiver product ids, same as the webapp.
  */
 function resolveDeviceImageFilename(key: string | null | undefined, displayName: string): string {
-  const mapped = key ? DEVICE_IMAGES.get(key) ?? null : null;
+  const sharedM690Ids = key === "258a:002e" || key === "258a:002f";
+  const isM690 = sharedM690Ids && /\bm690\b/i.test(displayName);
+  const mapped = key && !isM690 ? DEVICE_IMAGES.get(key) ?? null : null;
   if (mapped) return mapped;
   // Lightspeed receivers are shared product IDs, so paired G502 X variants
   // must use the friendly name read from the mouse itself.
