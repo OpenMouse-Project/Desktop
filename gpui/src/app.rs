@@ -36,6 +36,7 @@ mod games_page;
 mod goxlr;
 mod host_reapply;
 mod keyboard_panel;
+mod light_panel;
 mod logitech_stages;
 mod macro_panel;
 mod magnetic_panel;
@@ -202,6 +203,7 @@ pub struct AppView {
     /// The boxes of the sensitivity curve on the open device page.
     curve_editor: Option<CurveEditor>,
     receiver: ReceiverPanel,
+    light: light_panel::LightPanel,
     travel: LiveTravel,
     twins: mouse_twins::MouseTwins,
     keyboard: keyboard_panel::KeyboardPanel,
@@ -405,6 +407,7 @@ impl AppView {
             device_image_imports: Default::default(),
             curve_editor: None,
             receiver: Default::default(),
+            light: Default::default(),
             travel: Default::default(),
             twins: Default::default(),
             keyboard: Default::default(),
@@ -677,6 +680,7 @@ impl Default for AppView {
             device_image_imports: Default::default(),
             curve_editor: None,
             receiver: Default::default(),
+            light: Default::default(),
             travel: Default::default(),
             twins: Default::default(),
             keyboard: Default::default(),
@@ -1375,6 +1379,7 @@ impl Render for AppView {
         self.ensure_device_name_editor(window, cx);
         self.ensure_curve_editor(window, cx);
         self.ensure_receiver_panel(window, cx);
+        self.ensure_light_panel(window, cx);
         self.ensure_keyboard_colour(window, cx);
         self.ensure_key_paint_picker(window, cx);
         self.ensure_keycode_input(window, cx);

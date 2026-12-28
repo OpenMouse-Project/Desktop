@@ -282,7 +282,16 @@ const mockX3 = () => ({
   },
 });
 
-const mockG502X = () => ({ ...mockX3(), name: "G502 X PLUS", pollingRateHz: 1000, supportedPollingRates: [125, 250, 500, 1000], analogButtonTuning: undefined });
+const mockStrip = (zone: string, modes: string[], extra = {}) => ({
+  zone, modes, mode: null, color: "#00ff00", color2: null, colorModes: modes.filter((mode) => mode === "Static" || mode === "Breathing single"), dualColorModes: [],
+  reactiveModes: modes.filter((mode) => mode !== "Off" && mode !== "Static"), speeds: [1000, 2000, 3000, 5000, 10000], speed: 5000, writeOnly: true, ...extra,
+});
+
+const mockG502X = () => {
+  const strip = mockStrip("Combined", ["Off", "Static", "Cycling", "Wave", "Breathing single"], { mode: "Static", color: "#ff00d8" });
+  const leds = Array.from({ length: 8 }, (_, i) => mockStrip(`LED ${i + 1}`, ["Off", "Static"], { hardwareZoneId: i + 1 }));
+  return { ...mockX3(), name: "G502 X PLUS", pollingRateHz: 1000, supportedPollingRates: [125, 250, 500, 1000], analogButtonTuning: undefined, lighting: strip, lightingZones: [strip, ...leds] };
+};
 
 const mockSlx = () => ({
   brand: "Finalmouse",
