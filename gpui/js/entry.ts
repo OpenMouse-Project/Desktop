@@ -17,7 +17,7 @@ import * as logitechWrite from "./native-hid/logitech-actions";
 import * as genericWrite from "./native-hid/write";
 import { deviceCapabilities, dpiBounds } from "./native-hid/write";
 import { DPI_MAX, DPI_MIN, DPI_PRESETS, DPI_STEP, GAMING_SURFACE_MODES, presetsOnGrid } from "./lib/logitech-controls";
-import { invalidateLogitechIndex, openLogitechClient, withLogitechClient } from "./native-hid/logitech-actions";
+import { batteryFeature, invalidateLogitechIndex, openLogitechClient, withLogitechClient } from "./native-hid/logitech-actions";
 import { Takeover, type TakeoverClient, type TakeoverPlan } from "./logitech-takeover";
 import { LOGITECH_BUTTON_ACTIONS, factoryDirectoryForFormat } from "@openmouse/protocol/drivers/logitech/onboard-profiles";
 import { LOGITECH_COMMANDS, commandFor } from "./lib/logitech-commands";
@@ -253,6 +253,7 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
         const options = await capture(client.getDpiOptions()) as number[] | null;
         status.hidppIndex = client.deviceIndex;
         if (!failed) status.wirelessStatusIndex = (await client.getFeature(0x1d4b).catch(() => null))?.index ?? 0;
+        if (!failed) status.batteryFeature = await batteryFeature(client).catch(() => null);
         if (options && options.length > 1) {
           const sorted = [...options].sort((a, b) => a - b);
           status.dpiOptions = sorted;

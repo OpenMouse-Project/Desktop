@@ -235,12 +235,14 @@ impl AppView {
                 v.hid_service().into()
             });
             let Ok(Some(service)) = service else { return };
+            let mut read_since = std::time::Instant::now();
             let mut read = service.connect(&key).await;
             for _ in 0..10 {
                 if !matches!(&read, Ok(Err(error)) if error.contains("busy")) {
                     break;
                 }
                 cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
+                read_since = std::time::Instant::now();
                 read = service.connect(&key).await;
             }
             let _ = view.update(cx, |v: &mut Self, cx| {
@@ -248,7 +250,7 @@ impl AppView {
                     v.devices.writing = None;
                 }
                 match read {
-                    Ok(Ok(device)) => v.show_read_back(&key, device, &expected, cx),
+                    Ok(Ok(device)) => v.show_read_back(&key, device, read_since, &expected, cx),
                     other => {
                         let error = match other {
                             Ok(Err(error)) => error,
@@ -277,6 +279,7 @@ impl AppView {
         &mut self,
         key: &str,
         device: crate::hid::ConnectedDevice,
+        read_since: std::time::Instant,
         expected: &[Expected],
         cx: &mut Context<Self>,
     ) {
@@ -285,6 +288,7 @@ impl AppView {
         let mut new = DeviceReadout::from_status(&device.status, device.controls.clone(), device.tabs.unwrap_or_default());
         // A Logitech mouse answers with the old polling rate just after a live
         // change (see `patch_readout`): keep the confirmed one.
+        new.keep_newer_charge(old, read_since);
         let polling_written = self.devices.polling_written.remove(key);
         let stale_polling = tile.brand == "Logitech" && polling_written && expected.iter().any(|e| e.action == "pollingRate");
         if stale_polling {

@@ -70,7 +70,7 @@ impl AppView {
         }
 
         if r.battery.is_some() {
-            col = col.child(self.render_battery_graph(key, r.charging, cx));
+            col = col.child(self.render_battery_graph(key, r, cx));
         }
 
         if self.devices.writing.is_some() && self.settings.instant_apply {
