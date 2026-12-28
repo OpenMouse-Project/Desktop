@@ -2127,24 +2127,17 @@ mod tests {
 
     #[test]
     fn a_mouse_that_says_it_charges_shows_it_at_once_and_is_read_again() {
-        use super::super::{AppView, DeviceReadout, Tile, TileStatus};
+        use super::super::{AppView, DeviceReadout, TileStatus};
         let key = "046d:c547";
         let status = |state: &str, percent: Option<u8>| {
             let status = serde_json::json!({ "brand": "Logitech", "batteryState": state, "batteryPercent": percent });
             TileStatus::Connected(DeviceReadout::from_status(&status, None, Default::default()))
         };
         let mut view = AppView::new();
-        view.devices.tiles = vec![Tile {
-            keyboard: false,
-            key: key.into(),
-            name: String::new(),
-            default_name: String::new(),
-            brand: "Logitech".into(),
-            display_brand: "Logitech".into(),
-            art: None,
-            stock_art: None,
-            status: status("Discharging", Some(60)),
-        }];
+        let found = serde_json::json!({ "info": { "key": key, "vendorId": 0x046d, "productId": 0xc547, "productString": "", "manufacturerString": "" }, "brands": ["Logitech"] });
+        let mut tile = view.new_tile(&serde_json::from_value(found).unwrap());
+        tile.status = status("Discharging", Some(60));
+        view.devices.tiles = vec![tile];
         let (tx, mut due) = futures::channel::mpsc::unbounded();
         view.battery_due = Some(tx);
         let charge = |key: &str, charging, full| crate::logitech_wake::Charge { key: key.into(), charging, full };
