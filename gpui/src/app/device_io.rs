@@ -468,7 +468,16 @@ impl AppView {
             .unwrap_or_else(|| self.devices.selected.min(self.devices.tiles.len().saturating_sub(1)));
     }
 
+    fn leave_applied(&mut self) {
+        for edit in &mut self.devices.queued {
+            if let Queued::Apply { left, .. } = edit {
+                *left = true;
+            }
+        }
+    }
+
     pub(super) fn close_device(&mut self) {
+        self.leave_applied();
         self.devices.open = None;
         self.devices.write_error = None;
         self.drop_unsaved();
@@ -482,15 +491,15 @@ impl AppView {
 
     pub(super) fn revert_staged(&mut self) {
         self.devices.staged = Staged::default();
-        let shown = self.selected_key();
-        self.devices.queued.retain(|edit| !matches!(edit, Queued::Apply { key, .. } if shown.as_ref() == Some(key)));
+        self.devices.queued.retain(|edit| !matches!(edit, Queued::Apply { left: false, .. }));
         self.devices.write_error = None;
     }
 
     fn drop_repeated_apply(&mut self, written: &str, values: &Staged, lighting: &Option<serde_json::Value>) {
-        self.devices.queued.retain(|edit| {
-            !matches!(edit, Queued::Apply { key, staged, light } if key == written && staged == values && light == lighting)
-        });
+        let next = self.devices.queued.first();
+        if matches!(next, Some(Queued::Apply { key, staged, light, left: true }) if key == written && staged == values && light == lighting) {
+            self.devices.queued.remove(0);
+        }
     }
 
     pub(super) fn relinked_dpi(&self, x: f64, y: f64) -> Option<f64> {
@@ -524,6 +533,7 @@ impl AppView {
         }
         self.remember_device(key);
         self.twins.clear_pair_unless(key);
+        self.leave_applied();
         self.devices.open = Some(key.to_string());
         self.goxlr_device = None;
         self.devices.selected = index;
@@ -547,7 +557,7 @@ impl AppView {
         self.macros.reset();
         self.devices.onboard = None;
         self.devices.write_error = None;
-        self.devices.queued.retain(|edit| edit.is_rescue() || matches!(edit, Queued::Apply { .. }));
+        self.devices.queued.retain(|edit| edit.is_rescue() || matches!(edit, Queued::Apply { left: true, .. }));
         if matches!(
             self.devices.tiles[index].status,
             TileStatus::Idle | TileStatus::Failed(_)
@@ -1147,7 +1157,7 @@ impl AppView {
         let Some(tile) = self.devices.tiles.get(self.devices.selected) else { return };
         let (key, brand) = (tile.key.clone(), tile.brand.clone());
         if self.devices.writing.is_some() {
-            self.queue(Queued::Apply { key, staged, light });
+            self.queue(Queued::Apply { key, staged, light, left: false });
             return;
         }
         let mut jobs: Vec<(&'static str, serde_json::Value)> = Vec::new();
@@ -1711,19 +1721,22 @@ mod tests {
         view.devices.open = Some("a".into());
         view.devices.staged.polling = Some(500);
         let staged = view.devices.staged.clone();
-        view.queue(Queued::Apply { key: "a".into(), staged, light: None });
+        let apply = |staged| Queued::Apply { key: "a".into(), staged, light: None, left: false };
+        view.queue(apply(staged.clone()));
         view.devices.staged.polling = Some(1000);
         view.drop_unsaved();
         assert_eq!(view.devices.staged.polling, Some(1000));
+        view.revert_staged();
+        assert!(view.devices.queued.is_empty() && view.devices.staged.is_empty());
+        view.queue(apply(staged.clone()));
+        view.devices.staged.polling = Some(1000);
         view.close_device();
         assert!(view.devices.staged.is_empty());
-        assert!(matches!(view.devices.queued.as_slice(), [Queued::Apply { staged, .. }] if staged.polling == Some(500)));
-        view.devices.selected = 1;
+        assert!(matches!(view.devices.queued.as_slice(), [Queued::Apply { staged, left: true, .. }] if staged.polling == Some(500)));
+        view.devices.open = Some("a".into());
+        view.queue(apply(staged));
         view.revert_staged();
-        assert_eq!(view.devices.queued.len(), 1);
-        view.devices.selected = 0;
-        view.revert_staged();
-        assert!(view.devices.queued.is_empty());
+        assert!(matches!(view.devices.queued.as_slice(), [Queued::Apply { left: true, .. }]));
     }
 
     #[test]
@@ -1732,7 +1745,7 @@ mod tests {
         let mut view = AppView::new();
         for key in ["a", "b"] {
             let staged = Staged { polling: Some(500), ..Staged::default() };
-            view.queue(Queued::Apply { key: key.into(), staged, light: None });
+            view.queue(Queued::Apply { key: key.into(), staged, light: None, left: true });
         }
         view.drop_waiting("b");
         assert!(matches!(view.devices.queued.as_slice(), [Queued::Apply { key, .. }] if key == "a"));
@@ -1744,11 +1757,17 @@ mod tests {
         let mut view = AppView::new();
         let first = Staged { polling: Some(500), ..Staged::default() };
         let newer = Staged { polling: Some(1000), ..Staged::default() };
-        for (staged, left) in [(first.clone(), 0), (newer, 1)] {
-            view.queue(Queued::Apply { key: "a".into(), staged, light: None });
+        let apply = |staged| Queued::Apply { key: "a".into(), staged, light: None, left: true };
+        for (staged, waiting) in [(first.clone(), 0), (newer, 1)] {
+            view.queue(apply(staged));
             view.drop_repeated_apply("a", &first, &None);
-            assert_eq!(view.devices.queued.len(), left);
+            assert_eq!(view.devices.queued.len(), waiting);
         }
+        view.devices.queued.clear();
+        view.queue(Queued::Setting { key: "a".into(), action: "pollingRate", value: serde_json::json!(1000) });
+        view.queue(apply(first.clone()));
+        view.drop_repeated_apply("a", &first, &None);
+        assert_eq!(view.devices.queued.len(), 2);
     }
 
     #[test]

@@ -32,7 +32,7 @@ pub(super) struct Confirm {
 pub(super) enum Queued {
     Setting { key: String, action: &'static str, value: Value },
     Control { key: String, id: String, value: Value, rescue: bool },
-    Apply { key: String, staged: Staged, light: Option<Value> },
+    Apply { key: String, staged: Staged, light: Option<Value>, left: bool },
 }
 
 impl Queued {
@@ -45,7 +45,7 @@ impl Queued {
         match self {
             Queued::Setting { key, action, value } => (key, action, value.get("zone").and_then(|z| z.as_str()).unwrap_or("")),
             Queued::Control { key, id, .. } => (key, id, ""),
-            Queued::Apply { key, .. } => (key, "", ""),
+            Queued::Apply { key, left, .. } => (key, if *left { "left" } else { "" }, ""),
         }
     }
 
@@ -105,9 +105,11 @@ impl AppView {
             self.devices.selected = shown;
             return;
         }
-        if let (Some(index), Queued::Apply { staged, light, .. }) = (target, &edit) {
+        if let (Some(index), Queued::Apply { staged, light, left: true, .. }) = (target, &edit) {
             let shown = std::mem::replace(&mut self.devices.selected, index);
+            let error = self.devices.write_error.take();
             self.write_staged(staged.clone(), light.clone(), cx);
+            self.devices.write_error = error;
             self.devices.selected = shown;
             return;
         }
@@ -120,7 +122,8 @@ impl AppView {
         match edit {
             Queued::Setting { action, value, .. } => self.write_setting(action, value, cx),
             Queued::Control { id, value, .. } => self.write_control(id, value, cx),
-            Queued::Apply { staged, light, .. } => self.write_staged(staged, light, cx),
+            Queued::Apply { .. } if self.devices.staged.is_empty() => self.next_write(cx),
+            Queued::Apply { .. } => self.apply_staged(cx),
         }
     }
 
