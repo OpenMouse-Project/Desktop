@@ -1,6 +1,6 @@
 use super::controls::{ALL_ZONES, LIGHT_SWATCHES};
 use super::*;
-use crate::lights::{Hsv, Rgb, Strip, hex, parse_hex, region};
+use crate::lights::{self, Hsv, Rgb, Strip, hex, parse_hex, region};
 use gpui_kit::component::input::{Input, InputEvent};
 use std::cell::Cell;
 use std::path::PathBuf;
@@ -8,6 +8,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 const FIELD: f32 = 150.0;
+const FIELD_WIDTH: f32 = 320.0;
 const BAR: f32 = 16.0;
 const THUMB: f32 = 14.0;
 const SAVED: usize = 14;
@@ -32,6 +33,7 @@ struct LightPicker {
     hsv: Hsv,
     color: Rgb,
     grabbed: Option<Part>,
+    shade: Option<(Rgb, Arc<RenderImage>)>,
     field: Area,
     bar: Area,
     input: Entity<InputState>,
@@ -44,6 +46,7 @@ pub(super) struct LightPanel {
     pickers: Vec<LightPicker>,
     strip: Option<(PathBuf, Option<Strip>)>,
     picture: Option<(Rgb, Arc<RenderImage>)>,
+    rainbow: Option<Arc<RenderImage>>,
 }
 
 struct OpenLight {
@@ -57,12 +60,19 @@ fn paint([r, g, b]: Rgb) -> Hsla {
     rgb(u32::from_be_bytes([0, r, g, b])).into()
 }
 
-fn picture_of(strip: &Strip, color: Rgb) -> Option<Arc<RenderImage>> {
-    let mut picture = strip.lit(color)?;
+fn hex_digits(color: Rgb) -> String {
+    hex(color)[1..].to_ascii_uppercase()
+}
+
+fn is_whole_hex(text: &str) -> bool {
+    text.trim().trim_start_matches('#').len() == 6 && parse_hex(text).is_some()
+}
+
+fn drawable(mut picture: image::RgbaImage) -> Arc<RenderImage> {
     for px in picture.chunks_exact_mut(4) {
         px.swap(0, 2);
     }
-    Some(Arc::new(RenderImage::new(vec![image::Frame::new(picture)])))
+    Arc::new(RenderImage::new(vec![image::Frame::new(picture)]))
 }
 
 fn strip_color(spec: &crate::hid::LightingSpec, mode: Option<&str>, color: Rgb) -> Option<Rgb> {
@@ -87,7 +97,26 @@ impl Slot {
     }
 }
 
+impl LightPanel {
+    fn drop_pickers(&mut self, window: &mut Window) {
+        for (_, old) in self.pickers.drain(..).filter_map(|picker| picker.shade) {
+            let _ = window.drop_image(old);
+        }
+    }
+}
+
 impl LightPicker {
+    fn shade(&mut self, window: &mut Window) {
+        let pure = self.hsv.pure();
+        if self.shade.as_ref().is_some_and(|(shown, _)| *shown == pure) {
+            return;
+        }
+        let next = drawable(lights::field(pure, FIELD_WIDTH as u32, FIELD as u32));
+        if let Some((_, old)) = self.shade.replace((pure, next)) {
+            let _ = window.drop_image(old);
+        }
+    }
+
     fn show(&mut self, color: Rgb, window: &mut Window, cx: &mut Context<AppView>) {
         self.color = color;
         self.hsv = self.hsv.follow(color);
@@ -95,8 +124,12 @@ impl LightPicker {
     }
 
     fn write(&self, window: &mut Window, cx: &mut Context<AppView>) {
-        let text = hex(self.color)[1..].to_ascii_uppercase();
+        let text = self.text();
         self.input.update(cx, |input, cx| input.set_value(text, window, cx));
+    }
+
+    fn text(&self) -> String {
+        hex_digits(self.color)
     }
 
     fn follow(&mut self, position: Point<Pixels>) -> bool {
@@ -150,14 +183,16 @@ impl AppView {
 
     pub(super) fn ensure_light_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = self.open_light() else {
-            if let Some((_, old)) = std::mem::take(&mut self.light).picture {
-                let _ = window.drop_image(old);
+            self.light.drop_pickers(window);
+            let old = std::mem::take(&mut self.light);
+            for image in old.picture.map(|(_, image)| image).into_iter().chain(old.rainbow) {
+                let _ = window.drop_image(image);
             }
             return;
         };
         if self.light.owner != open.owner {
             self.light.owner = open.owner;
-            self.light.pickers.clear();
+            self.light.drop_pickers(window);
         }
         if self.light.pickers.is_empty() {
             for slot in [Slot::First, Slot::Second] {
@@ -173,6 +208,10 @@ impl AppView {
                 }
             }
         }
+        for picker in &mut self.light.pickers {
+            picker.shade(window);
+        }
+        self.light.rainbow.get_or_insert_with(|| drawable(lights::rainbow(BAR as u32, FIELD as u32)));
         let mode = open.edit.mode.as_deref().or(open.spec.mode.as_deref());
         let color = strip_color(&open.spec, mode, self.light.pickers[0].color);
         self.light_the_picture(open.art, color, window, cx);
@@ -202,7 +241,7 @@ impl AppView {
             return;
         }
         let strip = self.light.strip.as_ref().and_then(|(_, strip)| strip.as_ref());
-        let next = wanted.zip(strip).and_then(|(color, strip)| Some((color, picture_of(strip, color)?)));
+        let next = wanted.zip(strip).and_then(|(color, strip)| Some((color, drawable(strip.lit(color)?))));
         if let Some((_, old)) = std::mem::replace(&mut self.light.picture, next) {
             let _ = window.drop_image(old);
         }
@@ -216,28 +255,43 @@ impl AppView {
     }
 
     fn light_picker(slot: Slot, color: Rgb, window: &mut Window, cx: &mut Context<Self>) -> LightPicker {
-        let text = hex(color)[1..].to_ascii_uppercase();
+        let text = hex_digits(color);
         let input = cx.new(|cx| InputState::new(window, cx).default_value(text));
-        let events = cx.subscribe_in(&input, window, move |this: &mut Self, input, event: &InputEvent, window, cx| {
-            if !matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                return;
-            }
-            let typed = parse_hex(&input.read(cx).value());
-            let Some(picker) = this.light.pickers.iter().find(|p| p.slot == slot && p.grabbed.is_none()) else { return };
-            match typed.filter(|color| *color != picker.color) {
-                Some(color) => this.pick_light(slot, color, window, cx),
-                None => picker.write(window, cx),
-            }
+        let events = cx.subscribe_in(&input, window, move |this: &mut Self, input, event: &InputEvent, window, cx| match event {
+            InputEvent::PressEnter { .. } => this.take_typed_light(slot, window, cx),
+            InputEvent::Blur if window.is_window_active() || is_whole_hex(&input.read(cx).value()) => this.take_typed_light(slot, window, cx),
+            _ => {}
         });
         LightPicker {
             slot,
             hsv: Hsv::of(color),
             color,
             grabbed: None,
+            shade: None,
             field: Default::default(),
             bar: Default::default(),
             input,
             _events: events,
+        }
+    }
+
+    fn take_typed_light(&mut self, slot: Slot, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(picker) = self.light.pickers.iter().find(|p| p.slot == slot && p.grabbed.is_none()) else { return };
+        let text = picker.input.read(cx).value();
+        match parse_hex(&text) {
+            Some(color) if color != picker.color => self.pick_light(slot, color, window, cx),
+            _ if text.as_str() != picker.text() => picker.write(window, cx),
+            _ => {}
+        }
+    }
+
+    fn save_light(&mut self, slot: Slot, cx: &mut Context<Self>) {
+        let Some(color) = self.light.pickers.iter().find(|p| p.slot == slot).map(|p| hex(p.color)) else { return };
+        let saved = &mut self.settings.light_colors;
+        if saved.len() < SAVED && !saved.contains(&color) {
+            saved.push(color);
+            self.settings.save();
+            cx.notify();
         }
     }
 
@@ -287,15 +341,20 @@ impl AppView {
 
     fn drag_area(&self, picker: &LightPicker, part: Part, cx: &mut Context<Self>) -> impl IntoElement {
         let (slot, grabbed, view) = (picker.slot, picker.grabbed == Some(part), cx.entity().downgrade());
+        let moved = view.clone();
         let area = if part == Part::Field { picker.field.clone() } else { picker.bar.clone() };
         canvas(
             |_, _, _| {},
             move |bounds, _, window, _| {
                 area.set(Some(bounds));
+                window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
+                        let _ = view.update(cx, |this, cx| this.drop_light(slot, cx));
+                    }
+                });
                 if !grabbed {
                     return;
                 }
-                let moved = view.clone();
                 window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
                     if phase != DispatchPhase::Capture {
                         return;
@@ -307,11 +366,6 @@ impl AppView {
                             this.drop_light(slot, cx);
                         }
                     });
-                });
-                window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
-                    if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
-                        let _ = view.update(cx, |this, cx| this.drop_light(slot, cx));
-                    }
                 });
             },
         )
@@ -335,29 +389,16 @@ impl AppView {
                 .bg(paint(color))
                 .shadow_sm()
         };
-        let white = gpui_kit::white();
-        let black = gpui_kit::black();
-        let shade = |angle: f32, from: Hsla, to: Hsla| {
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full()
-                .rounded(round)
-                .bg(linear_gradient(angle, linear_color_stop(from, 0.0), linear_color_stop(to, 1.0)))
-        };
+        let backdrop = |image: &Arc<RenderImage>| img(image.clone()).absolute().top_0().left_0().size_full().rounded(round).object_fit(ObjectFit::Fill);
         let field = div()
             .id(slot.id("field"))
             .relative()
             .flex_1()
             .min_w(px(160.))
-            .max_w(px(320.))
+            .max_w(px(FIELD_WIDTH))
             .h(px(FIELD))
-            .rounded(round)
-            .bg(paint(picker.hsv.pure()))
             .cursor(CursorStyle::Crosshair)
-            .child(shade(90., white, Hsla { a: 0.0, ..white }))
-            .child(shade(180., Hsla { a: 0.0, ..black }, black))
+            .children(picker.shade.as_ref().map(|(_, image)| backdrop(image)))
             .child(
                 ring(picker.color)
                     .left(relative(picker.hsv.saturation))
@@ -370,29 +411,14 @@ impl AppView {
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| this.grab_light(slot, Part::Field, event.position, window, cx)),
             );
-        let rainbow = |step: usize| paint(Hsv { hue: 1.0 - step as f32 / 6.0, saturation: 1.0, value: 1.0 }.rgb());
-        let mut bar = div()
+        let bar = div()
             .id(slot.id("hue"))
             .relative()
             .flex_none()
             .w(px(BAR))
             .h(px(FIELD))
-            .rounded(round)
-            .cursor_pointer();
-        for step in 0..6 {
-            bar = bar.child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .w_full()
-                    .top(px(FIELD / 6.0 * step as f32))
-                    .h(px(FIELD / 6.0))
-                    .when(step == 0, |part| part.rounded_t(round))
-                    .when(step == 5, |part| part.rounded_b(round))
-                    .bg(linear_gradient(180., linear_color_stop(rainbow(step), 0.0), linear_color_stop(rainbow(step + 1), 1.0))),
-            );
-        }
-        let bar = bar
+            .cursor_pointer()
+            .children(self.light.rainbow.as_ref().map(backdrop))
             .child(
                 ring(picker.hsv.pure())
                     .left(px((BAR - THUMB) / 2.0))
@@ -411,7 +437,11 @@ impl AppView {
             .gap_2()
             .w(px(120.))
             .child(div().h(px(40.)).w_full().rounded(round).border_1().border_color(cx.theme().border).bg(paint(picker.color)))
-            .child(Input::new(&picker.input).small().prefix(div().text_color(muted).child("#")))
+            .child(
+                div()
+                    .child(Input::new(&picker.input).small().prefix(div().text_color(muted).child("#")))
+                    .on_mouse_down_out(cx.listener(move |this, _, window, cx| this.take_typed_light(slot, window, cx))),
+            )
             .child(h_flex().justify_between().text_xs().text_color(muted).children([("R", r), ("G", g), ("B", b)].map(|(name, value)| format!("{name} {value}"))));
         let saved = &self.settings.light_colors;
         let current = hex(picker.color);
@@ -432,13 +462,7 @@ impl AppView {
                 .disabled(known || saved.len() >= SAVED)
                 .tooltip(crate::i18n::t("Save color"))
                 .accessibility_label(crate::i18n::t("Save color"))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if !this.settings.light_colors.contains(&current) {
-                        this.settings.light_colors.push(current.clone());
-                        this.settings.save();
-                        cx.notify();
-                    }
-                })),
+                .on_click(cx.listener(move |this, _, _, cx| this.save_light(slot, cx))),
         );
         div()
             .flex()
@@ -454,46 +478,46 @@ impl AppView {
     fn light_swatch(&self, slot: Slot, color: &str, selected: bool, own: bool, cx: &mut Context<Self>) -> AnyElement {
         let fill = parse_hex(color).unwrap_or_default();
         let id = slot.id(&format!("{}-{color}", if own { "own" } else { "swatch" }));
-        let removed = color.to_string();
-        div()
+        let swatch = div()
             .id(id.clone())
-            .group(id.clone())
-            .relative()
             .cursor_pointer()
             .size(px(28.))
             .rounded_full()
             .border_2()
             .border_color(if selected { cx.theme().foreground } else { Hsla { a: 0.0, ..paint(fill) } })
             .bg(paint(fill))
-            .on_click(cx.listener(move |this, _, window, cx| this.pick_light(slot, fill, window, cx)))
-            .when(own, |swatch| {
-                swatch.child(
-                    div()
-                        .id(slot.id(&format!("remove-{color}")))
-                        .absolute()
-                        .top(px(-6.))
-                        .right(px(-6.))
-                        .size(px(16.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded_full()
-                        .bg(cx.theme().background)
-                        .border_1()
-                        .border_color(cx.theme().border)
-                        .text_color(cx.theme().foreground)
-                        .opacity(0.)
-                        .group_hover(id, |style| style.opacity(1.))
-                        .child(Icon::new(IconName::X).size(px(10.)))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.settings.light_colors.retain(|c| *c != removed);
-                            this.settings.save();
-                            cx.notify();
-                        })),
-                )
-            })
-            .into_any_element()
+            .on_click(cx.listener(move |this, _, window, cx| this.pick_light(slot, fill, window, cx)));
+        if !own {
+            return swatch.into_any_element();
+        }
+        let removed = color.to_string();
+        let remove = div()
+            .id(slot.id(&format!("badge-{color}")))
+            .absolute()
+            .top(px(-7.))
+            .right(px(-7.))
+            .rounded_full()
+            .bg(Hsla { a: 1.0, ..cx.theme().background })
+            .opacity(0.)
+            .group_hover(id.clone(), |style| style.opacity(1.))
+            .hover(|style| style.opacity(1.))
+            .child(
+                Button::new(slot.id(&format!("remove-{color}")))
+                    .ghost()
+                    .size(px(18.))
+                    .p_0()
+                    .rounded(px(9.))
+                    .child(Icon::new(IconName::X).size(px(11.)))
+                    .tooltip(crate::i18n::t("Remove color"))
+                    .accessibility_label(crate::i18n::t("Remove color"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.settings.light_colors.retain(|c| *c != removed);
+                        this.settings.save();
+                        cx.notify();
+                    })),
+            );
+        div().relative().group(id).child(swatch).child(remove).into_any_element()
     }
 }
 
@@ -501,7 +525,7 @@ impl AppView {
 mod tests {
     use super::super::controls::LIGHT_SWATCHES;
     use super::super::device_state::LightEdit;
-    use super::{Slot, UNLIT, strip_color};
+    use super::{Slot, UNLIT, is_whole_hex, strip_color};
     use crate::lights::{hex, parse_hex};
 
     fn spec() -> crate::hid::LightingSpec {
@@ -512,6 +536,12 @@ mod tests {
             "colorModes": ["Static", "Breathing single"],
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn a_half_typed_color_waits_when_the_window_loses_focus() {
+        assert!(["00AAFF", "#00aaff", " 00AAFF "].iter().all(|text| is_whole_hex(text)));
+        assert!(["", "00A", "00AAF", "00AAFG", "00AAFF0"].iter().all(|text| !is_whole_hex(text)));
     }
 
     #[test]

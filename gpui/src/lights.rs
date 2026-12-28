@@ -100,6 +100,23 @@ impl Hsv {
     }
 }
 
+pub fn field(pure: Rgb, width: u32, height: u32) -> image::RgbaImage {
+    image::RgbaImage::from_fn(width, height, |x, y| {
+        let saturation = x as f32 / (width - 1) as f32;
+        let value = 1.0 - y as f32 / (height - 1) as f32;
+        let [r, g, b] = pure.map(|c| ((255.0 - saturation * (255.0 - f32::from(c))) * value).round() as u8);
+        image::Rgba([r, g, b, 255])
+    })
+}
+
+pub fn rainbow(width: u32, height: u32) -> image::RgbaImage {
+    image::RgbaImage::from_fn(width, height, |_, y| {
+        let hue = 1.0 - y as f32 / (height - 1) as f32;
+        let [r, g, b] = Hsv { hue, saturation: 1.0, value: 1.0 }.rgb();
+        image::Rgba([r, g, b, 255])
+    })
+}
+
 pub struct Strip {
     width: u32,
     height: u32,
@@ -189,6 +206,21 @@ mod tests {
         let grey = pink.follow([128, 128, 128]);
         assert_eq!((grey.hue, grey.saturation), (pink.hue, 0.0));
         assert_eq!(black.pure(), pink.pure());
+    }
+
+    #[test]
+    fn the_field_and_the_bar_show_what_a_click_picks() {
+        let pink = Hsv::of([255, 0, 216]);
+        let shown = field(pink.pure(), 101, 101);
+        for (x, y) in [(0, 0), (100, 0), (50, 25), (100, 100), (80, 60)] {
+            let picked = Hsv { saturation: x as f32 / 100.0, value: 1.0 - y as f32 / 100.0, ..pink }.rgb();
+            let [r, g, b, _] = shown.get_pixel(x, y).0;
+            for (seen, wanted) in [r, g, b].into_iter().zip(picked) {
+                assert!(seen.abs_diff(wanted) <= 1, "{x} {y}");
+            }
+        }
+        let bar = rainbow(1, 7);
+        assert_eq!([0, 1, 3, 4, 6].map(|y| hex([bar.get_pixel(0, y)[0], bar.get_pixel(0, y)[1], bar.get_pixel(0, y)[2]])), ["#ff0000", "#ff00ff", "#00ffff", "#00ff00", "#ff0000"]);
     }
 
     #[test]

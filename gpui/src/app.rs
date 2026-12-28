@@ -538,6 +538,7 @@ impl AppView {
         self.stage_inputs.clear();
         self.profile_name = None;
         self.receiver.colour = None;
+        self.light = Default::default();
         self.text_controls.colours.clear();
         self.macros.recorder = None;
         self.text_controls.listening.clear();
