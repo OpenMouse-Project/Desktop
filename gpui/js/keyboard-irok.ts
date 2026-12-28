@@ -58,7 +58,7 @@ const STANDARD_KEYS: readonly { hid: number; label: string }[] = [
 
 const MODIFIERS: readonly { hid: number; label: string }[] = [
   { hid: 0xe0, label: "LCtrl" }, { hid: 0xe1, label: "LShift" }, { hid: 0xe2, label: "LAlt" }, { hid: 0xe3, label: "LWin" },
-  { hid: 0xe4, label: "RCtrl" }, { hid: 0xe5, label: "RShift" }, { hid: 0xe6, label: "RAlt" }, { hid: 0xe7, label: "RCtrl/RWin" },
+  { hid: 0xe4, label: "RCtrl" }, { hid: 0xe5, label: "RShift" }, { hid: 0xe6, label: "RAlt" }, { hid: 0xe7, label: "RWin" },
 ];
 const MODIFIER_LABELS: Readonly<Record<number, string>> = {
   0xe0: "LCtrl", 0xe1: "LShift", 0xe2: "LAlt", 0xe3: "LWin",
@@ -169,12 +169,12 @@ function describeLighting(lights: IrokMg68Lighting, memory: string) {
   };
 }
 
-async function readLights(client: any) {
+async function readLights(client: any, deviceKey: string) {
   const lights: IrokMg68Lighting = await client.readLighting();
-  return describeLighting(lights, `${client.device.productId}:irok`);
+  return describeLighting(lights, deviceKey);
 }
 
-async function setLights(client: any, wanted: any) {
+async function setLights(client: any, deviceKey: string, wanted: any) {
   const rgb: unknown[] = Array.isArray(wanted.rgb) ? wanted.rgb : [];
   const effect = Number(wanted.effect);
   const validEffect = IROK_MG68_LIGHT_EFFECTS.some((e) => e.id === effect);
@@ -190,7 +190,6 @@ async function setLights(client: any, wanted: any) {
     throw new RangeError("That lighting value is out of range.");
   }
   const [r, g, b] = rgb as number[];
-  const memory = `${client.device.productId}:irok`;
   const current: IrokMg68Lighting = await client.readLighting();
   const curPct = Math.round((current.brightness / IROK_MG68_BRIGHTNESS_MAX) * 100);
   let brightness = Math.round((wanted.brightness / 100) * IROK_MG68_BRIGHTNESS_MAX);
@@ -207,27 +206,37 @@ async function setLights(client: any, wanted: any) {
     rainbow: wanted.rainbow,
     rgb: { r, g, b },
   });
-  if (!wanted.on) beforeOff.set(memory, effect);
-  return describeLighting(confirmed, memory);
+  if (!wanted.on) beforeOff.set(deviceKey, effect);
+  return describeLighting(confirmed, deviceKey);
 }
 
-const keyColorsCache = new Map<number, { r: number; g: number; b: number }>();
+const keyColorsByDevice = new Map<string, Map<number, { r: number; g: number; b: number }>>();
 
-async function readKeyColours(client: any) {
+function keyColorsFor(deviceKey: string): Map<number, { r: number; g: number; b: number }> {
+  let cache = keyColorsByDevice.get(deviceKey);
+  if (!cache) {
+    cache = new Map();
+    keyColorsByDevice.set(deviceKey, cache);
+  }
+  return cache;
+}
+
+async function readKeyColours(client: any, deviceKey: string) {
   const lights: IrokMg68Lighting = await client.readLighting();
+  const cache = keyColorsByDevice.get(deviceKey);
   return {
     layer: 0,
     layers: 1,
     width: LAYOUT_WIDTH,
     keys: IROK_MG68_KEYS.map((k) => {
-      const c = keyColorsCache.get(k.slot) ?? { r: lights.rgb.r, g: lights.rgb.g, b: lights.rgb.b };
+      const c = cache?.get(k.slot) ?? { r: lights.rgb.r, g: lights.rgb.g, b: lights.rgb.b };
       return { row: k.row, col: k.slot, x: k.x, y: k.row, w: k.w, label: k.label, colour: [c.r, c.g, c.b] };
     }),
     categories: [],
   };
 }
 
-async function setKeyColours(client: any, args: any) {
+async function setKeyColours(client: any, deviceKey: string, args: any) {
   const rgb: unknown[] = Array.isArray(args.rgb) ? args.rgb : [];
   const slots: unknown[] = Array.isArray(args.keys) ? args.keys : [];
   if (
@@ -237,11 +246,13 @@ async function setKeyColours(client: any, args: any) {
     throw new RangeError("Those keys or that colour can't be set.");
   }
   const [r, g, b] = rgb as number[];
-  for (const s of slots as number[]) keyColorsCache.set(s, { r, g, b });
-  const confirmed: IrokMg68Lighting = await client.setCustomKeyColors(keyColorsCache);
+  const candidate = new Map(keyColorsFor(deviceKey));
+  for (const s of slots as number[]) candidate.set(s, { r, g, b });
+  const confirmed: IrokMg68Lighting = await client.setCustomKeyColors(candidate);
+  keyColorsByDevice.set(deviceKey, candidate);
   return {
     keys: (slots as number[]).map((col) => ({ col, colour: [r, g, b] })),
-    lights: describeLighting(confirmed, `${client.device.productId}:irok`),
+    lights: describeLighting(confirmed, deviceKey),
   };
 }
 
@@ -456,32 +467,35 @@ const PAIR_OPTIONS = [
 const NAME_TO_HID = new Map<string, number>([
   ...STANDARD_KEYS.filter((k) => k.hid > 0).map((k) => [k.label.toLowerCase(), k.hid] as const),
   ...MODIFIERS.map((m) => [m.label.toLowerCase(), m.hid] as const),
-  ["ctrl", 0xe0], ["shift", 0xe1], ["alt", 0xe2], ["win", 0xe3],
+  ["ctrl", 0xe0], ["shift", 0xe1], ["alt", 0xe2], ["win", 0xe3], ["rctrl/rwin", 0xe7],
 ]);
 const HID_TO_NAME = new Map<number, string>([
   ...STANDARD_KEYS.filter((k) => k.hid > 0).map((k) => [k.hid, k.label] as const),
   ...Object.entries(MODIFIER_LABELS).map(([k, v]) => [Number(k), v] as const),
 ]);
 
-function formatMacro(steps: readonly IrokMg68MacroStep[]): string {
+const DEFAULT_MACRO_DELAY_MS = 20;
+
+export function formatMacro(steps: readonly IrokMg68MacroStep[]): string {
   const out: string[] = [];
   for (let i = 0; i < steps.length; i += 1) {
     const s = steps[i]!;
     const n = steps[i + 1];
     const name = HID_TO_NAME.get(s.hid) ?? `0x${s.hid.toString(16)}`;
-    if (s.press && n && !n.press && n.hid === s.hid && s.delayMs <= 20) {
+    const ambiguousBare = /^[0-9+-]$/.test(name);
+    if (!ambiguousBare && s.press && n && !n.press && n.hid === s.hid && s.delayMs === DEFAULT_MACRO_DELAY_MS) {
       out.push(name);
-      if (n.delayMs > 0) out.push(String(n.delayMs));
+      if (n.delayMs !== DEFAULT_MACRO_DELAY_MS) out.push(String(n.delayMs));
       i += 1;
     } else {
       out.push(`${s.press ? "+" : "-"}${name}`);
-      if (s.delayMs > 0) out.push(String(s.delayMs));
+      if (s.delayMs !== DEFAULT_MACRO_DELAY_MS) out.push(String(s.delayMs));
     }
   }
   return out.join(" ");
 }
 
-function parseMacro(text: string): IrokMg68MacroStep[] {
+export function parseMacro(text: string): IrokMg68MacroStep[] {
   const steps: IrokMg68MacroStep[] = [];
   for (const tok of text.split(/\s+/).filter(Boolean)) {
     if (/^\d+$/.test(tok)) {
@@ -497,9 +511,12 @@ function parseMacro(text: string): IrokMg68MacroStep[] {
       throw new RangeError(`Unknown key "${tok}" in macro.`);
     }
     if (sign === "") {
-      steps.push({ hid, press: true, delayMs: 20 }, { hid, press: false, delayMs: 20 });
+      steps.push(
+        { hid, press: true, delayMs: DEFAULT_MACRO_DELAY_MS },
+        { hid, press: false, delayMs: DEFAULT_MACRO_DELAY_MS },
+      );
     } else {
-      steps.push({ hid, press: sign === "+", delayMs: 20 });
+      steps.push({ hid, press: sign === "+", delayMs: DEFAULT_MACRO_DELAY_MS });
     }
   }
   return steps;
@@ -507,8 +524,16 @@ function parseMacro(text: string): IrokMg68MacroStep[] {
 
 // --- Calibration session ---------------------------------------------------
 
-let calibrating = false;
-let calibratedKeys = new Set<number>();
+const calibrationByDevice = new Map<string, { active: boolean; keys: Set<number> }>();
+
+function calibrationFor(deviceKey: string): { active: boolean; keys: Set<number> } {
+  let state = calibrationByDevice.get(deviceKey);
+  if (!state) {
+    state = { active: false, keys: new Set() };
+    calibrationByDevice.set(deviceKey, state);
+  }
+  return state;
+}
 
 // --- Sections & writes -----------------------------------------------------
 
@@ -516,10 +541,10 @@ const choice = (id: string, label: string, current: number, options: { value: nu
   ({ id: PREFIX + id, label, kind: "choice", current, options, description });
 const toggle = (id: string, label: string, current: boolean, description?: string) =>
   ({ id: PREFIX + id, label, kind: "toggle", current, description });
-const text = (id: string, label: string, current: string, description?: string) =>
-  ({ id: PREFIX + id, label, kind: "text", current, description });
+const text = (id: string, label: string, current: string, description?: string, optional = false) =>
+  ({ id: PREFIX + id, label, kind: "text", current, description, ...(optional ? { optional: true } : {}) });
 
-export async function irokSections(client: any) {
+export async function irokSections(client: any, deviceKey = "default") {
   const [rate, info, modes, sleep, charging] = await Promise.all([
     client.readPollingRate().catch(() => null),
     client.readKeyboardInfo().catch(() => null),
@@ -528,6 +553,7 @@ export async function irokSections(client: any) {
     client.readCharging().catch(() => null),
   ]);
   const macros = await Promise.all([0, 1, 2, 3].map((slot) => client.readMacro(slot).catch(() => ({ repeatCount: 1, steps: [] }))));
+  const cal = calibrationFor(deviceKey);
   return [
     {
       title: "Performance",
@@ -565,14 +591,6 @@ export async function irokSections(client: any) {
     {
       title: "Advanced keys (MT / TGL / DKS)",
       controls: [
-        choice("adv.mode", "Action type", 0, [
-          { value: 0, label: "Choose…" },
-          { value: 1, label: "Clear to normal" },
-          { value: 2, label: "MT (Tap + Hold)" },
-          { value: 3, label: "TGL (Toggle hold)" },
-          { value: 4, label: "TGL (Toggle continuous)" },
-          { value: 5, label: "DKS (4-stage dynamic)" },
-        ], "Pick a key and configure its tap/hold, toggle, or DKS binding using syntax: slot=target[,hold[,ms]]"),
         text("adv.spec", "Apply binding", "", "Examples: `9=mt:A,LCtrl,20` (MT 200ms), `20=tgl:E` (TGL), `20=tgl+:E` (continuous), `21=dks:D,F,50` (DKS), `9=A` (clear)."),
       ],
     },
@@ -584,8 +602,8 @@ export async function irokSections(client: any) {
           "Key travel calibration",
           -1,
           [
-            { value: -1, label: calibrating ? `Running (${calibratedKeys.size} keys seen)` : "Choose…" },
-            ...(calibrating ? [{ value: 1, label: "Sample & Finish" }] : [{ value: 0, label: "Start calibration" }]),
+            { value: -1, label: cal.active ? `Running (${cal.keys.size} keys seen)` : "Choose…" },
+            ...(cal.active ? [{ value: 1, label: "Sample & Finish" }] : [{ value: 0, label: "Start calibration" }]),
           ],
           "Start calibration, press every key fully down, then choose Sample & Finish.",
         ),
@@ -593,10 +611,13 @@ export async function irokSections(client: any) {
     },
     {
       title: "Macros",
-      controls: macros.flatMap((m, i) => [
-        text(`macro.${i}`, `Macro ${i + 1}`, formatMacro(m.steps), i === 0 ? "Syntax: +Ctrl C -Ctrl 50 Enter. Leave empty to clear." : "Leave empty to clear."),
-        choice(`macroRepeat.${i}`, `Macro ${i + 1} repeat`, m.repeatCount, [1, 2, 3, 5, 10].map((v) => ({ value: v, label: `${v}×` }))),
-      ]),
+      controls: macros.flatMap((m, i) => {
+        const counts = Array.from(new Set([1, 2, 3, 5, 10, m.repeatCount])).sort((a, b) => a - b);
+        return [
+          text(`macro.${i}`, `Macro ${i + 1}`, formatMacro(m.steps), i === 0 ? "Syntax: +Ctrl C -Ctrl 50 Enter. Leave empty to clear." : "Leave empty to clear.", true),
+          choice(`macroRepeat.${i}`, `Macro ${i + 1} repeat`, m.repeatCount, counts.map((v) => ({ value: v, label: `${v}×` }))),
+        ];
+      }),
     },
     {
       title: "Fn & reset",
@@ -616,9 +637,7 @@ export async function irokSections(client: any) {
   ];
 }
 
-const macroRepeatCache = new Map<number, number>();
-
-export async function writeIrokKeyboard(client: any, action: string, value: unknown): Promise<void> {
+export async function writeIrokKeyboard(client: any, deviceKey: string, action: string, value: unknown): Promise<void> {
   const id = action.slice(`control:${PREFIX}`.length);
   if (id === "rate") {
     await client.setPollingRate(Number(value));
@@ -643,26 +662,28 @@ export async function writeIrokKeyboard(client: any, action: string, value: unkn
   }
   if (id === "calibrate") {
     const step = Number(value);
+    const cal = calibrationFor(deviceKey);
     if (step === 0) {
-      calibratedKeys = new Set();
-      calibrating = true;
       await client.startCalibration();
+      cal.keys = new Set();
+      cal.active = true;
     } else if (step === 1) {
       const live: number[] = await client.readLiveTravel().catch(() => []);
-      live.forEach((v, slot) => { if (v > 330) calibratedKeys.add(slot); });
-      calibrating = false;
       await client.endCalibration();
+      live.forEach((v, slot) => { if (v > 330) cal.keys.add(slot); });
+      cal.active = false;
     }
     return;
   }
-  if (id === "adv.spec" || id === "adv.mode") {
-    if (id === "adv.mode") return;
+  if (id === "adv.spec") {
     const raw = String(value ?? "").trim();
     if (!raw) return;
-    const [slotStr, rest] = raw.split("=");
+    const eq = raw.indexOf("=");
+    const slotStr = eq >= 0 ? raw.slice(0, eq) : "";
+    const rest = eq >= 0 ? raw.slice(eq + 1) : "";
     const slot = Number(slotStr);
     if (!Number.isInteger(slot) || !KEYS_BY_SLOT.has(slot) || slot === IROK_MG68_FN_SLOT || !rest) {
-      throw new RangeError("Use format slot=key[,hold[,ms]] (e.g. 9=A,LCtrl,20).");
+      throw new RangeError("Use format slot=key[,hold[,ms]] (e.g. 9=mt:A,LCtrl,20).");
     }
     const rawSpec = rest.trim();
     const prefixMatch = /^(mt|tgl\+|tgl|dks):(.+)$/i.exec(rawSpec);
@@ -706,14 +727,18 @@ export async function writeIrokKeyboard(client: any, action: string, value: unkn
   }
   const repMatch = /^macroRepeat\.(\d+)$/.exec(id);
   if (repMatch) {
-    macroRepeatCache.set(Number(repMatch[1]), Math.max(1, Number(value) || 1));
+    const slot = Number(repMatch[1]);
+    const rep = Math.max(1, Math.min(65535, Math.round(Number(value) || 1)));
+    const existing = await client.readMacro(slot);
+    await client.writeMacro(slot, existing.steps, rep > 1 ? 1 : 0, rep);
     return;
   }
   const macroMatch = /^macro\.(\d+)$/.exec(id);
   if (macroMatch) {
     const slot = Number(macroMatch[1]);
     const steps = parseMacro(typeof value === "string" ? value : "");
-    const rep = macroRepeatCache.get(slot) ?? 1;
+    const existing = await client.readMacro(slot);
+    const rep = steps.length === 0 ? 1 : Math.max(1, existing.repeatCount || 1);
     await client.writeMacro(slot, steps, rep > 1 ? 1 : 0, rep);
     return;
   }
@@ -725,20 +750,23 @@ export async function writeIrokKeyboard(client: any, action: string, value: unkn
   }
   if (id === "factoryReset" && Number(value) === 1) {
     await client.factoryReset();
+    keyColorsByDevice.delete(deviceKey);
+    calibrationByDevice.delete(deviceKey);
+    beforeOff.delete(deviceKey);
     return;
   }
   throw new Error(`Unknown IROK MG68 control ${id}.`);
 }
 
-export async function irokOp(client: any, op: string, args: any): Promise<unknown> {
+export async function irokOp(client: any, deviceKey: string, op: string, args: any): Promise<unknown> {
   switch (op) {
-    case "lighting": return readLights(client);
-    case "setLighting": return setLights(client, args);
+    case "lighting": return readLights(client, deviceKey);
+    case "setLighting": return setLights(client, deviceKey, args);
     case "keys": return readKeys(client, args?.layer);
     case "setKey": return setKey(client, args);
     case "setActuation": return setActuation(client, args);
-    case "keyColours": return readKeyColours(client);
-    case "setKeyColours": return setKeyColours(client, args);
+    case "keyColours": return readKeyColours(client, deviceKey);
+    case "setKeyColours": return setKeyColours(client, deviceKey, args);
     case "liveTravel": return client.readLiveTravel();
     case "liveRaw": return client.readLiveRawValues();
     case "save": return true;
