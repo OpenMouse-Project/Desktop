@@ -525,8 +525,8 @@ export const setLighting = (info: HidInterfaceInfo, lighting: MouseLighting): Pr
   withClient(info, "setLighting", async (client, beginConfirmation) => {
     if (!client.setLighting) throw new Error("setLighting not supported");
     const result = await client.setLighting(lighting);
-    if (result !== undefined || client.constructor.name !== "GloriousSinowealthHidClient")
-      return result as MouseLighting;
+    if (result !== undefined) return result as MouseLighting;
+    if (client.constructor.name !== "GloriousSinowealthHidClient") return lighting;
     beginConfirmation();
     const status = await client.readStatus?.();
     const confirmed = status?.lighting;
