@@ -164,7 +164,7 @@ impl AppView {
             }
             let _ = view.update(cx, |v: &mut Self, cx| {
                 v.reconnect(cx);
-                if let Some(key) = v.idle_profile_mouse() {
+                if let Some(key) = v.idle_profile_mouse().filter(|_| v.devices.open.is_some()) {
                     v.connect_tile(&key, false, cx);
                 }
                 if let Some(key) = v.devices.wake_connect.take() {

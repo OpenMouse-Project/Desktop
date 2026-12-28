@@ -80,11 +80,11 @@ impl AppView {
             .filter(|t| eligible(t.keyboard, &t.status))
             .map(|t| (t.key.as_str(), t.keyboard, matches!(t.status, TileStatus::Connected(_))))
             .collect();
-        let order = order(&devices, self.settings.last_device.as_deref());
+        let preferred_key = self.idle_profile_mouse().or(self.settings.last_device.clone());
+        let order = order(&devices, preferred_key.as_deref());
         if order.is_empty() {
             return;
         }
-        let preferred_key = self.settings.last_device.clone();
         cx.spawn(async move |view, cx| {
             let mut first_connected: Option<String> = None;
             for key in order {

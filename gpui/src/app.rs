@@ -191,6 +191,7 @@ pub struct AppView {
     host_tries: std::collections::HashMap<String, host_reapply::HostTry>,
     /// The device being edited on the profile screen (None: the first connected).
     profile_device: Option<String>,
+    profile_twin: Option<(String, String)>,
     toast: Option<Toast>,
     toast_seq: u64,
     rescue_hotkey_gen: u64,
@@ -399,6 +400,7 @@ impl AppView {
             pointer_speed_inflight: Vec::new(),
             host_tries: Default::default(),
             profile_device: None,
+            profile_twin: None,
             toast: None,
             toast_seq: 0,
             rescue_hotkey_gen: 0,
@@ -676,6 +678,7 @@ impl Default for AppView {
             pointer_speed_inflight: Vec::new(),
             host_tries: Default::default(),
             profile_device: None,
+            profile_twin: None,
             toast: None,
             toast_seq: 0,
             rescue_hotkey_gen: 0,
