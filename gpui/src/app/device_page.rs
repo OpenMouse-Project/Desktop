@@ -538,40 +538,9 @@ impl AppView {
         let art_side = if facts.is_some() { column.min(view_height - 360.0).max(200.0) } else { column };
 
         let mut tab_bar = segmented(cx);
-        // Only tabs this device has something for: Buttons if its driver (or a
-        // Logitech profile) has remappable buttons, Lighting if it reports
-        // lighting, Advanced if its brand has extras.
-        let has_receiver = matches!(&tile.status, TileStatus::Connected(r) if !r.tabs.receiver.is_empty());
-        let (has_buttons, has_lighting, has_advanced, has_profiles) = match &tile.status {
-            TileStatus::Connected(r) => (
-                !r.tabs.buttons.is_empty() || r.onboard_profiles || r.tabs.macros.is_some(),
-                r.tabs.lighting.is_some() || !r.tabs.keyboard_lighting.is_empty(),
-                !r.tabs.advanced.is_empty(),
-                r.onboard_profiles,
-            ),
-            _ => (false, false, false, false),
-        };
-        let features = match &tile.status {
-            TileStatus::Connected(r) if tile.keyboard => r.keyboard,
-            _ => Default::default(),
-        };
-        let tabs: Vec<DeviceTab> = [
-            (DeviceTab::Overview, !profile_mode),
-            // A keyboard's polling rate is on its Overview.
-            (DeviceTab::Performance, !tile.keyboard),
-            (DeviceTab::Actuation, features.actuation),
-            (DeviceTab::Keys, features.remap),
-            (DeviceTab::Lighting, features.lighting),
-            (DeviceTab::Buttons, has_buttons),
-            (DeviceTab::Lighting, has_lighting && !features.lighting),
-            (DeviceTab::Receiver, has_receiver),
-            (DeviceTab::Advanced, has_advanced),
-            (DeviceTab::Profiles, has_profiles && !profile_mode),
-        ]
-        .into_iter()
-        .filter_map(|(tab, shown)| shown.then_some(tab))
-        .collect();
-        for tab in tabs {
+        let has_profiles = matches!(&tile.status, TileStatus::Connected(r) if r.onboard_profiles);
+        let features = tile.keyboard_features();
+        for tab in tile.tabs(profile_mode) {
             tab_bar = tab_bar.child(self.chip(
                 format!("tab-{}", tab.id_key()),
                 if tile.keyboard && tab == DeviceTab::Buttons {

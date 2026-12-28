@@ -967,6 +967,13 @@ impl AppView {
         Some(picked.and_then(|z| r.tabs.lighting_zones.iter().find(|l| l.zone.as_ref() == Some(&z)).cloned()).unwrap_or(first))
     }
 
+    pub(super) fn light_edit(&self, spec: &crate::hid::LightingSpec) -> LightEdit {
+        match self.editing_profile() {
+            Some((game, device)) => self.profile_light_edit(&game, &device, spec),
+            None => self.devices.staged.light.clone(),
+        }
+    }
+
     /// The lighting as it would be written now: staged fields over the device's.
     pub(super) fn effective_lighting(&self, spec: &crate::hid::LightingSpec) -> serde_json::Value {
         let e = &self.devices.staged.light;

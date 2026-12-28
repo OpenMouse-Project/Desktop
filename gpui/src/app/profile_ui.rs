@@ -277,6 +277,18 @@ impl ArtRetryTracker {
 }
 
 impl AppView {
+    pub(super) fn leave_missing_tab(&mut self) {
+        let tab = self.devices.tab;
+        let missing = self
+            .devices
+            .tiles
+            .get(self.devices.selected)
+            .is_some_and(|t| !t.keyboard && matches!(t.status, TileStatus::Connected(_)) && !t.tabs(true).contains(&tab));
+        if missing || matches!(tab, DeviceTab::Overview | DeviceTab::Profiles) {
+            self.devices.tab = DeviceTab::Performance;
+        }
+    }
+
     /// Returns `(game_id, device_key)` when the Games profile editor is active,
     /// so device controls route edits into the profile instead of hardware.
     pub(super) fn editing_profile(&self) -> Option<(String, String)> {

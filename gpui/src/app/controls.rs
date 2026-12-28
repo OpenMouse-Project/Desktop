@@ -1,6 +1,7 @@
 //! Device controls: sliders, lighting, buttons and onboard profiles.
 
 use super::device_page::divider;
+use super::light_panel::Slot;
 use super::*;
 use crate::macro_runner::keymap::{each_key, shortcut_label, typing_key};
 use gpui_kit::base::slider::SliderScale;
@@ -1315,7 +1316,7 @@ impl AppView {
                 col = col.child(self.render_macros(macros, cx));
             }
         } else if let Some(spec) = self.light_spec(r) {
-            let e = &self.devices.staged.light;
+            let e = self.light_edit(&spec);
             let mode = e.mode.clone().or_else(|| spec.mode.clone());
             let in_mode = |list: &[String]| mode.as_ref().is_some_and(|m| list.contains(m));
             let card = |title: &str| {
@@ -1367,40 +1368,11 @@ impl AppView {
             }
             col = col.child(card("Effect").child(effects));
 
-            let swatches = |cx: &mut Context<Self>, which: u8, current: Option<String>| {
-                let mut row = segmented(cx);
-                for hex in LIGHT_SWATCHES {
-                    let spec2 = spec.clone();
-                    let picked = hex.to_string();
-                    let selected = current.as_deref().is_some_and(|c| c.eq_ignore_ascii_case(hex));
-                    row = row.child(
-                        div()
-                            .id(SharedString::from(format!("swatch-{which}-{hex}")))
-                            .cursor_pointer()
-                            .size(px(28.))
-                            .rounded_full()
-                            .border_2()
-                            .border_color(if selected { cx.theme().foreground } else { Hsla { a: 0.0, ..hex_color(hex) } })
-                            .bg(hex_color(hex))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let picked = picked.clone();
-                                this.edit_lighting(
-                                    move |l| if which == 1 { l.color = Some(picked) } else { l.color2 = Some(picked) },
-                                    &spec2,
-                                    cx,
-                                )
-                            })),
-                    );
-                }
-                row
-            };
             if in_mode(&spec.color_modes) {
-                let current = e.color.clone().or_else(|| spec.color.clone());
-                col = col.child(card("Color").child(swatches(cx, 1, current)));
+                col = col.child(card("Color").child(self.render_light_color(Slot::First, cx)));
             }
             if in_mode(&spec.dual_color_modes) {
-                let current = e.color2.clone().or_else(|| spec.color2.clone());
-                col = col.child(card("Second color").child(swatches(cx, 2, current)));
+                col = col.child(card("Second color").child(self.render_light_color(Slot::Second, cx)));
             }
             if in_mode(&spec.reactive_modes) && !spec.speeds.is_empty() {
                 let current = e.speed.or(spec.speed);

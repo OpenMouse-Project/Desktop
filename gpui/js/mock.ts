@@ -282,7 +282,16 @@ const mockX3 = () => ({
   },
 });
 
-const mockG502X = () => ({ ...mockX3(), name: "G502 X PLUS", pollingRateHz: 1000, supportedPollingRates: [125, 250, 500, 1000], analogButtonTuning: undefined });
+const mockStrip = (zone: string, modes: string[], extra = {}) => ({
+  zone, modes, mode: null, color: "#00ff00", color2: null, colorModes: modes.filter((mode) => mode === "Static" || mode === "Breathing single"), dualColorModes: [],
+  reactiveModes: modes.filter((mode) => mode !== "Off" && mode !== "Static"), speeds: [1000, 2000, 3000, 5000, 10000], speed: 5000, writeOnly: true, ...extra,
+});
+
+const mockG502X = () => {
+  const strip = mockStrip("Combined", ["Off", "Static", "Cycling", "Wave", "Breathing single"], { mode: "Static", color: "#ff00d8" });
+  const leds = Array.from({ length: 8 }, (_, i) => mockStrip(`LED ${i + 1}`, ["Off", "Static"], { hardwareZoneId: i + 1 }));
+  return { ...mockX3(), name: "G502 X PLUS", pollingRateHz: 1000, supportedPollingRates: [125, 250, 500, 1000], analogButtonTuning: undefined, lighting: strip, lightingZones: [strip, ...leds] };
+};
 
 const mockSlx = () => ({
   brand: "Finalmouse",
@@ -328,10 +337,10 @@ export const mockOnboard = (allActions: string[], key = "mock:x3") => ({
     name: ["Default", "Valorant", "Desktop"][sector - 1],
     dpiStages: [{ dpi: 400 }, { dpi: 800 }, { dpi: 1600 }, { dpi: 3200 }],
     defaultDpiIndex: 2,
-    reportRateWireless: [4000, 8000, 1000][sector - 1],
-    reportRateWired: 8000,
+    reportRateWireless: key === "mock:g502x" ? 1000 : [4000, 8000, 1000][sector - 1],
+    reportRateWired: key === "mock:g502x" ? 1000 : 8000,
     buttonAssignments: (key === "mock:g502x" ? g502XActions : actions).map((action) => ({ layer: "primary", button: 0, action })),
-    gShiftAssignments: actions.map((_, button) => ({ layer: "g-shift", button, action: button === 3 ? "Keyboard: Alt+Tab" : "Disabled" })),
+    gShiftAssignments: (key === "mock:g502x" ? g502XActions : actions).map((_, button) => ({ layer: "g-shift", button, action: button === 3 ? "Keyboard: Alt+Tab" : "Disabled" })),
   })),
   actions: allActions,
 });
