@@ -643,6 +643,9 @@ impl AppView {
                 .when(!selected && key.colour.is_none(), |face| face.hover(move |face| face.bg(Hsla { a: 0.13, ..fg })))
                 .child(
                     div()
+                        .max_w_full()
+                        .px_0p5()
+                        .truncate()
                         .text_xs()
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(match key.colour.filter(|c| *c != [0, 0, 0]) {
@@ -653,7 +656,7 @@ impl AppView {
                         })
                         .child(key.label.clone()),
                 )
-                .children(caption(key).map(|text| div().text_size(px(9.)).text_color(muted).child(text)))
+                .children(caption(key).map(|text| div().max_w_full().truncate().text_size(px(9.)).text_color(muted).child(text)))
                 .on_click(cx.listener(move |this, _, _, cx| on_click(this, row, col, cx)));
             grid = grid.child(
                 div()

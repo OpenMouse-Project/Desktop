@@ -301,16 +301,6 @@ function packActuation(
   };
 }
 
-function keyModeSuffix(rawMode: number): string | null {
-  const m = rawMode & 0x0f;
-  if (m === IROK_MG68_KEY_MODE.dks) return "DKS";
-  if (m === IROK_MG68_KEY_MODE.mt) return "MT";
-  if (m === IROK_MG68_KEY_MODE.tgl) return "TGL";
-  if (m === IROK_MG68_KEY_MODE.tglContinue) return "TGL+";
-  if (m >= IROK_MG68_KEY_MODE.kme && m <= IROK_MG68_KEY_MODE.kmeBFirst) return "SOCD";
-  return null;
-}
-
 async function readKeys(client: any, layerArg?: unknown) {
   const layer = layerArg === 1 ? 1 : 0;
   const status = await client.readStatus();
@@ -340,8 +330,6 @@ async function readKeys(client: any, layerArg?: unknown) {
       const fnDef = IROK_MG68_FN_FACTORY_DEFAULTS.get(k.slot) ?? [0, 0, 0, 0];
       const stdTuple: [number, number, number, number] = layer === 1 ? [...fnDef] : [0, 0, k.hid, 0];
       const stdEntry: IrokMg68KeyEntry = { kind: stdTuple[0], modifier: stdTuple[1], usage: stdTuple[2], extra: stdTuple[3] };
-      const tag = layer === 0 ? keyModeSuffix(modes[k.slot] ?? 0) : null;
-      const baseLbl = entryLabel(entry);
       return {
         row: k.row,
         col: k.slot,
@@ -349,7 +337,7 @@ async function readKeys(client: any, layerArg?: unknown) {
         y: k.row,
         w: k.w,
         code: packCode(entryToTuple(entry)),
-        label: tag ? `${baseLbl} · ${tag}` : baseLbl,
+        label: entryLabel(entry),
         standard: packCode(stdTuple),
         standardLabel: entryLabel(stdEntry),
         actuation: packActuation(scale, act, rel, rtP, rtR, dz, modes, k.slot),
