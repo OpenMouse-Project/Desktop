@@ -487,7 +487,7 @@ export function aulaLightingSections(status: any) {
   ];
 }
 
-export async function writeAulaKeyboard(client: any, action: string, value: unknown): Promise<void> {
+export async function writeAulaKeyboard(client: any, action: string, value: unknown, status: any): Promise<void> {
   const id = action.slice(`control:${PREFIX}`.length);
   if (id === "profile") {
     if (!Number.isInteger(value)) throw new RangeError("Pick a profile.");
@@ -500,7 +500,6 @@ export async function writeAulaKeyboard(client: any, action: string, value: unkn
     return;
   }
   if (id === "sideMode" || id === "sideColorful" || id === "sideBrightness" || id === "sideSpeed") {
-    const status = await client.readStatus();
     const current: AulaLightingState = status.aula?.sideLighting ?? {
       mode: 1, colorful: true, r: 0, g: 0, b: 0, brightness: 2, speed: 1,
     };
