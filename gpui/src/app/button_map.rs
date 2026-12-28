@@ -74,6 +74,10 @@ impl StoredButtons {
         }
     }
 
+    pub(super) fn control(self, row: usize) -> Option<u16> {
+        1u16.checked_shl(self.macro_row(row) as u32)
+    }
+
     pub(super) fn stored_row(self, control: u16) -> Option<usize> {
         crate::macro_runner::stored_row(control).map(|row| self.macro_row(row))
     }
@@ -344,6 +348,10 @@ mod tests {
         assert_eq!([4, 5].map(|n| other.default(n)), [Some("Forward"), None]);
         assert_eq!([0x08, 0x10, 0x20, 0x40].map(|c| g502x.stored_row(c)), [Some(3), Some(5), Some(4), Some(6)]);
         assert_eq!([0x08, 0x10, 0x20, 0xc3].map(|c| other.stored_row(c)), [Some(3), Some(4), Some(5), None]);
+        for buttons in [g502x, other] {
+            assert!((2..16).all(|row| buttons.control(row).and_then(|c| buttons.stored_row(c)) == Some(row)));
+            assert_eq!(buttons.control(16), None);
+        }
     }
 
     #[test]

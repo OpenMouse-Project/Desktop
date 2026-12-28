@@ -75,6 +75,7 @@ const takeover = new Takeover(async (key) => {
   return client as TakeoverClient;
 }, {
   connected: (key) => lastList.has(key),
+  modelOf: (key) => lastStatus.get(key)?.name,
   modeChanged: (key, mode) => {
     const status = lastStatus.get(key);
     if (status) status.deviceMode = mode;

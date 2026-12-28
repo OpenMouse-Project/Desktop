@@ -729,8 +729,7 @@ impl AppView {
             return;
         }
         if let Some((gid, dev)) = self.editing_profile() {
-            let control = id.strip_prefix("logi.button.primary.").and_then(|n| n.parse::<u32>().ok()).and_then(|row| 1u16.checked_shl(row));
-            let had_macro = control.filter(|c| self.profile_for(&gid, &dev).is_some_and(|p| p.button_macros.contains_key(c)));
+            let had_macro = self.macro_behind(&gid, &dev, &id);
             self.edit_profile(
                 &gid,
                 &dev,
@@ -761,6 +760,12 @@ impl AppView {
         if !self.ask_before_control(&id, &value, cx) {
             self.write_control(id, value, cx);
         }
+    }
+
+    pub(super) fn macro_behind(&self, game: &str, device: &str, id: &str) -> Option<u16> {
+        let row = id.strip_prefix(super::controls::BUTTON_ID)?.parse().ok()?;
+        let control = self.stored_buttons(device).control(row)?;
+        self.profile_for(game, device)?.button_macros.contains_key(&control).then_some(control)
     }
 
     /// [`Self::set_control`] once nothing stands in the way.

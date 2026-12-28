@@ -2221,6 +2221,19 @@ mod tests {
         assert_eq!(rows(&view.app_macros(&none, &none)), [4]);
     }
 
+    #[test]
+    fn a_command_replaces_the_macro_of_its_own_button_on_a_g502_x() {
+        let mut view = view_with_a_mouse();
+        let behind = |view: &super::AppView| [3, 4, 5, 6].map(|row| view.macro_behind("a", "046d:c54f", &format!("logi.button.primary.{row}")));
+        view.profiles.set("a", "046d:c54f", game_with_macros(&[0x10]), false);
+        assert_eq!(behind(&view), [None, Some(0x10), None, None]);
+        view.devices.tiles[0].default_name = "G502 X PLUS".into();
+        assert_eq!(behind(&view), [None, None, Some(0x10), None]);
+        view.profiles.set("a", "046d:c54f", game_with_macros(&[0x20, 0x40]), false);
+        assert_eq!(behind(&view), [None, Some(0x20), None, Some(0x40)]);
+        assert_eq!(view.macro_behind("a", "046d:c54f", "perf.motionSync"), None);
+    }
+
     fn game_with_macros(controls: &[u16]) -> crate::profiles::GameProfile {
         crate::profiles::GameProfile { button_macros: controls.iter().map(|c| (*c, Default::default())).collect(), ..Default::default() }
     }
