@@ -12,7 +12,7 @@ fn order(devices: &[(&str, bool, bool)], wanted: &[&str]) -> Vec<String> {
     let mouse_connected = devices.iter().any(|&(_, keyboard, connected)| !keyboard && connected);
     let keyboard_connected = devices.iter().any(|&(_, keyboard, connected)| keyboard && connected);
     let waiting = devices.iter().filter(|&&(_, _, connected)| !connected);
-    let preferred = wanted.iter().copied().filter(|key| waiting.clone().any(|(waiting, _, _)| waiting == key));
+    let preferred = wanted.iter().copied().filter(|key| devices.iter().any(|(name, _, connected)| name == key && !connected));
     let others = waiting
         .filter(|&&(key, keyboard, _)| {
             !wanted.contains(&key) && ((keyboard && !keyboard_connected) || (!keyboard && !mouse_connected))
