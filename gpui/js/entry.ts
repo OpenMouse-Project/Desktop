@@ -344,7 +344,7 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
   async onboardProfiles(argsJson: string): Promise<string> {
     const { key } = JSON.parse(argsJson) as { key: string };
     await quiet(key);
-    if (isMockKey(key)) return JSON.stringify({ ...mockOnboard(LOGITECH_BUTTON_ACTIONS as string[]), commands: LOGITECH_COMMANDS });
+    if (isMockKey(key)) return JSON.stringify({ ...mockOnboard(LOGITECH_BUTTON_ACTIONS as string[], key), commands: LOGITECH_COMMANDS });
     const candidate = await resolveCandidate(key);
     let unitId: string | null = null;
     const profiles: any[] = await withLogitechClient(candidate.info, "readOnboardProfiles", async (client: any) => {

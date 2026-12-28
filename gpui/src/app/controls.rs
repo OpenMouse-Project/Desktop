@@ -11,21 +11,14 @@ pub(super) const LIGHT_SWATCHES: [&str; 14] = [
     "#0040ff", "#6a00ff", "#c800ff", "#ff00a0", "#ffffff", "#9aa0a6", "#000000",
 ];
 
-const BUTTON_NAMES: [&str; 5] = ["Left button", "Right button", "Middle button", "Back", "Forward"];
+pub(super) const BUTTON_NAMES: [&str; 5] = ["Left button", "Right button", "Middle button", "Back", "Forward"];
 /// What each onboard-profile button does out of the box.
-const BUTTON_DEFAULTS: [&str; 5] = ["Left click", "Right click", "Middle click", "Back", "Forward"];
+pub(super) const BUTTON_DEFAULTS: [&str; 5] = ["Left click", "Right click", "Middle click", "Back", "Forward"];
 pub(super) const BUTTON_ID: &str = "logi.button.primary.";
 /// The same buttons on the layer used while the G-Shift button is held.
 pub(super) const GSHIFT_ID: &str = "logi.button.g-shift.";
 /// `Devices::light_zone` value that writes every lighting zone at once.
 pub(super) const ALL_ZONES: &str = "*";
-
-fn name_of(n: usize) -> String {
-    BUTTON_NAMES
-        .get(n)
-        .map(|s| crate::i18n::t(s).to_string())
-        .unwrap_or_else(|| crate::i18n::tf("Button {n}", &[("n", &(n + 1).to_string())]))
-}
 
 /// A read-only value from the driver: translate it when it is a known word
 /// (Wireless, Ratchet, …), and translate the leading word of each
@@ -506,6 +499,7 @@ impl AppView {
         let editing = self.editing_profile();
         let key = editing.as_ref().map(|(_, device)| device).or(self.devices.open.as_ref());
         let lent = key.and_then(|key| self.lent_to_game.get(key));
+        let buttons = self.stored_buttons(key.map_or("", String::as_str));
         if let Some(game) = self.buttons_locked_by() {
             return col
                 .child(note(&crate::i18n::tf("Locked while {game} is running - your game profile is in control.", &[("game", &game)])))
@@ -592,9 +586,14 @@ impl AppView {
         let map = self.open_button_map().filter(|_| r.onboard_profiles_writable && !gshift);
         let mut marked: Vec<super::button_map::MapButton> = Vec::new();
         let mut rows: Vec<AnyElement> = Vec::new();
-        for (n, current) in currents.iter().enumerate() {
-            let label = name_of(n);
-            let offer = button_macros.as_ref().and_then(|spec| super::macro_panel::row_target(spec, n).map(|t| (spec.clone(), t, label.clone())));
+        let mut shown_order: Vec<(usize, &String)> = currents.iter().enumerate().collect();
+        shown_order.sort_by_key(|(n, _)| buttons.printed(*n));
+        for (n, current) in shown_order {
+            let label = buttons.name(n);
+            let offer = button_macros.as_ref().and_then(|spec| {
+                let row = if spec.takeover { buttons.macro_row(n) } else { n };
+                super::macro_panel::row_target(spec, row).map(|t| (spec.clone(), t, label.clone()))
+            });
             let shown = super::macro_panel::row_label(
                 offer.as_ref().map(|(spec, target, _)| (spec, *target)),
                 |target| self.has_takeover_macro(target),
@@ -605,7 +604,7 @@ impl AppView {
                 None => shown,
             };
             if map.as_ref().is_some_and(|(_, map)| map.marks(n)) {
-                marked.push(super::button_map::MapButton { n, label, shown, offer });
+                marked.push(super::button_map::MapButton { n, printed: buttons.printed(n), label, shown, offer });
             } else if r.onboard_profiles_writable {
                 // The whole row opens the button's picker (render_button_modal).
                 let id = format!("{prefix}{n}");
@@ -656,8 +655,8 @@ impl AppView {
                     continue;
                 }
                 match same.iter_mut().find(|(c, _)| *c == current.as_str()) {
-                    Some((_, names)) => names.push(name_of(n)),
-                    None => same.push((current.as_str(), vec![name_of(n)])),
+                    Some((_, names)) => names.push(buttons.name(n)),
+                    None => same.push((current.as_str(), vec![buttons.name(n)])),
                 }
             }
             for (current, names) in same.iter().filter(|(_, names)| names.len() > 1) {
@@ -670,15 +669,13 @@ impl AppView {
             }
             let changed: Vec<(String, &'static str)> = currents
                 .iter()
-                .zip(BUTTON_DEFAULTS)
                 .enumerate()
-                .filter(|(_, (current, default))| current.as_str() != *default)
-                .map(|(n, (_, default))| (format!("{BUTTON_ID}{n}"), default))
+                .filter_map(|(n, current)| Some((n, buttons.default(n).filter(|default| current != default)?)))
+                .map(|(n, default)| (format!("{BUTTON_ID}{n}"), default))
                 .collect();
             if !changed.is_empty() {
-                // Factory actions are only known for the first five buttons.
                 let reset_label =
-                    if currents.len() > BUTTON_DEFAULTS.len() { "Reset the first 5 buttons" } else { "Reset all buttons" };
+                    if buttons.default(currents.len() - 1).is_none() { "Reset the first 5 buttons" } else { "Reset all buttons" };
                 // The shown assignments update only once a write lands, so a
                 // reset picked mid-write could skip a button that is about to change.
                 let writing = self.editing_profile().is_none()
@@ -751,7 +748,7 @@ impl AppView {
                     .rounded_lg()
                     .cursor_pointer()
                     .hover(move |style| style.bg(hover))
-                    .child(div().text_sm().text_color(fg).child(name_of(n)))
+                    .child(div().text_sm().text_color(fg).child(crate::i18n::t(BUTTON_NAMES[n])))
                     .child(div().text_sm().text_color(muted).child(format!("{shown}  ›")))
                     .on_click(cx.listener(move |this, _, _, cx| this.open_macro(spec.clone(), target, BUTTON_NAMES[n].to_string(), cx)))
                     .into_any_element()
@@ -778,6 +775,8 @@ impl AppView {
             Some(n) => (true, n.parse::<usize>().ok()?),
             None => (false, id.strip_prefix(BUTTON_ID)?.parse::<usize>().ok()?),
         };
+        let device = self.editing_profile().map(|(_, device)| device).or_else(|| self.devices.open.clone())?;
+        let buttons = self.stored_buttons(&device);
         let read = self.onboard()?;
         let running = read.profiles.iter().find(|p| p.is_current)?;
         let current = if gshift { layer_commands(&running.g_shift_assignments) } else { self.shown_button_commands(running) }
@@ -832,7 +831,7 @@ impl AppView {
                             .flex()
                             .flex_col()
                             .gap_0p5()
-                            .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(if gshift { crate::i18n::tf("{name} (G-Shift)", &[("name", &name_of(n))]) } else { name_of(n) }))
+                            .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(if gshift { crate::i18n::tf("{name} (G-Shift)", &[("name", &buttons.name(n))]) } else { buttons.name(n) }))
                             .child(div().text_xs().text_color(muted).child(crate::i18n::tf("Now: {now}", &[("now", &now)]))),
                     )
                     .child(Button::new("button-modal-close").compact().label(crate::i18n::t("Close")).on_click(cx.listener(move |this, _, _, cx| close(this, cx)))),
@@ -847,7 +846,7 @@ impl AppView {
                     .overflow_y_scroll()
                     .child(match self.macros.offer.clone().filter(|_| self.macros.tab) {
                         Some((spec, target, _)) => div().pl_2().pb_2().child(self.render_macro_tab(&spec, target, cx)).into_any_element(),
-                        None => self.render_button_commands(&id, &current, if gshift { Some("Disabled") } else { BUTTON_DEFAULTS.get(n).copied() }, read, cx),
+                        None => self.render_button_commands(&id, &current, if gshift { Some("Disabled") } else { buttons.default(n) }, read, cx),
                     }),
             );
         Some(

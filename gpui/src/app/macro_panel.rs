@@ -303,14 +303,15 @@ impl AppView {
     }
 
     fn full_for_macro(&self, game: &str, device: &str, control: u16) -> Option<usize> {
-        use crate::macro_runner::{needs_key, stored_row, triggers};
+        use crate::macro_runner::{needs_key, triggers};
+        let buttons = self.stored_buttons(device);
         let mut profile = self.profile_for(game, device).unwrap_or_default();
         let mut controls: Vec<u16> = profile.button_macros.keys().copied().collect();
         if game == HOST_PROFILE || controls.contains(&control) {
             return None;
         }
         controls.push(control);
-        let rows: Vec<usize> = controls.iter().filter_map(|c| stored_row(*c)).collect();
+        let rows: Vec<usize> = controls.iter().filter_map(|c| buttons.stored_row(*c)).collect();
         super::profile_ui::drop_covered_buttons(&mut profile, &rows);
         let running = self.running_onboard().filter(|_| self.devices.onboard_key.as_deref() == Some(device));
         let kept = running.into_iter().flat_map(|p| p.button_assignments.iter().enumerate()).filter(|(row, _)| !rows.contains(row));
