@@ -292,6 +292,7 @@ pub struct AppView {
     control_sliders: std::collections::HashMap<String, Entity<SliderState>>,
     /// What a slider shows while it is being dragged, before the write lands.
     slider_live: std::collections::HashMap<String, f64>,
+    slider_page: (Option<(String, String)>, Option<String>),
     slider_seq: u64,
     stage_sliders: std::collections::HashMap<(usize, bool), Entity<SliderState>>,
     stage_unlinked: std::collections::HashSet<usize>,
@@ -471,6 +472,7 @@ impl AppView {
             vibrancy_slider: Some(vibrancy_slider),
             control_sliders: Default::default(),
             slider_live: Default::default(),
+            slider_page: Default::default(),
             stage_sliders: Default::default(),
             stage_unlinked: Default::default(),
             stage_inputs: Default::default(),
@@ -637,6 +639,7 @@ impl Default for AppView {
             settings_search: None,
             control_sliders: Default::default(),
             slider_live: Default::default(),
+            slider_page: Default::default(),
             stage_sliders: Default::default(),
             stage_unlinked: Default::default(),
             stage_inputs: Default::default(),
@@ -1039,7 +1042,7 @@ impl AppView {
             self.plugins.set_device_visibility(&old_pid, None);
         }
         self.page = Page::Overview;
-        self.devices.open = None;
+        self.close_device();
         self.goxlr_device = None;
         self.plugins.set_device_visibility(&plugin_id, Some(&device_id));
         self.plugin_device_open = Some((plugin_id, device_id));
@@ -1339,9 +1342,7 @@ impl AppView {
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.page == Page::Games && self.profile_editor.is_some() {
-            if let Some(target) = self.profile_target() {
-                self.devices.selected = target;
-            }
+            self.follow_profile_target();
             self.leave_missing_tab();
         }
         let goxlr_on = self.settings.is_plugin_enabled(crate::plugins::PLUGIN_ID_GOXLR);

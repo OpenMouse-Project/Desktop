@@ -230,8 +230,7 @@ impl AppView {
     fn close_unplugged_page(&mut self, gone: &[Tile], cx: &mut Context<Self>) {
         let Some(open) = self.devices.open.as_deref() else { return };
         let Some(name) = gone.iter().find(|t| t.key == open).map(|t| t.name.clone()) else { return };
-        self.devices.open = None;
-        self.devices.staged = Staged::default();
+        self.close_device();
         self.show_toast(crate::i18n::tf("{name} was disconnected.", &[("name", &name)]), false, cx);
     }
 
@@ -469,6 +468,29 @@ impl AppView {
         self.devices.selected = key
             .and_then(|k| self.devices.tiles.iter().position(|t| t.key == k))
             .unwrap_or_else(|| self.devices.selected.min(self.devices.tiles.len().saturating_sub(1)));
+    }
+
+    pub(super) fn close_device(&mut self) {
+        self.devices.open = None;
+        self.devices.write_error = None;
+        self.devices.staged = Staged::default();
+    }
+
+    pub(super) fn page_error(&self) -> Option<&String> {
+        self.devices.write_error.as_ref().filter(|_| self.editing_profile().is_none())
+    }
+
+    pub(super) fn unsaved_dpi(&self) -> (Option<f64>, Option<f64>) {
+        if self.editing_profile().is_some() {
+            return (None, None);
+        }
+        let devices = &self.devices;
+        (devices.dpi_pending.or(devices.staged.dpi), devices.dpi_pending_y.or(devices.staged.dpi_y))
+    }
+
+    fn splits_axes(&self) -> bool {
+        let tile = self.devices.tiles.get(self.devices.selected);
+        self.devices.unlinked_axes && matches!(tile.map(|t| &t.status), Some(TileStatus::Connected(r)) if r.separate_axes)
     }
 
     /// Opens a device's settings page, connecting it first if needed.
@@ -1229,8 +1251,8 @@ impl AppView {
     /// A DPI edit. Linked (the default) writes one number for both axes; with the
     /// axes unlinked, X and Y go together as a pair.
     pub(super) fn edit_dpi(&mut self, x: f64, y: Option<f64>, cx: &mut Context<Self>) {
+        let unlinked = self.splits_axes();
         if let Some((gid, dev)) = self.editing_profile() {
-            let unlinked = self.devices.unlinked_axes;
             self.edit_profile(
                 &gid,
                 &dev,
@@ -1245,7 +1267,6 @@ impl AppView {
         if self.blocked_by_profile(cx) {
             return;
         }
-        let unlinked = self.devices.unlinked_axes;
         if self.settings.instant_apply {
             let value = if unlinked { serde_json::json!({ "x": x, "y": y.unwrap_or(x) }) } else { serde_json::json!(x) };
             // Coalesce rapid DPI stepper / preset clicks into a single HID write
@@ -1391,7 +1412,7 @@ impl AppView {
                             v.devices.tiles.retain(|t| t.key != key);
                             v.reselect(keep);
                             if v.devices.open.as_deref() == Some(key.as_str()) {
-                                v.devices.open = None;
+                                v.close_device();
                             }
                             v.refresh_presence(cx);
                             cx.notify();
@@ -1616,5 +1637,49 @@ mod tests {
             "hidapi error: hid_write/WaitForSingleObject: (0x000003E5) Overlapped I/O operation is in progress."
         ));
         assert!(!is_transport_failure("HID++ 2.0 ERROR: value out of range"));
+    }
+
+    fn split_mouse(key: &str, separate: bool) -> super::Tile {
+        let mut tile = super::Tile::test_mouse(key, None);
+        let super::TileStatus::Connected(r) = &mut tile.status else { unreachable!() };
+        r.separate_axes = separate;
+        tile
+    }
+
+    #[test]
+    fn a_game_profile_leaves_out_what_is_unsaved_on_the_mouse_page() {
+        let mut view = super::AppView::new();
+        view.devices.tiles = vec![split_mouse("a", true)];
+        (view.devices.staged.dpi, view.devices.staged.dpi_y) = (Some(900.0), Some(1100.0));
+        view.devices.write_error = Some("no".into());
+        assert_eq!(view.unsaved_dpi(), (Some(900.0), Some(1100.0)));
+        assert!(view.page_error().is_some());
+        view.devices.dpi_pending = Some(950.0);
+        assert_eq!(view.unsaved_dpi(), (Some(950.0), Some(1100.0)));
+        view.page = super::Page::Games;
+        view.profile_editor = Some("one".into());
+        assert_eq!(view.unsaved_dpi(), (None, None));
+        assert!(view.page_error().is_none());
+    }
+
+    #[test]
+    fn only_a_mouse_with_two_axes_gets_a_separate_y() {
+        let mut view = super::AppView::new();
+        view.devices.tiles = vec![split_mouse("a", true), split_mouse("b", false)];
+        assert!(!view.splits_axes());
+        view.devices.unlinked_axes = true;
+        assert!(view.splits_axes());
+        view.devices.selected = 1;
+        assert!(!view.splits_axes());
+    }
+
+    #[test]
+    fn closing_a_mouse_drops_its_unsaved_changes() {
+        let mut view = super::AppView::new();
+        view.devices.open = Some("a".into());
+        view.devices.staged.polling = Some(500);
+        view.devices.write_error = Some("no".into());
+        view.close_device();
+        assert!(view.devices.open.is_none() && view.devices.staged.is_empty() && view.devices.write_error.is_none());
     }
 }

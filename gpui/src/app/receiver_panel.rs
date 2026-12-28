@@ -86,8 +86,7 @@ impl AppView {
         let found = self.devices.tiles.get(self.devices.selected).and_then(|tile| {
             let TileStatus::Connected(r) = &tile.status else { return None };
             let name = r.tabs.receiver.first()?.title.clone();
-            let colour = find(&r.tabs.receiver, COLOUR_ID).and_then(|c| c.current.as_str().map(str::to_string));
-            Some((tile.key.clone(), name, colour))
+            Some((tile.key.clone(), name, self.receiver_colour(&r.tabs.receiver)))
         });
         let Some((key, name, colour)) = found else {
             self.receiver.colour = None;
@@ -123,9 +122,20 @@ impl AppView {
             let rgb = Rgba::from(*colour);
             let part = |c: f32| (c.clamp(0.0, 1.0) * 255.0).round() as u8;
             let hex = format!("#{:02x}{:02x}{:02x}", part(rgb.r), part(rgb.g), part(rgb.b));
+            if this.editing_profile().is_some() {
+                if let Some((made_for, ..)) = &mut this.receiver.colour {
+                    *made_for = hex.clone();
+                }
+            }
             this.set_control(COLOUR_ID.to_string(), serde_json::json!(hex), cx);
         });
         self.receiver.colour = Some((colour, state, changed));
+    }
+
+    fn receiver_colour(&self, sections: &[Section]) -> Option<String> {
+        let own = find(sections, COLOUR_ID)?;
+        let saved = self.edited_profile().and_then(|p| p.controls.get(COLOUR_ID).cloned());
+        saved.as_ref().unwrap_or(&own.current).as_str().map(str::to_string)
     }
 
     pub(super) fn render_receiver(&self, sections: &[Section], cx: &mut Context<Self>) -> AnyElement {
@@ -162,7 +172,7 @@ impl AppView {
                 ),
             );
         }
-        if let Some(error) = &self.devices.write_error {
+        if let Some(error) = self.page_error() {
             col = col.child(div().text_sm().text_color(cx.theme().danger).child(crate::i18n::tf("Could not apply: {error}", &[("error", crate::i18n::lookup(error).unwrap_or(error))])));
         }
         col.into_any_element()
@@ -463,5 +473,27 @@ mod tests {
         assert!(Group::of("Volume Up") == Group::Media);
         assert!(Group::of("Copy") == Group::Shortcuts);
         assert!(Group::of("Left click") == Group::Mouse);
+    }
+
+    #[test]
+    fn a_game_profile_shows_its_own_receiver_colour() {
+        use super::super::{AppView, Page, Tile};
+        let sections: Vec<crate::hid::Section> = serde_json::from_value(serde_json::json!([{
+            "title": "Receiver lighting",
+            "controls": [{ "id": super::COLOUR_ID, "label": "Colour", "kind": "colour", "current": "#112233" }],
+        }]))
+        .unwrap();
+        let mut view = AppView::new();
+        view.devices.tiles = vec![Tile::test_mouse("a", None)];
+        let mut profile = crate::profiles::GameProfile::default();
+        profile.controls.insert(super::COLOUR_ID.into(), serde_json::json!("#ff0000"));
+        view.profiles.set("one", "a", profile, false);
+        assert_eq!(view.receiver_colour(&sections).as_deref(), Some("#112233"));
+        view.page = Page::Games;
+        view.profile_editor = Some("one".into());
+        assert_eq!(view.receiver_colour(&sections).as_deref(), Some("#ff0000"));
+        view.profile_editor = Some("two".into());
+        assert_eq!(view.receiver_colour(&sections).as_deref(), Some("#112233"));
+        assert_eq!(view.receiver_colour(&[]), None);
     }
 }

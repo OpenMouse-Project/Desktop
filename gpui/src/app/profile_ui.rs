@@ -289,6 +289,20 @@ impl AppView {
         }
     }
 
+    pub(super) fn follow_profile_target(&mut self) {
+        let Some(target) = self.profile_target() else { return };
+        self.devices.selected = target;
+        let tile = &self.devices.tiles[target];
+        if self.profile_device.is_none() && matches!(tile.status, TileStatus::Connected(_)) {
+            self.profile_device = Some(tile.key.clone());
+        }
+    }
+
+    pub(super) fn edited_profile(&self) -> Option<crate::profiles::GameProfile> {
+        let (game, device) = self.editing_profile()?;
+        self.profile_for(&game, &device)
+    }
+
     /// Returns `(game_id, device_key)` when the Games profile editor is active,
     /// so device controls route edits into the profile instead of hardware.
     pub(super) fn editing_profile(&self) -> Option<(String, String)> {
@@ -1782,6 +1796,7 @@ impl AppView {
         self.profile_device
             .as_ref()
             .and_then(|key| tiles.iter().position(|t| &t.key == key))
+            .map(|i| if matches!(tiles[i].status, TileStatus::Connected(_)) { i } else { self.wired_twin(i).unwrap_or(i) })
             .or_else(|| tiles.iter().position(|t| matches!(t.status, TileStatus::Connected(_))))
             .or(if tiles.is_empty() { None } else { Some(0) })
     }
@@ -1965,8 +1980,6 @@ impl AppView {
                             .accessibility_label(crate::i18n::t("Back to games"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.profile_editor = None;
-                                this.control_sliders.clear();
-                                this.slider_live.clear();
                                 cx.notify();
                             })),
                     )
@@ -2000,8 +2013,6 @@ impl AppView {
                     cx,
                     move |this, cx| {
                         this.profile_device = Some(key.clone());
-                        this.control_sliders.clear();
-                        this.slider_live.clear();
                         if let Some(t) = this.devices.tiles.iter().find(|t| t.key == key) {
                             if matches!(t.status, TileStatus::Idle | TileStatus::Failed(_)) {
                                 this.connect_tile(&key, false, cx);
@@ -2624,5 +2635,64 @@ mod tests {
         tracker.finish_batch(tok4, &epic_v2, t0 + Duration::from_secs(303), |_| false);
         assert!(tracker.select_due(&[epic_game], true, t0 + Duration::from_secs(400), |_| false).1.is_empty());
         let _ = tok5;
+    }
+
+    #[test]
+    fn a_game_profile_stays_with_its_mouse_while_it_sleeps() {
+        use super::{AppView, Page, Tile, TileStatus};
+        let mut view = AppView::new();
+        view.devices.tiles = vec![Tile::test_mouse("a", None), Tile::test_mouse("b", None)];
+        view.page = Page::Games;
+        view.profile_editor = Some("one".into());
+        view.devices.tiles[0].status = TileStatus::Idle;
+        view.devices.tiles[1].status = TileStatus::Idle;
+        view.follow_profile_target();
+        assert_eq!((view.devices.selected, view.profile_device.as_deref()), (0, None));
+        view.devices.tiles[1] = Tile::test_mouse("b", None);
+        view.follow_profile_target();
+        assert_eq!((view.devices.selected, view.profile_device.as_deref()), (1, Some("b")));
+        view.devices.tiles[0] = Tile::test_mouse("a", None);
+        view.devices.tiles[1].status = TileStatus::Idle;
+        view.follow_profile_target();
+        assert_eq!(view.editing_profile(), Some(("one".into(), "b".into())));
+        view.devices.tiles.remove(1);
+        view.follow_profile_target();
+        assert_eq!(view.editing_profile(), Some(("one".into(), "a".into())));
+    }
+
+    #[test]
+    fn a_game_profile_follows_its_mouse_onto_the_cable() {
+        use super::{AppView, Tile, TileStatus};
+        let mut view = AppView::new();
+        let mut wired = Tile::test_mouse("wired", None);
+        let TileStatus::Connected(r) = &mut wired.status else { unreachable!() };
+        (r.unit_id, r.connection) = (Some("1".into()), Some("Wired".into()));
+        view.devices.tiles = vec![Tile::test_mouse("other", None), Tile::test_mouse("receiver", None), wired];
+        view.devices.tiles[0].default_name = "Other".into();
+        view.profile_device = Some("receiver".into());
+        assert_eq!(view.profile_target(), Some(1));
+        view.devices.tiles[1].status = TileStatus::Idle;
+        assert_eq!(view.profile_target(), Some(2));
+    }
+
+    #[test]
+    fn slider_positions_stay_with_their_game() {
+        use super::{AppView, Page, Tile};
+        let mut view = AppView::new();
+        view.devices.tiles = vec![Tile::test_mouse("a", None)];
+        view.page = Page::Games;
+        view.profile_editor = Some("one".into());
+        view.drop_old_sliders();
+        view.slider_live.insert("a/x".into(), 7.0);
+        view.drop_old_sliders();
+        assert_eq!(view.slider_live.len(), 1);
+        view.profile_editor = Some("two".into());
+        view.drop_old_sliders();
+        assert!(view.slider_live.is_empty());
+        view.slider_live.insert("a/x".into(), 7.0);
+        view.page = Page::Overview;
+        view.devices.open = Some("a".into());
+        view.drop_old_sliders();
+        assert!(view.slider_live.is_empty());
     }
 }

@@ -133,6 +133,7 @@ impl AppView {
     /// waits until the drag pauses, so a sweep sends one command, not hundreds.
     pub(super) fn ensure_control_sliders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sync_selected();
+        self.drop_old_sliders();
         if self.devices.open.is_none() && self.profile_editor.is_none() {
             return;
         }
@@ -217,6 +218,15 @@ impl AppView {
             });
             self._subscriptions.push(sub);
             self.control_sliders.insert(key, slider);
+        }
+    }
+
+    pub(super) fn drop_old_sliders(&mut self) {
+        let page = (self.editing_profile(), self.devices.open.clone());
+        if self.slider_page != page {
+            self.slider_page = page;
+            self.control_sliders.clear();
+            self.slider_live.clear();
         }
     }
 
@@ -1396,7 +1406,7 @@ impl AppView {
         if busy && self.settings.instant_apply {
             col = col.child(div().text_sm().text_color(muted).child(crate::i18n::t(self.progress_label("Applying…"))));
         }
-        if let Some(error) = &self.devices.write_error {
+        if let Some(error) = self.page_error() {
             col = col.child(div().text_sm().text_color(cx.theme().danger).child(crate::i18n::tf("Could not apply: {error}", &[("error", error)])));
         }
         col.into_any_element()
