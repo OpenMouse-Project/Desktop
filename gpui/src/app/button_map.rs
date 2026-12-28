@@ -107,7 +107,7 @@ fn art_name(path: &std::path::Path) -> Option<&str> {
 pub(super) fn side_view(stock_art: &std::path::Path) -> Option<crate::hid::DeviceArt> {
     let name = art_name(stock_art).filter(|name| matches!(*name, "logitech-g502-x" | "logitech-g502-x-plus"))?;
     let filename = format!("{name}-side.png");
-    Some(crate::hid::DeviceArt { url: format!("https://img.openmouse.app/{filename}"), filename, art: None, fallbacks: Vec::new() })
+    Some(crate::hid::DeviceArt { url: format!("/devices/{filename}"), filename, art: None, fallbacks: Vec::new() })
 }
 
 pub(super) fn map_for(path: &std::path::Path) -> Option<ButtonMap> {
@@ -350,7 +350,9 @@ mod tests {
     fn the_side_view_of_the_g502_x_marks_the_buttons_hidden_from_above() {
         for art in ["logitech-g502-x.png", "logitech-g502-x-plus@768p.png"] {
             let side = side_view(Path::new(art)).unwrap();
-            assert_eq!(side.url, format!("https://img.openmouse.app/{}", side.filename));
+            assert_eq!(side.url, format!("/devices/{}", side.filename));
+            let picture = image::load_from_memory(crate::hid::bundled_device_art(&side.filename).unwrap()).unwrap();
+            assert_eq!(picture.width(), picture.height());
             let (top, map) = (map_for(Path::new(art)).unwrap(), map_for(Path::new(&side.filename)).unwrap());
             let marked: Vec<usize> = (0..16).filter(|n| map.marks(*n)).collect();
             assert_eq!(marked, [3, 4, 5], "{art}");
