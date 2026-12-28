@@ -295,7 +295,10 @@ impl AppView {
         self.devices.selected = target;
         let tiles = &self.devices.tiles;
         let tile = &tiles[target];
-        if self.profile_device.is_none() && !tile.keyboard && matches!(tile.status, TileStatus::Connected(_)) {
+        if !matches!(tile.status, TileStatus::Connected(_)) {
+            return;
+        }
+        if self.profile_device.is_none() && !tile.keyboard {
             self.profile_device = Some(tile.key.clone());
         }
         if self.profile_device.as_deref() == Some(tile.key.as_str()) {
@@ -2696,6 +2699,12 @@ mod tests {
         view.profile_device = Some("wired".into());
         view.follow_profile_target();
         assert_eq!((view.devices.selected, view.profile_device.as_deref()), (2, Some("wired")));
+        let mut wired = view.devices.tiles.remove(2);
+        assert_eq!(view.profile_target(), Some(1));
+        wired.status = TileStatus::Idle;
+        view.devices.tiles.push(wired);
+        view.follow_profile_target();
+        assert_eq!(view.devices.selected, 2);
         view.devices.tiles.remove(2);
         assert_eq!(view.profile_target(), Some(1));
     }
