@@ -242,8 +242,13 @@ pub fn restores() -> BTreeMap<String, GameProfile> {
     held.get_or_insert_with(|| restorable(restores_path().and_then(|p| crate::settings::read_json(&p)).unwrap_or_default())).clone()
 }
 
+pub fn has_light_mode(lighting: &Value) -> bool {
+    lighting.get("mode").is_some_and(Value::is_string)
+}
+
 fn restorable(mut all: BTreeMap<String, GameProfile>) -> BTreeMap<String, GameProfile> {
     for restore in all.values_mut() {
+        restore.lighting = restore.lighting.take().filter(has_light_mode);
         restore.controls.retain(|id, value| !(id.starts_with("logi.button.") && matches!(value.as_str(), Some("Macro" | "Custom"))));
     }
     all
@@ -415,6 +420,15 @@ mod tests {
         let all = restorable(serde_json::from_str(stored).unwrap());
         assert_eq!(all["m"].controls.keys().collect::<Vec<_>>(), ["logi.button.primary.2", "logi.button.primary.5"]);
         assert!(!all["n"].is_meaningful());
+    }
+
+    #[test]
+    fn saved_lighting_without_an_effect_is_dropped_so_it_cannot_block_the_rest() {
+        let stored = r##"{"m":{"dpi":800,"lighting":{"color":"#00ff00","speed":5000}},"n":{"lighting":{"color":"#00ff00"}},"o":{"lighting":{"mode":"Static","color":"#ff0000"}}}"##;
+        let all = restorable(serde_json::from_str(stored).unwrap());
+        assert_eq!((all["m"].dpi, &all["m"].lighting), (Some(800.0), &None));
+        assert!(!all["n"].is_meaningful());
+        assert!(all["o"].lighting.is_some());
     }
 
     #[test]

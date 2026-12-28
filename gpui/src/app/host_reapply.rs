@@ -157,6 +157,11 @@ impl AppView {
         }
     }
 
+    pub(super) fn host_lighting(&self, key: &str) -> Option<Value> {
+        let r = self.host_readout(key).filter(|r| r.mode.as_deref() == Some("Host"))?;
+        crate::profiles::host_settings().remove(&host_key(key, r.unit_id.as_deref()))?.lighting.filter(crate::profiles::has_light_mode)
+    }
+
     fn host_base(&self, key: &str, last: Option<HostTry>, event: bool) -> Option<GameProfile> {
         let r = self.host_readout(key)?;
         let base = crate::profiles::host_settings().remove(&host_key(key, r.unit_id.as_deref()));

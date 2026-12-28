@@ -76,9 +76,7 @@ fn patch_applied_controls(view: &mut AppView, key: &str, applied: &serde_json::V
 
 fn snapshot_lighting(spec: &crate::hid::LightingSpec) -> Option<serde_json::Value> {
     let mut obj = serde_json::Map::new();
-    if let Some(m) = &spec.mode {
-        obj.insert("mode".into(), serde_json::json!(m));
-    }
+    obj.insert("mode".into(), serde_json::json!(spec.mode.as_ref()?));
     if let Some(c) = &spec.color {
         obj.insert("color".into(), serde_json::json!(c));
     }
@@ -88,7 +86,7 @@ fn snapshot_lighting(spec: &crate::hid::LightingSpec) -> Option<serde_json::Valu
     if let Some(s) = spec.speed {
         obj.insert("speed".into(), serde_json::json!(s));
     }
-    (!obj.is_empty()).then_some(serde_json::Value::Object(obj))
+    Some(serde_json::Value::Object(obj))
 }
 
 /// Returns a clone of `tile` with `profile`'s saved overrides overlaid onto its
@@ -1344,7 +1342,7 @@ impl AppView {
                 let lighting = profile
                     .lighting
                     .as_ref()
-                    .and_then(|_| r.tabs.lighting.as_ref().and_then(snapshot_lighting));
+                    .and_then(|_| r.tabs.lighting.as_ref().and_then(snapshot_lighting).or_else(|| self.host_lighting(device)));
                 let pointer_speed = profile
                     .pointer_speed
                     .and_then(|_| saved_pointer_speed.or_else(crate::pointer_speed::get));
@@ -2157,6 +2155,15 @@ mod tests {
     use super::{aim_buttons, drop_covered_buttons, keyed_in, return_buttons, stored_profile, ArtRetryTracker, BTreeMap, BTreeSet};
     use crate::games::Game;
     use serde_json::json;
+
+    #[test]
+    fn lighting_a_mouse_cannot_report_is_not_kept_for_after_the_game() {
+        let mut spec: crate::hid::LightingSpec =
+            serde_json::from_value(json!({ "zone": "Combined", "modes": ["Off", "Static", "Cycling"], "mode": null, "color": "#00ff00", "speed": 5000, "writeOnly": true })).unwrap();
+        assert_eq!(super::snapshot_lighting(&spec), None);
+        spec.mode = Some("Static".into());
+        assert_eq!(super::snapshot_lighting(&spec), Some(json!({ "mode": "Static", "color": "#00ff00", "speed": 5000.0 })));
+    }
 
     #[test]
     fn a_game_remembers_the_stored_record_of_each_button_and_its_profile() {
