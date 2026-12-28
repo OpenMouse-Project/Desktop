@@ -337,10 +337,10 @@ export const mockOnboard = (allActions: string[], key = "mock:x3") => ({
     name: ["Default", "Valorant", "Desktop"][sector - 1],
     dpiStages: [{ dpi: 400 }, { dpi: 800 }, { dpi: 1600 }, { dpi: 3200 }],
     defaultDpiIndex: 2,
-    reportRateWireless: [4000, 8000, 1000][sector - 1],
-    reportRateWired: 8000,
+    reportRateWireless: key === "mock:g502x" ? 1000 : [4000, 8000, 1000][sector - 1],
+    reportRateWired: key === "mock:g502x" ? 1000 : 8000,
     buttonAssignments: (key === "mock:g502x" ? g502XActions : actions).map((action) => ({ layer: "primary", button: 0, action })),
-    gShiftAssignments: actions.map((_, button) => ({ layer: "g-shift", button, action: button === 3 ? "Keyboard: Alt+Tab" : "Disabled" })),
+    gShiftAssignments: (key === "mock:g502x" ? g502XActions : actions).map((_, button) => ({ layer: "g-shift", button, action: button === 3 ? "Keyboard: Alt+Tab" : "Disabled" })),
   })),
   actions: allActions,
 });

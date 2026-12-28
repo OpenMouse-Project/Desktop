@@ -347,9 +347,12 @@ impl AppView {
             |_, _, _| {},
             move |bounds, _, window, _| {
                 area.set(Some(bounds));
-                window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+                window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
                     if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
-                        let _ = view.update(cx, |this, cx| this.drop_light(slot, cx));
+                        let _ = view.update(cx, |this, cx| {
+                            this.drag_light(slot, event.position, window, cx);
+                            this.drop_light(slot, cx);
+                        });
                     }
                 });
                 if !grabbed {
