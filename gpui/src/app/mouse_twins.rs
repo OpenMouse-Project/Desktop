@@ -154,6 +154,7 @@ impl AppView {
                             device.tabs.clone().unwrap_or_default(),
                         ));
                         crate::logging::log(&format!("[device] checked {key} for a cable twin"));
+                        host_reapply::watch_link(&key, &device.status);
                         v.remember_name(&key);
                         v.sample_battery(&key, false);
                         v.sync_running_profiles(cx);

@@ -272,10 +272,12 @@ fn is_valid_image(path: &std::path::Path) -> bool {
 
 /// Embedded device illustrations for `LOCAL_OVERRIDES` entries in
 /// `device-images.ts` that are not yet hosted on `img.openmouse.app`.
-fn bundled_device_art(filename: &str) -> Option<&'static [u8]> {
+pub(crate) fn bundled_device_art(filename: &str) -> Option<&'static [u8]> {
     match filename {
         "attackshark-x11.png" => Some(include_bytes!("../../public/devices/attackshark-x11.png")),
         "keychron-nape-pro.png" => Some(include_bytes!("../../public/devices/keychron-nape-pro.png")),
+        "logitech-g502-x-plus-side.png" => Some(include_bytes!("../../public/devices/logitech-g502-x-plus-side.png")),
+        "logitech-g502-x-side.png" => Some(include_bytes!("../../public/devices/logitech-g502-x-side.png")),
         "logitech-mx-master-4.png" => Some(include_bytes!("../../public/devices/logitech-mx-master-4.png")),
         "mchose-ace68-v2.png" => Some(include_bytes!("../../public/devices/mchose-ace68-v2.png")),
         "pulsar-pro-dongle.png" => Some(include_bytes!("../../public/devices/pulsar-pro-dongle.png")),

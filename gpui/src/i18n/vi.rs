@@ -358,6 +358,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Cycling", "Chuyển màu tuần hoàn"),
     ("DPI & rates", "DPI & tần số"),
     ("DPI Loop", "Vòng lặp DPI"),
+    ("DPI Shift", "DPI Shift"),
     ("DPI Switch", "Chuyển DPI"),
     ("DPI acceleration", "Gia tốc DPI"),
     ("DPI button", "Nút DPI"),

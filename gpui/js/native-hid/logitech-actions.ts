@@ -98,6 +98,14 @@ async function withClient<T>(
 
 export const withLogitechClient = withClient;
 
+export async function batteryFeature(client: any): Promise<{ id: number; index: number } | null> {
+  for (const id of [0x1004, 0x1000, 0x1001]) {
+    const index = (await client.getFeature(id)).index;
+    if (index) return { id, index };
+  }
+  return null;
+}
+
 export async function openLogitechClient(info: HidInterfaceInfo): Promise<WritableLogitechClient> {
   const client = new Client(new TauriHidDevice(info));
   const cacheKey = cacheKeyFor(info);

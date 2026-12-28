@@ -223,6 +223,7 @@ impl AppView {
             brand,
             art: None,
             stock_art: None,
+            side_art: None,
             status: TileStatus::Idle,
         }
     }

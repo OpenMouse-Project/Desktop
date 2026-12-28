@@ -274,6 +274,8 @@ impl AppView {
             return;
         };
         let key = key.to_string();
+        let side = super::button_map::side_view(&path);
+        let top = path.clone();
         let _ = view.update(cx, |v: &mut Self, cx| {
             let custom = v
                 .settings
@@ -282,10 +284,21 @@ impl AppView {
                 .and_then(|o| o.image_path.as_ref())
                 .is_some_and(|p| std::path::Path::new(p).is_file());
             if let Some(tile) = v.devices.tiles.iter_mut().find(|t| t.key == key) {
+                if tile.stock_art.as_ref() != Some(&path) {
+                    tile.side_art = None;
+                }
                 tile.stock_art = Some(path.clone());
                 if !custom {
                     tile.art = Some(LoadedArt { path, placement });
                 }
+                cx.notify();
+            }
+        });
+        let Some(side) = side else { return };
+        let Some(path) = cx.background_executor().spawn(async move { side.fetch() }).await else { return };
+        let _ = view.update(cx, |v: &mut Self, cx| {
+            if let Some(tile) = v.devices.tiles.iter_mut().find(|t| t.key == key && t.stock_art.as_ref() == Some(&top)) {
+                tile.side_art = Some(path);
                 cx.notify();
             }
         });
@@ -724,8 +737,7 @@ impl AppView {
             return;
         }
         if let Some((gid, dev)) = self.editing_profile() {
-            let control = id.strip_prefix("logi.button.primary.").and_then(|n| n.parse::<u32>().ok()).and_then(|row| 1u16.checked_shl(row));
-            let had_macro = control.filter(|c| self.profile_for(&gid, &dev).is_some_and(|p| p.button_macros.contains_key(c)));
+            let had_macro = self.macro_behind(&gid, &dev, &id);
             self.edit_profile(
                 &gid,
                 &dev,
@@ -756,6 +768,12 @@ impl AppView {
         if !self.ask_before_control(&id, &value, cx) {
             self.write_control(id, value, cx);
         }
+    }
+
+    pub(super) fn macro_behind(&self, game: &str, device: &str, id: &str) -> Option<u16> {
+        let row = id.strip_prefix(super::controls::BUTTON_ID)?.parse().ok()?;
+        let control = self.stored_buttons(device).control(row)?;
+        self.profile_for(game, device)?.button_macros.contains_key(&control).then_some(control)
     }
 
     /// [`Self::set_control`] once nothing stands in the way.
@@ -1307,6 +1325,7 @@ impl AppView {
         service.set_prefs(self.settings.link_left_right);
         let key = key.to_string();
         Some(cx.spawn(async move |view, cx| {
+            let read_since = std::time::Instant::now();
             let connected = service.connect(&key).await;
             let answered = matches!(connected, Ok(Ok(_)));
             let mut new_name = None;
@@ -1324,11 +1343,14 @@ impl AppView {
                         tile.brand = device.brand.clone();
                         tile.display_brand = device.display_brand.clone().filter(|b| !b.is_empty()).unwrap_or_else(|| device.brand.clone());
                         connected_now = Some(device.status.clone());
-                        let readout = DeviceReadout::from_status(
+                        let mut readout = DeviceReadout::from_status(
                             &device.status,
                             device.controls.clone(),
                             device.tabs.clone().unwrap_or_default(),
                         );
+                        if let TileStatus::Connected(shown) = &tile.status {
+                            readout.keep_newer_charge(shown, read_since);
+                        }
                         if let Some(note) = readout.status_banner_text() {
                             crate::logging::log(&format!(
                                 "[device] {} ({}) {} (settingsReady={}): {}",

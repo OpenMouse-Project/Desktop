@@ -20,7 +20,8 @@ type Queued = { control: number; down: boolean; time: number; stored?: number[] 
 type Session = { touched: number; release: () => void; ready: Promise<void>; done: Promise<void> };
 
 const HOST_BITS = [0x08, 0x10];
-const FIRST_SIDE_BUTTON = 3;
+const SIDE_ROWS = [3, 4];
+const G502_X_SIDE_ROWS = [3, 5];
 const IDLE_MS = 1500;
 const WAIT_MS = 100;
 const QUIET_MS = 300;
@@ -28,6 +29,7 @@ const MAX_AGE_MS = 30000;
 
 export type TakeoverOptions = {
   connected?: (key: string) => boolean;
+  modelOf?: (key: string) => string | undefined;
   modeChanged?: (key: string, mode: Mode) => void;
   onError?: (key: string) => void;
   quietMs?: number;
@@ -208,7 +210,8 @@ export class Takeover {
     const profiles = await client.readOnboardProfiles();
     const before = this.stored.get(key)?.sector;
     const running = profiles.find((profile) => profile.isCurrent) ?? profiles.find((profile) => profile.sector === before);
-    const raw = HOST_BITS.map((_, i) => running?.buttonAssignments.find((b) => b.button === FIRST_SIDE_BUTTON + i)?.raw);
+    const rows = /G502\s*X/i.test(this.options.modelOf?.(key) ?? "") ? G502_X_SIDE_ROWS : SIDE_ROWS;
+    const raw = HOST_BITS.map((_, i) => running?.buttonAssignments.find((b) => b.button === rows[i])?.raw);
     this.stored.set(key, { sector: running?.sector, raw, fresh: true });
   }
 

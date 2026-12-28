@@ -4,7 +4,7 @@ import test from "node:test";
 import { withHidOpenLock } from "./native-hid/hid-open-lock";
 import { Takeover, type TakeoverClient } from "./logitech-takeover";
 
-function fakeMouse(options: { noReprog?: boolean; refuseDivert?: boolean; connected?: () => boolean; openFails?: () => boolean; quietMs?: number; maxAgeMs?: number; sides?: number[][] } = {}) {
+function fakeMouse(options: { noReprog?: boolean; refuseDivert?: boolean; connected?: () => boolean; openFails?: () => boolean; quietMs?: number; maxAgeMs?: number; sides?: number[][]; model?: string } = {}) {
   const calls: string[] = [];
   const modes: string[] = [];
   const state = { mode: "Onboard", off: false };
@@ -47,6 +47,7 @@ function fakeMouse(options: { noReprog?: boolean; refuseDivert?: boolean; connec
       return client;
     }, {
       connected: options.connected,
+      modelOf: () => options.model,
       modeChanged: (_key, mode) => modes.push(mode),
       quietMs: options.quietMs ?? 0,
       maxAgeMs: options.maxAgeMs,
@@ -281,6 +282,18 @@ test("a side button without a macro reports what the mouse has stored on it", as
   await mouse.takeover.drain("m");
   assert.equal(mouse.calls.filter((call) => call === "profiles").length, 2);
   await mouse.takeover.stop("m");
+});
+
+test("a G502 X answers Forward with the button stored after DPI Shift", async () => {
+  const [back, copy, paste] = [[0x80, 0x01, 0x00, 0x08], [0x80, 0x02, 0x01, 0x06], [0x80, 0x02, 0x01, 0x19]];
+  for (const [model, stored] of [["G502 X PLUS", paste], ["G502 X LIGHTSPEED", paste], ["G502 HERO", copy], [undefined, copy]] as const) {
+    const mouse = fakeMouse({ sides: [back, copy, paste], model });
+    await mouse.takeover.sync("m", { controls: [], hostButtons: [0x08] }, "Onboard");
+    await mouse.takeover.drain("m");
+    mouse.host(0x10);
+    assert.deepEqual((await mouse.takeover.drain("m")).map((event) => event.stored), [stored], String(model));
+    await mouse.takeover.stop("m");
+  }
 });
 
 test("a mouse that was in Host mode already reports only the click", async () => {
