@@ -81,7 +81,7 @@ const HID_LABEL = new Map<number, string>([
 ]);
 
 const packCode = (entry: readonly [number, number, number, number]): number =>
-  ((entry[0] & 0xff) << 24) | ((entry[1] & 0xff) << 16) | ((entry[2] & 0xff) << 8) | (entry[3] & 0xff);
+  (((entry[0] & 0xff) << 24) | ((entry[1] & 0xff) << 16) | ((entry[2] & 0xff) << 8) | (entry[3] & 0xff)) >>> 0;
 
 const unpackCode = (code: number): [number, number, number, number] => [
   (code >>> 24) & 0xff,
@@ -191,10 +191,18 @@ async function setLights(client: any, wanted: any) {
   }
   const [r, g, b] = rgb as number[];
   const memory = `${client.device.productId}:irok`;
+  const current: IrokMg68Lighting = await client.readLighting();
+  const curPct = Math.round((current.brightness / IROK_MG68_BRIGHTNESS_MAX) * 100);
+  let brightness = Math.round((wanted.brightness / 100) * IROK_MG68_BRIGHTNESS_MAX);
+  if (wanted.brightness < curPct && brightness === current.brightness) {
+    brightness = Math.max(0, current.brightness - 1);
+  } else if (wanted.brightness > curPct && brightness === current.brightness) {
+    brightness = Math.min(IROK_MG68_BRIGHTNESS_MAX, current.brightness + 1);
+  }
   const confirmed: IrokMg68Lighting = await client.setLighting({
     effect: wanted.on ? effect : 0,
     speed: wanted.speed,
-    brightness: Math.round((wanted.brightness / 100) * IROK_MG68_BRIGHTNESS_MAX),
+    brightness,
     direction: wanted.direction,
     rainbow: wanted.rainbow,
     rgb: { r, g, b },

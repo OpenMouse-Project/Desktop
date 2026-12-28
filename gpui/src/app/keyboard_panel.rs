@@ -133,9 +133,9 @@ pub(super) struct Effect {
     name: String,
     speed: bool,
     colour: bool,
-    /// What the keyboard's two directions are called, when it has them.
+    /// What the keyboard's directions are called, when it has them (e.g. 2 or 4).
     #[serde(default)]
-    directions: Option<[String; 2]>,
+    directions: Option<Vec<String>>,
 }
 
 /// The backlight. Wuque Studio boards choose a colour from a palette and name
@@ -1151,7 +1151,7 @@ impl AppView {
                 .child(super::device_page::divider(cx))
                 .child(row("Speed", self.light_stepper("speed", lights.speed, 1, lights.speed_max, |l, v| l.speed = v, cx)));
         }
-        if let Some(names) = current.and_then(|e| e.directions.as_ref()) {
+        if let Some(names) = current.and_then(|e| e.directions.as_ref()).filter(|n| !n.is_empty()) {
             let mut directions = segmented(cx);
             for (value, name) in names.iter().enumerate() {
                 directions = directions.child(self.chip(
