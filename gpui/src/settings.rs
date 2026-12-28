@@ -162,6 +162,8 @@ struct StoredSettings {
     #[serde(default = "default_low_battery_threshold")]
     low_battery_threshold: u8,
     #[serde(default)]
+    light_colors: Vec<String>,
+    #[serde(default)]
     battery_autopilot_enabled: bool,
     #[serde(default = "default_autopilot_threshold")]
     autopilot_low_battery_threshold: u8,
@@ -270,6 +272,7 @@ impl Default for StoredSettings {
             low_battery_alert: true,
             full_charge_alert: true,
             low_battery_threshold: default_low_battery_threshold(),
+            light_colors: Vec::new(),
             battery_autopilot_enabled: false,
             autopilot_low_battery_threshold: default_autopilot_threshold(),
             autopilot_saver_polling_hz: default_autopilot_saver_hz(),
@@ -334,6 +337,7 @@ pub struct Settings {
     pub low_battery_alert: bool,
     pub full_charge_alert: bool,
     pub low_battery_threshold: u8,
+    pub light_colors: Vec<String>,
     pub battery_autopilot_enabled: bool,
     pub autopilot_low_battery_threshold: u8,
     pub autopilot_saver_polling_hz: u32,
@@ -454,6 +458,7 @@ impl Settings {
             low_battery_alert: stored.low_battery_alert,
             full_charge_alert: stored.full_charge_alert,
             low_battery_threshold: stored.low_battery_threshold.clamp(5, 50),
+            light_colors: stored.light_colors.iter().filter_map(|color| crate::lights::parse_hex(color)).map(crate::lights::hex).collect(),
             battery_autopilot_enabled: stored.battery_autopilot_enabled,
             autopilot_low_battery_threshold: stored.autopilot_low_battery_threshold.clamp(10, 40),
             autopilot_saver_polling_hz: stored.autopilot_saver_polling_hz.clamp(125, 1000),
@@ -523,6 +528,7 @@ impl Settings {
             low_battery_alert: self.low_battery_alert,
             full_charge_alert: self.full_charge_alert,
             low_battery_threshold: self.low_battery_threshold,
+            light_colors: self.light_colors.clone(),
             battery_autopilot_enabled: self.battery_autopilot_enabled,
             autopilot_low_battery_threshold: self.autopilot_low_battery_threshold,
             autopilot_saver_polling_hz: self.autopilot_saver_polling_hz,

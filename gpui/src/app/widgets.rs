@@ -75,7 +75,10 @@ impl AppView {
             return frame.child(img(PICTURE.clone()).size_full().object_fit(ObjectFit::Contain));
         }
         let Some(art) = &tile.art else { return frame };
-        let image = img(art.path.clone());
+        let image = match self.lit_picture(tile, &art.path) {
+            Some(lit) => img(lit),
+            None => img(art.path.clone()),
+        };
         match &art.placement {
             Some(p) => {
                 let h = p.height / 100.0 * zoom;

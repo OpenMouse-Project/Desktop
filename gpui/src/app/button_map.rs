@@ -100,7 +100,7 @@ pub(super) struct MapButton {
     pub(super) offer: MacroOffer,
 }
 
-fn art_name(path: &std::path::Path) -> Option<&str> {
+pub(super) fn art_name(path: &std::path::Path) -> Option<&str> {
     path.file_stem()?.to_str()?.split('@').next()
 }
 
