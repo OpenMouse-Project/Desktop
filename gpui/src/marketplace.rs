@@ -29,7 +29,7 @@
 //!   --success: #a6e3a1;
 //!   --warning: #f9e2af;
 //!   --info: #89b4fa;
-//!   --tray-fg: #e2e2e2; /* optional tray icon ink */
+//!   --tray-fg: #e2e2e2; /* optional tray icon ink, Linux only */
 //!
 //!   /* Typography (optional) */
 //!   --font-family: "Inter";
