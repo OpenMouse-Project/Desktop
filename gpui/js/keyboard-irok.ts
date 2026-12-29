@@ -211,11 +211,49 @@ async function setLights(client: any, deviceKey: string, wanted: any) {
 }
 
 const keyColorsByDevice = new Map<string, Map<number, { r: number; g: number; b: number }>>();
+const KEY_COLORS_STORAGE_PREFIX = "openmouse-irok-key-colors-v1:";
+
+function loadKeyColors(deviceKey: string): Map<number, { r: number; g: number; b: number }> {
+  try {
+    if (typeof localStorage === "undefined") return new Map();
+    const raw = localStorage.getItem(KEY_COLORS_STORAGE_PREFIX + deviceKey);
+    if (!raw) return new Map();
+    const parsed = JSON.parse(raw) as Record<string, { r?: unknown; g?: unknown; b?: unknown }>;
+    const out = new Map<number, { r: number; g: number; b: number }>();
+    for (const [slot, value] of Object.entries(parsed ?? {})) {
+      const n = Number(slot);
+      if (!Number.isInteger(n) || !value || typeof value !== "object") continue;
+      if (byte(value.r) && byte(value.g) && byte(value.b)) out.set(n, { r: value.r, g: value.g, b: value.b });
+    }
+    return out;
+  } catch {
+    return new Map();
+  }
+}
+
+function saveKeyColors(deviceKey: string, colors: Map<number, { r: number; g: number; b: number }>): void {
+  keyColorsByDevice.set(deviceKey, colors);
+  try {
+    if (typeof localStorage === "undefined") return;
+    localStorage.setItem(KEY_COLORS_STORAGE_PREFIX + deviceKey, JSON.stringify(Object.fromEntries(colors)));
+  } catch {
+    // Storage is best effort; the in-memory cache still protects this session.
+  }
+}
+
+function forgetKeyColors(deviceKey: string): void {
+  keyColorsByDevice.delete(deviceKey);
+  try {
+    if (typeof localStorage !== "undefined") localStorage.removeItem(KEY_COLORS_STORAGE_PREFIX + deviceKey);
+  } catch {
+    // Ignore blocked storage.
+  }
+}
 
 function keyColorsFor(deviceKey: string): Map<number, { r: number; g: number; b: number }> {
   let cache = keyColorsByDevice.get(deviceKey);
   if (!cache) {
-    cache = new Map();
+    cache = loadKeyColors(deviceKey);
     keyColorsByDevice.set(deviceKey, cache);
   }
   return cache;
@@ -246,10 +284,16 @@ async function setKeyColours(client: any, deviceKey: string, args: any) {
     throw new RangeError("Those keys or that colour can't be set.");
   }
   const [r, g, b] = rgb as number[];
-  const candidate = new Map(keyColorsFor(deviceKey));
+  const lights: IrokMg68Lighting = await client.readLighting();
+  // The firmware replaces the whole board colour table, so keep every key:
+  // known cache entries first, then the keyboard's current global colour.
+  const candidate = new Map<number, { r: number; g: number; b: number }>();
+  for (const k of IROK_MG68_KEYS) {
+    candidate.set(k.slot, keyColorsFor(deviceKey).get(k.slot) ?? { r: lights.rgb.r, g: lights.rgb.g, b: lights.rgb.b });
+  }
   for (const s of slots as number[]) candidate.set(s, { r, g, b });
   const confirmed: IrokMg68Lighting = await client.setCustomKeyColors(candidate);
-  keyColorsByDevice.set(deviceKey, candidate);
+  saveKeyColors(deviceKey, candidate);
   return {
     keys: (slots as number[]).map((col) => ({ col, colour: [r, g, b] })),
     lights: describeLighting(confirmed, deviceKey),
@@ -731,14 +775,14 @@ export async function writeIrokKeyboard(client: any, deviceKey: string, action: 
     return;
   }
   if (id === "fnReset" && Number(value) === 1) {
-    for (const [slot, entry] of IROK_MG68_FN_FACTORY_DEFAULTS) {
-      await client.writeFnSlot(slot, entry);
+    for (const key of IROK_MG68_KEYS) {
+      await client.writeFnSlot(key.slot, IROK_MG68_FN_FACTORY_DEFAULTS.get(key.slot) ?? [0, 0, 0, 0]);
     }
     return;
   }
   if (id === "factoryReset" && Number(value) === 1) {
     await client.factoryReset();
-    keyColorsByDevice.delete(deviceKey);
+    forgetKeyColors(deviceKey);
     calibrationByDevice.delete(deviceKey);
     beforeOff.delete(deviceKey);
     return;
