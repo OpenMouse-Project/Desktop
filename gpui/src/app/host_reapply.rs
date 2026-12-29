@@ -288,6 +288,7 @@ impl AppView {
         cx.spawn(async move |view, cx| {
             while let Some(key) = wakes.next().await {
                 let woke = view.update(cx, |v: &mut Self, cx| {
+                    v.hid_service().takeover_woke(&key);
                     v.reapply_host(&key, None, cx);
                     v.mouse_is_back(&key, cx);
                     v.sync_running_profiles(cx);

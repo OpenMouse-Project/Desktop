@@ -105,6 +105,8 @@ const DEVICE_IMAGES: ReadonlyMap<string, string> = new Map([
   // WALLHACK K-001 analog keyboard (both enumerated vendor ids).
   ["3879:0806", "wallhack-k-001.png"],
   ["1caa:0806", "wallhack-k-001.png"],
+  // Akko Midnight 5087S QMK (VIA/QMK board, fffe:000c).
+  ["fffe:000c", "akko-midnight-5087s.png"],
   // Logitech G203 family. G203 LIGHTSYNC / PRODIGY and G102 share the same shell.
   ["046d:c084", "logitech-g203.png"],
   ["046d:c089", "logitech-g203.png"],
@@ -231,6 +233,7 @@ const ART_BOUNDS: Readonly<Record<string, ArtBounds>> = {
   "endgame-gear-xm2-8k.png": { x: 0.3212, y: 0.0339, w: 0.3576, h: 0.9321, aspect: 1.0008 },
   "finalmouse-slx.png": { x: 0.2786, y: 0.0529, w: 0.4429, h: 0.8929, aspect: 1 },
   "finalmouse-ulx.png": { x: 0.2714, y: 0.0543, w: 0.4571, h: 0.8914, aspect: 1 },
+  "irok-mg68.png": { x: 0.0131, y: 0.0333, w: 0.9738, h: 0.9335, aspect: 2.5368 },
   "keychron-nape-pro.png": { x: 0, y: 0.0007, w: 0.9975, h: 0.9993, aspect: 0.2661 },
   "lamzu-maya-x.png": { x: 0.2583, y: 0.0369, w: 0.4834, h: 0.9261, aspect: 1.0009 },
   "logitech-g-pro-2.png": { x: 0.2701, y: 0.0434, w: 0.4599, h: 0.9132, aspect: 1 },
@@ -269,6 +272,7 @@ const ART_BOUNDS: Readonly<Record<string, ArtBounds>> = {
   "razer-viper-v3-pro.png": { x: 0.29, y: 0.0833, w: 0.42, h: 0.8333, aspect: 1 },
   "razer-viper-v4-pro.png": { x: 0.2944, y: 0.0899, w: 0.4112, h: 0.8202, aspect: 1 },
   "razer-viper.webp": { x: 0.0105, y: 0.0907, w: 0.9789, h: 0.904, aspect: 0.4213 },
+  "redragon-m910-ks.png": { x: 0.24, y: 0.0443, w: 0.5186, h: 0.91, aspect: 1 },
   "teevolution-terra-pro.png": { x: 0.2975, y: 0.13, w: 0.4037, h: 0.7412, aspect: 1 },
   "unknown-device.png": { x: 0.2013, y: 0.138, w: 0.5975, h: 0.725, aspect: 0.631 },
   "vgn-dragonfly-f2.png": { x: 0.2547, y: 0.0373, w: 0.4907, h: 0.9254, aspect: 1 },
@@ -434,6 +438,9 @@ function resolveDeviceImageFilename(key: string | null | undefined, displayName:
   if (/\bstarlight\s*x\b/i.test(displayName)) return "finalmouse-slx.png";
   if (/\b(finalmouse|starlight|ulx)\b/i.test(displayName)) return "finalmouse-ulx.png";
   if (/\bbeast\s*max\b/i.test(displayName)) return "wlmouse-beast-max.png";
+  if (/\bm910[\s-]*ks\b|\branger\s*lite\b/i.test(displayName)) return "redragon-m910-ks.png";
+  // Match MG68 by name rather than 3151:502d, which is shared with R82 HE / X68 HE.
+  if (/\birok\b.*\bmg68\b|\bmg68\b/i.test(displayName)) return "irok-mg68.png";
   if (/\baqirys\s*polaris\b/i.test(displayName)) return "aqirys-polaris.png";
   return "unknown-device.png";
 }

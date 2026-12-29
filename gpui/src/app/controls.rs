@@ -15,6 +15,8 @@ pub(super) const LIGHT_SWATCHES: [&str; 14] = [
 pub(super) const BUTTON_NAMES: [&str; 5] = ["Left button", "Right button", "Middle button", "Back", "Forward"];
 /// What each onboard-profile button does out of the box.
 pub(super) const BUTTON_DEFAULTS: [&str; 5] = ["Left click", "Right click", "Middle click", "Back", "Forward"];
+const ONLY_SIDE: &str = "Only Back and Forward can have a macro here.";
+const MORE_ONBOARD: &str = "Only Back and Forward can have a macro here. Onboard memory mode allows more buttons.";
 pub(super) const BUTTON_ID: &str = "logi.button.primary.";
 /// The same buttons on the layer used while the G-Shift button is held.
 pub(super) const GSHIFT_ID: &str = "logi.button.g-shift.";
@@ -661,7 +663,7 @@ impl AppView {
             }
         }
         for ((path, map), buttons) in maps.into_iter().zip(marked).filter(|(_, buttons)| !buttons.is_empty()) {
-            card = card.child(self.render_button_map(path, &map, buttons, cx));
+            card = card.child(self.render_button_map(path, &map, buttons, false, cx));
         }
         card = card.children(rows);
         if r.onboard_profiles_writable && !gshift {
@@ -751,39 +753,54 @@ impl AppView {
         let spec = self.button_macro_spec(r).filter(|spec| spec.takeover && r.mode.as_deref() == Some("Host"))?;
         let (fg, muted) = (cx.theme().foreground, cx.theme().muted_foreground);
         let hover = Hsla { a: 0.06, ..fg };
-        let rows: Vec<AnyElement> = (0..BUTTON_NAMES.len())
-            .filter_map(|n| Some((n, super::macro_panel::row_target(&spec, n)?)))
-            .map(|(n, target)| {
-                let shown = if self.has_takeover_macro(target) {
-                    self.macro_label(&spec, target)
-                } else {
-                    crate::i18n::t(BUTTON_DEFAULTS[n]).to_string()
-                };
-                let spec = spec.clone();
-                h_flex()
-                    .id(SharedString::from(format!("host-button-{n}")))
-                    .justify_between()
-                    .items_center()
-                    .gap_4()
-                    .px_2()
-                    .py_1p5()
-                    .rounded_lg()
-                    .cursor_pointer()
-                    .hover(move |style| style.bg(hover))
-                    .child(div().text_sm().text_color(fg).child(crate::i18n::t(BUTTON_NAMES[n])))
-                    .child(div().text_sm().text_color(muted).child(format!("{shown}  ›")))
-                    .on_click(cx.listener(move |this, _, _, cx| this.open_macro(spec.clone(), target, BUTTON_NAMES[n].to_string(), cx)))
-                    .into_any_element()
-            })
-            .collect();
-        (!rows.is_empty()).then(|| {
-            let about = crate::i18n::lookup(&spec.note).map(str::to_string).unwrap_or_else(|| spec.note.clone());
-            super::widgets::panel(cx)
-                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(crate::i18n::t("Macros")))
-                .children(rows)
-                .child(div().text_xs().text_color(muted).child(about))
+        let mut buttons = self.host_buttons(&spec);
+        if buttons.iter().all(|button| button.offer.is_none()) {
+            return None;
+        }
+        let mut card = super::widgets::panel(cx).child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(crate::i18n::t("Macros")));
+        let hint = self.host_hint(r, &buttons);
+        for (path, map) in super::button_map::with_offers(self.open_button_maps(), &buttons) {
+            let (marked, rest): (Vec<_>, Vec<_>) = buttons.into_iter().partition(|button| map.marks(button.n));
+            buttons = rest;
+            if !marked.is_empty() {
+                card = card.child(self.render_button_map(path, &map, marked, true, cx));
+            }
+        }
+        let rows = buttons.into_iter().map(|button| {
+            let row = h_flex()
+                .id(SharedString::from(format!("host-button-{}", button.n)))
+                .justify_between()
+                .items_center()
+                .gap_4()
+                .px_2()
+                .py_1p5()
+                .rounded_lg();
+            let Some((spec, target, name)) = button.offer else {
+                return row
+                    .child(div().text_sm().text_color(muted).child(button.label))
+                    .child(div().text_sm().text_color(muted).child(button.shown))
+                    .into_any_element();
+            };
+            row.cursor_pointer()
+                .hover(move |style| style.bg(hover))
+                .child(div().text_sm().text_color(fg).child(button.label))
+                .child(div().text_sm().text_color(muted).child(format!("{}  ›", button.shown)))
+                .on_click(cx.listener(move |this, _, _, cx| this.open_macro(spec.clone(), target, name.clone(), cx)))
                 .into_any_element()
-        })
+        });
+        card = card.children(rows.collect::<Vec<_>>());
+        let about = crate::i18n::lookup(&spec.note).map(str::to_string).unwrap_or(spec.note);
+        card = card.child(div().text_xs().text_color(muted).child(about));
+        card = card.children(hint.map(|hint| div().text_xs().text_color(muted).child(crate::i18n::t(hint))));
+        Some(card.into_any_element())
+    }
+
+    pub(super) fn host_hint(&self, r: &DeviceReadout, buttons: &[super::button_map::MapButton]) -> Option<&'static str> {
+        let on_side = |target: i64| crate::macro_runner::HOST_BUTTONS.iter().any(|control| i64::from(*control) == target);
+        let only_side = buttons.iter().filter_map(|button| button.offer.as_ref()).all(|(_, target, _)| on_side(*target));
+        let on_the_mouse = r.tabs.macros.as_ref().is_some_and(|spec| !spec.takeover);
+        let more = r.onboard_profiles_writable && (on_the_mouse || self.editing_profile().is_some());
+        only_side.then_some(if more { MORE_ONBOARD } else { ONLY_SIDE })
     }
 
     /// The picker for the Logitech button whose row was clicked, over the whole
@@ -1355,11 +1372,15 @@ impl AppView {
             // Several zones: pick one, or "All zones" to give them the same effect.
             // Game profiles store one lighting, so they keep to the first zone.
             if r.tabs.lighting_zones.len() > 1 && self.editing_profile().is_none() {
-                let current = self.devices.light_zone.clone();
+                let current = self.light_zone();
                 let mut zones = segmented(cx);
-                let names = r.tabs.lighting_zones.iter().filter_map(|l| l.zone.clone());
-                for (i, name) in names.map(|n| (n.clone(), n)).chain([(ALL_ZONES.to_string(), "All zones".to_string())]).enumerate() {
-                    let (value, label) = name;
+                let names: Vec<String> = r.tabs.lighting_zones.iter().filter_map(|l| l.zone.clone()).collect();
+                let has_all_zones = names.iter().any(|n| n.eq_ignore_ascii_case("All zones"));
+                let mut options: Vec<(String, String)> = names.into_iter().map(|n| (n.clone(), n)).collect();
+                if !has_all_zones {
+                    options.push((ALL_ZONES.to_string(), "All zones".to_string()));
+                }
+                for (i, (value, label)) in options.into_iter().enumerate() {
                     let selected = current.as_deref() == Some(value.as_str()) || (current.is_none() && i == 0);
                     zones = zones.child(self.chip(format!("light-zone-{value}"), label, selected, cx, move |this, cx| {
                         this.devices.light_zone = Some(value.clone());
@@ -1409,6 +1430,22 @@ impl AppView {
                     ));
                 }
                 col = col.child(card("Speed").child(row));
+            }
+            let levels = spec.brightness_choices(mode.as_deref());
+            if !levels.is_empty() {
+                let current = e.brightness.or(spec.brightness);
+                let mut row = segmented(cx);
+                for level in levels.iter().copied() {
+                    let spec2 = spec.clone();
+                    row = row.child(self.chip(
+                        format!("light-brightness-{level:.0}"),
+                        format!("{level:.0}%"),
+                        current.is_some_and(|c| (c - level).abs() < 0.01),
+                        cx,
+                        move |this, cx| this.edit_lighting(|l| l.brightness = Some(level), &spec2, cx),
+                    ));
+                }
+                col = col.child(card("Brightness").child(row));
             }
         } else {
             return placeholder("No lighting data available for this device.");

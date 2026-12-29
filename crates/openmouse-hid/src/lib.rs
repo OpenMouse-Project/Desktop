@@ -519,6 +519,7 @@ struct OpenGroup {
     /// never hands back dead handles after an unplug/replug even if other
     /// splits' readers are still backing off on unrelated errors.
     disconnected: Arc<AtomicBool>,
+    end_reported: AtomicBool,
     /// Which split answered a given report id last time. WebHID never has to
     /// guess this - the browser already knows which collection declares a
     /// report id from `device.collections` and routes straight to it.
@@ -1450,6 +1451,7 @@ pub fn hid_open(
             family,
             readers,
             disconnected,
+            end_reported: AtomicBool::new(false),
             routes: Mutex::new(HashMap::new()),
             silent: Mutex::new(HashSet::new()),
             last_sent: Mutex::new(HashMap::new()),
@@ -1636,7 +1638,7 @@ fn spawn_reader(
 ) -> JoinHandle<()> {
     thread::spawn(move || {
         const CONSECUTIVE_DATA_BURST: u32 = 8;
-        let mut buffer = [0u8; 64];
+        let mut buffer = vec![0u8; split.layout.input_buffer_len()];
         let mut read_errors: u32 = 0;
         let mut consecutive_data: u32 = 0;
         while !split.stop.load(Ordering::Relaxed) {
@@ -2211,6 +2213,16 @@ pub fn hid_prune_disconnected(registry: &HidRegistry, queried_vendors: &[u16], p
     }
 }
 
+pub fn hid_take_ended(registry: &HidRegistry) -> Vec<String> {
+    registry
+        .0
+        .lock()
+        .iter()
+        .filter(|(_, group)| group.disconnected.load(Ordering::Relaxed) && !group.end_reported.swap(true, Ordering::Relaxed))
+        .map(|(key, _)| key.clone())
+        .collect()
+}
+
 fn drop_group_if_disconnected(registry: &HidRegistry, key: &str, vendor_id: u16, product_id: u16, error: &str) {
     let _ = (vendor_id, product_id);
     let flagged = registry
@@ -2506,6 +2518,31 @@ mod tests {
             outcome.expect("a contended call must return, not block"),
             Err(HID_BUSY.to_string()),
         );
+    }
+
+    #[test]
+    fn a_connection_that_ended_is_reported_once_until_it_is_opened_again() {
+        let registry = HidRegistry::default();
+        let open = |ended: bool| {
+            let group = OpenGroup {
+                splits: Vec::new(),
+                family: None,
+                readers: Vec::new(),
+                disconnected: Arc::new(AtomicBool::new(ended)),
+                end_reported: AtomicBool::new(false),
+                routes: Mutex::new(HashMap::new()),
+                silent: Mutex::new(HashSet::new()),
+                last_sent: Mutex::new(HashMap::new()),
+            };
+            registry.0.lock().insert("1532:007c".into(), Arc::new(group));
+        };
+        open(false);
+        assert!(hid_take_ended(&registry).is_empty());
+        open(true);
+        assert_eq!(hid_take_ended(&registry), ["1532:007c"]);
+        assert!(hid_take_ended(&registry).is_empty());
+        open(true);
+        assert_eq!(hid_take_ended(&registry), ["1532:007c"]);
     }
 
     /// The idle backoff is opt-in and only kicks in after a full quiet spell,
