@@ -145,8 +145,14 @@ impl AppView {
             let live_key = key.clone();
             let id_sub = id.clone();
             let current_for_sub = current.clone();
+            let page = self.shown_page();
             let sub = cx.subscribe_in(&state, window, move |this: &mut Self, state, event: &InputEvent, window, cx| {
-                if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                let done = match event {
+                    InputEvent::PressEnter { .. } => true,
+                    InputEvent::Blur => window.is_window_active(),
+                    _ => false,
+                };
+                if done && this.shown_page() == page {
                     let raw = state.read(cx).value().trim().to_string();
                     if raw == current_for_sub {
                         return;

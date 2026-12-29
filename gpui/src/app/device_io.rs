@@ -536,9 +536,6 @@ impl AppView {
         self.twins.clear_pair_unless(key);
         self.leave_applied();
         self.devices.open = Some(key.to_string());
-        if let Some(due) = &self.battery_due {
-            let _ = due.unbounded_send(key.to_string());
-        }
         self.goxlr_device = None;
         self.devices.selected = index;
         self.devices.staged = Staged::default();
@@ -775,8 +772,6 @@ impl AppView {
         .detach();
     }
 
-    /// Writes one Buttons/Advanced control (always immediate, as in the Tauri
-    /// app) and shows the value that was sent once the mouse accepts it.
     fn stage_axes_differ(&self, idx: &str) -> bool {
         let Some(tile) = self.devices.tiles.get(self.devices.selected) else { return false };
         let TileStatus::Connected(r) = &tile.status else { return false };
@@ -797,6 +792,16 @@ impl AppView {
         x.zip(y).is_some_and(|(xv, yv)| (xv - yv).abs() >= 0.5)
     }
 
+    fn linked_y(&self, id: &str) -> Option<String> {
+        let idx = id.strip_prefix("perf.stage.x.").filter(|_| !self.devices.unlinked_axes)?;
+        let y_id = format!("perf.stage.y.{idx}");
+        let TileStatus::Connected(r) = &self.devices.tiles.get(self.devices.selected)?.status else { return None };
+        let has_y = r.tabs.controls().any(|c| c.id == y_id);
+        (has_y && !self.stage_axes_differ(idx)).then_some(y_id)
+    }
+
+    /// Writes one Buttons/Advanced control (always immediate, as in the Tauri
+    /// app) and shows the value that was sent once the mouse accepts it.
     pub(super) fn set_control(&mut self, id: String, value: serde_json::Value, cx: &mut Context<Self>) {
         if id.starts_with("x.lg.") && self.editing_profile().is_some() {
             self.show_toast("This acts on the mouse right away, so a game profile can't keep it.", true, cx);
@@ -804,13 +809,7 @@ impl AppView {
         }
         if let Some((gid, dev)) = self.editing_profile() {
             let had_macro = self.macro_behind(&gid, &dev, &id);
-            let mirror_y = if !self.devices.unlinked_axes {
-                id.strip_prefix("perf.stage.x.")
-                    .filter(|idx| !self.stage_axes_differ(idx))
-                    .map(|idx| format!("perf.stage.y.{idx}"))
-            } else {
-                None
-            };
+            let mirror_y = self.linked_y(&id);
             self.edit_profile(
                 &gid,
                 &dev,
@@ -832,21 +831,16 @@ impl AppView {
                 },
                 cx,
             );
+            if let Some(y_key) = mirror_y.and_then(|y_id| self.live_key(&y_id)) {
+                self.reset_slider(&y_key);
+            }
             if let Some(control) = had_macro {
                 self.library().set_used(&format!("{gid}/{dev}/{control}"), None);
                 self.sync_running_profiles(cx);
             }
             return;
         }
-        let id = if !self.devices.unlinked_axes {
-            if let Some(idx) = id.strip_prefix("perf.stage.x.").filter(|idx| !self.stage_axes_differ(idx)) {
-                format!("perf.stage.both.{idx}")
-            } else {
-                id
-            }
-        } else {
-            id
-        };
+        let id = if self.linked_y(&id).is_some() { id.replacen(".x.", ".both.", 1) } else { id };
         if id.starts_with("perf.") && self.blocked_by_profile(cx) {
             return;
         }
@@ -981,12 +975,8 @@ impl AppView {
                         }
                         if let Some(tile) = v.devices.tiles.iter_mut().find(|t| t.key == key).filter(|_| !confirmed_tabs) {
                             if let TileStatus::Connected(r) = &mut tile.status {
-                                for section in r.tabs.buttons.iter_mut().chain(r.tabs.advanced.iter_mut()).chain(r.tabs.performance.iter_mut()).chain(r.tabs.receiver.iter_mut()) {
-                                    for control in &mut section.controls {
-                                        if control.id == id {
-                                            control.current = applied_value.clone();
-                                        }
-                                    }
+                                for control in r.tabs.controls_mut().filter(|c| c.id == id) {
+                                    control.current = applied_value.clone();
                                 }
                             }
                         }
@@ -2068,6 +2058,35 @@ mod tests {
         view.profile_editor = Some("one".into());
         assert_eq!(view.unsaved_dpi(), (None, None));
         assert!(view.page_error().is_none());
+    }
+
+    #[test]
+    fn a_stage_takes_a_linked_y_only_where_the_mouse_has_one() {
+        use super::{AppView, DeviceReadout, Tile, TileStatus};
+        let staged = |key: &str, axes: serde_json::Value| {
+            let controls: Vec<_> = axes.as_array().unwrap().iter()
+                .map(|c| serde_json::json!({ "id": format!("perf.stage.{}", c[0].as_str().unwrap()), "kind": "number", "label": "Stage 1", "current": c[1] }))
+                .collect();
+            let tabs = serde_json::from_value(serde_json::json!({ "performance": [{ "title": "DPI stages", "controls": controls }] })).unwrap();
+            let mut tile = Tile::test_mouse(key, None);
+            tile.status = TileStatus::Connected(DeviceReadout::from_status(&serde_json::json!({}), None, tabs));
+            tile
+        };
+        let mut view = AppView::new();
+        view.devices.tiles = vec![
+            staged("both", serde_json::json!([["x.0", 800], ["y.0", 800], ["x.1", 1600], ["y.1", 1700]])),
+            staged("one", serde_json::json!([["x.0", 800], ["x.1", 1600]])),
+        ];
+        assert_eq!(view.linked_y("perf.stage.x.0").as_deref(), Some("perf.stage.y.0"));
+        assert_eq!(view.linked_y("perf.stage.x.1"), None);
+        assert_eq!(view.linked_y("perf.stage.y.0"), None);
+        assert_eq!(view.linked_y("perf.dpiStage"), None);
+        assert_eq!(view.control_name("both", "perf.stage.both.0"), view.control_name("both", "perf.stage.x.0"));
+        view.devices.unlinked_axes = true;
+        assert_eq!(view.linked_y("perf.stage.x.0"), None);
+        view.devices.unlinked_axes = false;
+        view.devices.selected = 1;
+        assert_eq!(view.linked_y("perf.stage.x.0"), None);
     }
 
     #[test]

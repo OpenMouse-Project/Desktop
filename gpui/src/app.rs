@@ -529,6 +529,7 @@ impl AppView {
         .detach();
         cx.on_app_quit(|_: &mut Self, _| async move { openmouse_goxlr::shutdown() }).detach();
         view.watch_dpi_changes(cx);
+        view.follow_open_mouse(cx);
         view.watch_active_mouse(cx);
         view.reconcile_update_channel(cx);
         view

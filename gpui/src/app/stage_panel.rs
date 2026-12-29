@@ -11,7 +11,7 @@ use crate::hid::{ControlSpec, Section};
 const SWATCH: f32 = 24.0;
 
 impl AppView {
-    fn live_key(&self, id: &str) -> Option<String> {
+    pub(super) fn live_key(&self, id: &str) -> Option<String> {
         self.devices.tiles.get(self.devices.selected).map(|t| format!("{}/{id}", t.key))
     }
 

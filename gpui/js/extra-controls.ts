@@ -89,14 +89,10 @@ const SPECS: Spec[] = [
       const isShark = s.brand === "Attack Shark";
       const label = isShark ? "Sensor performance mode" : "Sensor mode";
       if (s.sensorModeEditable === false) {
-        return {
-          label,
-          description: "Locked to Corded at 2000 Hz+ or over USB.",
-          kind: "info",
-          current: isShark ? "Corded" : String(s.sensorMode),
-        } as any;
+        if (!isShark) return null;
+        return { label, description: "Locked to Corded at 2000 Hz+ or over USB.", kind: "info", current: "Corded" } as any;
       }
-      const modeValues = s.atkCatalogFeatures?.noAthleticsMax ? ["Eco", "High"] : ["Eco", "High", "Ultra"];
+      const modeValues = s.atkCatalogFeatures?.noAthleticsMax || (isShark && s.sensorMode !== "Ultra") ? ["Eco", "High"] : ["Eco", "High", "Ultra"];
       const options = isShark
         ? modeValues.map((v) => ({ value: v, label: v === "Eco" ? "LP" : v === "High" ? "HP" : "Corded" }))
         : choices(modeValues);

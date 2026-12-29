@@ -377,21 +377,11 @@ function advanced(s: any, brand: string): Section[] {
     if (s.dpiLedMode != null) {
       const modes: number[] = s.ui?.dpiLighting?.modes ?? [0, 1, 2];
       c.push({ id: "tee.dpiLed", label: "DPI indicator effect", kind: "choice", options: modes.map((m) => ({ value: m, label: m === 0 ? "Off" : m === 1 ? "Steady" : "Breathing" })), current: s.dpiLedMode });
-      const bModes: number[] | undefined = s.ui?.dpiLighting?.brightnessModes;
-      const bAllowed = s.dpiLedMode !== 0 && (!Array.isArray(bModes) || bModes.includes(s.dpiLedMode));
-      if (s.dpiLedBrightness != null && s.ui?.dpiLighting != null && bAllowed) {
-        const bRange: number[] = s.ui.dpiLighting.brightness ?? [1, 2, 3, 4, 5];
-        c.push({ id: "tee.dpiBrightness", label: "DPI indicator brightness", kind: "number", min: bRange[0] ?? 1, max: bRange[bRange.length - 1] ?? 5, step: 1, current: s.dpiLedBrightness });
-      }
-      if (s.dpiLedSpeed != null && s.ui?.dpiLighting != null) {
-        const spRange: number[] = s.ui.dpiLighting.speed ?? [1, 2, 3, 4, 5];
-        c.push({ id: "tee.dpiSpeed", label: "DPI indicator speed", kind: "number", min: spRange[0] ?? 1, max: spRange[spRange.length - 1] ?? 5, step: 1, current: s.dpiLedSpeed });
-      }
     }
     if (s.performanceDuration != null) {
       c.push({ id: "tee.duration", label: "Performance duration", kind: "choice", options: (TEEVOLUTION_PERFORMANCE_TIME_LABELS as readonly (readonly [number, string])[]).map(([value, label]) => ({ value, label })), current: s.performanceDuration });
     }
-    out.push({ title: s.brand === "Attack Shark" ? "DPI indicator" : "Teevolution", controls: c });
+    out.push({ title: s.brand === "Attack Shark" ? "Performance" : "Teevolution", controls: c });
   }
 
   // The 2.4 GHz dongle / receiver: LED behaviour and, where a driver reports it,
@@ -883,7 +873,7 @@ function lightingSectionsFor(brand: string, status: any): Section[] {
       const bRange: number[] = status.ui.dpiLighting.brightness ?? [1, 2, 3, 4, 5];
       c.push({ id: "tee.dpiBrightness", label: "DPI indicator brightness", kind: "number", min: bRange[0] ?? 1, max: bRange[bRange.length - 1] ?? 5, step: 1, current: status.dpiLedBrightness });
     }
-    if (status.dpiLedSpeed != null && status.ui?.dpiLighting != null && status.dpiLedMode !== 0) {
+    if (status.dpiLedSpeed != null && status.ui?.dpiLighting != null && status.dpiLedMode > 1) {
       const spRange: number[] = status.ui.dpiLighting.speed ?? [1, 2, 3, 4, 5];
       c.push({ id: "tee.dpiSpeed", label: "DPI indicator speed", kind: "number", min: spRange[0] ?? 1, max: spRange[spRange.length - 1] ?? 5, step: 1, current: status.dpiLedSpeed });
     }
@@ -1396,18 +1386,6 @@ export async function writeControl(info: HidInterfaceInfo, status: any, id: stri
     case "fm.dongleLed": return w.setDongleLedMode(info, Number(value));
     case "fm.scrollMode": return w.setTournamentScrollMode(info, Number(value));
     case "fm.scrollTimeout": return w.setTournamentScrollTimeout(info, Number(value));
-    case "perf.turboMode": {
-      const next = Boolean(value);
-      await callClientMethod(info, "setTurboMode", next);
-      status.turboMode = next;
-      return;
-    }
-    case "perf.longRangeMode": {
-      const next = Boolean(value);
-      await callClientMethod(info, "setLongRangeMode", next);
-      status.longRangeMode = next;
-      return;
-    }
     case "tee.dpiLed": {
       const mode = Number(value);
       await w.setDpiLighting(info, mode, status.dpiLedBrightness ?? 5, status.dpiLedSpeed ?? 3);

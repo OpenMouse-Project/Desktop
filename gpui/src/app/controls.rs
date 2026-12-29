@@ -231,12 +231,17 @@ impl AppView {
         }
     }
 
+    pub(super) fn shown_page(&self) -> (Option<(String, String)>, Option<String>) {
+        (self.editing_profile(), self.devices.open.clone())
+    }
+
     pub(super) fn drop_old_sliders(&mut self) {
-        let page = (self.editing_profile(), self.devices.open.clone());
+        let page = self.shown_page();
         if self.slider_page != page {
             self.slider_page = page;
             self.control_sliders.clear();
             self.slider_live.clear();
+            self.text_controls.dpi_inputs.clear();
         }
     }
 

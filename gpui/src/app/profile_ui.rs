@@ -1365,7 +1365,7 @@ impl AppView {
                 let mut controls = std::collections::BTreeMap::new();
                 for id in profile.controls.keys() {
                     if let Some(spec) = r.tabs.controls().find(|c| &c.id == id) {
-                        if !spec.current.is_null() {
+                        if !spec.current.is_null() && spec.kind != "info" {
                             controls.insert(id.clone(), spec.current.clone());
                         }
                     } else if let (Some(rest), Some(mag)) = (id.strip_prefix("mag."), &r.tabs.magnetic) {
