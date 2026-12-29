@@ -78,6 +78,8 @@ struct StoredSettings {
     /// Show the on-screen game toast at all.
     #[serde(default = "default_true")]
     overlay_enabled: bool,
+    #[serde(default)]
+    dpi_notifications: Option<bool>,
     /// A short chime with each game notification.
     #[serde(default = "default_true")]
     overlay_sound: bool,
@@ -162,6 +164,8 @@ struct StoredSettings {
     #[serde(default = "default_low_battery_threshold")]
     low_battery_threshold: u8,
     #[serde(default)]
+    light_colors: Vec<String>,
+    #[serde(default)]
     battery_autopilot_enabled: bool,
     #[serde(default = "default_autopilot_threshold")]
     autopilot_low_battery_threshold: u8,
@@ -228,6 +232,12 @@ fn default_vibrancy() -> f32 {
     100.0
 }
 
+impl StoredSettings {
+    fn dpi_notifications(&self) -> bool {
+        self.dpi_notifications.unwrap_or(self.overlay_enabled)
+    }
+}
+
 impl Default for StoredSettings {
     fn default() -> Self {
         Self {
@@ -239,6 +249,7 @@ impl Default for StoredSettings {
             discord_show_stats: false,
             instant_apply: false,
             overlay_enabled: true,
+            dpi_notifications: None,
             overlay_sound: true,
             save_sound: true,
             overlay_corner: default_corner(),
@@ -270,6 +281,7 @@ impl Default for StoredSettings {
             low_battery_alert: true,
             full_charge_alert: true,
             low_battery_threshold: default_low_battery_threshold(),
+            light_colors: Vec::new(),
             battery_autopilot_enabled: false,
             autopilot_low_battery_threshold: default_autopilot_threshold(),
             autopilot_saver_polling_hz: default_autopilot_saver_hz(),
@@ -301,6 +313,7 @@ pub struct Settings {
     /// See `StoredSettings::instant_apply`.
     pub instant_apply: bool,
     pub overlay_enabled: bool,
+    pub dpi_notifications: bool,
     pub overlay_sound: bool,
     pub save_sound: bool,
     pub overlay_corner: OverlayCorner,
@@ -334,6 +347,7 @@ pub struct Settings {
     pub low_battery_alert: bool,
     pub full_charge_alert: bool,
     pub low_battery_threshold: u8,
+    pub light_colors: Vec<String>,
     pub battery_autopilot_enabled: bool,
     pub autopilot_low_battery_threshold: u8,
     pub autopilot_saver_polling_hz: u32,
@@ -424,6 +438,7 @@ impl Settings {
             discord_show_stats: stored.discord_show_stats,
             instant_apply: stored.instant_apply,
             overlay_enabled: stored.overlay_enabled,
+            dpi_notifications: stored.dpi_notifications(),
             overlay_sound: stored.overlay_sound,
             save_sound: stored.save_sound,
             overlay_corner: OverlayCorner::parse(&stored.overlay_corner),
@@ -454,6 +469,7 @@ impl Settings {
             low_battery_alert: stored.low_battery_alert,
             full_charge_alert: stored.full_charge_alert,
             low_battery_threshold: stored.low_battery_threshold.clamp(5, 50),
+            light_colors: stored.light_colors.iter().filter_map(|color| crate::lights::parse_hex(color)).map(crate::lights::hex).collect(),
             battery_autopilot_enabled: stored.battery_autopilot_enabled,
             autopilot_low_battery_threshold: stored.autopilot_low_battery_threshold.clamp(10, 40),
             autopilot_saver_polling_hz: stored.autopilot_saver_polling_hz.clamp(125, 1000),
@@ -493,6 +509,7 @@ impl Settings {
             discord_show_stats: discord_cfg.get_bool(crate::plugins::discord::SETTING_SHOW_STATS, false),
             instant_apply: self.instant_apply,
             overlay_enabled: self.overlay_enabled,
+            dpi_notifications: Some(self.dpi_notifications),
             overlay_sound: self.overlay_sound,
             save_sound: self.save_sound,
             overlay_corner: self.overlay_corner.as_str().to_string(),
@@ -523,6 +540,7 @@ impl Settings {
             low_battery_alert: self.low_battery_alert,
             full_charge_alert: self.full_charge_alert,
             low_battery_threshold: self.low_battery_threshold,
+            light_colors: self.light_colors.clone(),
             battery_autopilot_enabled: self.battery_autopilot_enabled,
             autopilot_low_battery_threshold: self.autopilot_low_battery_threshold,
             autopilot_saver_polling_hz: self.autopilot_saver_polling_hz,
@@ -652,6 +670,21 @@ mod device_override_tests {
         let encoded = serde_json::to_string(&settings).expect("serialize settings");
         let decoded: StoredSettings = serde_json::from_str(&encoded).expect("deserialize settings");
         assert!(!decoded.rescue_hotkey);
+    }
+
+    #[test]
+    fn dpi_notifications_follow_the_game_switch_until_they_are_set() {
+        let shown = |json: &str| serde_json::from_str::<StoredSettings>(json).expect("settings load").dpi_notifications();
+        assert!(StoredSettings::default().dpi_notifications());
+        assert!(shown("{}"));
+        assert!(shown(r#"{"overlay_enabled": true}"#));
+        assert!(!shown(r#"{"overlay_enabled": false}"#));
+        let mut settings: StoredSettings = serde_json::from_str(r#"{"overlay_enabled": false}"#).expect("old settings load");
+        settings.dpi_notifications = Some(true);
+        assert!(shown(&serde_json::to_string(&settings).expect("serialize settings")));
+        settings.overlay_enabled = true;
+        settings.dpi_notifications = Some(false);
+        assert!(!shown(&serde_json::to_string(&settings).expect("serialize settings")));
     }
 
     #[test]

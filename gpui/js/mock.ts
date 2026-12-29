@@ -1,5 +1,5 @@
 // A fake Finalmouse Starlight X for looking at the UI without hardware
-// (OPENMOUSE_MOCK=slx, ulx, x3 or mag; a trailing "!" hides the real devices). Nothing here talks to a device: writes are accepted
+// (OPENMOUSE_MOCK=slx, ulx, x3, g502x or mag; a trailing "!" hides the real devices). Nothing here talks to a device: writes are accepted
 // and only the in-memory status changes.
 
 export const isMockKey = (key: string) => key.startsWith("mock:");
@@ -30,6 +30,10 @@ export const mockCandidates = (wanted: string) => [
   }] : []),
   ...(wanted.includes("x3") ? [{
     info: { key: "mock:x3", vendorId: 0x046d, productId: 0xc0a9, productString: "PRO X 3 Superstrike (mock)", manufacturerString: "Logitech", collections: [] },
+    brands: ["Logitech"],
+  }] : []),
+  ...(wanted.includes("g502x") ? [{
+    info: { key: "mock:g502x", vendorId: 0x046d, productId: 0xc095, productString: "G502 X PLUS (mock)", manufacturerString: "Logitech", collections: [] },
     brands: ["Logitech"],
   }] : []),
 ];
@@ -179,9 +183,9 @@ export const mockDepths = () => {
   return [{ ageMs: 0, depths: [press(0), press(2)] }];
 };
 
-export const mockBrand = (key: string) => (key === "mock:x3" ? "Logitech" : key === "mock:mag" ? "Lamzu" : "Finalmouse");
+export const mockBrand = (key: string) => (key === "mock:x3" || key === "mock:g502x" ? "Logitech" : key === "mock:mag" ? "Lamzu" : "Finalmouse");
 
-export const mockStatus = (key: string) => (key === "mock:x3" ? mockX3() : key === "mock:mag" ? mockMag() : key === "mock:ulx" ? mockUlx() : mockSlx());
+export const mockStatus = (key: string) => (key === "mock:x3" ? mockX3() : key === "mock:g502x" ? mockG502X() : key === "mock:mag" ? mockMag() : key === "mock:ulx" ? mockUlx() : mockSlx());
 
 // Ultralight X as FinalmouseHidClient.readStatus() reports it: the whole
 // polling ladder and Motion Sync are adjustable, lift-off is the legacy 1/2 mm
@@ -278,6 +282,17 @@ const mockX3 = () => ({
   },
 });
 
+const mockStrip = (zone: string, modes: string[], extra = {}) => ({
+  zone, modes, mode: null, color: "#00ff00", color2: null, colorModes: modes.filter((mode) => mode === "Static" || mode === "Breathing single"), dualColorModes: [],
+  reactiveModes: modes.filter((mode) => mode !== "Off" && mode !== "Static"), speeds: [1000, 2000, 3000, 5000, 10000], speed: 5000, writeOnly: true, ...extra,
+});
+
+const mockG502X = () => {
+  const strip = mockStrip("Combined", ["Off", "Static", "Cycling", "Wave", "Breathing single"], { mode: "Static", color: "#ff00d8" });
+  const leds = Array.from({ length: 8 }, (_, i) => mockStrip(`LED ${i + 1}`, ["Off", "Static"], { hardwareZoneId: i + 1 }));
+  return { ...mockX3(), name: "G502 X PLUS", pollingRateHz: 1000, supportedPollingRates: [125, 250, 500, 1000], analogButtonTuning: undefined, lighting: strip, lightingZones: [strip, ...leds] };
+};
+
 const mockSlx = () => ({
   brand: "Finalmouse",
   name: "Starlight X",
@@ -313,7 +328,8 @@ const mockSlx = () => ({
 let mockCurrent = 1;
 let mockMode = "Onboard";
 const actions = ["Left click", "Right click", "Middle click", "Back", "Keyboard: Ctrl+C"];
-export const mockOnboard = (allActions: string[]) => ({
+const g502XActions = ["Left click", "Right click", "Middle click", "Back", "DPI Shift", "Forward", "Tilt left", "Tilt right", "Cycle profiles", "Next DPI", "Previous DPI"];
+export const mockOnboard = (allActions: string[], key = "mock:x3") => ({
   profiles: [1, 2, 3].map((sector) => ({
     sector,
     enabled: true,
@@ -321,10 +337,10 @@ export const mockOnboard = (allActions: string[]) => ({
     name: ["Default", "Valorant", "Desktop"][sector - 1],
     dpiStages: [{ dpi: 400 }, { dpi: 800 }, { dpi: 1600 }, { dpi: 3200 }],
     defaultDpiIndex: 2,
-    reportRateWireless: [4000, 8000, 1000][sector - 1],
-    reportRateWired: 8000,
-    buttonAssignments: actions.map((action) => ({ layer: "primary", button: 0, action })),
-    gShiftAssignments: actions.map((_, button) => ({ layer: "g-shift", button, action: button === 3 ? "Keyboard: Alt+Tab" : "Disabled" })),
+    reportRateWireless: key === "mock:g502x" ? 1000 : [4000, 8000, 1000][sector - 1],
+    reportRateWired: key === "mock:g502x" ? 1000 : 8000,
+    buttonAssignments: (key === "mock:g502x" ? g502XActions : actions).map((action) => ({ layer: "primary", button: 0, action })),
+    gShiftAssignments: (key === "mock:g502x" ? g502XActions : actions).map((_, button) => ({ layer: "g-shift", button, action: button === 3 ? "Keyboard: Alt+Tab" : "Disabled" })),
   })),
   actions: allActions,
 });

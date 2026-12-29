@@ -122,7 +122,7 @@ impl AppView {
     }
 
     fn stages_locked(&self, draft: &StageDraft) -> bool {
-        self.profile_overrides.iter().any(|o| o.device == draft.key)
+        self.profile_overrides.iter().any(|o| o.device == draft.key && !o.buttons_only)
     }
 
     pub(super) fn flush_stages(&mut self, cx: &mut Context<Self>) {

@@ -292,6 +292,7 @@ mod windows_hid_enumerate {
 const RAZER_VENDOR_ID: u16 = 0x1532;
 
 const GLORIOUS_MODEL_O_WIRED: (u16, u16) = (0x258a, 0x0036);
+const AULA_F75_WIRED: (u16, u16) = (0x258a, 0x010c);
 
 /// Devices whose feature reports must go *only* to interfaces whose descriptor
 /// declares the report, never to non-declaring siblings, for writes and reads
@@ -308,8 +309,11 @@ const GLORIOUS_MODEL_O_WIRED: (u16, u16) = (0x258a, 0x0036);
 ///
 /// The wired Glorious Model O/O- (258a:0036) declares reports 4/5 only on its
 /// vendor interface; the pointer interface cannot answer them.
+/// The wired AULA F75 (258a:010c) exposes a boot keyboard on interface 0.
+/// Only interface 1 declares the 519-byte vendor feature report 0x06.
 fn feature_reports_declaring_only(vendor_id: u16, product_id: u16) -> bool {
-    vendor_id == RAZER_VENDOR_ID || (vendor_id, product_id) == GLORIOUS_MODEL_O_WIRED
+    vendor_id == RAZER_VENDOR_ID
+        || matches!((vendor_id, product_id), GLORIOUS_MODEL_O_WIRED | AULA_F75_WIRED)
 }
 
 /// The split indices a declaring-only request may use: those that declare the
@@ -515,6 +519,7 @@ struct OpenGroup {
     /// never hands back dead handles after an unplug/replug even if other
     /// splits' readers are still backing off on unrelated errors.
     disconnected: Arc<AtomicBool>,
+    end_reported: AtomicBool,
     /// Which split answered a given report id last time. WebHID never has to
     /// guess this - the browser already knows which collection declares a
     /// report id from `device.collections` and routes straight to it.
@@ -1446,6 +1451,7 @@ pub fn hid_open(
             family,
             readers,
             disconnected,
+            end_reported: AtomicBool::new(false),
             routes: Mutex::new(HashMap::new()),
             silent: Mutex::new(HashSet::new()),
             last_sent: Mutex::new(HashMap::new()),
@@ -1632,7 +1638,7 @@ fn spawn_reader(
 ) -> JoinHandle<()> {
     thread::spawn(move || {
         const CONSECUTIVE_DATA_BURST: u32 = 8;
-        let mut buffer = [0u8; 64];
+        let mut buffer = vec![0u8; split.layout.input_buffer_len()];
         let mut read_errors: u32 = 0;
         let mut consecutive_data: u32 = 0;
         while !split.stop.load(Ordering::Relaxed) {
@@ -2207,6 +2213,16 @@ pub fn hid_prune_disconnected(registry: &HidRegistry, queried_vendors: &[u16], p
     }
 }
 
+pub fn hid_take_ended(registry: &HidRegistry) -> Vec<String> {
+    registry
+        .0
+        .lock()
+        .iter()
+        .filter(|(_, group)| group.disconnected.load(Ordering::Relaxed) && !group.end_reported.swap(true, Ordering::Relaxed))
+        .map(|(key, _)| key.clone())
+        .collect()
+}
+
 fn drop_group_if_disconnected(registry: &HidRegistry, key: &str, vendor_id: u16, product_id: u16, error: &str) {
     let _ = (vendor_id, product_id);
     let flagged = registry
@@ -2504,6 +2520,31 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_connection_that_ended_is_reported_once_until_it_is_opened_again() {
+        let registry = HidRegistry::default();
+        let open = |ended: bool| {
+            let group = OpenGroup {
+                splits: Vec::new(),
+                family: None,
+                readers: Vec::new(),
+                disconnected: Arc::new(AtomicBool::new(ended)),
+                end_reported: AtomicBool::new(false),
+                routes: Mutex::new(HashMap::new()),
+                silent: Mutex::new(HashSet::new()),
+                last_sent: Mutex::new(HashMap::new()),
+            };
+            registry.0.lock().insert("1532:007c".into(), Arc::new(group));
+        };
+        open(false);
+        assert!(hid_take_ended(&registry).is_empty());
+        open(true);
+        assert_eq!(hid_take_ended(&registry), ["1532:007c"]);
+        assert!(hid_take_ended(&registry).is_empty());
+        open(true);
+        assert_eq!(hid_take_ended(&registry), ["1532:007c"]);
+    }
+
     /// The idle backoff is opt-in and only kicks in after a full quiet spell,
     /// so the Tauri app (which never enables it) and any active exchange keep
     /// the original reader cadence.
@@ -2616,6 +2657,45 @@ mod tests {
         let (glorious, model_o) = GLORIOUS_MODEL_O_WIRED;
         assert!(feature_reports_declaring_only(glorious, model_o));
         assert!(!feature_reports_declaring_only(glorious, 0x0033));
+    }
+
+    #[test]
+    fn aula_f75_wired_routes_the_full_feature_report_to_interface_one() {
+        assert!(feature_reports_declaring_only(0x258a, 0x010c));
+
+        // Report descriptors captured from the wired F75, in USB interface order.
+        let boot = [
+            0x05, 0x01, 0x09, 0x06, 0xa1, 0x01, 0x05, 0x07, 0x19, 0xe0, 0x29, 0xe7, 0x15, 0x00,
+            0x25, 0x01, 0x95, 0x08, 0x75, 0x01, 0x81, 0x02, 0x95, 0x01, 0x75, 0x08, 0x81, 0x03,
+            0x95, 0x06, 0x75, 0x08, 0x15, 0x00, 0x26, 0xff, 0x00, 0x05, 0x07, 0x19, 0x00, 0x2a,
+            0xff, 0x00, 0x81, 0x00, 0x25, 0x01, 0x95, 0x05, 0x75, 0x01, 0x05, 0x08, 0x19, 0x01,
+            0x29, 0x05, 0x91, 0x02, 0x95, 0x01, 0x75, 0x03, 0x91, 0x03, 0xc0,
+        ];
+        let vendor = [
+            0x06, 0x01, 0x00, 0x09, 0x80, 0xa1, 0x01, 0x85, 0x01, 0x19, 0x81, 0x29, 0x83, 0x15,
+            0x00, 0x25, 0x01, 0x95, 0x03, 0x75, 0x01, 0x81, 0x02, 0x95, 0x01, 0x75, 0x05, 0x81,
+            0x01, 0xc0, 0x05, 0x0c, 0x09, 0x01, 0xa1, 0x01, 0x85, 0x02, 0x19, 0x00, 0x2a, 0xff,
+            0x02, 0x15, 0x00, 0x26, 0xff, 0x7f, 0x95, 0x01, 0x75, 0x10, 0x81, 0x00, 0xc0, 0x06,
+            0x00, 0xff, 0x09, 0x01, 0xa1, 0x01, 0x85, 0x03, 0x15, 0x00, 0x26, 0xff, 0x00, 0x09,
+            0x2f, 0x75, 0x08, 0x95, 0x03, 0x81, 0x02, 0xc0, 0x05, 0x01, 0x09, 0x06, 0xa1, 0x01,
+            0x85, 0x04, 0x05, 0x07, 0x19, 0x04, 0x29, 0x70, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01,
+            0x95, 0x78, 0x81, 0x02, 0xc0, 0x06, 0x00, 0xff, 0x09, 0x01, 0xa1, 0x01, 0x85, 0x05,
+            0x15, 0x00, 0x26, 0xff, 0x00, 0x19, 0x01, 0x29, 0x02, 0x75, 0x08, 0x95, 0x05, 0xb1,
+            0x02, 0xc0, 0x06, 0x00, 0xff, 0x09, 0x01, 0xa1, 0x01, 0x85, 0x06, 0x15, 0x00, 0x26,
+            0xff, 0x00, 0x75, 0x08, 0x95, 0x07, 0x09, 0x02, 0x81, 0x00, 0x15, 0x00, 0x26, 0xff,
+            0x00, 0x19, 0x01, 0x29, 0x02, 0x75, 0x08, 0x96, 0x07, 0x02, 0xb1, 0x02, 0xc0, 0x05,
+            0x01, 0x09, 0x02, 0xa1, 0x01, 0x85, 0x07, 0x09, 0x01, 0xa1, 0x00, 0x05, 0x09, 0x15,
+            0x00, 0x25, 0x01, 0x19, 0x01, 0x29, 0x05, 0x75, 0x01, 0x95, 0x05, 0x81, 0x02, 0x95,
+            0x03, 0x81, 0x01, 0x05, 0x01, 0x16, 0x00, 0x80, 0x26, 0xff, 0x7f, 0x09, 0x30, 0x09,
+            0x31, 0x75, 0x10, 0x95, 0x02, 0x81, 0x06, 0x15, 0x81, 0x25, 0x7f, 0x09, 0x38, 0x75,
+            0x08, 0x95, 0x01, 0x81, 0x06, 0x05, 0x0c, 0x0a, 0x38, 0x02, 0x95, 0x01, 0x81, 0x06,
+            0xc0, 0xc0,
+        ];
+        let boot = parse_report_descriptor(&boot).unwrap().1;
+        let vendor = parse_report_descriptor(&vendor).unwrap().1;
+        let declares = [boot.declares(0x06, true), vendor.declares(0x06, true)];
+        assert_eq!(declaring_only_splits(&declares), vec![1]);
+        assert_eq!(feature_read_len(&vendor, 0x06, 90), 520);
     }
 
     /// Descriptor-based declaring-only routing applies to every Razer device

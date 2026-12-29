@@ -88,11 +88,18 @@ pub fn warning(id: &str, label: &str, current: &Value, value: &Value) -> Option<
             proceed: "Clear",
         });
     }
-    if id == "keychron.kb.calibrate" {
+    if id == "keychron.kb.calibrate" || id == "irok.kb.calibrate" {
         return (value.as_i64() == Some(0)).then_some(Warning {
             title: "Calibrate the keys?",
             detail: "The keyboard relearns how far each key travels. Press every key all the way down, then stop calibration.",
             proceed: "Start",
+        });
+    }
+    if id == "irok.kb.fnReset" {
+        return Some(Warning {
+            title: "Restore the Fn keys?",
+            detail: "Every key on the Fn layer goes back to what it did out of the box. This can't be undone.",
+            proceed: "Restore",
         });
     }
     if id == "mchose.kb.loadprofile" {
@@ -211,6 +218,9 @@ mod tests {
         assert!(!ask("keychron.kb.clear", "Clear active profile", json!(-1), json!(-1)));
         assert!(ask("keychron.kb.calibrate", "Calibration", json!(-1), json!(0)));
         assert!(!ask("keychron.kb.calibrate", "Calibration", json!(-1), json!(2)));
+        assert!(ask("irok.kb.calibrate", "Key travel calibration", json!(-1), json!(0)));
+        assert!(!ask("irok.kb.calibrate", "Key travel calibration", json!(-1), json!(1)));
+        assert!(!ask("irok.kb.calibrate", "Key travel calibration", json!(-1), json!(-1)));
         assert!(ask("mchose.kb.loadprofile", "Load saved profile", json!(""), json!("Racing")));
         assert!(!ask("mchose.kb.loadprofile", "Load saved profile", json!(""), json!("")));
         assert!(ask("omni.pair", "Pairing", Value::Null, json!(1)));
@@ -230,6 +240,18 @@ mod tests {
         assert!(ask("keychron.factoryReset", "Reset all mouse settings", Value::Null, json!("reset")));
         assert!(ask("x.egg.leftHanded", "Left-handed", json!(false), json!(true)));
         assert!(ask("x.atkButton.left", "Left button", json!("left-click"), json!("back")));
+    }
+
+    #[test]
+    fn restoring_the_fn_keys_does_not_sound_like_a_full_reset() {
+        let _guard = crate::i18n::language_test_guard(crate::i18n::Language::German);
+        let fn_keys = warning("irok.kb.fnReset", "Restore Fn defaults", &Value::Null, &json!(1)).unwrap();
+        assert_eq!(fn_keys.title, "Restore the Fn keys?");
+        for text in [fn_keys.title, fn_keys.detail, fn_keys.proceed] {
+            assert!(crate::i18n::lookup(text).is_some(), "{text}");
+        }
+        let everything = warning("irok.kb.factoryReset", "Factory reset", &Value::Null, &json!(1)).unwrap();
+        assert_eq!(everything.title, "Reset this device?");
     }
 
     #[test]
