@@ -317,6 +317,9 @@ impl DeviceReadout {
     }
 
     pub(super) fn note_stage_dpi(&mut self) {
+        if self.values_verified {
+            return;
+        }
         let (Some(active), Some(dpi)) = (self.active_stage(), self.dpi) else { return };
         let id = format!("perf.info.stage{active}");
         if let Some(row) = self.tabs.controls_mut().find(|c| c.id == id) {
@@ -497,6 +500,15 @@ mod tests {
         assert_eq!(r.dpi, Some(1200.0));
         write(&mut r, "perf.dpiStage", 0.into());
         assert_eq!(r.dpi, Some(1000.0));
+    }
+
+    #[test]
+    fn a_mouse_that_reports_its_stages_keeps_their_text_until_it_is_read() {
+        let mut r = staged(true, 1, &[400.0, 800.0, 3200.0], 800.0);
+        r.dpi = Some(3200.0);
+        r.note_stage_dpi();
+        let text = r.tabs.controls().find(|c| c.id == "perf.info.stage1").map(|c| c.current.clone());
+        assert_eq!(text, Some("800 DPI".into()));
     }
 
     #[test]
