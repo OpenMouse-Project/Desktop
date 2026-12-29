@@ -239,7 +239,7 @@ async function connectToInterfaceLocked(info: HidInterfaceInfo, configuration: b
       const silentReceiver = silentKeychronReceiverError(info, status);
       if (silentReceiver) throw new Error(silentReceiver);
       if (candidate.brand !== "Logitech") Object.assign(status, { dpiOptions: dpiOptionsOf(client) });
-      if (!watchDpi(client, status.dpiStages)) await client.close().catch(() => undefined);
+      if (!watchDpi(client, status.supportsSeparateDpiAxes)) await client.close().catch(() => undefined);
       return { key: info.key, brand: candidate.brand, status, driver: name };
     } catch (error) {
       await client.close().catch(() => undefined);

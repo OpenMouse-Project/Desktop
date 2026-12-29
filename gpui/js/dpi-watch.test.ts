@@ -29,7 +29,7 @@ function stageMouse(readCurrentDpi: () => Promise<number>) {
   return press;
 }
 
-test("rapid stage changes wait for earlier reads and recover after a read error", async () => {
+test("a newer press supersedes an in-flight read and read errors still recover", async () => {
   syncDpiConnections(connected);
   const first = Promise.withResolvers<number>();
   let reads = 0;
@@ -44,13 +44,13 @@ test("rapid stage changes wait for earlier reads and recover after a read error"
   press(2);
   await new Promise(setImmediate);
   assert.equal(reads, 1);
-  first.resolve(800);
-  for (const [stage, dpi] of [800, null, 3200].entries()) {
-    assert.deepEqual(await nextDpiChange(), { key: "mouse", stage, dpi });
-  }
+  first.resolve(3200);
+  assert.deepEqual(await nextDpiChange(), { key: "mouse", stage: 2, dpi: null });
+  press(3);
+  assert.deepEqual(await nextDpiChange(), { key: "mouse", stage: 3, dpi: 3200 });
 });
 
-test("a stalled read keeps only the last 16 waiting presses", async () => {
+test("a stalled read coalesces a burst into one follow-up read", async () => {
   syncDpiConnections(connected);
   const first = Promise.withResolvers<number>();
   let reads = 0;
@@ -58,10 +58,36 @@ test("a stalled read keeps only the last 16 waiting presses", async () => {
   for (let stage = 0; stage <= 20; stage++) press(stage);
   first.resolve(400);
   await new Promise(setImmediate);
-  assert.equal(reads, 17);
-  for (let stage = 5; stage <= 20; stage++) {
-    assert.deepEqual(await nextDpiChange(), { key: "mouse", stage, dpi: 800 });
-  }
+  assert.equal(reads, 2);
+  assert.deepEqual(await nextDpiChange(), { key: "mouse", stage: 20, dpi: 800 });
+});
+
+test("only the latest stage uses the sensor value after lock contention", async () => {
+  syncDpiConnections(connected);
+  let reads = 0;
+  const press = stageMouse(async () => { reads++; return 1600; });
+  await withHidOpenLock("mouse", async () => {
+    press(0);
+    press(1);
+  });
+  assert.deepEqual(await nextDpiChange(), { key: "mouse", stage: 1, dpi: 1600 });
+  assert.equal(reads, 1);
+});
+
+test("split axes use one live pair or a stage-only event if incomplete", async () => {
+  syncDpiConnections(connected);
+  let press!: (stage: number) => void;
+  let status: { dpi: number; dpiY?: number } = { dpi: 800, dpiY: 900 };
+  assert.ok(dpiWatcherFor("mouse", "usb1")({
+    onDpiStageChange(listener) { press = listener; return () => {}; },
+    async readStatus() { return status; },
+    async close() {},
+  }, true));
+  press(1);
+  assert.deepEqual(await nextDpiChange(), { key: "mouse", stage: 1, dpi: 800, dpiY: 900 });
+  status = { dpi: 1600 };
+  press(2);
+  assert.deepEqual(await nextDpiChange(), { key: "mouse", stage: 2, dpi: null });
 });
 
 test("a stage read retries a busy mouse without blocking another device", async () => {

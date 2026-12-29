@@ -2,13 +2,14 @@
 // then needs a sensor read under the same lock as a configuration change.
 import { withHidOpenLockRetrying } from "./native-hid/hid-open-lock";
 
-export type DpiChange = { key: string; stage: number | null; dpi: number | null };
+export type DpiChange = { key: string; stage: number | null; dpi: number | null; dpiY?: number };
 
 interface DpiClient {
   close(): Promise<void>;
   onDpiChange?(listener: (dpi: number) => void): () => void;
   onDpiStageChange?(listener: (stage: number) => void): () => void;
   readCurrentDpi?(): Promise<number>;
+  readStatus?(): Promise<{ dpi?: number | null; dpiY?: number | null }>;
 }
 
 type Connection = { token: string; stop?: () => void };
@@ -40,7 +41,7 @@ export function syncDpiConnections(tokens: ReadonlyMap<string, string>): void {
 /** Capture the connection before scanning. The caller closes clients we decline. */
 export function dpiWatcherFor(key: string, token: string) {
   const connection = connections.get(key);
-  return (client: DpiClient, stages?: readonly number[]): boolean => {
+  return (client: DpiClient, separateAxes = false): boolean => {
     if (!connection || connection.token !== token || connections.get(key) !== connection) return false;
     connection.stop?.();
     connection.stop = undefined;
@@ -51,27 +52,35 @@ export function dpiWatcherFor(key: string, token: string) {
         if (active) push({ key, stage: null, dpi });
       });
     } else if (typeof client.onDpiStageChange === "function") {
-      // Keep rapid presses ordered per mouse, bounding work while the device is busy.
-      const queued: number[] = [];
-      const read = client.readCurrentDpi?.bind(client);
+      // The sensor reports only its current value. Coalesce presses while
+      // waiting for the lock and discard any read overtaken on the wire.
+      let latest: number | undefined;
       let reading = false;
       async function drain() {
         reading = true;
-        while (active && queued.length) {
-          const stage = queued.shift()!;
-          const dpi = read
-            ? await withHidOpenLockRetrying(key, async () => active ? read() : null, {
-                intervalMs: 50, timeoutMs: 500,
-              }).catch(() => null)
-            : stages?.[stage] ?? null;
-          if (active) push({ key, stage, dpi });
+        while (active && latest !== undefined) {
+          let stage = latest;
+          latest = undefined;
+          const axes = await withHidOpenLockRetrying(key, async () => {
+            if (!active) return null;
+            stage = latest ?? stage;
+            latest = undefined;
+            // readCurrentDpi exposes X only. A split-axis sensor needs both
+            // values from the same status read, even after a profile switch.
+            if (separateAxes) {
+              const status = await client.readStatus?.();
+              if (status?.dpi == null || status.dpiY == null) return null;
+              return { dpi: status.dpi, dpiY: status.dpiY };
+            }
+            return { dpi: await client.readCurrentDpi?.() ?? null };
+          }, { intervalMs: 50, timeoutMs: 500 }).catch(() => null);
+          if (active && latest === undefined) push({ key, stage, ...(axes ?? { dpi: null }) });
         }
         reading = false;
       }
       unsubscribe = client.onDpiStageChange((stage) => {
         if (!active) return;
-        queued.push(stage);
-        if (queued.length > MAX_PENDING) queued.shift();
+        latest = stage;
         if (!reading) void drain();
       });
     } else {

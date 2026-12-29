@@ -8,6 +8,7 @@ fn apply_button_dpi(
     r: &mut DeviceReadout,
     stage: Option<u32>,
     dpi: Option<u32>,
+    dpi_y: Option<u32>,
     onboard: Option<&crate::hid::OnboardProfile>,
 ) -> bool {
     // A scalar notification cannot distinguish two stages with the same X.
@@ -36,7 +37,14 @@ fn apply_button_dpi(
         r.tabs.controls().find(|c| c.id == id)?.current.as_f64()
     };
     r.dpi = dpi.map(f64::from).or_else(|| cached("x"));
-    r.dpi_y = if r.separate_axes { cached("y").or(r.dpi_y) } else { r.dpi };
+    r.dpi_y = if !r.separate_axes {
+        r.dpi
+    } else if dpi.is_some() && (onboard.is_some() || r.mode.as_deref() == Some("Onboard")) {
+        // The running profile can change outside the app. Only a live pair is safe.
+        dpi_y.map(f64::from)
+    } else {
+        dpi_y.map(f64::from).or_else(|| cached("y")).or(r.dpi_y)
+    };
 
     let Some(active) = r.tabs.controls_mut().find(|c| c.id == "perf.dpiStage") else { return false };
     // Null is the panel's unknown state. Keep any manual selection in that case.
@@ -61,7 +69,7 @@ impl AppView {
                 let onboard = v.devices.onboard.as_ref()
                     .filter(|_| v.devices.onboard_key.as_ref() == Some(&change.key) && r.mode.as_deref() == Some("Onboard"))
                     .and_then(|list| list.profiles.iter().find(|p| p.is_current && p.crc_valid));
-                if apply_button_dpi(r, change.stage, change.dpi, onboard) && index == v.devices.selected {
+                if apply_button_dpi(r, change.stage, change.dpi, change.dpi_y, onboard) && index == v.devices.selected {
                     v.devices.stage_picked = None;
                 }
                 let name = tile.name.clone();
@@ -102,19 +110,19 @@ mod tests {
     #[test]
     fn stage_only_uses_cached_axes_and_live_x_wins() {
         let mut r = mouse(true);
-        assert!(apply_button_dpi(&mut r, Some(1), None, None));
+        assert!(apply_button_dpi(&mut r, Some(1), None, None, None));
         assert_eq!((r.dpi, r.dpi_y), (Some(1600.), Some(1700.)));
-        assert!(apply_button_dpi(&mut r, Some(1), Some(1650), None));
+        assert!(apply_button_dpi(&mut r, Some(1), Some(1650), None, None));
         assert_eq!((r.dpi, r.dpi_y), (Some(1650.), Some(1700.)));
     }
 
     #[test]
     fn duplicate_x_does_not_guess_a_stage_or_overwrite_y() {
         let mut r = mouse(true);
-        assert!(!apply_button_dpi(&mut r, None, Some(800), None));
+        assert!(!apply_button_dpi(&mut r, None, Some(800), None, None));
         assert!(r.tabs.performance[0].controls[0].current.is_null());
         assert_eq!(r.dpi_y, Some(900.));
-        assert!(apply_button_dpi(&mut r, Some(2), Some(800), None));
+        assert!(apply_button_dpi(&mut r, Some(2), Some(800), None, None));
         assert_eq!(r.tabs.performance[0].controls[0].current, json!(2));
         assert_eq!(r.dpi_y, Some(900.));
     }
@@ -122,7 +130,7 @@ mod tests {
     #[test]
     fn unique_x_identifies_stage_and_linked_axes_follow_x() {
         let mut r = mouse(false);
-        assert!(apply_button_dpi(&mut r, None, Some(1600), None));
+        assert!(apply_button_dpi(&mut r, None, Some(1600), None, None));
         assert_eq!(r.tabs.performance[0].controls[0].current, json!(1));
         assert_eq!((r.dpi, r.dpi_y), (Some(1600.), Some(1600.)));
     }
@@ -135,7 +143,14 @@ mod tests {
             "sector": 1, "enabled": true, "isCurrent": true,
             "dpiStages": [{"x": 400, "y": 450}, {"x": 1000, "y": 1200}]
         })).unwrap();
-        apply_button_dpi(&mut r, Some(1), None, Some(&profile));
+        apply_button_dpi(&mut r, Some(1), None, None, Some(&profile));
         assert_eq!((r.dpi, r.dpi_y), (Some(1000.), Some(1200.)));
+        apply_button_dpi(&mut r, Some(1), Some(1000), Some(1200), Some(&profile));
+        assert_eq!((r.dpi, r.dpi_y), (Some(1000.), Some(1200.)));
+        // An external profile switch can change Y even when X stays the same.
+        apply_button_dpi(&mut r, Some(1), Some(1000), Some(1400), Some(&profile));
+        assert_eq!((r.dpi, r.dpi_y), (Some(1000.), Some(1400.)));
+        apply_button_dpi(&mut r, Some(1), Some(1600), None, Some(&profile));
+        assert_eq!((r.dpi, r.dpi_y), (Some(1600.), None));
     }
 }

@@ -370,6 +370,8 @@ pub struct DpiChange {
     pub key: String,
     pub stage: Option<u32>,
     pub dpi: Option<u32>,
+    #[serde(rename = "dpiY")]
+    pub dpi_y: Option<u32>,
 }
 
 /// A Logitech onboard profile, as decoded by the shared protocol library.
