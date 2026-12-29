@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { dpiStageIndicesToEdit, reloadIfRunning, reloadProfileAndVerify } from "./logitech-onboard";
+import { dpiStageIndicesToEdit, reloadIfRunning, reloadProfileAndVerify, stageAfterEdit } from "./logitech-onboard";
 
 const stages = [{ x: 1600, y: 1600 }, { x: 1600, y: 1600 }, { x: 3200, y: 3200 }];
 
@@ -70,12 +70,33 @@ test("a saved change is not reported as failed when only the reload is refused",
   assert.deepEqual(client.sent, ["profile 1"]);
 });
 
-test("the mouse goes back to its mode when it never takes the value", async () => {
-  for (const [mode, name] of [[1, "Onboard"], [2, "Host"]] as const) {
-    const state = { mode, sector: 1, stage: 0 };
-    const client = mouse(state);
-    assert.equal(await reloadProfileAndVerify(client, 1, { activeDpiIndex: 0, verify: async () => false }), false);
-    assert.equal(client.sent.at(-1), name);
-    assert.equal(state.mode, mode);
-  }
+test("a mouse that never takes the value ends in the mode it was in", async () => {
+  const onboard = { mode: 1, sector: 1, stage: 0 };
+  const client = mouse(onboard);
+  assert.equal(await reloadProfileAndVerify(client, 1, { activeDpiIndex: 0, verify: async () => false }), false);
+  assert.deepEqual(client.sent, ["profile 1", "stage 0", "Host", "Onboard", "profile 1", "stage 0"]);
+  assert.equal(onboard.mode, 1);
+  const host = mouse({ mode: 2, sector: 1, stage: 0 });
+  assert.equal(await reloadProfileAndVerify(host, 1, { activeDpiIndex: 0, verify: async () => false }), false);
+  assert.deepEqual(host.sent, ["profile 1", "stage 0"]);
+});
+
+test("the mouse stays on its speed when another stage is removed", () => {
+  const at = (...values: number[]) => values.map((dpi) => ({ x: dpi, y: dpi }));
+  assert.equal(stageAfterEdit(at(800, 1600, 3200), 0, { stages: at(1600, 3200), defaultIndex: 0 }, 1), 0);
+  assert.equal(stageAfterEdit(at(800, 1600, 3200, 6400), 1, { stages: at(1600, 3200, 6400), defaultIndex: 0 }, 2), 1);
+  assert.equal(stageAfterEdit(at(800, 1600, 3200), 0, { stages: at(800, 1600), defaultIndex: 0 }, 1), 1);
+  assert.equal(stageAfterEdit(at(1600, 1600, 3200), 0, { stages: at(1600, 3200), defaultIndex: 0 }, 1), 0);
+  assert.equal(stageAfterEdit(at(800, 1600, 3200, 6400), 0, { stages: at(3200, 6400), defaultIndex: 0 }, 3), 1);
+  assert.equal(stageAfterEdit(at(800, 1600, 3200), 0, { stages: at(800, 3200), defaultIndex: 0 }, 1), 0);
+  assert.equal(stageAfterEdit(at(800, 1600, 3200), 1, { stages: at(1600, 3200), defaultIndex: 0 }, null), null);
+});
+
+test("a new start stage is used at once, and other edits keep the running stage", () => {
+  const at = (...values: number[]) => values.map((dpi) => ({ x: dpi, y: dpi }));
+  assert.equal(stageAfterEdit(at(800, 1600, 3200), 0, { stages: at(800, 1600, 3200), defaultIndex: 2 }, 1), 2);
+  assert.equal(stageAfterEdit(at(800, 1600, 3200), 0, { stages: at(800, 1800, 3200), defaultIndex: 0 }, 1), 1);
+  assert.equal(stageAfterEdit(at(800, 1600), 0, { stages: at(800, 1600, 2000), defaultIndex: 0 }, 1), 1);
+  assert.equal(stageAfterEdit(at(800, 1600), 0, { stages: at(800, 1600), defaultIndex: 0 }, null), null);
+  assert.equal(stageAfterEdit([], undefined, { stages: at(800, 1600), defaultIndex: 0 }, 5), null);
 });

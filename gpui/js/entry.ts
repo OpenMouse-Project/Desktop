@@ -20,7 +20,7 @@ import { DPI_MAX, DPI_MIN, DPI_PRESETS, DPI_STEP, GAMING_SURFACE_MODES, presetsO
 import { batteryFeature, invalidateLogitechIndex, openLogitechClient, withLogitechClient } from "./native-hid/logitech-actions";
 import { Takeover, type TakeoverClient, type TakeoverPlan } from "./logitech-takeover";
 import { LOGITECH_BUTTON_ACTIONS, capabilitiesForFormat, factoryDirectoryForFormat } from "@openmouse/protocol/drivers/logitech/onboard-profiles";
-import { dpiStageIndicesToEdit, readActiveDpiIndex, readLiveDpi, reloadProfileAndVerify, runsProfile } from "./native-hid/logitech-onboard";
+import { dpiStageIndicesToEdit, readActiveDpiIndex, readLiveDpi, readProfileMode, reloadProfileAndVerify, runsProfile, stageAfterEdit } from "./native-hid/logitech-onboard";
 import { LOGITECH_COMMANDS, commandFor } from "./lib/logitech-commands";
 import { applyGameProfile } from "./lib/game-profiles";
 import { currentStage, isStoredButton, isStoredSetting, liveSettings, runsOnboard, sameMouse, takeHomeMode, unitOf, withoutLiftOff, writeStoredProfile } from "./logitech-buttons";
@@ -419,9 +419,7 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
             if (options?.length) plan.stages = plan.stages.map((stage: any) => ({ ...stage, x: snapDpi(options, stage.x), y: snapDpi(options, stage.y) }));
             const previous = (await client.readOnboardProfiles()).find((profile: any) => profile.sector === Number(sector));
             const activeBefore = await readActiveDpiIndex(client);
-            const defaultChanged = previous != null && plan.defaultIndex !== previous.defaultDpiIndex;
-            const activeAfter = defaultChanged ? Number(plan.defaultIndex) : activeBefore;
-            const target = activeAfter !== null && activeAfter >= 0 && activeAfter < plan.stages.length ? activeAfter : null;
+            const target = stageAfterEdit(previous?.dpiStages ?? [], previous?.defaultDpiIndex, { stages: value.stages, defaultIndex: Number(plan.defaultIndex) }, activeBefore);
             const running = await runsProfile(client, Number(sector));
             await client.writeActiveProfile({ sector, dpiStages: plan });
             if (!running) return value;
@@ -860,6 +858,10 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
     };
     if (brand === "Logitech" && (action === "dpi" || action === "pollingRate" || action === "liftOff") && onboard?.deviceMode === "Onboard" && onboard?.onboardProfileFormat?.writable) {
       const applied = await withLogitechClient(info, `profile ${action}`, async (client: any) => {
+        if ((await readProfileMode(client).catch(() => "Unknown")) === "Host") {
+          onboard.deviceMode = "Host";
+          return undefined;
+        }
         const profiles = await client.readOnboardProfiles();
         const profile = profiles.find((p: any) => p.isCurrent);
         if (!profile && profiles.length) throw new Error("Couldn't find the profile the mouse is running.");

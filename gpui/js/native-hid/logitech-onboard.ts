@@ -93,6 +93,22 @@ export function dpiStageIndicesToEdit(
   return [fallback];
 }
 
+export function stageAfterEdit(
+  before: Array<{ x: number; y: number }>,
+  defaultBefore: number | null | undefined,
+  plan: { stages: Array<{ x: number; y: number }>; defaultIndex: number },
+  active: number | null,
+): number | null {
+  const stored = (index: number | null) => (index !== null && index >= 0 && index < plan.stages.length ? index : null);
+  if (plan.stages.length < before.length) {
+    const running = active === null ? undefined : before[active];
+    if (active === null || !running) return null;
+    const same = plan.stages.flatMap((stage, index) => (stage.x === running.x && stage.y === running.y ? [index] : []));
+    return stored(same.filter((index) => index <= active).pop() ?? same[0] ?? plan.defaultIndex);
+  }
+  return stored(defaultBefore != null && plan.defaultIndex !== defaultBefore ? plan.defaultIndex : active);
+}
+
 async function waitForCheck(check: () => Promise<boolean>, attempts = 4): Promise<boolean> {
   for (let attempt = 0; attempt < attempts; attempt += 1) {
     if (await check().catch(() => false)) return true;
@@ -118,6 +134,7 @@ export async function reloadProfileAndVerify(
   if (await waitForCheck(verify)) return true;
 
   const originalMode = await readProfileMode(client).catch(() => "Unknown");
+  if (originalMode === "Host") return false;
   try {
     await client.setOnboardMode("Host");
     await client.setOnboardMode("Onboard");
@@ -125,11 +142,8 @@ export async function reloadProfileAndVerify(
     if (await waitForCheck(verify)) return true;
   } catch (error) {
     if (originalMode === "Onboard") await client.setOnboardMode("Onboard").catch(() => undefined);
-    else if (originalMode === "Host") await client.setOnboardMode("Host").catch(() => undefined);
     throw error;
   }
-  if (originalMode === "Onboard") await client.setOnboardMode("Onboard").catch(() => undefined);
-  else if (originalMode === "Host") await client.setOnboardMode("Host").catch(() => undefined);
   return false;
 }
 
