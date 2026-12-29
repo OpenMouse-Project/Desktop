@@ -86,6 +86,9 @@ fn snapshot_lighting(spec: &crate::hid::LightingSpec) -> Option<serde_json::Valu
     if let Some(s) = spec.speed {
         obj.insert("speed".into(), serde_json::json!(s));
     }
+    if let Some(b) = spec.brightness {
+        obj.insert("brightness".into(), serde_json::json!(b));
+    }
     Some(serde_json::Value::Object(obj))
 }
 
@@ -118,6 +121,7 @@ fn tile_with_profile(tile: &Tile, profile: &crate::profiles::GameProfile) -> Til
         }
     }
     if let (Some(spec), Some(obj)) = (&mut r.tabs.lighting, profile.lighting.as_ref().and_then(|v| v.as_object())) {
+        spec.brightness = obj.get("brightness").and_then(|v| v.as_f64()).or_else(|| spec.kept_brightness());
         if let Some(m) = obj.get("mode").and_then(|v| v.as_str()) {
             spec.mode = Some(m.to_string());
         }
@@ -374,6 +378,11 @@ impl AppView {
                 .and_then(|o| o.get("speed"))
                 .and_then(|v| v.as_f64())
                 .or(spec.speed),
+            brightness: obj
+                .as_ref()
+                .and_then(|o| o.get("brightness"))
+                .and_then(|v| v.as_f64())
+                .or(spec.kept_brightness()),
         }
     }
 
@@ -2235,6 +2244,24 @@ mod tests {
         assert_eq!(super::snapshot_lighting(&spec), None);
         spec.mode = Some("Static".into());
         assert_eq!(super::snapshot_lighting(&spec), Some(json!({ "mode": "Static", "color": "#00ff00", "speed": 5000.0 })));
+    }
+
+    #[test]
+    fn a_game_profile_made_while_the_light_is_off_does_not_keep_it_dark() {
+        let spec: crate::hid::LightingSpec =
+            serde_json::from_value(json!({ "modes": ["Off", "Static"], "mode": "Off", "brightness": 0, "brightnessLevels": [0, 50, 100] })).unwrap();
+        let mut view = super::AppView::new();
+        view.devices.tiles = vec![super::Tile::test_mouse("a", Some(spec))];
+        for (saved, brightness) in [(json!({ "mode": "Static" }), None), (json!({ "mode": "Static", "brightness": 50 }), Some(50.0))] {
+            let profile = crate::profiles::GameProfile { lighting: Some(saved), ..Default::default() };
+            view.profiles.set("one", "a", profile.clone(), false);
+            let super::TileStatus::Connected(r) = super::tile_with_profile(&view.devices.tiles[0], &profile).status else { unreachable!() };
+            let shown = r.tabs.lighting.unwrap();
+            assert_eq!((shown.mode.as_deref(), shown.brightness), (Some("Static"), brightness));
+            assert_eq!(view.profile_light_edit("one", "a", &shown).brightness, brightness);
+        }
+        let super::TileStatus::Connected(r) = &view.devices.tiles[0].status else { unreachable!() };
+        assert_eq!(view.profile_light_edit("two", "a", r.tabs.lighting.as_ref().unwrap()).brightness, None);
     }
 
     #[test]

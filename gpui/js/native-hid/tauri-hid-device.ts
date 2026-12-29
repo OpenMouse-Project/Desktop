@@ -26,7 +26,7 @@
 // keyed on vendor+product alone, not also an interface number).
 
 import { invoke } from "@tauri-apps/api/core";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { listenInputReport, type InputProtocol, type UnlistenFn } from "../shims/tauri-event";
 
 export interface HidInterfaceInfo {
   key: string;
@@ -45,12 +45,6 @@ export interface HidInterfaceInfo {
   connectionToken?: string;
   /** Physical receiver key of a shared-receiver keyboard (its `key` is the logical `/keyboard` one). */
   receiverKey?: string;
-}
-
-interface HidInputReportPayload {
-  key: string;
-  reportId: number;
-  data: number[] | Uint8Array;
 }
 
 interface BinaryHidHost {
@@ -72,6 +66,10 @@ function toBytes(data: BufferSource): Uint8Array {
 
 export async function listHidInterfaces(vendorIds: number[]): Promise<HidInterfaceInfo[]> {
   return await invoke<HidInterfaceInfo[]>("hid_list_interfaces", { vendorIds });
+}
+
+export async function takeEndedInterfaces(): Promise<string[]> {
+  return await invoke<string[]>("hid_take_ended");
 }
 
 /**
@@ -100,6 +98,7 @@ export class TauriHidDevice implements HIDDevice {
   private readonly listeners = new Set<(event: HIDInputReportEvent) => void>();
   private readonly preferred?: PreferredCollection;
   private unlisten: UnlistenFn | null = null;
+  inputProtocol: InputProtocol = "all";
 
   constructor(info: HidInterfaceInfo, preferred?: PreferredCollection) {
     this.vendorId = info.vendorId;
@@ -121,30 +120,32 @@ export class TauriHidDevice implements HIDDevice {
       preferredUsagePage: this.preferred?.usagePage,
       preferredUsage: this.preferred?.usage,
     });
-    this.unlisten = await listen<HidInputReportPayload>("hid-input-report", (event) => {
-      if (event.payload.key !== this.key()) return;
-      const raw = event.payload.data;
-      const bytes = raw instanceof Uint8Array ? raw : Uint8Array.from(raw);
+    this.opened = true;
+    this.syncInputReports();
+  }
+
+  private syncInputReports(): void {
+    if (!this.opened || !this.listeners.size || this.unlisten) return;
+    this.unlisten = listenInputReport(this.infoKey, this.inputProtocol, (reportId, bytes) => {
       // HIDInputReportEvent extends DOM's Event in the ambient WebHID types,
       // but no driver here reads Event's own fields (bubbles, target, ...) -
       // only device/reportId/data - so a real Event is not worth
       // constructing. Cast through `unknown` to skip that structural check.
       const report = {
         device: this,
-        reportId: event.payload.reportId,
+        reportId,
         data: new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength),
       } as unknown as HIDInputReportEvent;
       for (const listener of this.listeners) listener(report);
     });
-    this.opened = true;
   }
 
   async close(): Promise<void> {
     if (!this.opened) return;
     this.unlisten?.();
     this.unlisten = null;
-    await invoke("hid_close", { key: this.infoKey, vendorId: this.vendorId, productId: this.productId });
     this.opened = false;
+    await invoke("hid_close", { key: this.infoKey, vendorId: this.vendorId, productId: this.productId });
   }
 
   async sendReport(reportId: number, data: BufferSource): Promise<void> {
@@ -229,14 +230,15 @@ export class TauriHidDevice implements HIDDevice {
   addEventListener(type: "inputreport", listener: (event: HIDInputReportEvent) => void): void {
     if (type !== "inputreport") return;
     this.listeners.add(listener);
+    this.syncInputReports();
   }
 
   removeEventListener(type: "inputreport", listener: (event: HIDInputReportEvent) => void): void {
     if (type !== "inputreport") return;
     this.listeners.delete(listener);
-  }
-
-  private key(): string {
-    return this.infoKey;
+    if (!this.listeners.size) {
+      this.unlisten?.();
+      this.unlisten = null;
+    }
   }
 }

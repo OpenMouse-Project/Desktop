@@ -309,15 +309,12 @@ impl AppView {
         if stale_polling {
             new.polling_hz = old.polling_hz;
         }
-        // Write-only lighting cannot be read; what was sent is all that is known.
+        // Write-only lighting cannot be read; what was sent is all that is known, except a brightness the driver reports.
         if old.tabs.lighting.as_ref().is_some_and(|l| l.write_only) {
             new.tabs.lighting = old.tabs.lighting.clone();
         }
-        for l in new.tabs.lighting_zones.iter_mut().filter(|l| l.write_only) {
-            if let Some(o) = old.tabs.lighting_zones.iter().find(|o| o.zone == l.zone) {
-                *l = o.clone();
-            }
-        }
+        keep_written_zones(&mut new.tabs.lighting_zones, &old.tabs.lighting_zones);
+        share_zone_brightness(&mut new.tabs);
         // Write-only drivers (e.g. SteelSeries Prime Mini Wireless, issue #77)
         // return hard-coded fallback defaults on a fresh status read; preserve
         // all previously known settings rather than snapping back to defaults.
@@ -516,6 +513,21 @@ impl AppView {
     }
 }
 
+fn keep_written_zones(new: &mut [crate::hid::LightingSpec], old: &[crate::hid::LightingSpec]) {
+    for l in new.iter_mut().filter(|l| l.write_only) {
+        if let Some(o) = old.iter().find(|o| o.zone == l.zone) {
+            *l = crate::hid::LightingSpec { brightness: l.brightness.or(o.brightness), ..o.clone() };
+        }
+    }
+}
+
+fn share_zone_brightness(tabs: &mut crate::hid::Tabs) {
+    let Some(first) = tabs.lighting.as_mut().filter(|l| l.write_only) else { return };
+    if let Some(zone) = tabs.lighting_zones.iter().find(|l| l.zone == first.zone) {
+        first.brightness = zone.brightness;
+    }
+}
+
 /// The name of the setting, if the mouse does not report what was written.
 fn mismatch(readout: &DeviceReadout, expected: &Expected) -> Option<String> {
     if !readout.values_verified {
@@ -539,4 +551,27 @@ fn mismatch(readout: &DeviceReadout, expected: &Expected) -> Option<String> {
     // A value the mouse does not report cannot be checked.
     let read = read.filter(|read| !read.is_null())?;
     (!same_value(wrote, &read)).then_some(name)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_write_only_zone_keeps_its_effect_but_takes_the_brightness_the_mouse_reports() {
+        let zone = |color: &str, brightness: Option<u8>, write_only: bool| -> crate::hid::LightingSpec {
+            serde_json::from_value(serde_json::json!({ "zone": "Side", "modes": ["Static"], "color": color, "brightness": brightness, "writeOnly": write_only })).unwrap()
+        };
+        let old = [zone("#00ff00", Some(100), true)];
+        for (read, color, brightness) in [
+            (zone("#ffffff", Some(33), true), "#00ff00", Some(33.0)),
+            (zone("#ffffff", None, true), "#00ff00", Some(100.0)),
+            (zone("#ffffff", Some(33), false), "#ffffff", Some(33.0)),
+        ] {
+            let mut new = [read];
+            super::keep_written_zones(&mut new, &old);
+            assert_eq!((new[0].color.as_deref(), new[0].brightness), (Some(color), brightness));
+        }
+        let mut tabs = crate::hid::Tabs { lighting: Some(old[0].clone()), lighting_zones: vec![zone("#00ff00", Some(25), true)], ..Default::default() };
+        super::share_zone_brightness(&mut tabs);
+        assert_eq!(tabs.lighting.unwrap().brightness, Some(25.0));
+    }
 }

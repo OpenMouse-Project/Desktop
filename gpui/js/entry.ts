@@ -51,7 +51,7 @@ function maintainedStatusField(id: string): string | undefined {
     default: return undefined;
   }
 }
-import { describeControls, setPrefs, writeControl, writeLighting } from "./controls";
+import { describeControls, profileLighting, setPrefs, writeControl, writeLighting } from "./controls";
 import { razerSessionScope, syncRazerSessions } from "./razer-session";
 import { connectToInterface, listCandidateInterfaces, type CandidateInterface } from "./native-hid/scan";
 
@@ -716,7 +716,7 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
       applied.lightingKept = true;
     } else if (profile.lighting && typeof profile.lighting === "object") {
       try {
-        await writeLighting(candidate.info, liveStatus() ?? status, profile.lighting);
+        await writeLighting(candidate.info, liveStatus() ?? status, profileLighting(candidate.info, profile.lighting));
       } catch (error) {
         errors.push(`Lighting: ${error instanceof Error ? error.message : String(error)}`);
       }

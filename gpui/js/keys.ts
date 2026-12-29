@@ -1,6 +1,6 @@
 // Keyboard keys by the names the app's key capture reports, as USB HID usages.
 
-const NAMED: Record<string, number> = {
+export const NAMED: Record<string, number> = {
   Enter: 0x28, Escape: 0x29, Backspace: 0x2a, Tab: 0x2b, Space: 0x2c, Minus: 0x2d, Equal: 0x2e,
   BracketLeft: 0x2f, BracketRight: 0x30, Backslash: 0x31, Semicolon: 0x33, Quote: 0x34, Backquote: 0x35,
   Comma: 0x36, Period: 0x37, Slash: 0x38, CapsLock: 0x39, PrintScreen: 0x46, ScrollLock: 0x47, Pause: 0x48,
@@ -23,8 +23,11 @@ export function hidUsage(name: string): number {
   return named;
 }
 
-/** Modifier names, with their bit in a HID modifier byte (left-hand keys). */
-export const MODIFIER_BITS: Record<string, number> = { Ctrl: 0x01, Shift: 0x02, Alt: 0x04, Win: 0x08 };
+/** Modifier names, with their bit in a HID modifier byte (left-hand keys, plus right-hand aliases). */
+export const MODIFIER_BITS: Record<string, number> = {
+  Ctrl: 0x01, Shift: 0x02, Alt: 0x04, Win: 0x08, Meta: 0x08,
+  RCtrl: 0x10, RShift: 0x20, RAlt: 0x40, RMeta: 0x80,
+};
 
 /** `Keyboard: Ctrl+Shift+A` as a modifier byte and a key usage. */
 export function parseShortcut(text: string): { modifiers: number; usage: number } {
