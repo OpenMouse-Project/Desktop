@@ -14,6 +14,7 @@ import { VIA_FEATURES, viaMacroOp, viaMacroPanel, viaOp, viaSections, viaWrite }
 import { isMchoseKeyboardControl, MCHOSE_FEATURES, mchoseOp, mchoseSections, writeMchoseKeyboard } from "./keyboard-mchose";
 import { attacksharkFeatures, attacksharkOp } from "./keyboard-attackshark";
 import { AULA_FEATURES, aulaLightingSections, aulaOp, aulaSections, isAulaKeyboardControl, writeAulaKeyboard } from "./keyboard-aula";
+import { IROK_FEATURES, forgetIrokConnections, irokOp, irokSections, isIrokKeyboardControl, isIrokMg68, writeIrokKeyboard } from "./keyboard-irok";
 import { DEVICE_DRIVERS, type DeviceDriver } from "@openmouse/keyboard-protocol/drivers/registry";
 import { SUPPORTED_HID_FILTERS } from "@openmouse/keyboard-protocol/drivers/vendors";
 import { listHidInterfaces, TauriHidDevice, type HidInterfaceInfo } from "./native-hid/tauri-hid-device";
@@ -139,6 +140,7 @@ export async function listKeyboards(taken: Set<string>, previous: ReadonlyMap<st
   forgetSteelseriesConnections(active);
   forgetWootingConnections(active);
   forgetKeychronConnections(active);
+  forgetIrokConnections(active);
   return found;
 }
 
@@ -332,7 +334,7 @@ export function describeKeyboard(key: string, brand: string, status: any) {
       ...status,
       firmware: version ? [version] : status.firmware ?? [],
       ...keyboardBatteryFields(status),
-      keyboardFeatures: brand === "Wuque Studio" ? WUQUE_FEATURES : brand === "VIA" ? VIA_FEATURES : brand === "MCHOSE" ? MCHOSE_FEATURES : isAulaHero(brand, status) ? AULA_FEATURES : brand === "Keychron" ? KEYCHRON_FEATURES : brand === "SteelSeries" ? steelseriesFeatures(status) : brand === "Wooting" ? wootingFeatures(status) : brand === "Attack Shark" ? attacksharkFeatures(status) : null,
+      keyboardFeatures: brand === "Wuque Studio" ? WUQUE_FEATURES : brand === "VIA" ? VIA_FEATURES : brand === "MCHOSE" ? MCHOSE_FEATURES : isAulaHero(brand, status) ? AULA_FEATURES : isIrokMg68(status) ? IROK_FEATURES : brand === "Keychron" ? KEYCHRON_FEATURES : brand === "SteelSeries" ? steelseriesFeatures(status) : brand === "Wooting" ? wootingFeatures(status) : brand === "Attack Shark" ? attacksharkFeatures(status) : null,
     },
     controls: null,
     tabs: {
@@ -366,7 +368,8 @@ export async function connectKeyboard(info: KeyboardInterface) {
     const rates = sharedRates(status) ?? await polling(client);
     const brandSections = brand === "Logitech" ? await logitechSections(client, info, status)
       : brand === "MCHOSE" ? await mchoseSections(client)
-      : isAulaHero(brand, status) ? aulaSections(status) : [];
+      : isAulaHero(brand, status) ? aulaSections(status)
+      : isIrokMg68(status) ? await irokSections(client, connectionScope(info)) : [];
     const sections = brandSections.length || brand === "VIA" ? brandSections : await genericSections(client, brand, status, connectionScope(info));
     const tested = brand === "Logitech" ? status.logitech?.onboardMemory : brandSections.length;
     const readout = describeKeyboard(info.key, brand, {
@@ -410,7 +413,10 @@ export async function keyboardOp(info: HidInterfaceInfo, op: string, args: any):
     if (brand === "Keychron") return keychronOp(client, op, args, connectionScope(info));
     if (brand === "SteelSeries") return steelseriesOp(client, op, args, connectionScope(info));
     if (brand === "Wooting") return wootingOp(client, op, args);
-    if (brand === "Attack Shark" && typeof client.writeActuationSlots === "function") return attacksharkOp(client, op, args);
+    if (brand === "Attack Shark" && typeof client.writeActuationSlots === "function") {
+      const status = await client.readStatus();
+      return isIrokMg68(status) ? irokOp(client, connectionScope(info), op, args) : attacksharkOp(client, op, args, status);
+    }
     throw new Error("This app can't change that on this keyboard yet.");
   });
 }
@@ -445,6 +451,17 @@ export async function writeKeyboard(info: KeyboardInterface, action: string, val
       const status = await client.readStatus();
       const readout = describeKeyboard(info.key, brand, status);
       return { tabs: { ...readout.tabs, advanced: [...await mchoseSections(client), ...readout.tabs.advanced] } };
+    });
+  }
+  if (isIrokKeyboardControl(action)) {
+    return withKeyboard(info, async (client, brand) => {
+      const current = await client.readStatus();
+      if (!isIrokMg68(current)) throw new Error("This control requires an IROK MG68 keyboard.");
+      const scope = connectionScope(info);
+      await writeIrokKeyboard(client, scope, action, value);
+      const status = await client.readStatus();
+      const readout = describeKeyboard(info.key, brand, status);
+      return { tabs: { ...readout.tabs, advanced: [...await irokSections(client, scope), ...readout.tabs.advanced] } };
     });
   }
   if (isAulaKeyboardControl(action)) {

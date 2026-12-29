@@ -857,12 +857,7 @@ impl AppView {
                     Ok(Ok(applied)) => {
                         // Keyboard profile edits return verified tabs with canonical values.
                         // The typed expression may differ from the value stored by the device.
-                        let confirmed_tabs = id.starts_with("logi.keyboard.")
-                            || id.starts_with("via.")
-                            || (["mchose.kb.", "razer.kb.", "keychron.kb.", "steelseries.kb.", "wooting.kb."]
-                                .iter()
-                                .any(|prefix| id.starts_with(prefix))
-                                && applied.get("tabs").is_some());
+                        let confirmed_tabs = confirms_its_tabs(&id, &applied);
                         let applied_value = applied.get("value").cloned().unwrap_or_else(|| value.clone());
                         if !confirmed_tabs {
                             expected.push(Expected { action: format!("control:{id}"), value: applied_value.clone() });
@@ -886,13 +881,7 @@ impl AppView {
                         if id == "mchose.kb.calibrate" {
                             v.follow_calibration(key.clone(), cx);
                         }
-                        if matches!(
-                            id.as_str(),
-                            "mchose.kb.profile" | "mchose.kb.newprofile" | "mchose.kb.loadprofile"
-                                | "kb.shared.profile" | "keychron.kb.clear" | "steelseries.kb.slot"
-                                | "wooting.kb.default.actuation" | "wooting.kb.default.rt" | "wooting.kb.default.rtSensitivity"
-                        ) && v.devices.open.as_deref() == Some(key.as_str())
-                        {
+                        if changes_other_tabs(&id) && v.devices.open.as_deref() == Some(key.as_str()) {
                             v.keyboard.forget_device_data();
                             v.keyboard.clear_selection();
                             if matches!(v.devices.tab, DeviceTab::Actuation | DeviceTab::Keys | DeviceTab::Lighting) {
@@ -934,6 +923,9 @@ impl AppView {
                     }
                     Ok(Err(error)) => {
                         transport_failed = is_transport_failure(&error);
+                        if changes_other_tabs(&id) && v.devices.open.as_deref() == Some(key.as_str()) {
+                            v.keyboard.forget_device_data();
+                        }
                         v.write_failed(&key, &error, cx);
                     }
                     Err(_) => {
@@ -1659,6 +1651,25 @@ fn writes_into_profile(action: &str, writable: bool, mode: Option<&str>, none_st
     matches!(action, "dpi" | "pollingRate" | "liftOff") && writable && mode == Some("Onboard") && !none_stored
 }
 
+fn confirms_its_tabs(id: &str, applied: &serde_json::Value) -> bool {
+    id.starts_with("logi.keyboard.")
+        || id.starts_with("via.")
+        || (["mchose.kb.", "razer.kb.", "keychron.kb.", "steelseries.kb.", "wooting.kb.", "irok.kb."]
+            .iter()
+            .any(|prefix| id.starts_with(prefix))
+            && applied.get("tabs").is_some())
+}
+
+fn changes_other_tabs(id: &str) -> bool {
+    matches!(
+        id,
+        "mchose.kb.profile" | "mchose.kb.newprofile" | "mchose.kb.loadprofile"
+            | "kb.shared.profile" | "keychron.kb.clear" | "steelseries.kb.slot"
+            | "wooting.kb.default.actuation" | "wooting.kb.default.rt" | "wooting.kb.default.rtSensitivity"
+            | "irok.kb.factoryReset" | "irok.kb.fnReset" | "irok.kb.adv.spec"
+    )
+}
+
 /// What a live setting is called in a "saved" message.
 fn setting_name(action: &str) -> &'static str {
     crate::i18n::t(match action {
@@ -1785,9 +1796,9 @@ fn merge_lighting_payload(
 #[cfg(test)]
 mod tests {
     use super::{
-        asleep, is_sleep_timeout_error, is_transport_failure, light_pending_key, merge_lighting_payload,
-        patch_lighting, pending_lighting_for, rekey_in_flight_light, resolved_light_pending_key, should_wait_receiver_retry,
-        writes_into_profile,
+        asleep, changes_other_tabs, confirms_its_tabs, is_sleep_timeout_error, is_transport_failure,
+        light_pending_key, merge_lighting_payload, patch_lighting, pending_lighting_for,
+        rekey_in_flight_light, resolved_light_pending_key, should_wait_receiver_retry, writes_into_profile,
     };
 
     #[test]
@@ -1913,6 +1924,27 @@ mod tests {
         assert!(!writes_into_profile("dpi", false, Some("Onboard"), false));
         assert!(!writes_into_profile("dpi", true, Some("Host"), false));
         assert!(!writes_into_profile("surface", true, Some("Onboard"), false));
+    }
+
+    #[test]
+    fn a_keyboard_write_that_returns_its_tabs_is_not_compared_with_what_was_sent() {
+        let tabs = serde_json::json!({ "tabs": {} });
+        for id in ["irok.kb.calibrate", "irok.kb.fnReset", "irok.kb.adv.spec", "irok.kb.macro.0", "mchose.kb.calibrate", "wooting.kb.default.rt"] {
+            assert!(confirms_its_tabs(id, &tabs), "{id}");
+            assert!(!confirms_its_tabs(id, &serde_json::json!({})), "{id}");
+        }
+        assert!(confirms_its_tabs("via.file.save", &serde_json::json!({})));
+        assert!(!confirms_its_tabs("kb.shared.brightness", &tabs));
+    }
+
+    #[test]
+    fn a_reset_or_a_new_binding_makes_the_other_keyboard_tabs_read_again() {
+        for id in ["irok.kb.factoryReset", "irok.kb.fnReset", "irok.kb.adv.spec", "mchose.kb.profile", "keychron.kb.clear"] {
+            assert!(changes_other_tabs(id), "{id}");
+        }
+        for id in ["irok.kb.rate", "irok.kb.macro.0", "irok.kb.calibrate", "mchose.kb.calibrate"] {
+            assert!(!changes_other_tabs(id), "{id}");
+        }
     }
 
     #[test]

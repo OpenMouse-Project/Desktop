@@ -31,8 +31,7 @@ function fieldsFor({ countsPerMm, minCount, maxCount }: any) {
   ];
 }
 
-async function readBoard(client: any) {
-  const { attackshark: settings } = await client.readStatus();
+async function readBoard(client: any, { attackshark: settings }: any) {
   if (!settings) throw new Error("This app can't change that on this keyboard yet.");
   const firstRow = settings.model === "x68he" ? 1 : 0;
   const keymap: AttackSharkKeymapEntry[] = await client.readKeymap(osLayer());
@@ -47,8 +46,8 @@ const actuationOf = (slot: number, travel: number[], release: number[], countsPe
   release: release[slot]! / countsPerMm,
 });
 
-async function readKeys(client: any) {
-  const { settings, firstRow, keys } = await readBoard(client);
+async function readKeys(client: any, status: any) {
+  const { settings, firstRow, keys } = await readBoard(client, status);
   const travel: number[] = await client.readActuationTravel();
   const release: number[] = await client.readReleaseTravel();
   return {
@@ -70,8 +69,8 @@ async function readKeys(client: any) {
   };
 }
 
-async function setActuation(client: any, args: any) {
-  const { settings, keys } = await readBoard(client);
+async function setActuation(client: any, args: any, status: any) {
+  const { settings, keys } = await readBoard(client, status);
   const fields = fieldsFor(settings);
   const chosen: unknown[] = Array.isArray(args.keys) ? args.keys : [];
   const patch: Record<string, number> = args.patch ?? {};
@@ -96,12 +95,12 @@ async function setActuation(client: any, args: any) {
   return targets.map((key) => ({ row: key!.row, col: key!.col, actuation: actuationOf(key!.slot, travel, release, countsPerMm) }));
 }
 
-export async function attacksharkOp(client: any, op: string, args: any): Promise<unknown> {
+export async function attacksharkOp(client: any, op: string, args: any, status: any): Promise<unknown> {
   switch (op) {
     case "keys":
-      return readKeys(client);
+      return readKeys(client, status);
     case "setActuation":
-      return setActuation(client, args);
+      return setActuation(client, args, status);
     default:
       throw new Error(`Unknown keyboard operation ${op}`);
   }

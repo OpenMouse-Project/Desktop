@@ -175,6 +175,14 @@ featureTest("the page shows the settings on firmware that supports actuation", a
   }
 });
 
+featureTest("a keyboard is asked for its model once per action", async () => {
+  for (const model of [R82, X68]) {
+    const keyboard = board(model, 0x0314);
+    await keyboard.keys();
+    assert.equal(keyboard.sent.filter((frame) => frame[0] === 0x8f).length, 1);
+  }
+});
+
 test("the page shows only where the settings can be changed", async () => {
   for (const model of [R82, X68]) {
     const old = board(model, 0x0200);
