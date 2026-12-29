@@ -119,6 +119,11 @@ impl Board {
             .map(|&(id, name, hint, min, max)| Field { id: id.into(), name: name.into(), hint: hint.into(), min, max, step: None, unit: None, reset: None })
             .collect()
     }
+
+    fn travel_digits(&self) -> usize {
+        let step = self.fields.iter().find(|field| field.id == "travel").and_then(|field| field.step);
+        places(step.filter(|step| *step > 0.0).unwrap_or(0.01)).max(2)
+    }
 }
 
 /// One backlight effect a keyboard offers, with the settings it responds to.
@@ -757,9 +762,10 @@ impl AppView {
             .child(pick("kb-all", "All", Some(&[]), cx))
             .child(pick("kb-wasd", "WASD", Some(&["W", "A", "S", "D"]), cx))
             .child(pick("kb-none", "Clear", None, cx));
+        let digits = board.travel_digits();
         let grid = self.key_grid(
             board,
-            |key| key.actuation.as_ref().and_then(|a| a.get("travel")).map(|mm| format!("{mm:.2}")),
+            |key| key.actuation.as_ref().and_then(|a| a.get("travel")).map(|mm| format!("{mm:.digits$}")),
             |_| false,
             cx,
             |this, row, col, cx| {
@@ -1302,6 +1308,16 @@ mod tests {
         assert_eq!((places(0.01), places(0.001), places(0.1), places(1.0)), (2, 3, 2, 0));
         assert_eq!(nudged(12.0, 10.0, 1.0, 0.0, 255.0), 22.0);
         assert_eq!([step_text(10.0), step_text(1.0), step_text(0.1), step_text(0.01), step_text(0.001)], ["10", "1", "0.1", "0.01", "0.001"]);
+    }
+
+    #[test]
+    fn the_grid_shows_travel_as_finely_as_the_keyboard_sets_it() {
+        let board = |fields: serde_json::Value| -> Board {
+            serde_json::from_value(serde_json::json!({ "layer": 0, "layers": 1, "width": 15.0, "keys": [], "categories": [], "fields": fields })).unwrap()
+        };
+        let travel = |step: f64| serde_json::json!([{ "id": "travel", "name": "", "hint": "", "min": 0.1, "max": 3.3, "step": step }]);
+        assert_eq!([0.005, 0.01, 0.1, 1.0].map(|step| board(travel(step)).travel_digits()), [3, 2, 2, 2]);
+        assert_eq!(board(serde_json::json!([])).travel_digits(), 2);
     }
 
     #[test]

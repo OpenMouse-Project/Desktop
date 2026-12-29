@@ -36,6 +36,7 @@ mod games_page;
 mod goxlr;
 mod host_reapply;
 mod keyboard_panel;
+mod light_panel;
 mod logitech_stages;
 mod macro_panel;
 mod magnetic_panel;
@@ -159,8 +160,12 @@ pub struct AppView {
     art_retries: ArtRetryTracker,
     devices: Devices,
     presence_open: (Option<String>, Option<&'static str>),
-    /// Linux `/dev/hidraw*` mouse nodes blocked by permissions (always empty off Linux).
+    /// Linux `/dev/hidraw*` mouse/keyboard nodes blocked by permissions (always empty off Linux).
     hid_blocked: Vec<String>,
+    /// True on Linux when an older mouse-only udev rule is installed without the keyboard helper.
+    udev_outdated: bool,
+    udev_prompt_dismissed: bool,
+    udev_generation: u64,
     udev_fix: UdevFix,
     hid: Option<crate::hid::HidService>,
     plugins: crate::plugins::PluginManager,
@@ -170,15 +175,25 @@ pub struct AppView {
     /// One per (game, device) whose profile is currently in control.
     profile_overrides: Vec<ProfileOverride>,
     lent_to_game: std::collections::BTreeMap<String, String>,
+    game_buttons: std::collections::BTreeMap<String, profile_ui::GameButtons>,
+    profile_failed: std::collections::BTreeSet<(String, String)>,
+    off_host: std::collections::BTreeSet<String>,
+    units: std::collections::BTreeMap<String, String>,
     focused_game: Option<String>,
     /// Bumped on every focus change; a debounced focus settle only applies
     /// while its generation is still current (see `set_focused_game`).
     focus_gen: u64,
     /// (game, device) pairs with a write in flight, so none is applied twice.
     profile_inflight: Vec<(String, String)>,
+    /// (game, device) pairs currently applying a Windows pointer-speed override
+    /// after saving their pre-game restore baseline.
+    pointer_speed_inflight: Vec<(String, String)>,
     host_tries: std::collections::HashMap<String, host_reapply::HostTry>,
     /// The device being edited on the profile screen (None: the first connected).
     profile_device: Option<String>,
+    profile_twin: Option<(String, String)>,
+    profile_receiver: bool,
+    profile_units: std::collections::HashMap<String, String>,
     toast: Option<Toast>,
     toast_seq: u64,
     rescue_hotkey_gen: u64,
@@ -191,6 +206,7 @@ pub struct AppView {
     /// The boxes of the sensitivity curve on the open device page.
     curve_editor: Option<CurveEditor>,
     receiver: ReceiverPanel,
+    light: light_panel::LightPanel,
     travel: LiveTravel,
     twins: mouse_twins::MouseTwins,
     keyboard: keyboard_panel::KeyboardPanel,
@@ -279,7 +295,9 @@ pub struct AppView {
     control_sliders: std::collections::HashMap<String, Entity<SliderState>>,
     /// What a slider shows while it is being dragged, before the write lands.
     slider_live: std::collections::HashMap<String, f64>,
+    slider_page: (Option<(String, String)>, Option<String>),
     slider_seq: u64,
+    slider_waiting: Option<String>,
     stage_sliders: std::collections::HashMap<(usize, bool), Entity<SliderState>>,
     stage_unlinked: std::collections::HashSet<usize>,
     stage_inputs: std::collections::HashMap<(usize, bool), Entity<InputState>>,
@@ -365,6 +383,9 @@ impl AppView {
             devices: Devices::default(),
             presence_open: (None, None),
             hid_blocked: Vec::new(),
+            udev_outdated: false,
+            udev_prompt_dismissed: false,
+            udev_generation: 0,
             udev_fix: UdevFix::Idle,
             hid: None,
             plugins: crate::plugins::PluginManager::new(),
@@ -372,11 +393,19 @@ impl AppView {
             profile_editor: None,
             profile_overrides: Vec::new(),
             lent_to_game: Default::default(),
+            game_buttons: Default::default(),
+            profile_failed: Default::default(),
+            off_host: Default::default(),
+            units: Default::default(),
             focused_game: None,
             focus_gen: 0,
             profile_inflight: Vec::new(),
+            pointer_speed_inflight: Vec::new(),
             host_tries: Default::default(),
             profile_device: None,
+            profile_twin: None,
+            profile_receiver: false,
+            profile_units: Default::default(),
             toast: None,
             toast_seq: 0,
             rescue_hotkey_gen: 0,
@@ -386,6 +415,7 @@ impl AppView {
             device_image_imports: Default::default(),
             curve_editor: None,
             receiver: Default::default(),
+            light: Default::default(),
             travel: Default::default(),
             twins: Default::default(),
             keyboard: Default::default(),
@@ -449,6 +479,7 @@ impl AppView {
             vibrancy_slider: Some(vibrancy_slider),
             control_sliders: Default::default(),
             slider_live: Default::default(),
+            slider_page: Default::default(),
             stage_sliders: Default::default(),
             stage_unlinked: Default::default(),
             stage_inputs: Default::default(),
@@ -456,6 +487,7 @@ impl AppView {
             stage_seq: 0,
             stage_sent: 0,
             slider_seq: 0,
+            slider_waiting: None,
             _subscriptions: Vec::new(),
             _game_watcher: Some(game_watcher),
             _mouse_monitor: crate::active_mouse::Monitor::start().ok(),
@@ -481,6 +513,7 @@ impl AppView {
         view.watch_devices(cx);
         view.watch_battery(cx);
         view.watch_wakes(cx);
+        view.watch_charging(cx);
         view.refresh_macro_library(cx);
         cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
@@ -516,6 +549,7 @@ impl AppView {
         self.stage_inputs.clear();
         self.profile_name = None;
         self.receiver.colour = None;
+        self.light = Default::default();
         self.text_controls.colours.clear();
         self.macros.recorder = None;
         self.text_controls.listening.clear();
@@ -613,6 +647,7 @@ impl Default for AppView {
             settings_search: None,
             control_sliders: Default::default(),
             slider_live: Default::default(),
+            slider_page: Default::default(),
             stage_sliders: Default::default(),
             stage_unlinked: Default::default(),
             stage_inputs: Default::default(),
@@ -620,6 +655,7 @@ impl Default for AppView {
             stage_seq: 0,
             stage_sent: 0,
             slider_seq: 0,
+            slider_waiting: None,
             sidebar_collapsed: false,
             settings: Settings::default(),
             games: Vec::new(),
@@ -629,6 +665,9 @@ impl Default for AppView {
             devices: Devices::default(),
             presence_open: (None, None),
             hid_blocked: Vec::new(),
+            udev_outdated: false,
+            udev_prompt_dismissed: false,
+            udev_generation: 0,
             udev_fix: UdevFix::Idle,
             hid: None,
             plugins: crate::plugins::PluginManager::new(),
@@ -636,11 +675,19 @@ impl Default for AppView {
             profile_editor: None,
             profile_overrides: Vec::new(),
             lent_to_game: Default::default(),
+            game_buttons: Default::default(),
+            profile_failed: Default::default(),
+            off_host: Default::default(),
+            units: Default::default(),
             focused_game: None,
             focus_gen: 0,
             profile_inflight: Vec::new(),
+            pointer_speed_inflight: Vec::new(),
             host_tries: Default::default(),
             profile_device: None,
+            profile_twin: None,
+            profile_receiver: false,
+            profile_units: Default::default(),
             toast: None,
             toast_seq: 0,
             rescue_hotkey_gen: 0,
@@ -650,6 +697,7 @@ impl Default for AppView {
             device_image_imports: Default::default(),
             curve_editor: None,
             receiver: Default::default(),
+            light: Default::default(),
             travel: Default::default(),
             twins: Default::default(),
             keyboard: Default::default(),
@@ -977,6 +1025,9 @@ impl AppView {
     pub fn set_page(&mut self, page: Page, cx: &mut Context<Self>) {
         let leaving_marketplace = self.page == Page::Plugins && page != Page::Plugins;
         self.page = page;
+        if matches!(page, Page::Games | Page::Plugins | Page::UsbMap | Page::Supported) {
+            self.close_device();
+        }
         if leaving_marketplace {
             self.theme_studio = None;
             if self.marketplace_preview.take().is_some() {
@@ -1006,7 +1057,7 @@ impl AppView {
             self.plugins.set_device_visibility(&old_pid, None);
         }
         self.page = Page::Overview;
-        self.devices.open = None;
+        self.close_device();
         self.goxlr_device = None;
         self.plugins.set_device_visibility(&plugin_id, Some(&device_id));
         self.plugin_device_open = Some((plugin_id, device_id));
@@ -1058,6 +1109,7 @@ impl AppView {
     /// Opens a specific plugin's configuration page on the Marketplace tab.
     pub fn open_plugin(&mut self, id: &str, cx: &mut Context<Self>) {
         self.page = Page::Plugins;
+        self.close_device();
         self.marketplace_tab = plugins_page::MarketplaceTab::Plugins;
         self.plugin_open = Some(id.to_string());
         cx.notify();
@@ -1306,12 +1358,8 @@ impl AppView {
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.page == Page::Games && self.profile_editor.is_some() {
-            if let Some(target) = self.profile_target() {
-                self.devices.selected = target;
-            }
-            if matches!(self.devices.tab, DeviceTab::Overview | DeviceTab::Profiles) {
-                self.devices.tab = DeviceTab::Performance;
-            }
+            self.follow_profile_target();
+            self.leave_missing_tab();
         }
         let goxlr_on = self.settings.is_plugin_enabled(crate::plugins::PLUGIN_ID_GOXLR);
         if !goxlr_on {
@@ -1348,6 +1396,7 @@ impl Render for AppView {
         self.ensure_device_name_editor(window, cx);
         self.ensure_curve_editor(window, cx);
         self.ensure_receiver_panel(window, cx);
+        self.ensure_light_panel(window, cx);
         self.ensure_keyboard_colour(window, cx);
         self.ensure_key_paint_picker(window, cx);
         self.ensure_keycode_input(window, cx);
@@ -1381,6 +1430,7 @@ impl Render for AppView {
         let crash_notice = self.render_crash_notice(cx);
         let confirm = self.render_confirm(cx);
         let app_picker = self.render_app_picker(window, cx);
+        let udev_prompt = self.render_udev_prompt(cx);
         let sidebar_w = if self.sidebar_collapsed {
             SIDEBAR_COLLAPSED_W
         } else {
@@ -1455,6 +1505,7 @@ impl Render for AppView {
         )
         .children(crash_notice)
         .children(app_picker)
+        .children(udev_prompt)
         // Last, so a message is never drawn underneath the page.
         .children(toast)
         .children(confirm)

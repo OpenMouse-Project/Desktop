@@ -383,7 +383,34 @@ type X11Driver = {
   editX11?: (apply: (state: X11DpiState) => Promise<void>) => Promise<void>;
   writeX11Dpi?: () => Promise<void>;
   lastStatus?: Record<string, unknown> | null;
+  x3Active?: boolean;
+  paw3395Active?: boolean;
+  x11DpiMax?: number;
+  applyX3?: (change: (settings: X3Settings) => void) => Promise<void>;
 };
+
+interface X3Settings {
+  dpiStages: number[];
+  activeStage: number;
+  angleSnap: boolean;
+  ripple: boolean;
+  motionSync: boolean;
+}
+
+async function applyX3DpiEdits(x3: X11Driver, edits: X11DpiEdits): Promise<X11DpiEdits | null> {
+  if (typeof x3.applyX3 !== "function") return null;
+  await x3.applyX3((settings) => {
+    const values = Object.entries(edits.stageValues ?? {}).map(([index, value]) => [Number(index), value] as const);
+    const missing = [...values.map(([index]) => index), edits.activeStage ?? 0].find((index) => settings.dpiStages[index] === undefined);
+    if (missing !== undefined) throw new Error(`This mouse has no DPI stage ${missing + 1}.`);
+    for (const [index, value] of values) settings.dpiStages[index] = value;
+    settings.activeStage = edits.activeStage ?? settings.activeStage;
+    settings.angleSnap = edits.angleSnap ?? settings.angleSnap;
+    settings.ripple = edits.rippleControl ?? settings.ripple;
+    settings.motionSync = edits.motionSync ?? settings.motionSync;
+  });
+  return edits;
+}
 
 interface X11DpiState {
   stages?: number[];
@@ -427,7 +454,8 @@ export function applyX11DpiEdits(info: HidInterfaceInfo, edits: X11DpiEdits): Pr
   return withClient(info, "applyX11DpiEdits", async (client) => {
     if (!readsX11Configuration(info, client as unknown as SupportedClient)) return null;
     const x11 = client as unknown as X11Driver;
-    if (typeof x11.editX11 !== "function" || typeof x11.writeX11Dpi !== "function") return null;
+    if (x11.x3Active) return applyX3DpiEdits(x11, edits);
+    if (x11.paw3395Active || typeof x11.editX11 !== "function" || typeof x11.writeX11Dpi !== "function") return null;
     const writeX11Dpi = x11.writeX11Dpi;
     const applied: X11DpiEdits = {};
     await x11.editX11(async (state) => {
@@ -443,7 +471,7 @@ export function applyX11DpiEdits(info: HidInterfaceInfo, edits: X11DpiEdits): Pr
         for (const [index, value] of Object.entries(edits.stageValues)) {
           const hw = hardware[Number(index)];
           if (hw === undefined) throw new Error(`This mouse has no DPI stage ${Number(index) + 1}.`);
-          const snapped = nearestX11Dpi(value);
+          const snapped = nearestX11Dpi(Math.min(value, x11.x11DpiMax ?? value));
           state.stages[hw] = snapped;
           applied.stageValues[Number(index)] = snapped;
         }

@@ -46,7 +46,10 @@ pub fn choose_obs_device(
 ) -> Option<usize> {
     let ready = |wanted: Option<&str>| tiles.iter().position(|(key, ready)| *ready && Some(*key) == wanted);
     if follows {
-        ready(active)
+        match active {
+            Some(active_key) => crate::active_mouse::pick_active(tiles, active_key),
+            None => None,
+        }
     } else {
         ready(open).or_else(|| tiles.iter().position(|(_, ready)| *ready))
     }

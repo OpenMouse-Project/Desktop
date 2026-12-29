@@ -63,13 +63,35 @@ impl AppView {
         self.devices.error = None;
         cx.notify();
         let service = self.hid_service();
+        let udev_generation = self.udev_generation;
         cx.spawn(async move |view, cx| {
-            let blocked = crate::hid_access::blocked_devices();
-            let _ = view.update(cx, |v: &mut Self, _| {
+            let (blocked, outdated) = cx
+                .background_executor()
+                .spawn(async {
+                    (
+                        crate::hid_access::blocked_devices(),
+                        crate::hid_access::rule_needs_update(),
+                    )
+                })
+                .await;
+            let _ = view.update(cx, |v: &mut Self, cx| {
+                if v.udev_generation != udev_generation {
+                    return;
+                }
+                let newly_blocked =
+                    !blocked.is_empty() && blocked.iter().any(|b| !v.hid_blocked.contains(b));
                 v.hid_blocked = blocked;
-                if v.hid_blocked.is_empty() && matches!(v.udev_fix, UdevFix::Failed { .. }) {
+                v.udev_outdated = outdated;
+                if newly_blocked {
+                    v.udev_prompt_dismissed = false;
+                }
+                if v.hid_blocked.is_empty()
+                    && !v.udev_outdated
+                    && matches!(v.udev_fix, UdevFix::Failed { .. })
+                {
                     v.udev_fix = UdevFix::Idle;
                 }
+                cx.notify();
             });
             let listed = service.list_candidates().await;
             let candidates = match listed {
@@ -111,6 +133,9 @@ impl AppView {
                 let refreshed = v.follow_wired_twin(cx);
                 v.recheck_battery(&before, &after, refreshed.as_deref());
                 v.close_unplugged_page(&old, cx);
+                for tile in &old {
+                    crate::macro_runner::triggers::mouse_left(&tile.key);
+                }
                 cx.notify();
                 if std::mem::take(&mut v.devices.rescan) {
                     v.scan_devices(cx);
@@ -139,6 +164,9 @@ impl AppView {
             }
             let _ = view.update(cx, |v: &mut Self, cx| {
                 v.reconnect(cx);
+                if let Some(key) = v.idle_profile_mouse().filter(|_| v.devices.open.is_some()) {
+                    v.connect_tile(&key, false, cx);
+                }
                 if let Some(key) = v.devices.wake_connect.take() {
                     let waiting = v.devices.tiles.iter().any(|t| t.key == key && !matches!(t.status, TileStatus::Connected(_) | TileStatus::Connecting));
                     if waiting {
@@ -205,8 +233,7 @@ impl AppView {
     fn close_unplugged_page(&mut self, gone: &[Tile], cx: &mut Context<Self>) {
         let Some(open) = self.devices.open.as_deref() else { return };
         let Some(name) = gone.iter().find(|t| t.key == open).map(|t| t.name.clone()) else { return };
-        self.devices.open = None;
-        self.devices.staged = Staged::default();
+        self.close_device();
         self.show_toast(crate::i18n::tf("{name} was disconnected.", &[("name", &name)]), false, cx);
     }
 
@@ -249,6 +276,8 @@ impl AppView {
             return;
         };
         let key = key.to_string();
+        let side = super::button_map::side_view(&path);
+        let top = path.clone();
         let _ = view.update(cx, |v: &mut Self, cx| {
             let custom = v
                 .settings
@@ -257,10 +286,21 @@ impl AppView {
                 .and_then(|o| o.image_path.as_ref())
                 .is_some_and(|p| std::path::Path::new(p).is_file());
             if let Some(tile) = v.devices.tiles.iter_mut().find(|t| t.key == key) {
+                if tile.stock_art.as_ref() != Some(&path) {
+                    tile.side_art = None;
+                }
                 tile.stock_art = Some(path.clone());
                 if !custom {
                     tile.art = Some(LoadedArt { path, placement });
                 }
+                cx.notify();
+            }
+        });
+        let Some(side) = side else { return };
+        let Some(path) = cx.background_executor().spawn(async move { side.fetch() }).await else { return };
+        let _ = view.update(cx, |v: &mut Self, cx| {
+            if let Some(tile) = v.devices.tiles.iter_mut().find(|t| t.key == key && t.stock_art.as_ref() == Some(&top)) {
+                tile.side_art = Some(path);
                 cx.notify();
             }
         });
@@ -302,12 +342,7 @@ impl AppView {
                             v.devices.retrying_sleep.remove(&key);
                             let custom_name = v.settings.device_overrides.get(&key).and_then(|o| o.name.clone());
                             let Some(tile) = v.devices.tiles.iter_mut().find(|t| t.key == key) else { return };
-                            if let Some(name) = device
-                                .status
-                                .get("name")
-                                .and_then(|n| n.as_str())
-                                .filter(|n| !n.is_empty() && *n != tile.default_name)
-                            {
+                            if let Some(name) = super::reconnect::changed_name(&device.status, &tile.default_name) {
                                 tile.default_name = name.to_string();
                                 tile.name = custom_name.unwrap_or_else(|| name.to_string());
                                 new_name = Some(tile.default_name.clone());
@@ -357,14 +392,31 @@ impl AppView {
     }
 
     fn retry_receiver(&mut self, key: String, cx: &mut Context<Self>) {
+        enum Retry { Stop, Wait, Probe }
         let service = self.hid_service();
         cx.spawn(async move |view, cx| {
             let executor = cx.background_executor().clone();
             loop {
                 crate::activity::ACTIVITY.sleep(&executor, Duration::from_secs(5), Duration::from_secs(15)).await;
-                let still = view.update(cx, |v: &mut Self, _| v.devices.ignored_keys.contains(&key));
-                if !matches!(still, Ok(true)) {
-                    return;
+                let state = view.update(cx, |v: &mut Self, _| {
+                    if !v.devices.ignored_keys.contains(&key) {
+                        return Retry::Stop;
+                    }
+                    let tiles: Vec<(&str, bool, bool)> = v
+                        .devices
+                        .tiles
+                        .iter()
+                        .map(|t| (t.key.as_str(), t.keyboard, matches!(t.status, TileStatus::Connected(_))))
+                        .collect();
+                    if should_wait_receiver_retry(&key, &tiles) {
+                        return Retry::Wait;
+                    }
+                    Retry::Probe
+                });
+                match state {
+                    Ok(Retry::Probe) => {}
+                    Ok(Retry::Wait) => continue,
+                    _ => return,
                 }
                 match service.connect(&key).await {
                     Ok(Ok(_)) => {
@@ -416,6 +468,63 @@ impl AppView {
             .unwrap_or_else(|| self.devices.selected.min(self.devices.tiles.len().saturating_sub(1)));
     }
 
+    fn leave_applied(&mut self) {
+        for edit in &mut self.devices.queued {
+            if let Queued::Apply { left, .. } = edit {
+                *left = true;
+            }
+        }
+    }
+
+    pub(super) fn close_device(&mut self) {
+        self.leave_applied();
+        self.devices.open = None;
+        self.devices.write_error = None;
+        self.drop_unsaved();
+    }
+
+    pub(super) fn drop_unsaved(&mut self) {
+        if self.devices.open.is_none() {
+            self.devices.staged = Staged::default();
+        }
+    }
+
+    pub(super) fn revert_staged(&mut self) {
+        self.devices.staged = Staged::default();
+        self.devices.queued.retain(|edit| !matches!(edit, Queued::Apply { left: false, .. }));
+        self.devices.write_error = None;
+    }
+
+    fn drop_repeated_apply(&mut self, written: &str, values: &Staged, lighting: &Option<serde_json::Value>) {
+        let next = self.devices.queued.first();
+        if matches!(next, Some(Queued::Apply { key, staged, light, left: true }) if key == written && staged == values && light == lighting) {
+            self.devices.queued.remove(0);
+        }
+    }
+
+    pub(super) fn relinked_dpi(&self, x: f64, y: f64) -> Option<f64> {
+        let x = self.unsaved_dpi().0.unwrap_or(x);
+        let waiting = self.devices.dpi_pending_y.filter(|_| self.editing_profile().is_none());
+        ((waiting.unwrap_or(y) - x).abs() > 0.5).then_some(x)
+    }
+
+    pub(super) fn page_error(&self) -> Option<&String> {
+        self.devices.write_error.as_ref().filter(|_| self.editing_profile().is_none())
+    }
+
+    pub(super) fn unsaved_dpi(&self) -> (Option<f64>, Option<f64>) {
+        if self.editing_profile().is_some() {
+            return (None, None);
+        }
+        let devices = &self.devices;
+        (devices.dpi_pending.or(devices.staged.dpi), devices.dpi_pending_y.or(devices.staged.dpi_y))
+    }
+
+    fn splits_axes(&self) -> bool {
+        let tile = self.devices.tiles.get(self.devices.selected);
+        self.devices.unlinked_axes && matches!(tile.map(|t| &t.status), Some(TileStatus::Connected(r)) if r.separate_axes)
+    }
+
     /// Opens a device's settings page, connecting it first if needed.
     pub(super) fn open_device(&mut self, key: &str, cx: &mut Context<Self>) {
         let Some(index) = self.devices.tiles.iter().position(|t| t.key == key) else { return };
@@ -424,6 +533,7 @@ impl AppView {
         }
         self.remember_device(key);
         self.twins.clear_pair_unless(key);
+        self.leave_applied();
         self.devices.open = Some(key.to_string());
         self.goxlr_device = None;
         self.devices.selected = index;
@@ -447,7 +557,7 @@ impl AppView {
         self.macros.reset();
         self.devices.onboard = None;
         self.devices.write_error = None;
-        self.devices.queued.retain(Queued::is_rescue);
+        self.devices.queued.retain(|edit| edit.is_rescue() || matches!(edit, Queued::Apply { left: true, .. }));
         if matches!(
             self.devices.tiles[index].status,
             TileStatus::Idle | TileStatus::Failed(_)
@@ -544,7 +654,7 @@ impl AppView {
                 draft.set_lod(lod);
             }
         }
-        if into_profile && matches!(action, "dpi" | "pollingRate" | "liftOff") {
+        if into_profile && selected && matches!(action, "dpi" | "pollingRate" | "liftOff") {
             self.load_onboard_profiles(cx);
         }
     }
@@ -575,7 +685,8 @@ impl AppView {
                     return;
                 }
                 match result {
-                    Ok(Ok(list)) => {
+                    Ok(Ok(mut list)) => {
+                        v.show_own_buttons(&key, &mut list);
                         v.devices.onboard = Some(list);
                         v.devices.onboard_key = Some(key.clone());
                         if v.stage_seq == v.stage_sent && v.devices.writing.as_deref() != Some("stages") {
@@ -630,7 +741,11 @@ impl AppView {
                         }
                         if !matches!(action, "enable" | "rename") {
                             v.remember_host(&key, "mode", &applied);
-                            v.sync_game_macros(cx);
+                            if action == "mode" {
+                                v.sync_running_profiles(cx);
+                            } else {
+                                v.sync_game_macros(cx);
+                            }
                         }
                         if action == "stages" {
                             v.saved("DPI stages", cx);
@@ -682,10 +797,14 @@ impl AppView {
             return;
         }
         if let Some((gid, dev)) = self.editing_profile() {
+            let had_macro = self.macro_behind(&gid, &dev, &id);
             self.edit_profile(
                 &gid,
                 &dev,
                 |p| {
+                    if let Some(control) = had_macro {
+                        p.button_macros.remove(&control);
+                    }
                     // Writing a `mag.<field>.both` override supersedes per-button overrides for that field.
                     if let Some(prefix) = id.strip_suffix(".both") {
                         if prefix.starts_with("mag.") {
@@ -697,6 +816,10 @@ impl AppView {
                 },
                 cx,
             );
+            if let Some(control) = had_macro {
+                self.library().set_used(&format!("{gid}/{dev}/{control}"), None);
+                self.sync_running_profiles(cx);
+            }
             return;
         }
         if id.starts_with("perf.") && self.blocked_by_profile(cx) {
@@ -705,6 +828,12 @@ impl AppView {
         if !self.ask_before_control(&id, &value, cx) {
             self.write_control(id, value, cx);
         }
+    }
+
+    pub(super) fn macro_behind(&self, game: &str, device: &str, id: &str) -> Option<u16> {
+        let row = id.strip_prefix(super::controls::BUTTON_ID)?.parse().ok()?;
+        let control = self.stored_buttons(device).control(row)?;
+        self.profile_for(game, device)?.button_macros.contains_key(&control).then_some(control)
     }
 
     /// [`Self::set_control`] once nothing stands in the way.
@@ -898,6 +1027,13 @@ impl AppView {
         Some(picked.and_then(|z| r.tabs.lighting_zones.iter().find(|l| l.zone.as_ref() == Some(&z)).cloned()).unwrap_or(first))
     }
 
+    pub(super) fn light_edit(&self, spec: &crate::hid::LightingSpec) -> LightEdit {
+        match self.editing_profile() {
+            Some((game, device)) => self.profile_light_edit(&game, &device, spec),
+            None => self.devices.staged.light.clone(),
+        }
+    }
+
     /// The lighting as it would be written now: staged fields over the device's.
     pub(super) fn effective_lighting(&self, spec: &crate::hid::LightingSpec) -> serde_json::Value {
         let e = &self.devices.staged.light;
@@ -1003,16 +1139,27 @@ impl AppView {
     /// what the mouse confirmed. Stops at the first failure and keeps the rest
     /// staged so nothing is silently dropped.
     pub(super) fn apply_staged(&mut self, cx: &mut Context<Self>) {
-        if self.devices.staged.is_empty() {
+        self.write_staged(self.devices.staged.clone(), self.staged_lighting(), cx);
+    }
+
+    fn staged_lighting(&self) -> Option<serde_json::Value> {
+        if self.devices.staged.light == LightEdit::default() {
+            return None;
+        }
+        let TileStatus::Connected(r) = &self.devices.tiles.get(self.devices.selected)?.status else { return None };
+        self.light_spec(r).map(|spec| self.effective_lighting(&spec))
+    }
+
+    pub(super) fn write_staged(&mut self, staged: Staged, light: Option<serde_json::Value>, cx: &mut Context<Self>) {
+        if staged.is_empty() {
             return;
         }
         let Some(tile) = self.devices.tiles.get(self.devices.selected) else { return };
         let (key, brand) = (tile.key.clone(), tile.brand.clone());
         if self.devices.writing.is_some() {
-            self.queue(Queued::Apply { key });
+            self.queue(Queued::Apply { key, staged, light, left: false });
             return;
         }
-        let staged = self.devices.staged.clone();
         let mut jobs: Vec<(&'static str, serde_json::Value)> = Vec::new();
         if staged.dpi.is_some() || staged.dpi_y.is_some() {
             let current_x = match self.devices.tiles.get(self.devices.selected).map(|t| &t.status) {
@@ -1034,16 +1181,7 @@ impl AppView {
         if let Some(v) = staged.surface.clone() {
             jobs.push(("surface", serde_json::json!(v)));
         }
-        let light_job = if staged.light == LightEdit::default() {
-            None
-        } else {
-            match &self.devices.tiles.get(self.devices.selected).map(|t| &t.status) {
-                Some(TileStatus::Connected(r)) => self.light_spec(r).map(|spec| self.effective_lighting(&spec)),
-                _ => None,
-            }
-        };
-        let light_zone = self.light_zone();
-        if let Some(value) = light_job {
+        if let Some(value) = light.clone() {
             jobs.push(("lighting", value));
         }
         self.devices.writing = Some("apply".into());
@@ -1082,16 +1220,16 @@ impl AppView {
             let _ = view.update(cx, |v: &mut Self, cx| {
                 v.devices.writing = None;
                 if v.selected_key().as_deref() == Some(key.as_str()) {
-                    let s = &mut v.devices.staged;
-                    if done.dpi.is_some() && s.dpi == done.dpi { s.dpi = None; }
-                    if done.dpi_y.is_some() && s.dpi_y == done.dpi_y { s.dpi_y = None; }
-                    if done.polling.is_some() && s.polling == done.polling { s.polling = None; }
-                    if done.lod.is_some() && s.lod == done.lod { s.lod = None; }
-                    if done.surface.is_some() && s.surface == done.surface { s.surface = None; }
+                    v.devices.staged.clear_written(&done);
                     // A zone switched mid-write may hold an equal edit that was never sent.
-                    if done.light != LightEdit::default() && s.light == done.light && v.light_zone() == light_zone {
+                    let same_zone = light.as_ref().is_some_and(|light| light["zone"].as_str() == v.light_zone().as_deref());
+                    if same_zone && v.devices.staged.light == done.light {
                         v.devices.staged.light = LightEdit::default();
                     }
+                }
+                v.drop_unsaved();
+                if failure.is_none() {
+                    v.drop_repeated_apply(&key, &staged, &light);
                 }
                 match &failure {
                     Some(error) => v.write_failed(&key, error, cx),
@@ -1131,7 +1269,7 @@ impl AppView {
             return None;
         }
         let key = &self.devices.tiles.get(self.devices.selected)?.key;
-        self.profile_overrides.iter().find(|o| &o.device == key).map(|o| o.game_name.clone())
+        self.profile_overrides.iter().find(|o| &o.device == key && !o.buttons_only).map(|o| o.game_name.clone())
     }
 
     /// Refuses an edit with a note when [`Self::locked_game`] applies.
@@ -1148,8 +1286,8 @@ impl AppView {
     /// A DPI edit. Linked (the default) writes one number for both axes; with the
     /// axes unlinked, X and Y go together as a pair.
     pub(super) fn edit_dpi(&mut self, x: f64, y: Option<f64>, cx: &mut Context<Self>) {
+        let unlinked = self.splits_axes();
         if let Some((gid, dev)) = self.editing_profile() {
-            let unlinked = self.devices.unlinked_axes;
             self.edit_profile(
                 &gid,
                 &dev,
@@ -1164,7 +1302,6 @@ impl AppView {
         if self.blocked_by_profile(cx) {
             return;
         }
-        let unlinked = self.devices.unlinked_axes;
         if self.settings.instant_apply {
             let value = if unlinked { serde_json::json!({ "x": x, "y": y.unwrap_or(x) }) } else { serde_json::json!(x) };
             // Coalesce rapid DPI stepper / preset clicks into a single HID write
@@ -1256,6 +1393,7 @@ impl AppView {
         service.set_prefs(self.settings.link_left_right);
         let key = key.to_string();
         Some(cx.spawn(async move |view, cx| {
+            let read_since = std::time::Instant::now();
             let connected = service.connect(&key).await;
             let answered = matches!(connected, Ok(Ok(_)));
             let mut new_name = None;
@@ -1265,12 +1403,7 @@ impl AppView {
                 let Some(tile) = v.devices.tiles.iter_mut().find(|t| t.key == key) else { return };
                 match connected {
                     Ok(Ok(device)) => {
-                        if let Some(name) = device
-                            .status
-                            .get("name")
-                            .and_then(|n| n.as_str())
-                            .filter(|n| !n.is_empty() && *n != tile.default_name)
-                        {
+                        if let Some(name) = super::reconnect::changed_name(&device.status, &tile.default_name) {
                             tile.default_name = name.to_string();
                             tile.name = custom_name.unwrap_or_else(|| name.to_string());
                             new_name = Some(tile.default_name.clone());
@@ -1278,11 +1411,14 @@ impl AppView {
                         tile.brand = device.brand.clone();
                         tile.display_brand = device.display_brand.clone().filter(|b| !b.is_empty()).unwrap_or_else(|| device.brand.clone());
                         connected_now = Some(device.status.clone());
-                        let readout = DeviceReadout::from_status(
+                        let mut readout = DeviceReadout::from_status(
                             &device.status,
                             device.controls.clone(),
                             device.tabs.clone().unwrap_or_default(),
                         );
+                        if let TileStatus::Connected(shown) = &tile.status {
+                            readout.keep_newer_charge(shown, read_since);
+                        }
                         if let Some(note) = readout.status_banner_text() {
                             crate::logging::log(&format!(
                                 "[device] {} ({}) {} (settingsReady={}): {}",
@@ -1306,7 +1442,7 @@ impl AppView {
                             v.devices.tiles.retain(|t| t.key != key);
                             v.reselect(keep);
                             if v.devices.open.as_deref() == Some(key.as_str()) {
-                                v.devices.open = None;
+                                v.close_device();
                             }
                             v.refresh_presence(cx);
                             cx.notify();
@@ -1348,7 +1484,7 @@ impl AppView {
     }
 
     /// Every connected mouse with its readout, in list order. Keyboards are left
-    /// out: game profiles, presence and battery history are for mice.
+    /// out: game profiles and presence are for mice.
     pub(super) fn connected_devices(&self) -> Vec<(String, &DeviceReadout)> {
         self.devices
             .tiles
@@ -1360,6 +1496,40 @@ impl AppView {
             })
             .collect()
     }
+
+    /// Every connected device (mice and wireless keyboards) with its readout,
+    /// used by battery sampling, periodic refresh, and battery alerts.
+    pub(super) fn connected_battery_devices(&self) -> Vec<(String, &DeviceReadout)> {
+        self.devices
+            .tiles
+            .iter()
+            .filter_map(|t| match &t.status {
+                TileStatus::Connected(r) => Some((t.key.clone(), r)),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+/// A mouse sharing a receiver function with a connected keyboard must still be
+/// probed so it recovers when it wakes, and an independent second receiver of
+/// the same VID:PID must also keep probing. Wait only for a phantom mouse
+/// candidate on a keyboard function while another mouse of the same VID:PID
+/// already answers.
+///
+/// `tiles` is `(key, is_keyboard, is_connected)`.
+fn should_wait_receiver_retry(key: &str, tiles: &[(&str, bool, bool)]) -> bool {
+    let base = key.split(['#', '/']).next().unwrap_or(key);
+    let keyboard_key = format!("{key}/keyboard");
+    let has_keyboard_on_this_key = tiles
+        .iter()
+        .any(|&(k, keyboard, connected)| keyboard && connected && k == keyboard_key);
+    if !has_keyboard_on_this_key {
+        return false;
+    }
+    tiles.iter().any(|&(k, keyboard, connected)| {
+        !keyboard && connected && k != key && k.split(['#', '/']).next() == Some(base)
+    })
 }
 
 /// True when a write failed at the transport/open layer (timeout, USB
@@ -1436,7 +1606,27 @@ fn setting_name(action: &str) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{asleep, is_sleep_timeout_error, is_transport_failure, writes_into_profile};
+    use super::{
+        asleep, is_sleep_timeout_error, is_transport_failure, should_wait_receiver_retry, writes_into_profile,
+    };
+
+    #[test]
+    fn receiver_retry_waits_only_for_keyboard_function_with_sibling_mouse() {
+        // Multi-function receiver: keyboard on fam2, mouse already connected on fam1 -> wait.
+        let split = [
+            ("046d:c547#fam1", false, true),
+            ("046d:c547#fam2/keyboard", true, true),
+        ];
+        assert!(should_wait_receiver_retry("046d:c547#fam2", &split));
+
+        // Shared single-function receiver: keyboard connected, no sibling mouse -> keep probing.
+        let shared = [("046d:c547/keyboard", true, true)];
+        assert!(!should_wait_receiver_retry("046d:c547", &shared));
+
+        // Two independent receivers of the same VID:PID, no keyboard on the sleeping one -> keep probing.
+        let two_mice = [("046d:c547#fam1", false, true)];
+        assert!(!should_wait_receiver_retry("046d:c547#fam2", &two_mice));
+    }
 
     #[test]
     fn a_live_write_on_an_onboard_mouse_with_no_stored_profiles_is_not_a_profile_write() {
@@ -1477,5 +1667,147 @@ mod tests {
             "hidapi error: hid_write/WaitForSingleObject: (0x000003E5) Overlapped I/O operation is in progress."
         ));
         assert!(!is_transport_failure("HID++ 2.0 ERROR: value out of range"));
+    }
+
+    fn split_mouse(key: &str, separate: bool) -> super::Tile {
+        let mut tile = super::Tile::test_mouse(key, None);
+        let super::TileStatus::Connected(r) = &mut tile.status else { unreachable!() };
+        r.separate_axes = separate;
+        tile
+    }
+
+    #[test]
+    fn a_game_profile_leaves_out_what_is_unsaved_on_the_mouse_page() {
+        let mut view = super::AppView::new();
+        view.devices.tiles = vec![split_mouse("a", true)];
+        (view.devices.staged.dpi, view.devices.staged.dpi_y) = (Some(900.0), Some(1100.0));
+        view.devices.write_error = Some("no".into());
+        assert_eq!(view.unsaved_dpi(), (Some(900.0), Some(1100.0)));
+        assert!(view.page_error().is_some());
+        view.devices.dpi_pending = Some(950.0);
+        assert_eq!(view.unsaved_dpi(), (Some(950.0), Some(1100.0)));
+        view.page = super::Page::Games;
+        view.profile_editor = Some("one".into());
+        assert_eq!(view.unsaved_dpi(), (None, None));
+        assert!(view.page_error().is_none());
+    }
+
+    #[test]
+    fn only_a_mouse_with_two_axes_gets_a_separate_y() {
+        let mut view = super::AppView::new();
+        view.devices.tiles = vec![split_mouse("a", true), split_mouse("b", false)];
+        assert!(!view.splits_axes());
+        view.devices.unlinked_axes = true;
+        assert!(view.splits_axes());
+        view.devices.selected = 1;
+        assert!(!view.splits_axes());
+    }
+
+    #[test]
+    fn closing_a_mouse_drops_its_unsaved_changes() {
+        let mut view = super::AppView::new();
+        view.devices.open = Some("a".into());
+        view.devices.staged.polling = Some(500);
+        view.devices.write_error = Some("no".into());
+        view.close_device();
+        assert!(view.devices.open.is_none() && view.devices.staged.is_empty() && view.devices.write_error.is_none());
+    }
+
+    #[test]
+    fn only_applied_changes_are_still_written_after_closing_the_mouse() {
+        use super::{AppView, Queued, Tile};
+        let mut view = AppView::new();
+        view.devices.tiles = vec![Tile::test_mouse("a", None), Tile::test_mouse("b", None)];
+        view.devices.open = Some("a".into());
+        view.devices.staged.polling = Some(500);
+        let staged = view.devices.staged.clone();
+        let apply = |staged| Queued::Apply { key: "a".into(), staged, light: None, left: false };
+        view.queue(apply(staged.clone()));
+        view.devices.staged.polling = Some(1000);
+        view.drop_unsaved();
+        assert_eq!(view.devices.staged.polling, Some(1000));
+        view.revert_staged();
+        assert!(view.devices.queued.is_empty() && view.devices.staged.is_empty());
+        view.queue(apply(staged.clone()));
+        view.devices.staged.polling = Some(1000);
+        view.close_device();
+        assert!(view.devices.staged.is_empty());
+        assert!(matches!(view.devices.queued.as_slice(), [Queued::Apply { staged, left: true, .. }] if staged.polling == Some(500)));
+        view.devices.open = Some("a".into());
+        view.queue(apply(staged));
+        view.revert_staged();
+        assert!(matches!(view.devices.queued.as_slice(), [Queued::Apply { left: true, .. }]));
+    }
+
+    #[test]
+    fn a_failed_write_only_drops_what_waits_for_its_own_mouse() {
+        use super::{AppView, Queued, Staged};
+        let mut view = AppView::new();
+        for key in ["a", "b"] {
+            let staged = Staged { polling: Some(500), ..Staged::default() };
+            view.queue(Queued::Apply { key: key.into(), staged, light: None, left: true });
+        }
+        view.drop_waiting("b");
+        assert!(matches!(view.devices.queued.as_slice(), [Queued::Apply { key, .. }] if key == "a"));
+    }
+
+    #[test]
+    fn applying_twice_writes_once() {
+        use super::{AppView, Queued, Staged};
+        let mut view = AppView::new();
+        let first = Staged { polling: Some(500), ..Staged::default() };
+        let newer = Staged { polling: Some(1000), ..Staged::default() };
+        let apply = |staged| Queued::Apply { key: "a".into(), staged, light: None, left: true };
+        for (staged, waiting) in [(first.clone(), 0), (newer, 1)] {
+            view.queue(apply(staged));
+            view.drop_repeated_apply("a", &first, &None);
+            assert_eq!(view.devices.queued.len(), waiting);
+        }
+        view.devices.queued.clear();
+        view.queue(Queued::Setting { key: "a".into(), action: "pollingRate", value: serde_json::json!(1000) });
+        view.queue(apply(first.clone()));
+        view.drop_repeated_apply("a", &first, &None);
+        assert_eq!(view.devices.queued.len(), 2);
+    }
+
+    #[test]
+    fn a_newer_sensitivity_keeps_both_axes_after_an_older_one_is_written() {
+        use super::Staged;
+        let pair = |x: f64, y: Option<f64>| Staged { dpi: Some(x), dpi_y: y, ..Staged::default() };
+        let done = pair(800.0, Some(1600.0));
+        for (x, y, left) in [(900.0, Some(1600.0), true), (800.0, None, true), (800.0, Some(1600.0), false)] {
+            let mut staged = pair(x, y);
+            staged.clear_written(&done);
+            assert_eq!(staged == pair(x, y), left);
+            assert_eq!(staged.is_empty(), !left);
+        }
+    }
+
+    #[test]
+    fn an_applied_colour_stays_on_its_zone() {
+        use super::{AppView, Tile, TileStatus};
+        let zone = |name: &str| -> crate::hid::LightingSpec { serde_json::from_value(serde_json::json!({ "zone": name, "mode": "static", "modes": [] })).unwrap() };
+        let mut view = AppView::new();
+        view.devices.tiles = vec![Tile::test_mouse("a", None)];
+        let TileStatus::Connected(r) = &mut view.devices.tiles[0].status else { unreachable!() };
+        r.tabs.lighting = Some(zone("logo"));
+        r.tabs.lighting_zones = vec![zone("logo"), zone("wheel")];
+        assert_eq!(view.staged_lighting(), None);
+        view.devices.light_zone = Some("logo".into());
+        view.devices.staged.light.color = Some("#ff0000".into());
+        let light = view.staged_lighting().unwrap();
+        assert_eq!((light["zone"].as_str(), light["color"].as_str()), (Some("logo"), Some("#ff0000")));
+    }
+
+    #[test]
+    fn linking_the_axes_replaces_a_y_value_that_is_not_written_yet() {
+        let mut view = super::AppView::new();
+        assert_eq!(view.relinked_dpi(800.0, 800.0), None);
+        assert_eq!(view.relinked_dpi(800.0, 1600.0), Some(800.0));
+        view.devices.dpi_pending = Some(800.0);
+        view.devices.dpi_pending_y = Some(1600.0);
+        assert_eq!(view.relinked_dpi(800.0, 800.0), Some(800.0));
+        view.devices.dpi_pending = Some(1200.0);
+        assert_eq!(view.relinked_dpi(800.0, 800.0), Some(1200.0));
     }
 }

@@ -110,6 +110,10 @@ struct StoredSettings {
     /// in `src/lib/update-check.ts`).
     #[serde(default)]
     last_notified_update_version: Option<String>,
+    /// User dismissed the one-time prompt to update an older mouse-only Linux
+    /// udev rule when no device is currently blocked.
+    #[serde(default)]
+    udev_update_dismissed: bool,
     /// The "Link left & right" toggle, shared by every device that has one;
     /// `None` until it is first touched (devices then start linked when their
     /// two sides already match).
@@ -157,6 +161,8 @@ struct StoredSettings {
     /// Percentage at or below which a low-battery alert fires.
     #[serde(default = "default_low_battery_threshold")]
     low_battery_threshold: u8,
+    #[serde(default)]
+    light_colors: Vec<String>,
     #[serde(default)]
     battery_autopilot_enabled: bool,
     #[serde(default = "default_autopilot_threshold")]
@@ -247,6 +253,7 @@ impl Default for StoredSettings {
             panel_blur: 0.0,
             dynamic_vibrancy: default_vibrancy(),
             last_notified_update_version: None,
+            udev_update_dismissed: false,
             link_left_right: None,
             last_device: None,
             known_devices: BTreeMap::new(),
@@ -265,6 +272,7 @@ impl Default for StoredSettings {
             low_battery_alert: true,
             full_charge_alert: true,
             low_battery_threshold: default_low_battery_threshold(),
+            light_colors: Vec::new(),
             battery_autopilot_enabled: false,
             autopilot_low_battery_threshold: default_autopilot_threshold(),
             autopilot_saver_polling_hz: default_autopilot_saver_hz(),
@@ -310,6 +318,7 @@ pub struct Settings {
     pub panel_blur: f32,
     pub dynamic_vibrancy: f32,
     pub last_notified_update_version: Option<String>,
+    pub udev_update_dismissed: bool,
     pub link_left_right: Option<bool>,
     pub last_device: Option<String>,
     pub known_devices: BTreeMap<String, KnownDevice>,
@@ -328,6 +337,7 @@ pub struct Settings {
     pub low_battery_alert: bool,
     pub full_charge_alert: bool,
     pub low_battery_threshold: u8,
+    pub light_colors: Vec<String>,
     pub battery_autopilot_enabled: bool,
     pub autopilot_low_battery_threshold: u8,
     pub autopilot_saver_polling_hz: u32,
@@ -429,6 +439,7 @@ impl Settings {
             panel_blur: stored.panel_blur.clamp(0.0, MAX_BLUR),
             dynamic_vibrancy: stored.dynamic_vibrancy.clamp(0.0, MAX_VIBRANCY),
             last_notified_update_version: stored.last_notified_update_version,
+            udev_update_dismissed: stored.udev_update_dismissed,
             link_left_right: stored.link_left_right,
             last_device: stored.last_device,
             known_devices: stored.known_devices,
@@ -447,6 +458,7 @@ impl Settings {
             low_battery_alert: stored.low_battery_alert,
             full_charge_alert: stored.full_charge_alert,
             low_battery_threshold: stored.low_battery_threshold.clamp(5, 50),
+            light_colors: stored.light_colors.iter().filter_map(|color| crate::lights::parse_hex(color)).map(crate::lights::hex).collect(),
             battery_autopilot_enabled: stored.battery_autopilot_enabled,
             autopilot_low_battery_threshold: stored.autopilot_low_battery_threshold.clamp(10, 40),
             autopilot_saver_polling_hz: stored.autopilot_saver_polling_hz.clamp(125, 1000),
@@ -497,6 +509,7 @@ impl Settings {
             panel_blur: self.panel_blur,
             dynamic_vibrancy: self.dynamic_vibrancy,
             last_notified_update_version: self.last_notified_update_version.clone(),
+            udev_update_dismissed: self.udev_update_dismissed,
             link_left_right: self.link_left_right,
             last_device: self.last_device.clone(),
             known_devices: self.known_devices.clone(),
@@ -515,6 +528,7 @@ impl Settings {
             low_battery_alert: self.low_battery_alert,
             full_charge_alert: self.full_charge_alert,
             low_battery_threshold: self.low_battery_threshold,
+            light_colors: self.light_colors.clone(),
             battery_autopilot_enabled: self.battery_autopilot_enabled,
             autopilot_low_battery_threshold: self.autopilot_low_battery_threshold,
             autopilot_saver_polling_hz: self.autopilot_saver_polling_hz,

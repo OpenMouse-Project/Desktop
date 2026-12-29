@@ -206,9 +206,11 @@ impl DeviceArt {
             // fall back to img.openmouse.app if an unlisted override appears.
             let download_url: std::borrow::Cow<'_, str> = if url.starts_with("/devices/") {
                 if let Some(bytes) = bundled_device_art(filename) {
-                    if std::fs::write(&target, bytes).is_ok() {
+                    let tmp = dir.join(format!("{filename}.part"));
+                    if std::fs::write(&tmp, bytes).is_ok() && std::fs::rename(&tmp, &target).is_ok() {
                         return Some((target, filename));
                     }
+                    let _ = std::fs::remove_file(&tmp);
                 }
                 let rel = std::path::Path::new(url.trim_start_matches('/'));
                 if rel.components().all(|c| matches!(c, std::path::Component::Normal(_))) {
@@ -272,10 +274,12 @@ fn is_valid_image(path: &std::path::Path) -> bool {
 
 /// Embedded device illustrations for `LOCAL_OVERRIDES` entries in
 /// `device-images.ts` that are not yet hosted on `img.openmouse.app`.
-fn bundled_device_art(filename: &str) -> Option<&'static [u8]> {
+pub(crate) fn bundled_device_art(filename: &str) -> Option<&'static [u8]> {
     match filename {
         "attackshark-x11.png" => Some(include_bytes!("../../public/devices/attackshark-x11.png")),
         "keychron-nape-pro.png" => Some(include_bytes!("../../public/devices/keychron-nape-pro.png")),
+        "logitech-g502-x-plus-side.png" => Some(include_bytes!("../../public/devices/logitech-g502-x-plus-side.png")),
+        "logitech-g502-x-side.png" => Some(include_bytes!("../../public/devices/logitech-g502-x-side.png")),
         "logitech-mx-master-4.png" => Some(include_bytes!("../../public/devices/logitech-mx-master-4.png")),
         "mchose-ace68-v2.png" => Some(include_bytes!("../../public/devices/mchose-ace68-v2.png")),
         "pulsar-pro-dongle.png" => Some(include_bytes!("../../public/devices/pulsar-pro-dongle.png")),
@@ -326,6 +330,8 @@ pub struct Controls {
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct OnboardProfiles {
     pub profiles: Vec<OnboardProfile>,
+    #[serde(rename = "unitId", default)]
+    pub unit_id: Option<String>,
     #[serde(default)]
     pub actions: Vec<String>,
     /// Everything a button can be set to (actions, shortcuts, media keys), in
@@ -374,6 +380,8 @@ pub struct OnboardProfile {
     pub dpi_stages: Vec<Value>,
     #[serde(rename = "defaultDpiIndex", default)]
     pub default_dpi_index: Option<u32>,
+    #[serde(rename = "dpiIndex", default)]
+    pub dpi_index: Option<u32>,
     #[serde(rename = "reportRateWireless", default)]
     pub report_rate_wireless: Option<u32>,
     #[serde(rename = "reportRateWired", default)]
@@ -676,6 +684,10 @@ impl HidService {
 
     pub fn takeover_drain(&self, key: &str) -> oneshot::Receiver<Result<Vec<TakeoverEvent>, String>> {
         self.call("takeoverDrain", Some(key.to_string()), |json| serde_json::from_str(&json).map_err(|e| e.to_string()))
+    }
+
+    pub fn takeover_woke(&self, key: &str) {
+        drop(self.call("takeoverWoke", Some(key.to_string()), |_| Ok(())));
     }
 
     pub fn takeover_stop(&self, key: &str, restore: Option<&str>) -> oneshot::Receiver<Result<(), String>> {
@@ -1033,7 +1045,7 @@ fn install_host<'js>(
         "hidSendReport",
         Function::new(
             ctx.clone(),
-            Async(move |ctx: Ctx<'js>, vendor_id: u16, product_id: u16, report_id: u8, data: TypedArray<'js, u8>| {
+            Async(move |ctx: Ctx<'js>, key: String, vendor_id: u16, product_id: u16, report_id: u8, data: TypedArray<'js, u8>| {
                 // SAFETY: immediately copied into an owned Vec before any JS runs.
                 let bytes = unsafe { data.as_bytes() }.map(|s| s.to_vec()).unwrap_or_default();
                 let registry = bin_reg.clone();
@@ -1041,7 +1053,7 @@ fn install_host<'js>(
                 async move {
                     let (done, wait) = oneshot::channel();
                     let _ = io_jobs.send(Box::new(move || {
-                        let _ = done.send(core::hid_send_report(&registry, vendor_id, product_id, report_id, bytes));
+                        let _ = done.send(core::hid_send_report(&registry, &key, vendor_id, product_id, report_id, bytes));
                     }));
                     match wait.await {
                         Ok(Ok(())) => Ok(()),
@@ -1058,7 +1070,7 @@ fn install_host<'js>(
         "hidSendFeatureReport",
         Function::new(
             ctx.clone(),
-            Async(move |ctx: Ctx<'js>, vendor_id: u16, product_id: u16, report_id: u8, data: TypedArray<'js, u8>| {
+            Async(move |ctx: Ctx<'js>, key: String, vendor_id: u16, product_id: u16, report_id: u8, data: TypedArray<'js, u8>| {
                 // SAFETY: immediately copied into an owned Vec before any JS runs.
                 let bytes = unsafe { data.as_bytes() }.map(|s| s.to_vec()).unwrap_or_default();
                 let registry = bin_reg.clone();
@@ -1066,7 +1078,7 @@ fn install_host<'js>(
                 async move {
                     let (done, wait) = oneshot::channel();
                     let _ = io_jobs.send(Box::new(move || {
-                        let _ = done.send(core::hid_send_feature_report(&registry, vendor_id, product_id, report_id, bytes));
+                        let _ = done.send(core::hid_send_feature_report(&registry, &key, vendor_id, product_id, report_id, bytes));
                     }));
                     match wait.await {
                         Ok(Ok(())) => Ok(()),
@@ -1083,13 +1095,13 @@ fn install_host<'js>(
         "hidGetFeatureReport",
         Function::new(
             ctx.clone(),
-            Async(move |ctx: Ctx<'js>, vendor_id: u16, product_id: u16, report_id: u8, length: usize| {
+            Async(move |ctx: Ctx<'js>, key: String, vendor_id: u16, product_id: u16, report_id: u8, length: usize| {
                 let registry = bin_reg.clone();
                 let io_jobs = bin_io.clone();
                 async move {
                     let (done, wait) = oneshot::channel();
                     let _ = io_jobs.send(Box::new(move || {
-                        let _ = done.send(core::hid_get_feature_report(&registry, vendor_id, product_id, report_id, length));
+                        let _ = done.send(core::hid_get_feature_report(&registry, &key, vendor_id, product_id, report_id, length));
                     }));
                     match wait.await {
                         Ok(Ok(bytes)) => TypedArray::new(ctx.clone(), bytes),
@@ -1106,13 +1118,13 @@ fn install_host<'js>(
         "hidGetInputReport",
         Function::new(
             ctx.clone(),
-            Async(move |ctx: Ctx<'js>, vendor_id: u16, product_id: u16, report_id: u8, length: usize| {
+            Async(move |ctx: Ctx<'js>, key: String, vendor_id: u16, product_id: u16, report_id: u8, length: usize| {
                 let registry = bin_reg.clone();
                 let io_jobs = bin_io.clone();
                 async move {
                     let (done, wait) = oneshot::channel();
                     let _ = io_jobs.send(Box::new(move || {
-                        let _ = done.send(core::hid_get_input_report(&registry, vendor_id, product_id, report_id, length));
+                        let _ = done.send(core::hid_get_input_report(&registry, &key, vendor_id, product_id, report_id, length));
                     }));
                     match wait.await {
                         Ok(Ok(bytes)) => TypedArray::new(ctx.clone(), bytes),
@@ -1262,6 +1274,13 @@ fn dispatch(
             .ok_or_else(|| format!("{command}: missing `data`"))
     };
     let ids = || -> Result<(u16, u16), String> { Ok((num("vendorId")? as u16, num("productId")? as u16)) };
+    let group_key = || -> Result<String, String> {
+        if let Some(key) = args.get("key").and_then(Value::as_str) {
+            return Ok(key.to_string());
+        }
+        let (v, p) = ids()?;
+        Ok(format!("{v:04x}:{p:04x}"))
+    };
     let json = |v: &dyn erased::Ser| v.to_json();
 
     match command {
@@ -1272,7 +1291,7 @@ fn dispatch(
                 .map(|a| a.iter().filter_map(Value::as_u64).map(|v| v as u16).collect())
                 .unwrap_or_default();
             let listed = core::hid_list_interfaces(api, vendor_ids.clone())?;
-            let present: Vec<(u16, u16)> = listed.iter().map(|i| (i.vendor_id, i.product_id)).collect();
+            let present: Vec<String> = listed.iter().map(|i| i.key.clone()).collect();
             core::hid_prune_disconnected(registry, &vendor_ids, &present);
             json(&listed)
         }
@@ -1282,10 +1301,12 @@ fn dispatch(
         }
         "hid_open" => {
             let (v, p) = ids()?;
+            let key = group_key()?;
             core::hid_open(
                 sink.clone(),
                 api,
                 registry,
+                Some(key.as_str()),
                 v,
                 p,
                 opt("preferredUsagePage"),
@@ -1295,29 +1316,29 @@ fn dispatch(
         }
         "hid_close" => {
             let (v, p) = ids()?;
-            core::hid_close(registry, v, p)?;
+            core::hid_close(registry, &group_key()?, v, p)?;
             Ok(String::new())
         }
         "hid_send_report" => {
             let (v, p) = ids()?;
-            core::hid_send_report(registry, v, p, num("reportId")? as u8, bytes()?)?;
+            core::hid_send_report(registry, &group_key()?, v, p, num("reportId")? as u8, bytes()?)?;
             Ok(String::new())
         }
         "hid_send_feature_report" => {
             let (v, p) = ids()?;
-            core::hid_send_feature_report(registry, v, p, num("reportId")? as u8, bytes()?)?;
+            core::hid_send_feature_report(registry, &group_key()?, v, p, num("reportId")? as u8, bytes()?)?;
             Ok(String::new())
         }
         "hid_get_feature_report" => {
             let (v, p) = ids()?;
             json(&core::hid_get_feature_report(
-                registry, v, p, num("reportId")? as u8, num("length")? as usize,
+                registry, &group_key()?, v, p, num("reportId")? as u8, num("length")? as usize,
             )?)
         }
         "hid_get_input_report" => {
             let (v, p) = ids()?;
             json(&core::hid_get_input_report(
-                registry, v, p, num("reportId")? as u8, num("length")? as usize,
+                registry, &group_key()?, v, p, num("reportId")? as u8, num("length")? as usize,
             )?)
         }
         "via_definition" => {
@@ -1343,7 +1364,10 @@ fn via_definition_path(root: &std::path::Path, vendor_id: u16, product_id: u16) 
 pub fn has_saved_via_definition(key: &str) -> bool {
     let ids = key
         .split_once(':')
-        .and_then(|(v, p)| Some((u16::from_str_radix(v, 16).ok()?, u16::from_str_radix(p, 16).ok()?)));
+        .and_then(|(v, p)| {
+            let pid = p.split(['#', '/']).next().unwrap_or(p);
+            Some((u16::from_str_radix(v, 16).ok()?, u16::from_str_radix(pid, 16).ok()?))
+        });
     match (ids, dirs::config_dir()) {
         (Some((v, p)), Some(root)) => via_definition_path(&root, v, p).is_file(),
         _ => false,

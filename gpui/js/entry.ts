@@ -17,11 +17,12 @@ import * as logitechWrite from "./native-hid/logitech-actions";
 import * as genericWrite from "./native-hid/write";
 import { deviceCapabilities, dpiBounds } from "./native-hid/write";
 import { DPI_MAX, DPI_MIN, DPI_PRESETS, DPI_STEP, GAMING_SURFACE_MODES, presetsOnGrid } from "./lib/logitech-controls";
-import { invalidateLogitechIndex, openLogitechClient, withLogitechClient } from "./native-hid/logitech-actions";
+import { batteryFeature, invalidateLogitechIndex, openLogitechClient, withLogitechClient } from "./native-hid/logitech-actions";
 import { Takeover, type TakeoverClient, type TakeoverPlan } from "./logitech-takeover";
 import { LOGITECH_BUTTON_ACTIONS, factoryDirectoryForFormat } from "@openmouse/protocol/drivers/logitech/onboard-profiles";
 import { LOGITECH_COMMANDS, commandFor } from "./lib/logitech-commands";
 import { applyGameProfile } from "./lib/game-profiles";
+import { currentStage, isStoredButton, isStoredSetting, liveSettings, runsOnboard, sameMouse, takeHomeMode, unitOf, withoutLiftOff, writeStoredProfile } from "./logitech-buttons";
 import { applyX11DpiEdits, type X11DpiEdits } from "./native-hid/write";
 
 /** Controls the batched X11 edit in write.ts can carry in one report write. */
@@ -60,6 +61,7 @@ const lastCaps = new Map<string, any>();
 /** What this app has set on each device, for settings a mouse cannot report. */
 const written = new Map<string, Record<string, unknown>>();
 const writtenTo = (key: string) => written.get(key) ?? written.set(key, {}).get(key)!;
+let leaving = false;
 const travel = new DepthStream(async (key, sample) => {
   const info = lastList.get(key)?.info;
   if (!info) throw new Error("The mouse isn't connected.");
@@ -70,9 +72,14 @@ const takeover = new Takeover(async (key) => {
   if (!info) throw new Error("The mouse isn't connected.");
   const client: any = await openLogitechClient(info);
   client.readMode = async () => (await client.readProfileState((await client.getFeature(0x8100)).index)).deviceMode;
+  client.device.addEventListener("inputreport", ({ data }: HIDInputReportEvent) => {
+    const [slot, feature, call = 0] = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+    if (feature === client.buttonListenerFeatureIndex && slot === client.deviceIndex && call >> 4 === 2) takeover.listenerLost(key);
+  });
   return client as TakeoverClient;
 }, {
   connected: (key) => lastList.has(key),
+  modelOf: (key) => lastStatus.get(key)?.name,
   modeChanged: (key, mode) => {
     const status = lastStatus.get(key);
     if (status) status.deviceMode = mode;
@@ -83,7 +90,7 @@ const takeover = new Takeover(async (key) => {
 });
 async function quiet(key: string, writes = false): Promise<void> {
   await travel.stop(key);
-  await takeover.pause(key);
+  await takeover.pause(lastList.get(key)?.info.receiverKey ?? key);
   if (writes) takeover.assignmentsChanged(key);
 }
 const mockWanted = (): string => String((globalThis as any).__mock ?? "");
@@ -161,6 +168,7 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
     if (isMockKey(key)) return JSON.stringify(mockDepths());
     const s = lastStatus.get(key);
     if (!s?.magneticButtons?.liveDepth && !s?.analogButtonTuning?.buttons?.length) return "[]";
+    await takeover.pause(key);
     return JSON.stringify(await travel.drain(key));
   },
   async takeoverSync(argsJson: string): Promise<string> {
@@ -172,6 +180,10 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
   async takeoverDrain(key: string): Promise<string> {
     if (isMockKey(key)) return "[]";
     return JSON.stringify(await takeover.drain(key));
+  },
+  async takeoverWoke(key: string): Promise<string> {
+    takeover.listenerLost(key);
+    return "{}";
   },
   async takeoverRestore(argsJson: string): Promise<string> {
     const { key, mode } = JSON.parse(argsJson) as { key: string; mode: "Onboard" | "Host" };
@@ -201,6 +213,7 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
     const { key, action, args } = JSON.parse(argsJson) as { key: string; action: string; args: any };
     const candidate = await resolveCandidate(key);
     if (isMockKey(key)) return JSON.stringify(mockKeyboardOp(action, args, key));
+    await takeover.pause(candidate.info.receiverKey ?? key);
     return JSON.stringify(await keyboardOp(candidate.info, action, args));
   },
   async connect(key: string, light = false): Promise<string> {
@@ -250,6 +263,7 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
         const options = await capture(client.getDpiOptions()) as number[] | null;
         status.hidppIndex = client.deviceIndex;
         if (!failed) status.wirelessStatusIndex = (await client.getFeature(0x1d4b).catch(() => null))?.index ?? 0;
+        if (!failed) status.batteryFeature = await batteryFeature(client).catch(() => null);
         if (options && options.length > 1) {
           const sorted = [...options].sort((a, b) => a - b);
           status.dpiOptions = sorted;
@@ -342,14 +356,22 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
   async onboardProfiles(argsJson: string): Promise<string> {
     const { key } = JSON.parse(argsJson) as { key: string };
     await quiet(key);
-    if (isMockKey(key)) return JSON.stringify({ ...mockOnboard(LOGITECH_BUTTON_ACTIONS as string[]), commands: LOGITECH_COMMANDS });
+    if (isMockKey(key)) return JSON.stringify({ ...mockOnboard(LOGITECH_BUTTON_ACTIONS as string[], key), commands: LOGITECH_COMMANDS });
     const candidate = await resolveCandidate(key);
-    const profiles: any[] = await withLogitechClient(candidate.info, "readOnboardProfiles", (client: any) => client.readOnboardProfiles());
+    let unitId: string | null = null;
+    const profiles: any[] = await withLogitechClient(candidate.info, "readOnboardProfiles", async (client: any) => {
+      unitId = await unitOf(client).catch(() => null);
+      const all: any[] = await client.readOnboardProfiles();
+      const running = all.find((profile) => profile.isCurrent);
+      if (running) running.dpiIndex = await currentStage(client).catch(() => undefined);
+      return all;
+    });
     // `raw` is a Uint8Array kept for maintainers' captures; the page has no use for it.
     // Each button's `action` becomes the page's command value (a shortcut or media
     // key reads as one, not as "Custom").
     const asCommands = (list: any[] = []) => list.map((a) => ({ ...a, action: commandFor(a.action, a.raw ?? []) }));
     return JSON.stringify({
+      unitId,
       profiles: profiles.map(({ raw, ...rest }) => ({ ...rest, buttonAssignments: asCommands(rest.buttonAssignments), gShiftAssignments: asCommands(rest.gShiftAssignments) })),
       actions: LOGITECH_BUTTON_ACTIONS,
       commands: LOGITECH_COMMANDS,
@@ -428,6 +450,7 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
   /** A game profile, applied in one device session (the Tauri app's own applyGameProfile), plus any extra control and lighting overrides. Resolves to the values that were applied. */
   async applyProfile(argsJson: string): Promise<string> {
     const { key, profile } = JSON.parse(argsJson) as { key: string; profile: any };
+    leaving ||= profile.leaving === true;
     await quiet(key, true);
     const candidate = await resolveCandidate(key);
     if (isMockKey(key)) return "{}";
@@ -490,6 +513,15 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
     if (profile.hostMode && candidate.info.vendorId === 0x046d) {
       await withLogitechClient(candidate.info, "setOnboardMode", (client: any) => client.setOnboardMode("Host"));
       liveStatus().deviceMode = "Host";
+    }
+    const homeMode = takeHomeMode(profile.controls);
+    const skipped: string[] = [];
+    if (profile.stayOnboard) {
+      for (const field of ["dpi", "dpiY", "pollingRateHz", "liftOffDistance"]) {
+        if (profile[field] === undefined) continue;
+        delete profile[field];
+        if (field !== "dpiY") errors.push(`${field}: the profile the mouse is running could not be read`);
+      }
     }
     try {
       await applyGameProfile(candidate.info, profile, (patch) => {
@@ -638,7 +670,38 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
           errors.push(`DPI settings: ${error instanceof Error ? error.message : String(error)}`);
         }
       }
+      let stored = rest.filter(([id]) => isStoredButton(id) || isStoredSetting(id));
+      if ((status.supportedLiftOffDistances as unknown[] | undefined)?.length === 0 && stored.some(([, value]: [string, any]) => value?.lod !== undefined)) {
+        stored = withoutLiftOff(stored);
+        (profile.stayOnboard ? skipped : errors).push("This mouse has no lift-off distance setting.");
+      }
+      if (stored.length > 0) {
+        const done = await withLogitechClient(candidate.info, "set buttons", async (client: any) => {
+          if (leaving && !profile.leaving) throw new Error("OpenMouse is closing.");
+          return writeStoredProfile(client, stored, profile.unit);
+        })
+          .catch((error: unknown) => ({ failed: new Map(stored.map(([id]) => [id, error instanceof Error ? error.message : String(error)])), skipped: new Map<string, string>(), applied: {} }));
+        for (const [id, value] of stored) {
+          if (done.failed.has(id)) errors.push(`${id}: ${done.failed.get(id)}`);
+          else if (!done.skipped.has(id)) recordConfirmed(id, true, value);
+        }
+        const took = (patch: Record<string, unknown>) => {
+          Object.assign(applied, patch);
+          confirmInto(status, patch);
+        };
+        took(done.applied as Record<string, unknown>);
+        if (done.skipped.size && !profile.stayOnboard) {
+          console.warn(`[profiles] set live instead of stored: ${[...done.skipped.values()].join("; ")}`);
+          const live: any = liveSettings(stored);
+          if (options?.length && live.dpi !== undefined) Object.assign(live, { dpi: snapDpi(options, live.dpi), dpiY: snapDpi(options, live.dpiY) });
+          await applyGameProfile(candidate.info, live, took, status).catch((error: unknown) => { errors.push(error instanceof Error ? error.message : String(error)); });
+          if (applied.dpi !== undefined && live.dpiY !== undefined) applied.dpiY = live.dpiY;
+        } else {
+          skipped.push(...done.skipped.values());
+        }
+      }
       for (const [id, value] of rest) {
+        if (isStoredButton(id) || isStoredSetting(id)) continue;
         try {
           recordConfirmed(id, await writeControl(candidate.info, status, id, value), value);
         } catch (error) {
@@ -646,15 +709,31 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
         }
       }
     }
-    if (profile.lighting && typeof profile.lighting === "object") {
+    const lightingNeedsHost = Boolean(profile.stayOnboard && profile.lighting) && candidate.info.vendorId === 0x046d
+      && await withLogitechClient(candidate.info, "lighting", async (client: any) => Boolean((await client.getFeature(0x8071)).index)).catch(() => true);
+    if (lightingNeedsHost) {
+      console.warn("[profiles] the lighting stays as it is: changing it would switch off the button macros");
+      applied.lightingKept = true;
+    } else if (profile.lighting && typeof profile.lighting === "object") {
       try {
         await writeLighting(candidate.info, liveStatus() ?? status, profile.lighting);
       } catch (error) {
         errors.push(`Lighting: ${error instanceof Error ? error.message : String(error)}`);
       }
     }
+    if (homeMode && candidate.info.vendorId === 0x046d) {
+      try {
+        await withLogitechClient(candidate.info, "setOnboardMode", async (client: any) => {
+          await sameMouse(client, profile.unit);
+          if (!(await runsOnboard(client)).onboard) await client.setOnboardMode("Onboard");
+        });
+        liveStatus().deviceMode = "Onboard";
+      } catch (error) {
+        errors.push(`Onboard mode: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
     if (errors.length > 0) throw new Error(errors.join("; "));
-    return JSON.stringify(Object.keys(appliedControls).length ? { ...applied, controls: appliedControls } : applied);
+    return JSON.stringify({ ...applied, ...(Object.keys(appliedControls).length && { controls: appliedControls }), ...(skipped.length && { skipped }) });
   },
   /**
    * One live setting. Logitech goes through its receiver-aware module, every

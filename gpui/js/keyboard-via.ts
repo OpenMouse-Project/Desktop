@@ -66,6 +66,22 @@ async function context(client: any, info: HidInterfaceInfo) {
   return { via, definition, label, choices };
 }
 
+/**
+ * The panel draws keys as upright boxes, so a key rotated in the definition
+ * (`r` degrees around `rx`,`ry`, as on Alice and other ergo layouts) is placed
+ * with its centre where the rotated key's centre lands. Without this the
+ * rotated clusters are drawn at their unrotated positions and overlap.
+ */
+export function placeRotated(key: { x: number; y: number; w: number; h: number; r: number; rx: number; ry: number }): { x: number; y: number } {
+  if (!key.r) return { x: key.x, y: key.y };
+  const rad = (key.r * Math.PI) / 180;
+  const dx = key.x + key.w / 2 - key.rx;
+  const dy = key.y + key.h / 2 - key.ry;
+  const cx = key.rx + dx * Math.cos(rad) - dy * Math.sin(rad);
+  const cy = key.ry + dx * Math.sin(rad) + dy * Math.cos(rad);
+  return { x: cx - key.w / 2, y: cy - key.h / 2 };
+}
+
 async function readKeys(client: any, info: HidInterfaceInfo, wanted: number) {
   const { via, definition, label, choices } = await context(client, info);
   const layer = Math.min(via.layerCount - 1, Math.max(0, wanted));
@@ -76,7 +92,8 @@ async function readKeys(client: any, info: HidInterfaceInfo, wanted: number) {
     .filter((key) => key.row >= 0)
     .map((key) => {
       const code = codes[key.row * definition.matrix.cols + key.col] ?? 0;
-      return { row: key.row, col: key.col, x: key.x, y: key.y, w: key.w, h: key.h, code, label: label(code), standard: code, standardLabel: "" };
+      const { x, y } = placeRotated(key);
+      return { row: key.row, col: key.col, x, y, w: key.w, h: key.h, code, label: label(code), standard: code, standardLabel: "" };
     });
   const encoders = [...new Set(active.filter((key) => key.encoder !== undefined).map((key) => key.encoder!))].sort((a, b) => a - b);
   const bottom = Math.max(0, ...keys.map((key) => key.y + key.h));
