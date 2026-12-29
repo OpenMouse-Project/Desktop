@@ -573,6 +573,8 @@ export function formatMacro(steps: readonly IrokMg68MacroStep[]): string {
   return out.join(" ");
 }
 
+const hexKey = (token: string) => (/^0x[0-9a-f]{1,2}$/i.test(token) ? parseInt(token, 16) : 0);
+
 export function parseMacro(text: string): IrokMg68MacroStep[] {
   const steps: IrokMg68MacroStep[] = [];
   for (const tok of text.split(/\s+/).filter(Boolean)) {
@@ -584,7 +586,7 @@ export function parseMacro(text: string): IrokMg68MacroStep[] {
     }
     const sign = tok[0] === "+" || tok[0] === "-" ? tok[0] : "";
     const key = (sign ? tok.slice(1) : tok).toLowerCase();
-    const hid = key.startsWith("0x") ? parseInt(key, 16) : NAME_TO_HID.get(key);
+    const hid = NAME_TO_HID.get(key) ?? hexKey(key);
     if (!hid || !Number.isInteger(hid) || hid <= 0 || hid > 255) {
       throw new RangeError(`Unknown key "${tok}" in macro.`);
     }
@@ -817,7 +819,7 @@ export async function writeIrokKeyboard(client: any, deviceKey: string, action: 
     const prefixMatch = /^(mt|tgl\+|tgl|dks):(.+)$/i.exec(rawSpec);
     const kind = prefixMatch ? prefixMatch[1]!.toLowerCase() : null;
     const parts = (prefixMatch ? prefixMatch[2]! : rawSpec).split(",").map((s) => s.trim());
-    const lookup = (tok: string) => NAME_TO_HID.get(tok.toLowerCase()) ?? (tok.startsWith("0x") ? parseInt(tok, 16) : 0);
+    const lookup = (tok: string) => NAME_TO_HID.get(tok.toLowerCase()) ?? hexKey(tok);
     const first = lookup(parts[0]!);
     if (!first) throw new RangeError(`Unknown key "${parts[0]}".`);
     if (kind === "tgl") {

@@ -25,6 +25,8 @@ test("IROK MG68 macro format/parse round-trips digits, minus, RWin, 0ms, and non
     const formatted = formatMacro(steps);
     assert.deepEqual(parseMacro(formatted), steps, `round-trip failed for ${formatted}`);
   }
+  assert.deepEqual(parseMacro("+0x04 -0x04").map((step) => step.hid), [4, 4]);
+  for (const text of ["0x04,0x05", "+0x04junk", "0x", "0x100", "0x0"]) assert.throws(() => parseMacro(text), /Unknown key/, text);
 });
 
 test("IROK MG68 Desktop adapter scopes color cache, persists macro repeat, allows '=' and empty macro clear, and gates calibration", async () => {

@@ -128,9 +128,11 @@ impl Board {
     }
 
     fn colours_note(&self) -> Option<&'static str> {
-        self.colours_unknown.then(|| crate::i18n::t("The app does not know the key colours this keyboard has now. If you colour one key, all other keys lose theirs."))
+        self.colours_unknown.then(|| crate::i18n::t(COLOURS_UNKNOWN))
     }
 }
+
+const COLOURS_UNKNOWN: &str = "The app does not know the key colours this keyboard has now. If you colour one key, all other keys lose theirs.";
 
 /// One backlight effect a keyboard offers, with the settings it responds to.
 #[derive(Debug, Clone, Deserialize)]
@@ -341,7 +343,8 @@ impl AppView {
                     }
                     v.keyboard.error = Some(error);
                 }
-                if let Some(rgb) = v.keyboard.pending_rgb.take() {
+                let queued = if v.keyboard.busy { None } else { v.keyboard.pending_rgb.take() };
+                if let Some(rgb) = queued {
                     if v.keyboard.lights.as_ref().and_then(|l| l.rgb) != Some(rgb) {
                         v.send_rgb(rgb, cx);
                     }
@@ -1402,16 +1405,16 @@ mod tests {
 
     #[test]
     fn the_page_says_when_colouring_a_key_replaces_unknown_colours() {
-        let _guard = crate::i18n::language_test_guard(crate::i18n::Language::English);
         let board = |unknown: serde_json::Value| -> Board {
             let mut data = serde_json::json!({ "layer": 0, "layers": 1, "width": 16.0, "keys": [], "categories": [] });
             data["coloursUnknown"] = unknown;
             serde_json::from_value(data).unwrap()
         };
         assert_eq!(board(false.into()).colours_note(), None);
-        let english = board(true.into()).colours_note().unwrap();
-        crate::i18n::set_language(crate::i18n::Language::German);
-        assert_ne!(board(true.into()).colours_note().unwrap(), english);
+        assert!(board(true.into()).colours_note().is_some());
+        for (name, table) in crate::i18n::tests::ALL_TABLES {
+            assert!(table.iter().any(|(key, text)| *key == super::COLOURS_UNKNOWN && text != key), "{name}");
+        }
     }
 
     #[test]

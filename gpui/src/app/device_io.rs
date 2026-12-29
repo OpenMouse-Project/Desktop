@@ -939,6 +939,9 @@ impl AppView {
                     }
                     Ok(Err(error)) => {
                         transport_failed = is_transport_failure(&error);
+                        if changes_other_tabs(&id) && v.devices.open.as_deref() == Some(key.as_str()) {
+                            v.keyboard.forget_device_data();
+                        }
                         v.write_failed(&key, &error, cx);
                     }
                     Err(_) => {
