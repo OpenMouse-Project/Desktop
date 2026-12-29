@@ -321,9 +321,13 @@ impl DeviceReadout {
             return;
         }
         let (Some(active), Some(dpi)) = (self.active_stage(), self.dpi) else { return };
-        let id = format!("perf.info.stage{active}");
-        if let Some(row) = self.tabs.controls_mut().find(|c| c.id == id) {
-            row.current = format!("{dpi} DPI").into();
+        let (value, text) = (format!("perf.stage.x.{active}"), format!("perf.info.stage{active}"));
+        for row in self.tabs.controls_mut() {
+            if row.id == value {
+                row.current = dpi.into();
+            } else if row.id == text {
+                row.current = format!("{dpi} DPI").into();
+            }
         }
     }
 
@@ -522,8 +526,14 @@ mod tests {
         assert_eq!(r.dpi, Some(1200.0));
         write(&mut r, "perf.stage.x.1", 1300.into());
         assert_eq!((r.dpi, r.dpi_y), (Some(1300.0), None));
+        r.dpi = Some(1400.0);
+        r.note_stage_dpi();
+        write(&mut r, "perf.dpiStage", 0.into());
+        assert_eq!(r.dpi, Some(600.0));
+        write(&mut r, "perf.dpiStage", 1.into());
+        assert_eq!(r.dpi, Some(1400.0));
         write(&mut r, "perf.dpiStage", serde_json::Value::Null);
-        assert_eq!(r.dpi, Some(1300.0));
+        assert_eq!(r.dpi, Some(1400.0));
     }
 
     #[test]
