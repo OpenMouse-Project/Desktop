@@ -1282,6 +1282,7 @@ mod tests {
 
     #[test]
     fn in_host_mode_every_button_is_shown_and_back_and_forward_open_a_macro() {
+        let _guard = crate::i18n::language_test_guard(crate::i18n::Language::English);
         let host_view = |model: &str| {
             let mut view = onboard_view(2, &["Left click", "Right click", "Middle click", "Keyboard: A", "Forward"]);
             view.devices.tiles[0].default_name = model.into();
