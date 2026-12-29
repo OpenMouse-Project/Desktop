@@ -224,3 +224,20 @@ fn lighting_zones_deserialize() {
     assert_eq!(light.brightness, Some(100.0));
     assert_eq!(light.brightness_levels, [0.0, 33.0, 66.0, 100.0]);
 }
+
+#[test]
+fn brightness_is_offered_only_for_effects_that_use_it() {
+    let offered = |modes: serde_json::Value, mode: Option<&str>| {
+        let mut light = serde_json::json!({ "modes": ["Static", "Breathing"], "brightnessLevels": [25, 100] });
+        if !modes.is_null() {
+            light["brightnessModes"] = modes;
+        }
+        let light: openmouse_gpui::hid::LightingSpec = serde_json::from_value(light).unwrap();
+        !light.brightness_choices(mode).is_empty()
+    };
+    let list = serde_json::json!(["Static"]);
+    assert!(offered(serde_json::Value::Null, Some("Breathing")));
+    assert!(offered(list.clone(), Some("Static")));
+    assert!(!offered(list.clone(), Some("Breathing")));
+    assert!(!offered(list, None));
+}

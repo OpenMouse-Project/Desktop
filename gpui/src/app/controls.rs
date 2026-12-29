@@ -1372,7 +1372,7 @@ impl AppView {
             // Several zones: pick one, or "All zones" to give them the same effect.
             // Game profiles store one lighting, so they keep to the first zone.
             if r.tabs.lighting_zones.len() > 1 && self.editing_profile().is_none() {
-                let current = self.devices.light_zone.clone();
+                let current = self.light_zone();
                 let mut zones = segmented(cx);
                 let names: Vec<String> = r.tabs.lighting_zones.iter().filter_map(|l| l.zone.clone()).collect();
                 let has_all_zones = names.iter().any(|n| n.eq_ignore_ascii_case("All zones"));
@@ -1431,10 +1431,11 @@ impl AppView {
                 }
                 col = col.child(card("Speed").child(row));
             }
-            if !spec.brightness_levels.is_empty() {
+            let levels = spec.brightness_choices(mode.as_deref());
+            if !levels.is_empty() {
                 let current = e.brightness.or(spec.brightness);
                 let mut row = segmented(cx);
-                for level in spec.brightness_levels.iter().copied() {
+                for level in levels.iter().copied() {
                     let spec2 = spec.clone();
                     row = row.child(self.chip(
                         format!("light-brightness-{level:.0}"),
