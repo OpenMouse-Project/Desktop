@@ -509,7 +509,7 @@ impl AppView {
                     .icon(IconName::ArrowLeft)
                     .accessibility_label("Back to devices")
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.devices.open = None;
+                        this.close_device();
                         this.goxlr_device = None;
                         cx.notify();
                     })),

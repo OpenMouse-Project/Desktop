@@ -1,6 +1,7 @@
 //! Device controls: sliders, lighting, buttons and onboard profiles.
 
 use super::device_page::divider;
+use super::light_panel::Slot;
 use super::*;
 use crate::macro_runner::keymap::{each_key, shortcut_label, typing_key};
 use gpui_kit::base::slider::SliderScale;
@@ -11,21 +12,16 @@ pub(super) const LIGHT_SWATCHES: [&str; 14] = [
     "#0040ff", "#6a00ff", "#c800ff", "#ff00a0", "#ffffff", "#9aa0a6", "#000000",
 ];
 
-const BUTTON_NAMES: [&str; 5] = ["Left button", "Right button", "Middle button", "Back", "Forward"];
+pub(super) const BUTTON_NAMES: [&str; 5] = ["Left button", "Right button", "Middle button", "Back", "Forward"];
 /// What each onboard-profile button does out of the box.
-const BUTTON_DEFAULTS: [&str; 5] = ["Left click", "Right click", "Middle click", "Back", "Forward"];
+pub(super) const BUTTON_DEFAULTS: [&str; 5] = ["Left click", "Right click", "Middle click", "Back", "Forward"];
+const ONLY_SIDE: &str = "Only Back and Forward can have a macro here.";
+const MORE_ONBOARD: &str = "Only Back and Forward can have a macro here. Onboard memory mode allows more buttons.";
 pub(super) const BUTTON_ID: &str = "logi.button.primary.";
 /// The same buttons on the layer used while the G-Shift button is held.
 pub(super) const GSHIFT_ID: &str = "logi.button.g-shift.";
 /// `Devices::light_zone` value that writes every lighting zone at once.
 pub(super) const ALL_ZONES: &str = "*";
-
-fn name_of(n: usize) -> String {
-    BUTTON_NAMES
-        .get(n)
-        .map(|s| crate::i18n::t(s).to_string())
-        .unwrap_or_else(|| crate::i18n::tf("Button {n}", &[("n", &(n + 1).to_string())]))
-}
 
 /// A read-only value from the driver: translate it when it is a known word
 /// (Wireless, Ratchet, …), and translate the leading word of each
@@ -139,6 +135,7 @@ impl AppView {
     /// waits until the drag pauses, so a sweep sends one command, not hundreds.
     pub(super) fn ensure_control_sliders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sync_selected();
+        self.drop_old_sliders();
         if self.devices.open.is_none() && self.profile_editor.is_none() {
             return;
         }
@@ -223,6 +220,23 @@ impl AppView {
             });
             self._subscriptions.push(sub);
             self.control_sliders.insert(key, slider);
+        }
+    }
+
+    pub(super) fn reset_slider(&mut self, key: &str) {
+        self.control_sliders.remove(key);
+        self.slider_live.remove(key);
+        if let Some(seq) = self.slider_seqs.get_mut(key) {
+            *seq += 1;
+        }
+    }
+
+    pub(super) fn drop_old_sliders(&mut self) {
+        let page = (self.editing_profile(), self.devices.open.clone());
+        if self.slider_page != page {
+            self.slider_page = page;
+            self.control_sliders.clear();
+            self.slider_live.clear();
         }
     }
 
@@ -509,6 +523,7 @@ impl AppView {
         let editing = self.editing_profile();
         let key = editing.as_ref().map(|(_, device)| device).or(self.devices.open.as_ref());
         let lent = key.and_then(|key| self.lent_to_game.get(key));
+        let buttons = self.stored_buttons(key.map_or("", String::as_str));
         if let Some(game) = self.buttons_locked_by() {
             return col
                 .child(note(&crate::i18n::tf("Locked while {game} is running - your game profile is in control.", &[("game", &game)])))
@@ -592,12 +607,17 @@ impl AppView {
             );
         // Macros and the button picture work on the standard layer only.
         let button_macros = self.button_macro_spec(r).filter(|_| !gshift);
-        let map = self.open_button_map().filter(|_| r.onboard_profiles_writable && !gshift);
-        let mut marked: Vec<super::button_map::MapButton> = Vec::new();
+        let maps = if r.onboard_profiles_writable && !gshift { self.open_button_maps() } else { Vec::new() };
+        let mut marked: Vec<Vec<super::button_map::MapButton>> = maps.iter().map(|_| Vec::new()).collect();
         let mut rows: Vec<AnyElement> = Vec::new();
-        for (n, current) in currents.iter().enumerate() {
-            let label = name_of(n);
-            let offer = button_macros.as_ref().and_then(|spec| super::macro_panel::row_target(spec, n).map(|t| (spec.clone(), t, label.clone())));
+        let mut shown_order: Vec<(usize, &String)> = currents.iter().enumerate().collect();
+        shown_order.sort_by_key(|(n, _)| buttons.printed(*n));
+        for (n, current) in shown_order {
+            let label = buttons.name(n);
+            let offer = button_macros.as_ref().and_then(|spec| {
+                let row = if spec.takeover { buttons.macro_row(n) } else { n };
+                super::macro_panel::row_target(spec, row).map(|t| (spec.clone(), t, label.clone()))
+            });
             let shown = super::macro_panel::row_label(
                 offer.as_ref().map(|(spec, target, _)| (spec, *target)),
                 |target| self.has_takeover_macro(target),
@@ -607,8 +627,8 @@ impl AppView {
                 Some((spec, target, _)) => self.macro_label(spec, *target),
                 None => shown,
             };
-            if map.as_ref().is_some_and(|(_, map)| map.marks(n)) {
-                marked.push(super::button_map::MapButton { n, label, shown, offer });
+            if let Some(at) = maps.iter().position(|(_, map)| map.marks(n)) {
+                marked[at].push(super::button_map::MapButton { n, printed: buttons.printed(n), label, shown, offer });
             } else if r.onboard_profiles_writable {
                 // The whole row opens the button's picker (render_button_modal).
                 let id = format!("{prefix}{n}");
@@ -642,8 +662,8 @@ impl AppView {
                 );
             }
         }
-        if let Some((path, map)) = map.filter(|_| !marked.is_empty()) {
-            card = card.child(self.render_button_map(path, &map, marked, cx));
+        for ((path, map), buttons) in maps.into_iter().zip(marked).filter(|(_, buttons)| !buttons.is_empty()) {
+            card = card.child(self.render_button_map(path, &map, buttons, false, cx));
         }
         card = card.children(rows);
         if r.onboard_profiles_writable && !gshift {
@@ -659,8 +679,8 @@ impl AppView {
                     continue;
                 }
                 match same.iter_mut().find(|(c, _)| *c == current.as_str()) {
-                    Some((_, names)) => names.push(name_of(n)),
-                    None => same.push((current.as_str(), vec![name_of(n)])),
+                    Some((_, names)) => names.push(buttons.name(n)),
+                    None => same.push((current.as_str(), vec![buttons.name(n)])),
                 }
             }
             for (current, names) in same.iter().filter(|(_, names)| names.len() > 1) {
@@ -673,15 +693,13 @@ impl AppView {
             }
             let changed: Vec<(String, &'static str)> = currents
                 .iter()
-                .zip(BUTTON_DEFAULTS)
                 .enumerate()
-                .filter(|(_, (current, default))| current.as_str() != *default)
-                .map(|(n, (_, default))| (format!("{BUTTON_ID}{n}"), default))
+                .filter_map(|(n, current)| Some((n, buttons.default(n).filter(|default| current != default)?)))
+                .map(|(n, default)| (format!("{BUTTON_ID}{n}"), default))
                 .collect();
             if !changed.is_empty() {
-                // Factory actions are only known for the first five buttons.
                 let reset_label =
-                    if currents.len() > BUTTON_DEFAULTS.len() { "Reset the first 5 buttons" } else { "Reset all buttons" };
+                    if buttons.default(currents.len() - 1).is_none() { "Reset the first 5 buttons" } else { "Reset all buttons" };
                 // The shown assignments update only once a write lands, so a
                 // reset picked mid-write could skip a button that is about to change.
                 let writing = self.editing_profile().is_none()
@@ -727,7 +745,7 @@ impl AppView {
         let key = self.devices.open.as_ref()?;
         self.lent_to_game.get(key).cloned().or_else(|| {
             let held = crate::profiles::restores().get(key).is_some_and(|p| p.controls.keys().any(|id| id.starts_with(BUTTON_ID)));
-            self.locked_game().filter(|_| held)
+            self.profile_overrides.iter().find(|o| &o.device == key).map(|o| o.game_name.clone()).filter(|_| held)
         })
     }
 
@@ -735,39 +753,54 @@ impl AppView {
         let spec = self.button_macro_spec(r).filter(|spec| spec.takeover && r.mode.as_deref() == Some("Host"))?;
         let (fg, muted) = (cx.theme().foreground, cx.theme().muted_foreground);
         let hover = Hsla { a: 0.06, ..fg };
-        let rows: Vec<AnyElement> = (0..BUTTON_NAMES.len())
-            .filter_map(|n| Some((n, super::macro_panel::row_target(&spec, n)?)))
-            .map(|(n, target)| {
-                let shown = if self.has_takeover_macro(target) {
-                    self.macro_label(&spec, target)
-                } else {
-                    crate::i18n::t(BUTTON_DEFAULTS[n]).to_string()
-                };
-                let spec = spec.clone();
-                h_flex()
-                    .id(SharedString::from(format!("host-button-{n}")))
-                    .justify_between()
-                    .items_center()
-                    .gap_4()
-                    .px_2()
-                    .py_1p5()
-                    .rounded_lg()
-                    .cursor_pointer()
-                    .hover(move |style| style.bg(hover))
-                    .child(div().text_sm().text_color(fg).child(name_of(n)))
-                    .child(div().text_sm().text_color(muted).child(format!("{shown}  ›")))
-                    .on_click(cx.listener(move |this, _, _, cx| this.open_macro(spec.clone(), target, BUTTON_NAMES[n].to_string(), cx)))
-                    .into_any_element()
-            })
-            .collect();
-        (!rows.is_empty()).then(|| {
-            let about = crate::i18n::lookup(&spec.note).map(str::to_string).unwrap_or_else(|| spec.note.clone());
-            super::widgets::panel(cx)
-                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(crate::i18n::t("Macros")))
-                .children(rows)
-                .child(div().text_xs().text_color(muted).child(about))
+        let mut buttons = self.host_buttons(&spec);
+        if buttons.iter().all(|button| button.offer.is_none()) {
+            return None;
+        }
+        let mut card = super::widgets::panel(cx).child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(crate::i18n::t("Macros")));
+        let hint = self.host_hint(r, &buttons);
+        for (path, map) in super::button_map::with_offers(self.open_button_maps(), &buttons) {
+            let (marked, rest): (Vec<_>, Vec<_>) = buttons.into_iter().partition(|button| map.marks(button.n));
+            buttons = rest;
+            if !marked.is_empty() {
+                card = card.child(self.render_button_map(path, &map, marked, true, cx));
+            }
+        }
+        let rows = buttons.into_iter().map(|button| {
+            let row = h_flex()
+                .id(SharedString::from(format!("host-button-{}", button.n)))
+                .justify_between()
+                .items_center()
+                .gap_4()
+                .px_2()
+                .py_1p5()
+                .rounded_lg();
+            let Some((spec, target, name)) = button.offer else {
+                return row
+                    .child(div().text_sm().text_color(muted).child(button.label))
+                    .child(div().text_sm().text_color(muted).child(button.shown))
+                    .into_any_element();
+            };
+            row.cursor_pointer()
+                .hover(move |style| style.bg(hover))
+                .child(div().text_sm().text_color(fg).child(button.label))
+                .child(div().text_sm().text_color(muted).child(format!("{}  ›", button.shown)))
+                .on_click(cx.listener(move |this, _, _, cx| this.open_macro(spec.clone(), target, name.clone(), cx)))
                 .into_any_element()
-        })
+        });
+        card = card.children(rows.collect::<Vec<_>>());
+        let about = crate::i18n::lookup(&spec.note).map(str::to_string).unwrap_or(spec.note);
+        card = card.child(div().text_xs().text_color(muted).child(about));
+        card = card.children(hint.map(|hint| div().text_xs().text_color(muted).child(crate::i18n::t(hint))));
+        Some(card.into_any_element())
+    }
+
+    pub(super) fn host_hint(&self, r: &DeviceReadout, buttons: &[super::button_map::MapButton]) -> Option<&'static str> {
+        let on_side = |target: i64| crate::macro_runner::HOST_BUTTONS.iter().any(|control| i64::from(*control) == target);
+        let only_side = buttons.iter().filter_map(|button| button.offer.as_ref()).all(|(_, target, _)| on_side(*target));
+        let on_the_mouse = r.tabs.macros.as_ref().is_some_and(|spec| !spec.takeover);
+        let more = r.onboard_profiles_writable && (on_the_mouse || self.editing_profile().is_some());
+        only_side.then_some(if more { MORE_ONBOARD } else { ONLY_SIDE })
     }
 
     /// The picker for the Logitech button whose row was clicked, over the whole
@@ -781,6 +814,8 @@ impl AppView {
             Some(n) => (true, n.parse::<usize>().ok()?),
             None => (false, id.strip_prefix(BUTTON_ID)?.parse::<usize>().ok()?),
         };
+        let device = self.editing_profile().map(|(_, device)| device).or_else(|| self.devices.open.clone())?;
+        let buttons = self.stored_buttons(&device);
         let read = self.onboard()?;
         let running = read.profiles.iter().find(|p| p.is_current)?;
         let current = if gshift { layer_commands(&running.g_shift_assignments) } else { self.shown_button_commands(running) }
@@ -835,7 +870,7 @@ impl AppView {
                             .flex()
                             .flex_col()
                             .gap_0p5()
-                            .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(if gshift { crate::i18n::tf("{name} (G-Shift)", &[("name", &name_of(n))]) } else { name_of(n) }))
+                            .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(if gshift { crate::i18n::tf("{name} (G-Shift)", &[("name", &buttons.name(n))]) } else { buttons.name(n) }))
                             .child(div().text_xs().text_color(muted).child(crate::i18n::tf("Now: {now}", &[("now", &now)]))),
                     )
                     .child(Button::new("button-modal-close").compact().label(crate::i18n::t("Close")).on_click(cx.listener(move |this, _, _, cx| close(this, cx)))),
@@ -850,7 +885,7 @@ impl AppView {
                     .overflow_y_scroll()
                     .child(match self.macros.offer.clone().filter(|_| self.macros.tab) {
                         Some((spec, target, _)) => div().pl_2().pb_2().child(self.render_macro_tab(&spec, target, cx)).into_any_element(),
-                        None => self.render_button_commands(&id, &current, if gshift { Some("Disabled") } else { BUTTON_DEFAULTS.get(n).copied() }, read, cx),
+                        None => self.render_button_commands(&id, &current, if gshift { Some("Disabled") } else { buttons.default(n) }, read, cx),
                     }),
             );
         Some(
@@ -1323,7 +1358,7 @@ impl AppView {
                 col = col.child(self.render_macros(macros, cx));
             }
         } else if let Some(spec) = self.light_spec(r) {
-            let e = &self.devices.staged.light;
+            let e = self.light_edit(&spec);
             let mode = e.mode.clone().or_else(|| spec.mode.clone());
             let in_mode = |list: &[String]| mode.as_ref().is_some_and(|m| list.contains(m));
             let card = |title: &str| {
@@ -1341,11 +1376,15 @@ impl AppView {
             // Several zones: pick one, or "All zones" to give them the same effect.
             // Game profiles store one lighting, so they keep to the first zone.
             if r.tabs.lighting_zones.len() > 1 && self.editing_profile().is_none() {
-                let current = self.devices.light_zone.clone();
+                let current = self.light_zone();
                 let mut zones = segmented(cx);
-                let names = r.tabs.lighting_zones.iter().filter_map(|l| l.zone.clone());
-                for (i, name) in names.map(|n| (n.clone(), n)).chain([(ALL_ZONES.to_string(), "All zones".to_string())]).enumerate() {
-                    let (value, label) = name;
+                let names: Vec<String> = r.tabs.lighting_zones.iter().filter_map(|l| l.zone.clone()).collect();
+                let has_all_zones = names.iter().any(|n| n.eq_ignore_ascii_case("All zones"));
+                let mut options: Vec<(String, String)> = names.into_iter().map(|n| (n.clone(), n)).collect();
+                if !has_all_zones {
+                    options.push((ALL_ZONES.to_string(), "All zones".to_string()));
+                }
+                for (i, (value, label)) in options.into_iter().enumerate() {
                     let selected = current.as_deref() == Some(value.as_str()) || (current.is_none() && i == 0);
                     zones = zones.child(self.chip(format!("light-zone-{value}"), label, selected, cx, move |this, cx| {
                         this.devices.light_zone = Some(value.clone());
@@ -1375,40 +1414,11 @@ impl AppView {
             }
             col = col.child(card("Effect").child(effects));
 
-            let swatches = |cx: &mut Context<Self>, which: u8, current: Option<String>| {
-                let mut row = segmented(cx);
-                for hex in LIGHT_SWATCHES {
-                    let spec2 = spec.clone();
-                    let picked = hex.to_string();
-                    let selected = current.as_deref().is_some_and(|c| c.eq_ignore_ascii_case(hex));
-                    row = row.child(
-                        div()
-                            .id(SharedString::from(format!("swatch-{which}-{hex}")))
-                            .cursor_pointer()
-                            .size(px(28.))
-                            .rounded_full()
-                            .border_2()
-                            .border_color(if selected { cx.theme().foreground } else { Hsla { a: 0.0, ..hex_color(hex) } })
-                            .bg(hex_color(hex))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let picked = picked.clone();
-                                this.edit_lighting(
-                                    move |l| if which == 1 { l.color = Some(picked) } else { l.color2 = Some(picked) },
-                                    &spec2,
-                                    cx,
-                                )
-                            })),
-                    );
-                }
-                row
-            };
             if in_mode(&spec.color_modes) {
-                let current = e.color.clone().or_else(|| spec.color.clone());
-                col = col.child(card("Color").child(swatches(cx, 1, current)));
+                col = col.child(card("Color").child(self.render_light_color(Slot::First, cx)));
             }
             if in_mode(&spec.dual_color_modes) {
-                let current = e.color2.clone().or_else(|| spec.color2.clone());
-                col = col.child(card("Second color").child(swatches(cx, 2, current)));
+                col = col.child(card("Second color").child(self.render_light_color(Slot::Second, cx)));
             }
             if in_mode(&spec.reactive_modes) && !spec.speeds.is_empty() {
                 let current = e.speed.or(spec.speed);
@@ -1425,6 +1435,22 @@ impl AppView {
                 }
                 col = col.child(card("Speed").child(row));
             }
+            let levels = spec.brightness_choices(mode.as_deref());
+            if !levels.is_empty() {
+                let current = e.brightness.or(spec.brightness);
+                let mut row = segmented(cx);
+                for level in levels.iter().copied() {
+                    let spec2 = spec.clone();
+                    row = row.child(self.chip(
+                        format!("light-brightness-{level:.0}"),
+                        format!("{level:.0}%"),
+                        current.is_some_and(|c| (c - level).abs() < 0.01),
+                        cx,
+                        move |this, cx| this.edit_lighting(|l| l.brightness = Some(level), &spec2, cx),
+                    ));
+                }
+                col = col.child(card("Brightness").child(row));
+            }
         } else {
             return placeholder("No lighting data available for this device.");
         }
@@ -1432,7 +1458,7 @@ impl AppView {
         if busy && self.settings.instant_apply {
             col = col.child(div().text_sm().text_color(muted).child(crate::i18n::t(self.progress_label("Applying…"))));
         }
-        if let Some(error) = &self.devices.write_error {
+        if let Some(error) = self.page_error() {
             col = col.child(div().text_sm().text_color(cx.theme().danger).child(crate::i18n::tf("Could not apply: {error}", &[("error", error)])));
         }
         col.into_any_element()
@@ -1580,6 +1606,18 @@ fn render_dongle_led_legend(section: &crate::hid::Section, r: &DeviceReadout, cx
 #[cfg(test)]
 mod tests {
     use gpui_kit::Keystroke;
+
+    #[test]
+    fn a_preset_only_cancels_the_waiting_change_of_its_own_slider() {
+        let mut view = super::super::AppView::new();
+        view.slider_live.insert("first".into(), 800.0);
+        view.slider_live.insert("second".into(), 1600.0);
+        view.slider_seqs.insert("second".into(), 1);
+        view.reset_slider("first");
+        assert_eq!((view.slider_seqs["second"], view.slider_live.len()), (1, 1));
+        view.reset_slider("second");
+        assert_eq!(view.slider_seqs["second"], 2);
+    }
 
     #[test]
     fn records_every_function_key_up_to_f24() {

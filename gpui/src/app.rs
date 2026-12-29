@@ -32,10 +32,12 @@ mod device_io;
 mod device_overview;
 mod device_page;
 mod device_state;
+mod dpi_toast;
 mod games_page;
 mod goxlr;
 mod host_reapply;
 mod keyboard_panel;
+mod light_panel;
 mod logitech_stages;
 mod macro_panel;
 mod magnetic_panel;
@@ -174,6 +176,10 @@ pub struct AppView {
     /// One per (game, device) whose profile is currently in control.
     profile_overrides: Vec<ProfileOverride>,
     lent_to_game: std::collections::BTreeMap<String, String>,
+    game_buttons: std::collections::BTreeMap<String, profile_ui::GameButtons>,
+    profile_failed: std::collections::BTreeSet<(String, String)>,
+    off_host: std::collections::BTreeSet<String>,
+    units: std::collections::BTreeMap<String, String>,
     focused_game: Option<String>,
     /// Bumped on every focus change; a debounced focus settle only applies
     /// while its generation is still current (see `set_focused_game`).
@@ -186,6 +192,9 @@ pub struct AppView {
     host_tries: std::collections::HashMap<String, host_reapply::HostTry>,
     /// The device being edited on the profile screen (None: the first connected).
     profile_device: Option<String>,
+    profile_twin: Option<(String, String)>,
+    profile_receiver: bool,
+    profile_units: std::collections::HashMap<String, String>,
     toast: Option<Toast>,
     toast_seq: u64,
     rescue_hotkey_gen: u64,
@@ -198,6 +207,7 @@ pub struct AppView {
     /// The boxes of the sensitivity curve on the open device page.
     curve_editor: Option<CurveEditor>,
     receiver: ReceiverPanel,
+    light: light_panel::LightPanel,
     travel: LiveTravel,
     twins: mouse_twins::MouseTwins,
     keyboard: keyboard_panel::KeyboardPanel,
@@ -286,6 +296,7 @@ pub struct AppView {
     control_sliders: std::collections::HashMap<String, Entity<SliderState>>,
     /// What a slider shows while it is being dragged, before the write lands.
     slider_live: std::collections::HashMap<String, f64>,
+    slider_page: (Option<(String, String)>, Option<String>),
     slider_seqs: std::collections::HashMap<String, u64>,
     stage_sliders: std::collections::HashMap<(usize, bool), Entity<SliderState>>,
     stage_unlinked: std::collections::HashSet<usize>,
@@ -382,12 +393,19 @@ impl AppView {
             profile_editor: None,
             profile_overrides: Vec::new(),
             lent_to_game: Default::default(),
+            game_buttons: Default::default(),
+            profile_failed: Default::default(),
+            off_host: Default::default(),
+            units: Default::default(),
             focused_game: None,
             focus_gen: 0,
             profile_inflight: Vec::new(),
             pointer_speed_inflight: Vec::new(),
             host_tries: Default::default(),
             profile_device: None,
+            profile_twin: None,
+            profile_receiver: false,
+            profile_units: Default::default(),
             toast: None,
             toast_seq: 0,
             rescue_hotkey_gen: 0,
@@ -397,6 +415,7 @@ impl AppView {
             device_image_imports: Default::default(),
             curve_editor: None,
             receiver: Default::default(),
+            light: Default::default(),
             travel: Default::default(),
             twins: Default::default(),
             keyboard: Default::default(),
@@ -460,6 +479,7 @@ impl AppView {
             vibrancy_slider: Some(vibrancy_slider),
             control_sliders: Default::default(),
             slider_live: Default::default(),
+            slider_page: Default::default(),
             stage_sliders: Default::default(),
             stage_unlinked: Default::default(),
             stage_inputs: Default::default(),
@@ -492,6 +512,7 @@ impl AppView {
         view.watch_devices(cx);
         view.watch_battery(cx);
         view.watch_wakes(cx);
+        view.watch_charging(cx);
         view.refresh_macro_library(cx);
         cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
@@ -507,6 +528,7 @@ impl AppView {
         })
         .detach();
         cx.on_app_quit(|_: &mut Self, _| async move { openmouse_goxlr::shutdown() }).detach();
+        view.watch_dpi_changes(cx);
         view.watch_active_mouse(cx);
         view.reconcile_update_channel(cx);
         view
@@ -527,6 +549,7 @@ impl AppView {
         self.stage_inputs.clear();
         self.profile_name = None;
         self.receiver.colour = None;
+        self.light = Default::default();
         self.text_controls.colours.clear();
         self.macros.recorder = None;
         self.text_controls.listening.clear();
@@ -624,6 +647,7 @@ impl Default for AppView {
             settings_search: None,
             control_sliders: Default::default(),
             slider_live: Default::default(),
+            slider_page: Default::default(),
             stage_sliders: Default::default(),
             stage_unlinked: Default::default(),
             stage_inputs: Default::default(),
@@ -650,12 +674,19 @@ impl Default for AppView {
             profile_editor: None,
             profile_overrides: Vec::new(),
             lent_to_game: Default::default(),
+            game_buttons: Default::default(),
+            profile_failed: Default::default(),
+            off_host: Default::default(),
+            units: Default::default(),
             focused_game: None,
             focus_gen: 0,
             profile_inflight: Vec::new(),
             pointer_speed_inflight: Vec::new(),
             host_tries: Default::default(),
             profile_device: None,
+            profile_twin: None,
+            profile_receiver: false,
+            profile_units: Default::default(),
             toast: None,
             toast_seq: 0,
             rescue_hotkey_gen: 0,
@@ -665,6 +696,7 @@ impl Default for AppView {
             device_image_imports: Default::default(),
             curve_editor: None,
             receiver: Default::default(),
+            light: Default::default(),
             travel: Default::default(),
             twins: Default::default(),
             keyboard: Default::default(),
@@ -992,6 +1024,9 @@ impl AppView {
     pub fn set_page(&mut self, page: Page, cx: &mut Context<Self>) {
         let leaving_marketplace = self.page == Page::Plugins && page != Page::Plugins;
         self.page = page;
+        if matches!(page, Page::Games | Page::Plugins | Page::UsbMap | Page::Supported) {
+            self.close_device();
+        }
         if leaving_marketplace {
             self.theme_studio = None;
             if self.marketplace_preview.take().is_some() {
@@ -1021,7 +1056,7 @@ impl AppView {
             self.plugins.set_device_visibility(&old_pid, None);
         }
         self.page = Page::Overview;
-        self.devices.open = None;
+        self.close_device();
         self.goxlr_device = None;
         self.plugins.set_device_visibility(&plugin_id, Some(&device_id));
         self.plugin_device_open = Some((plugin_id, device_id));
@@ -1073,6 +1108,7 @@ impl AppView {
     /// Opens a specific plugin's configuration page on the Marketplace tab.
     pub fn open_plugin(&mut self, id: &str, cx: &mut Context<Self>) {
         self.page = Page::Plugins;
+        self.close_device();
         self.marketplace_tab = plugins_page::MarketplaceTab::Plugins;
         self.plugin_open = Some(id.to_string());
         cx.notify();
@@ -1321,12 +1357,8 @@ impl AppView {
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.page == Page::Games && self.profile_editor.is_some() {
-            if let Some(target) = self.profile_target() {
-                self.devices.selected = target;
-            }
-            if matches!(self.devices.tab, DeviceTab::Overview | DeviceTab::Profiles) {
-                self.devices.tab = DeviceTab::Performance;
-            }
+            self.follow_profile_target();
+            self.leave_missing_tab();
         }
         let goxlr_on = self.settings.is_plugin_enabled(crate::plugins::PLUGIN_ID_GOXLR);
         if !goxlr_on {
@@ -1363,6 +1395,7 @@ impl Render for AppView {
         self.ensure_device_name_editor(window, cx);
         self.ensure_curve_editor(window, cx);
         self.ensure_receiver_panel(window, cx);
+        self.ensure_light_panel(window, cx);
         self.ensure_keyboard_colour(window, cx);
         self.ensure_key_paint_picker(window, cx);
         self.ensure_keycode_input(window, cx);

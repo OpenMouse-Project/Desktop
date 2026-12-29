@@ -18,12 +18,18 @@ const GRAPH_HEIGHT: f32 = 200.0;
 
 /// The typed values of the curve on the open device.
 pub(super) struct CurveEditor {
-    /// Device, section, and the values the boxes started from; a change in any
-    /// rebuilds them.
-    source: (String, String, Vec<(String, String)>),
+    source: CurveSource,
     /// Speed and gain boxes, a pair per point.
     inputs: Vec<[Entity<InputState>; 2]>,
     _changes: Vec<Subscription>,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+struct CurveSource {
+    game: Option<(String, String)>,
+    device: String,
+    section: String,
+    values: Vec<(String, String)>,
 }
 
 /// The limits of one column, from its control.
@@ -51,6 +57,10 @@ fn number(value: &serde_json::Value) -> String {
     let n = value.as_f64().unwrap_or(0.0);
     // Up to four places, without trailing zeros.
     format!("{n:.4}").trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+fn saved_points(value: &serde_json::Value) -> Option<Vec<(String, String)>> {
+    value.as_array()?.iter().map(|point| Some((number(point.get(0)?), number(point.get(1)?)))).collect()
 }
 
 /// The typed curve, or why it cannot be written.
@@ -101,14 +111,7 @@ impl AppView {
     /// Creates the boxes for the curve on the open page (this needs the window,
     /// so it happens before drawing).
     pub(super) fn ensure_curve_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let found = self.devices.tiles.get(self.devices.selected).and_then(|tile| {
-            let TileStatus::Connected(r) = &tile.status else { return None };
-            let section = r.tabs.performance.iter().chain(&r.tabs.advanced).find(|s| is_curve(s))?;
-            let values: Vec<(String, String)> =
-                points(section).iter().map(|(s, g)| (number(&s.current), number(&g.current))).collect();
-            Some((tile.key.clone(), section.title.clone(), values))
-        });
-        let Some(source) = found else {
+        let Some(source) = self.curve_source() else {
             self.curve_editor = None;
             return;
         };
@@ -117,7 +120,7 @@ impl AppView {
         }
         let mut changes = Vec::new();
         let inputs = source
-            .2
+            .values
             .iter()
             .map(|(speed, gain)| {
                 [speed, gain].map(|value| {
@@ -136,6 +139,32 @@ impl AppView {
         self.curve_editor = Some(CurveEditor { source, inputs, _changes: changes });
     }
 
+    fn curve_source(&self) -> Option<CurveSource> {
+        let tile = self.devices.tiles.get(self.devices.selected)?;
+        let TileStatus::Connected(r) = &tile.status else { return None };
+        let section = r.tabs.performance.iter().chain(&r.tabs.advanced).find(|s| is_curve(s))?;
+        let own: Vec<(String, String)> = points(section).iter().map(|(s, g)| (number(&s.current), number(&g.current))).collect();
+        let write_id = CURVES.iter().find(|(title, ..)| *title == section.title).map(|(_, id, ..)| *id)?;
+        let profile = self.edited_profile();
+        let mode = section.controls.iter().find(|c| c.id.ends_with("/mode"));
+        let on_the_mouse = mode.and_then(|c| c.current.as_i64());
+        let picked = mode.and_then(|c| profile.as_ref()?.controls.get(&c.id)?.as_i64()).or(on_the_mouse);
+        let preset = picked.is_some_and(|mode| mode != 0);
+        if preset && picked != on_the_mouse {
+            return None;
+        }
+        let saved = profile
+            .filter(|_| !preset)
+            .and_then(|p| saved_points(p.controls.get(write_id)?))
+            .filter(|saved| saved.len() == own.len());
+        Some(CurveSource {
+            game: self.editing_profile(),
+            device: tile.key.clone(),
+            section: section.title.clone(),
+            values: saved.unwrap_or(own),
+        })
+    }
+
     pub(super) fn render_curve(&self, section: &Section, cx: &mut Context<Self>) -> AnyElement {
         let fg = cx.theme().foreground;
         let muted = cx.theme().muted_foreground;
@@ -148,6 +177,7 @@ impl AppView {
         let mode = section.controls.iter().find(|c| c.id.ends_with("/mode"));
         // Keychron's presets fix the points; only its custom curve is editable.
         let editable = mode.is_none_or(|c| c.current.as_i64() == Some(0));
+        let fixed = div().text_xs().text_color(muted).child(crate::i18n::t("This preset fixes the curve. Choose Custom to edit it."));
 
         let mut card = panel(cx).child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(crate::i18n::lookup(&section.title).map(str::to_string).unwrap_or_else(|| section.title.clone())));
         if let Some(c) = enabled {
@@ -169,8 +199,8 @@ impl AppView {
             card = card.child(row);
         }
 
-        let Some(editor) = self.curve_editor.as_ref().filter(|e| e.source.1 == section.title && e.inputs.len() == pairs.len()) else {
-            return card.into_any_element();
+        let Some(editor) = self.curve_editor.as_ref().filter(|e| e.source.section == section.title && e.inputs.len() == pairs.len()) else {
+            return card.when(!editable, |card| card.child(fixed)).into_any_element();
         };
         let typed: Vec<(String, String)> = editor
             .inputs
@@ -184,9 +214,9 @@ impl AppView {
         let speed = limits(pairs.first().map(|(s, _)| *s), 200.0);
         let gain = limits(pairs.first().map(|(_, g)| *g), 3.5);
         let curve = parse(&typed, (speed.min, speed.max), (gain.min, gain.max));
-        // While the typing is invalid the graph keeps showing the mouse's curve.
         let drawn = curve.clone().unwrap_or_else(|_| {
-            pairs.iter().map(|(s, g)| (s.current.as_f64().unwrap_or(0.0), g.current.as_f64().unwrap_or(0.0))).collect()
+            let read = |text: &String| text.parse().unwrap_or(0.0);
+            editor.source.values.iter().map(|(s, g)| (read(s), read(g))).collect()
         });
 
         let heading = |text: &'static str| div().flex_1().text_xs().text_color(muted).child(crate::i18n::t(text));
@@ -209,11 +239,9 @@ impl AppView {
                 .child(table),
         );
         if !editable {
-            return card
-                .child(div().text_xs().text_color(muted).child(crate::i18n::t("This preset fixes the curve. Choose Custom to edit it.")))
-                .into_any_element();
+            return card.child(fixed).into_any_element();
         }
-        let changed = typed != editor.source.2;
+        let changed = typed != editor.source.values;
         if let Err(problem) = &curve {
             card = card.child(div().text_xs().text_color(cx.theme().danger).child(crate::i18n::lookup(problem).map(str::to_string).unwrap_or_else(|| problem.clone())));
         }
@@ -309,5 +337,71 @@ mod tests {
         ] {
             assert!(parse(&typed(&bad), (0.0, 200.0), (0.0, 3.5)).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn a_game_profile_edits_its_own_curve() {
+        use super::super::{AppView, Page, Tile, TileStatus};
+        let point = |i: usize, field: &str, value: f64| serde_json::json!({ "id": format!("wl.curve.{i}.{field}"), "label": "", "kind": "number", "current": value });
+        let section: crate::hid::Section = serde_json::from_value(serde_json::json!({
+            "title": "WLMouse · Dynamic DPI",
+            "controls": [point(0, "speed", 0.0), point(0, "gain", 1.0), point(1, "speed", 50.0), point(1, "gain", 2.0)],
+        }))
+        .unwrap();
+        let mut view = AppView::new();
+        view.devices.tiles = vec![Tile::test_mouse("a", None)];
+        let TileStatus::Connected(r) = &mut view.devices.tiles[0].status else { unreachable!() };
+        r.tabs.performance = vec![section];
+        let own = typed(&[("0", "1"), ("50", "2")]);
+        let on_the_mouse = view.curve_source().unwrap();
+        assert_eq!(on_the_mouse.values, own);
+
+        let mut profile = crate::profiles::GameProfile::default();
+        profile.controls.insert("wl.curve".into(), serde_json::json!([[0.0, 1.5], [80.0, 3.25]]));
+        view.profiles.set("one", "a", profile, false);
+        view.page = Page::Games;
+        view.profile_editor = Some("one".into());
+        assert_eq!(view.curve_source().unwrap().values, typed(&[("0", "1.5"), ("80", "3.25")]));
+        view.profile_editor = Some("two".into());
+        let other_game = view.curve_source().unwrap();
+        assert_eq!(other_game.values, own);
+        assert_ne!(other_game, on_the_mouse);
+    }
+
+    #[test]
+    fn a_curve_preset_in_a_game_profile_hides_the_saved_custom_curve() {
+        use super::super::{AppView, Page, Tile, TileStatus};
+        let point = |i: usize, field: &str, value: f64| serde_json::json!({ "id": format!("keychron.point/{i}/{field}"), "label": "", "kind": "number", "current": value });
+        let section = |mode: i64| -> crate::hid::Section {
+            serde_json::from_value(serde_json::json!({
+                "title": "Dynamic sensitivity",
+                "controls": [
+                    { "id": "keychron.dynamic/mode", "label": "", "kind": "choice", "current": mode },
+                    point(0, "speed", 0.0), point(0, "gain", 1.0), point(1, "speed", 50.0), point(1, "gain", 2.0),
+                ],
+            }))
+            .unwrap()
+        };
+        let mut view = AppView::new();
+        view.devices.tiles = vec![Tile::test_mouse("a", None)];
+        let mouse = |view: &mut AppView, mode: i64| {
+            let TileStatus::Connected(r) = &mut view.devices.tiles[0].status else { unreachable!() };
+            r.tabs.performance = vec![section(mode)];
+        };
+        let save = |view: &mut AppView, mode: i64| {
+            let mut profile = crate::profiles::GameProfile::default();
+            profile.controls.insert("keychron.curve".into(), serde_json::json!([[0.0, 1.5], [80.0, 3.25]]));
+            profile.controls.insert("keychron.dynamic/mode".into(), serde_json::json!(mode));
+            view.profiles.set("one", "a", profile, false);
+        };
+        view.page = Page::Games;
+        view.profile_editor = Some("one".into());
+        mouse(&mut view, 0);
+        save(&mut view, 0);
+        assert_eq!(view.curve_source().unwrap().values, typed(&[("0", "1.5"), ("80", "3.25")]));
+        save(&mut view, 2);
+        assert!(view.curve_source().is_none());
+        mouse(&mut view, 2);
+        assert_eq!(view.curve_source().unwrap().values, typed(&[("0", "1"), ("50", "2")]));
     }
 }

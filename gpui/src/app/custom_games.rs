@@ -104,6 +104,7 @@ impl AppView {
     pub(super) fn open_profile(&mut self, id: &str, cx: &mut Context<Self>) {
         self.profile_editor = Some(id.to_string());
         self.profile_device = None;
+        self.profile_receiver = false;
         cx.notify();
     }
 
