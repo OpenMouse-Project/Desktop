@@ -445,9 +445,6 @@ const PAIRS = [
 const PAIR_OPTIONS = [
   { value: 0, label: "Off" },
   { value: 7, label: "Last input wins" },
-  { value: 8, label: "Neutral" },
-  { value: 9, label: "First key priority" },
-  { value: 10, label: "Second key priority" },
 ];
 
 // --- Macros ----------------------------------------------------------------
@@ -572,7 +569,7 @@ export async function irokSections(client: any, deviceKey = "default") {
       title: "Opposing keys (SOCD / KME)",
       controls: PAIRS.map((p) => {
         const m = (modes[p.a] ?? 0) & 0x0f;
-        const cur = m >= 7 && m <= 10 ? m : 0;
+        const cur = m === IROK_MG68_KEY_MODE.kme ? IROK_MG68_KEY_MODE.kme : 0;
         return choice(`pair.${p.id}`, p.label, cur, PAIR_OPTIONS, "Resolves simultaneous presses of opposite movement keys.");
       }),
     },
@@ -644,8 +641,7 @@ export async function writeIrokKeyboard(client: any, deviceKey: string, action: 
     const pair = PAIRS.find((p) => p.id === pairMatch[1]);
     if (!pair) throw new RangeError("Unknown opposing key pair.");
     const v = Number(value);
-    const mode = v === 0 ? "off" : v === 8 ? "neutral" : v === 9 ? "a-first" : v === 10 ? "b-first" : "last";
-    await client.setKmePair(pair.a, pair.b, mode);
+    await client.setKmePair(pair.a, pair.b, v === 0 ? "off" : "last");
     return;
   }
   if (id === "calibrate") {
@@ -716,7 +712,7 @@ export async function writeIrokKeyboard(client: any, deviceKey: string, action: 
   const repMatch = /^macroRepeat\.(\d+)$/.exec(id);
   if (repMatch) {
     const slot = Number(repMatch[1]);
-    const rep = Math.max(1, Math.min(65535, Math.round(Number(value) || 1)));
+    const rep = Math.max(1, Math.min(65534, Math.round(Number(value) || 1)));
     const existing = await client.readMacro(slot);
     await client.writeMacro(slot, existing.steps, rep > 1 ? 1 : 0, rep);
     return;
