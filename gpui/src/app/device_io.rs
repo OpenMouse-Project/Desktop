@@ -873,8 +873,10 @@ impl AppView {
                         }
                         // A control that reshapes the page (a switch gaining analog settings) returns the new layout.
                         let new_tabs = applied.get("tabs").and_then(|t| serde_json::from_value::<crate::hid::Tabs>(t.clone()).ok());
-                        if let Some(tile) = v.devices.tiles.iter_mut().find(|t| t.key == key) {
-                            if let (Some(tabs), TileStatus::Connected(r)) = (new_tabs, &mut tile.status) {
+                        let mut stage_before = None;
+                        if let Some(TileStatus::Connected(r)) = v.devices.tiles.iter_mut().find(|t| t.key == key).map(|t| &mut t.status) {
+                            stage_before = r.active_stage();
+                            if let Some(tabs) = new_tabs {
                                 r.tabs = tabs;
                             }
                         }
@@ -917,6 +919,9 @@ impl AppView {
                                             control.current = applied_value.clone();
                                         }
                                     }
+                                }
+                                if id.starts_with("perf.") {
+                                    r.follow_stage_write(&id, stage_before);
                                 }
                             }
                         }

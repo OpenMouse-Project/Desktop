@@ -292,6 +292,44 @@ impl DeviceReadout {
         }
     }
 
+    pub(super) fn active_stage(&self) -> Option<u64> {
+        let find = |id: &str| self.tabs.controls().find(|c| c.id == id);
+        match find("perf.dpiStage") {
+            Some(active) => active.current.as_u64(),
+            None => (find("perf.stage.x.0").is_some() && find("perf.stage.x.1").is_none()).then_some(0),
+        }
+    }
+
+    pub(super) fn follow_stage_write(&mut self, id: &str, before: Option<u64>) {
+        let Some(active) = self.active_stage() else { return };
+        let edited = id.starts_with("perf.stage.") && id.ends_with(&format!(".{active}"));
+        if id != "perf.dpiStage" && !edited && before == Some(active) {
+            return;
+        }
+        let current = |id: String| self.tabs.controls().find(|c| c.id == id).map(|c| &c.current);
+        let x = current(format!("perf.stage.x.{active}")).and_then(|v| v.as_f64()).or_else(|| {
+            current(format!("perf.info.stage{active}"))?.as_str()?.strip_suffix(" DPI")?.parse().ok()
+        });
+        let Some(x) = x.filter(|x| *x > 0.0) else { return };
+        let y = current(format!("perf.stage.y.{active}")).and_then(|v| v.as_f64());
+        self.dpi = Some(x);
+        self.dpi_y = if self.separate_axes { y.or(self.dpi_y) } else { self.dpi_y.and(self.dpi) };
+    }
+
+    pub(super) fn keep_unverified(&mut self, old: &Self, wrote_stage: bool) {
+        if self.values_verified {
+            return;
+        }
+        let moved = !wrote_stage && self.active_stage() != old.active_stage() && self.dpi.is_some_and(|dpi| dpi > 0.0);
+        if !moved {
+            self.dpi = old.dpi;
+            self.dpi_y = old.dpi_y;
+        }
+        self.polling_hz = old.polling_hz;
+        self.lod = old.lod.clone();
+        self.surface = old.surface.clone();
+    }
+
     pub(super) fn reads_battery(&self) -> bool {
         self.battery.is_some() || self.awaits_battery
     }
@@ -432,6 +470,83 @@ mod tests {
 
     fn readout(state: &str) -> DeviceReadout {
         DeviceReadout::from_status(&serde_json::json!({ "batteryState": state }), None, Default::default())
+    }
+
+    fn staged(verified: bool, active: u64, stages: &[f64], dpi: f64) -> DeviceReadout {
+        let mut controls = vec![serde_json::json!({ "id": "perf.dpiStage", "kind": "choice", "label": "Active stage", "current": active })];
+        controls.extend(stages.iter().enumerate().map(|(i, dpi)| serde_json::json!({ "id": format!("perf.info.stage{i}"), "kind": "info", "label": "Stage", "current": format!("{dpi} DPI") })));
+        let tabs = serde_json::from_value(serde_json::json!({ "performance": [{ "title": "DPI stages", "controls": controls }] })).unwrap();
+        DeviceReadout::from_status(&serde_json::json!({ "dpi": dpi, "pollingRateHz": 1000, "ui": { "valuesVerified": verified } }), None, tabs)
+    }
+
+    fn write(r: &mut DeviceReadout, id: &str, value: serde_json::Value) {
+        let before = r.active_stage();
+        r.tabs.controls_mut().find(|c| c.id == id).unwrap().current = value;
+        r.follow_stage_write(id, before);
+    }
+
+    #[test]
+    fn a_picked_stage_keeps_its_dpi_when_the_mouse_cannot_confirm_it() {
+        let stages = [600.0, 1200.0, 2400.0];
+        let mut old = staged(false, 1, &stages, 1200.0);
+        write(&mut old, "perf.dpiStage", 2.into());
+        assert_eq!(old.dpi, Some(2400.0));
+        for reported in [staged(false, 2, &stages, 2400.0), staged(false, 0, &[800.0, 1600.0, 3200.0], 800.0)] {
+            let mut new = reported;
+            new.keep_unverified(&old, true);
+            assert_eq!(new.dpi, Some(2400.0));
+        }
+        let mut verified = staged(true, 0, &stages, 600.0);
+        verified.keep_unverified(&old, true);
+        assert_eq!(verified.dpi, Some(600.0));
+    }
+
+    #[test]
+    fn only_the_active_stage_changes_the_dpi() {
+        let mut r = staged(false, 1, &[], 1200.0);
+        for (i, dpi) in [600, 1200, 2400].into_iter().enumerate() {
+            let slider = serde_json::json!({ "id": format!("perf.stage.x.{i}"), "kind": "number", "label": "Stage", "current": dpi });
+            r.tabs.performance[0].controls.push(serde_json::from_value(slider).unwrap());
+        }
+        write(&mut r, "perf.stage.x.2", 5500.into());
+        assert_eq!(r.dpi, Some(1200.0));
+        write(&mut r, "perf.stage.x.1", 1300.into());
+        assert_eq!((r.dpi, r.dpi_y), (Some(1300.0), None));
+        write(&mut r, "perf.dpiStage", serde_json::Value::Null);
+        assert_eq!(r.dpi, Some(1300.0));
+    }
+
+    #[test]
+    fn a_stage_changed_on_the_mouse_shows_after_the_next_write() {
+        let stages = [600.0, 1200.0, 2400.0];
+        let old = staged(false, 1, &stages, 1200.0);
+        let read = |active: u64, dpi: f64| {
+            let mut new = staged(false, active, &stages, dpi);
+            new.polling_hz = Some(125.0);
+            new.keep_unverified(&old, false);
+            (new.dpi, new.polling_hz)
+        };
+        assert_eq!(read(2, 2400.0), (Some(2400.0), Some(1000.0)));
+        assert_eq!(read(1, 800.0), (Some(1200.0), Some(1000.0)));
+        assert_eq!(read(2, 0.0), (Some(1200.0), Some(1000.0)));
+    }
+
+    #[test]
+    fn a_stage_shown_only_as_text_or_with_its_own_y_still_sets_the_dpi() {
+        let tabs = |controls: serde_json::Value| serde_json::from_value(serde_json::json!({ "performance": [{ "title": "DPI stages", "controls": controls }] })).unwrap();
+        let active = serde_json::json!({ "id": "perf.dpiStage", "kind": "choice", "label": "Active stage", "current": 0 });
+        let text = |i: u8, dpi: &str| serde_json::json!({ "id": format!("perf.info.stage{i}"), "kind": "info", "label": "Stage", "current": dpi });
+        let mut r = DeviceReadout::from_status(&serde_json::json!({ "dpi": 800, "dpiY": 800 }), None, tabs(serde_json::json!([active, text(0, "800 DPI"), text(1, "1600 DPI")])));
+        write(&mut r, "perf.dpiStage", 1.into());
+        assert_eq!((r.dpi, r.dpi_y), (Some(1600.0), Some(1600.0)));
+        let axis = |axis: &str, i: u8, dpi: u32| serde_json::json!({ "id": format!("perf.stage.{axis}.{i}"), "kind": "number", "label": "Stage", "current": dpi });
+        let mut r = DeviceReadout::from_status(
+            &serde_json::json!({ "dpi": 800, "dpiY": 900, "supportsSeparateDpiAxes": true }),
+            None,
+            tabs(serde_json::json!([active, axis("x", 0, 800), axis("y", 0, 900), axis("x", 1, 1600), axis("y", 1, 1700)])),
+        );
+        write(&mut r, "perf.dpiStage", 1.into());
+        assert_eq!((r.dpi, r.dpi_y), (Some(1600.0), Some(1700.0)));
     }
 
     #[test]

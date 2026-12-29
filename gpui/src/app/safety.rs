@@ -318,13 +318,7 @@ impl AppView {
         // Write-only drivers (e.g. SteelSeries Prime Mini Wireless, issue #77)
         // return hard-coded fallback defaults on a fresh status read; preserve
         // all previously known settings rather than snapping back to defaults.
-        if !new.values_verified {
-            new.dpi = old.dpi;
-            new.dpi_y = old.dpi_y;
-            new.polling_hz = old.polling_hz;
-            new.lod = old.lod.clone();
-            new.surface = old.surface.clone();
-        }
+        new.keep_unverified(old, expected.iter().any(|e| e.action == "control:perf.dpiStage" || e.action.starts_with("control:perf.stage")));
         let differs: Vec<String> = expected
             .iter()
             .filter(|e| !(stale_polling && e.action == "pollingRate"))
