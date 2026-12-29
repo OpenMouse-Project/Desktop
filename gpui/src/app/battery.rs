@@ -1321,6 +1321,10 @@ impl AppView {
         }
     }
 
+    fn is_connecting(&self, key: &str) -> bool {
+        self.devices.tiles.iter().any(|t| t.key == key && matches!(t.status, TileStatus::Connecting))
+    }
+
     fn awaits_battery(&self, key: &str) -> bool {
         self.connected_battery_devices().iter().any(|(k, r)| k == key && r.awaits_battery)
     }
@@ -1400,7 +1404,6 @@ impl AppView {
             let executor = cx.background_executor().clone();
             let mut sleeping: std::collections::HashSet<String> = std::collections::HashSet::new();
             let mut kicked: std::collections::HashSet<String> = std::collections::HashSet::new();
-            let mut completed: std::collections::HashSet<String> = std::collections::HashSet::new();
             let mut last_full = Instant::now();
             let mut deferred = false;
             loop {
@@ -1440,7 +1443,6 @@ impl AppView {
                     let in_game = v.focused_game.is_some() || !v.profile_overrides.is_empty();
                     let devices = v.connected_battery_devices();
                     sleeping.retain(|key| devices.iter().any(|(k, _)| k == key));
-                    completed.retain(|key| devices.iter().any(|(k, _)| k == key));
                     kicked.retain(|key| devices.iter().any(|(k, r)| k == key && r.reads_battery()));
                     let connected: Vec<String> = devices
                         .into_iter()
@@ -1502,7 +1504,11 @@ impl AppView {
                     }
                     kicked.remove(&key);
                     let read_since = Instant::now();
-                    let error = match service.connect_battery(&key).await {
+                    let read = service.connect_battery(&key).await;
+                    if matches!(view.update(cx, |v: &mut Self, _| v.is_connecting(&key)), Ok(true)) {
+                        continue;
+                    }
+                    let error = match read {
                         Ok(Ok(device)) => {
                             let mut readout = DeviceReadout::from_status(&device.status, None, Default::default());
                             let awaits = readout.awaits_battery;
@@ -1530,7 +1536,7 @@ impl AppView {
                                 }
                                 readout.keep_newer_charge(r, read_since);
                                 r.battery = readout.battery;
-                                let first = std::mem::take(&mut r.awaits_battery);
+                                r.awaits_battery = false;
                                 r.charging = readout.charging;
                                 r.full = readout.full;
                                 r.level_due = readout.level_due;
@@ -1574,11 +1580,6 @@ impl AppView {
                                         v.mouse_is_back(&key, cx);
                                         v.sync_running_profiles(cx);
                                     }
-                                }
-                                if first && completed.insert(key.clone()) {
-                                    let selected = v.devices.selected;
-                                    v.connect_tile(&key, true, cx);
-                                    v.devices.selected = selected;
                                 }
                                 cx.notify();
                             });
@@ -2210,6 +2211,7 @@ mod tests {
         use super::super::{AppView, DeviceReadout, TileStatus};
         let key = "1d57:fa60";
         let mut view = AppView::new();
+        view.battery = BatteryLog::default();
         let found = serde_json::json!({ "info": { "key": key, "vendorId": 0x1d57, "productId": 0xfa60, "productString": "", "manufacturerString": "" }, "brands": ["Attack Shark"] });
         view.devices.tiles = vec![view.new_tile(&serde_json::from_value(found).unwrap())];
         let (tx, mut due) = futures::channel::mpsc::unbounded();
@@ -2228,7 +2230,9 @@ mod tests {
         assert_eq!(connect(None, true), (true, Some(key.to_string()), true, true));
         assert_eq!(connect(None, false), (false, None, true, true));
         assert_eq!(connect(Some(60), false), (true, None, false, false));
-        assert!(!view.still_without_battery("046d:c547", true));
+        assert!(!view.still_without_battery("046d:c547", true) && !view.is_connecting(key));
+        view.devices.tiles[0].status = TileStatus::Connecting;
+        assert!(view.is_connecting(key) && !view.awaits_battery(key));
     }
 
     #[test]
