@@ -133,9 +133,9 @@ pub(super) struct Effect {
     name: String,
     speed: bool,
     colour: bool,
-    /// What the keyboard's two directions are called, when it has them.
+    /// What the keyboard's directions are called, when it has them (e.g. 2 or 4).
     #[serde(default)]
-    directions: Option<[String; 2]>,
+    directions: Option<Vec<String>>,
 }
 
 /// The backlight. Wuque Studio boards choose a colour from a palette and name
@@ -643,6 +643,9 @@ impl AppView {
                 .when(!selected && key.colour.is_none(), |face| face.hover(move |face| face.bg(Hsla { a: 0.13, ..fg })))
                 .child(
                     div()
+                        .max_w_full()
+                        .px_0p5()
+                        .truncate()
                         .text_xs()
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(match key.colour.filter(|c| *c != [0, 0, 0]) {
@@ -653,7 +656,7 @@ impl AppView {
                         })
                         .child(key.label.clone()),
                 )
-                .children(caption(key).map(|text| div().text_size(px(9.)).text_color(muted).child(text)))
+                .children(caption(key).map(|text| div().max_w_full().truncate().text_size(px(9.)).text_color(muted).child(text)))
                 .on_click(cx.listener(move |this, _, _, cx| on_click(this, row, col, cx)));
             grid = grid.child(
                 div()
@@ -1151,7 +1154,7 @@ impl AppView {
                 .child(super::device_page::divider(cx))
                 .child(row("Speed", self.light_stepper("speed", lights.speed, 1, lights.speed_max, |l, v| l.speed = v, cx)));
         }
-        if let Some(names) = current.and_then(|e| e.directions.as_ref()) {
+        if let Some(names) = current.and_then(|e| e.directions.as_ref()).filter(|n| !n.is_empty()) {
             let mut directions = segmented(cx);
             for (value, name) in names.iter().enumerate() {
                 directions = directions.child(self.chip(
