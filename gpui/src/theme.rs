@@ -730,6 +730,7 @@ pub fn apply_choice(
         } else {
             paint_matt(true, MATT_LIGHT_ACCENT, vibrancy, picked, wallpaper_hex, cx);
         }
+        crate::tray::set_tray_ink_color(None);
         restore_theme_defaults(&defaults, cx);
         set_surface_opacity(opacity, cx);
         return;
@@ -740,6 +741,7 @@ pub fn apply_choice(
         _ => ThemeMode::Dark,
     };
     Theme::change(mode, window, cx);
+    crate::tray::set_tray_ink_color(None);
 
     match choice {
         ThemeChoice::Dynamic => {
@@ -812,6 +814,7 @@ pub fn apply_custom_theme(
     SYSTEM_LIVE.set(None);
     let mode = if css.is_light { ThemeMode::Light } else { ThemeMode::Dark };
     Theme::change(mode, window, cx);
+    crate::tray::set_tray_ink_color(css.tray_ink);
     paint_shared(
         css.bg,
         css.sidebar,

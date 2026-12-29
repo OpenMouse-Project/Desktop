@@ -605,6 +605,7 @@ impl AppView {
             "dpi" => {
                 r.dpi = applied.as_f64().or_else(|| applied.get("x").and_then(|x| x.as_f64())).or(r.dpi);
                 r.dpi_y = applied.get("y").and_then(|y| y.as_f64()).or(r.dpi);
+                r.note_stage_dpi();
             }
             "pollingRate" => r.polling_hz = applied.as_f64().or(r.polling_hz),
             "liftOff" => r.lod = applied.as_str().map(str::to_string).or_else(|| r.lod.take()),
@@ -937,8 +938,10 @@ impl AppView {
                         }
                         // A control that reshapes the page (a switch gaining analog settings) returns the new layout.
                         let new_tabs = applied.get("tabs").and_then(|t| serde_json::from_value::<crate::hid::Tabs>(t.clone()).ok());
-                        if let Some(tile) = v.devices.tiles.iter_mut().find(|t| t.key == key) {
-                            if let (Some(tabs), TileStatus::Connected(r)) = (new_tabs, &mut tile.status) {
+                        let mut stage_before = None;
+                        if let Some(TileStatus::Connected(r)) = v.devices.tiles.iter_mut().find(|t| t.key == key).map(|t| &mut t.status) {
+                            stage_before = r.active_stage();
+                            if let Some(tabs) = new_tabs {
                                 r.tabs = tabs;
                             }
                         }
@@ -977,6 +980,9 @@ impl AppView {
                             if let TileStatus::Connected(r) = &mut tile.status {
                                 for control in r.tabs.controls_mut().filter(|c| c.id == id) {
                                     control.current = applied_value.clone();
+                                }
+                                if id.starts_with("perf.") {
+                                    r.follow_stage_write(&id, stage_before);
                                 }
                             }
                         }
