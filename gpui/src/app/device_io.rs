@@ -1002,7 +1002,8 @@ impl AppView {
         let offered = |zone: &str| match self.devices.tiles.get(self.devices.selected).map(|t| &t.status) {
             Some(TileStatus::Connected(r)) => {
                 let zones = &r.tabs.lighting_zones;
-                zones.len() > 1 && (zone == super::controls::ALL_ZONES || zones.iter().any(|l| l.zone.as_deref() == Some(zone)))
+                let own_all_zones = zones.iter().any(|l| l.zone.as_deref().is_some_and(is_all_zones_scope));
+                zones.len() > 1 && ((zone == super::controls::ALL_ZONES && !own_all_zones) || zones.iter().any(|l| l.zone.as_deref() == Some(zone)))
             }
             _ => true,
         };
@@ -2144,6 +2145,9 @@ mod tests {
             (view.devices.selected, view.devices.light_zone) = (selected, Some(picked.into()));
             assert_eq!(view.staged_lighting().unwrap()["zone"].as_str(), written, "{picked} on {selected}");
         }
+        let TileStatus::Connected(r) = &mut view.devices.tiles[1].status else { unreachable!() };
+        r.tabs.lighting_zones = vec![zone("All zones"), zone("Mouse")];
+        assert_eq!(view.light_zone(), None);
     }
 
     #[test]

@@ -237,6 +237,7 @@ fn brightness_is_offered_only_for_effects_that_use_it() {
     };
     let list = serde_json::json!(["Static"]);
     assert!(offered(serde_json::Value::Null, Some("Breathing")));
+    assert!(!offered(serde_json::Value::Null, None));
     assert!(offered(list.clone(), Some("Static")));
     assert!(!offered(list.clone(), Some("Breathing")));
     assert!(!offered(list, None));

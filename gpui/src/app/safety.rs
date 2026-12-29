@@ -314,6 +314,7 @@ impl AppView {
             new.tabs.lighting = old.tabs.lighting.clone();
         }
         keep_written_zones(&mut new.tabs.lighting_zones, &old.tabs.lighting_zones);
+        share_zone_brightness(&mut new.tabs);
         // Write-only drivers (e.g. SteelSeries Prime Mini Wireless, issue #77)
         // return hard-coded fallback defaults on a fresh status read; preserve
         // all previously known settings rather than snapping back to defaults.
@@ -520,6 +521,13 @@ fn keep_written_zones(new: &mut [crate::hid::LightingSpec], old: &[crate::hid::L
     }
 }
 
+fn share_zone_brightness(tabs: &mut crate::hid::Tabs) {
+    let Some(first) = tabs.lighting.as_mut().filter(|l| l.write_only) else { return };
+    if let Some(zone) = tabs.lighting_zones.iter().find(|l| l.zone == first.zone) {
+        first.brightness = zone.brightness;
+    }
+}
+
 /// The name of the setting, if the mouse does not report what was written.
 fn mismatch(readout: &DeviceReadout, expected: &Expected) -> Option<String> {
     if !readout.values_verified {
@@ -562,5 +570,8 @@ mod tests {
             super::keep_written_zones(&mut new, &old);
             assert_eq!((new[0].color.as_deref(), new[0].brightness), (Some(color), brightness));
         }
+        let mut tabs = crate::hid::Tabs { lighting: Some(old[0].clone()), lighting_zones: vec![zone("#00ff00", Some(25), true)], ..Default::default() };
+        super::share_zone_brightness(&mut tabs);
+        assert_eq!(tabs.lighting.unwrap().brightness, Some(25.0));
     }
 }

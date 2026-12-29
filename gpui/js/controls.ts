@@ -1356,6 +1356,9 @@ export async function writeLighting(
   return writeZoneLighting(info, zones.find((z) => z.zone === edit.zone) ?? status.lighting ?? zones[0], edit);
 }
 
+export const profileLighting = (info: HidInterfaceInfo, lighting: any) =>
+  info.vendorId === 0x1b1c && lighting.mode === "Off" ? { ...lighting, brightness: null } : lighting;
+
 async function writeZoneLighting(
   info: HidInterfaceInfo,
   l: any,

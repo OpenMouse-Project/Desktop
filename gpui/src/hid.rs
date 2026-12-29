@@ -486,7 +486,7 @@ impl LightingSpec {
     }
 
     pub fn brightness_choices(&self, mode: Option<&str>) -> &[f64] {
-        let used = self.brightness_modes.as_ref().is_none_or(|modes| mode.is_some_and(|mode| modes.iter().any(|m| m == mode)));
+        let used = mode.is_some_and(|mode| self.brightness_modes.as_ref().is_none_or(|modes| modes.iter().any(|m| m == mode)));
         if used { &self.brightness_levels } else { &[] }
     }
 }

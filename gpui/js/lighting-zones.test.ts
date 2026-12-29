@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { describeControls, writeLighting } from "./controls";
+import { describeControls, profileLighting, writeLighting } from "./controls";
 import type { HidInterfaceInfo } from "./native-hid/tauri-hid-device";
 
 (globalThis as any).window ??= globalThis;
@@ -179,4 +179,7 @@ test("a Corsair mouse goes off, comes back on and keeps a lower brightness", asy
   assert.equal(await write("Static", null), 100);
   assert.equal(await write("Off", 33), 0);
   assert.equal(await write("Off", 66), 66);
+  const saved = { mode: "Off", brightness: 100 };
+  for (let start = 0; start < 3; start += 1) assert.equal(await write("Off", profileLighting(CORSAIR, saved).brightness), 0);
+  assert.equal(profileLighting(RAZER, saved), saved);
 });
