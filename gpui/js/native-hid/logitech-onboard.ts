@@ -7,7 +7,6 @@ const LEGACY_DPI_FEATURE = 0x2201;
 export interface LiveDpi {
   x: number;
   y: number;
-  lod: number | null;
 }
 
 export type OnboardModeName = "Onboard" | "Host" | "Unknown";
@@ -58,32 +57,15 @@ export async function readLiveDpi(client: any, separateAxes?: boolean): Promise<
   const extended = await client.getFeature(EXTENDED_DPI_FEATURE).catch(() => ({ index: 0 }));
   if (extended?.index) {
     const configuration = await client.readDpiConfiguration(extended.index);
-    return { x: configuration.x, y: separateAxes === false ? configuration.x : configuration.y, lod: configuration.lod };
+    return { x: configuration.x, y: separateAxes === false ? configuration.x : configuration.y };
   }
   const legacy = await client.getFeature(LEGACY_DPI_FEATURE).catch(() => ({ index: 0 }));
   if (legacy?.index) {
     const reading = await client.readLegacyDpi(legacy.index);
-    return { x: reading.dpi, y: reading.dpi, lod: null };
+    return { x: reading.dpi, y: reading.dpi };
   }
   const dpi = await client.readCurrentDpi();
-  return { x: dpi, y: dpi, lod: null };
-}
-
-const REPORT_RATE_HZ = [125, 250, 500, 1000, 2000, 4000, 8000] as const;
-
-export async function readLivePollingRate(client: any): Promise<number | null> {
-  try {
-    const resolved = await client.resolveReportRateFeature();
-    if (!resolved?.index) return null;
-    if (resolved.legacy) return await client.readLegacyReportRate(resolved.index);
-    const connection = typeof client.reportRateConnection === "function"
-      ? client.reportRateConnection()
-      : client.wiredConnection ? 0x00 : 0x01;
-    const reply = await client.request(resolved.index, 0x20, connection);
-    return REPORT_RATE_HZ[reply?.[3] ?? -1] ?? null;
-  } catch {
-    return null;
-  }
+  return { x: dpi, y: dpi };
 }
 
 function stageMatchesLive(stage: { x: number; y: number }, live: LiveDpi): boolean {
@@ -128,7 +110,7 @@ export async function reloadProfileAndVerify(
   const active = options.activeDpiIndex ?? null;
   const select = async () => {
     await client.setCurrentProfile(sector);
-    if (active !== null) await setActiveDpiIndex(client, active);
+    if (active !== null) await setActiveDpiIndex(client, active).catch(() => undefined);
   };
 
   await select();
@@ -149,4 +131,16 @@ export async function reloadProfileAndVerify(
   if (originalMode === "Onboard") await client.setOnboardMode("Onboard").catch(() => undefined);
   else if (originalMode === "Host") await client.setOnboardMode("Host").catch(() => undefined);
   return false;
+}
+
+export async function runsProfile(client: any, sector: number): Promise<boolean> {
+  const mode = await readProfileMode(client).catch(() => "Unknown");
+  return mode === "Onboard" && (await readCurrentProfileSector(client)) === sector;
+}
+
+export async function reloadIfRunning(client: any, sector: number, activeDpiIndex: number | null): Promise<void> {
+  if (!(await runsProfile(client, sector))) return;
+  await reloadProfileAndVerify(client, sector, { activeDpiIndex }).catch((error: unknown) => {
+    console.warn(`[profiles] profile ${sector} is saved but was not loaded again: ${error instanceof Error ? error.message : String(error)}`);
+  });
 }

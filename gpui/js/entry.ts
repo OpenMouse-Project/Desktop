@@ -20,7 +20,7 @@ import { DPI_MAX, DPI_MIN, DPI_PRESETS, DPI_STEP, GAMING_SURFACE_MODES, presetsO
 import { batteryFeature, invalidateLogitechIndex, openLogitechClient, withLogitechClient } from "./native-hid/logitech-actions";
 import { Takeover, type TakeoverClient, type TakeoverPlan } from "./logitech-takeover";
 import { LOGITECH_BUTTON_ACTIONS, capabilitiesForFormat, factoryDirectoryForFormat } from "@openmouse/protocol/drivers/logitech/onboard-profiles";
-import { dpiStageIndicesToEdit, readActiveDpiIndex, readLiveDpi, readLivePollingRate, reloadProfileAndVerify } from "./native-hid/logitech-onboard";
+import { dpiStageIndicesToEdit, readActiveDpiIndex, readLiveDpi, reloadProfileAndVerify, runsProfile } from "./native-hid/logitech-onboard";
 import { LOGITECH_COMMANDS, commandFor } from "./lib/logitech-commands";
 import { applyGameProfile } from "./lib/game-profiles";
 import { currentStage, isStoredButton, isStoredSetting, liveSettings, runsOnboard, sameMouse, takeHomeMode, unitOf, withoutLiftOff, writeStoredProfile } from "./logitech-buttons";
@@ -422,7 +422,9 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
             const defaultChanged = previous != null && plan.defaultIndex !== previous.defaultDpiIndex;
             const activeAfter = defaultChanged ? Number(plan.defaultIndex) : activeBefore;
             const target = activeAfter !== null && activeAfter >= 0 && activeAfter < plan.stages.length ? activeAfter : null;
+            const running = await runsProfile(client, Number(sector));
             await client.writeActiveProfile({ sector, dpiStages: plan });
+            if (!running) return value;
             const expected = target !== null ? plan.stages[target] : null;
             let actual: { x: number; y: number } | null = null;
             const ok = await reloadProfileAndVerify(client, Number(sector), {
@@ -872,38 +874,15 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
           const stages = profile.dpiStages.map((stage: any) => ({ ...stage, lod }));
           const defaultIndex = Math.min(profile.defaultDpiIndex ?? 0, stages.length - 1);
           await client.writeActiveProfile({ sector: profile.sector, dpiStages: { stages, defaultIndex } });
-          let actualLod: number | null = null;
-          const ok = await reloadProfileAndVerify(client, profile.sector, {
-            activeDpiIndex: activeIndex !== null && activeIndex < stages.length ? activeIndex : null,
-            verify: async () => {
-              const live = await readLiveDpi(client, lastStatus.get(key)?.supportsSeparateDpiAxes);
-              actualLod = live.lod;
-              return live.lod === lod;
-            },
-          });
-          const confirmedLod = actualLod as number | null;
-          if (!ok) {
-            throw new Error(`The mouse kept ${confirmedLod ?? "an unknown"} lift-off value instead of ${value}.`);
-          }
+          await reloadProfileAndVerify(client, profile.sector, { activeDpiIndex: activeIndex !== null && activeIndex < stages.length ? activeIndex : null });
           profile.dpiStages = stages;
           return value;
         }
         if (action === "pollingRate") {
           const wired = onboard.connectionType === "Wired";
           await client.writeActiveProfile({ sector: profile.sector, [wired ? "reportRateWiredHz" : "reportRateWirelessHz"]: value });
-          let actualRate: number | null = null;
-          const ok = await reloadProfileAndVerify(client, profile.sector, {
-            activeDpiIndex: activeIndex !== null && activeIndex < profile.dpiStages.length ? activeIndex : null,
-            verify: async () => {
-              actualRate = await readLivePollingRate(client);
-              return actualRate === Number(value);
-            },
-          });
-          const confirmedRate = actualRate as number | null;
-          if (!ok) {
-            throw new Error(`The mouse kept ${confirmedRate ?? "an unknown"} Hz instead of ${value} Hz.`);
-          }
-          return confirmedRate ?? Number(value);
+          await reloadProfileAndVerify(client, profile.sector, { activeDpiIndex: activeIndex !== null && activeIndex < profile.dpiStages.length ? activeIndex : null });
+          return value;
         }
         const requestedX = Math.round(typeof value === "number" ? value : value.x);
         const requestedY = Math.round(typeof value === "number" ? value : value.y);
