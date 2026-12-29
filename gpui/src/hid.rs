@@ -507,8 +507,25 @@ pub struct LightingSpec {
     pub speeds: Vec<f64>,
     #[serde(default)]
     pub speed: Option<f64>,
+    #[serde(default)]
+    pub brightness: Option<f64>,
+    #[serde(rename = "brightnessLevels", default)]
+    pub brightness_levels: Vec<f64>,
+    #[serde(rename = "brightnessModes", default)]
+    pub brightness_modes: Option<Vec<String>>,
     #[serde(rename = "writeOnly", default)]
     pub write_only: bool,
+}
+
+impl LightingSpec {
+    pub fn kept_brightness(&self) -> Option<f64> {
+        self.brightness.filter(|level| *level > 0.0 || self.mode.as_deref() != Some("Off"))
+    }
+
+    pub fn brightness_choices(&self, mode: Option<&str>) -> &[f64] {
+        let used = mode.is_some_and(|mode| self.brightness_modes.as_ref().is_none_or(|modes| modes.iter().any(|m| m == mode)));
+        if used { &self.brightness_levels } else { &[] }
+    }
 }
 
 /// Everything the Buttons, Lighting and Advanced tabs show for a device.

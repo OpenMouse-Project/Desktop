@@ -609,25 +609,7 @@ impl AppView {
             "pollingRate" => r.polling_hz = applied.as_f64().or(r.polling_hz),
             "liftOff" => r.lod = applied.as_str().map(str::to_string).or_else(|| r.lod.take()),
             "surface" => r.surface = applied.as_str().map(str::to_string).or_else(|| r.surface.take()),
-            "lighting" => {
-                // The written zone, every zone for ALL_ZONES, or the only one.
-                // ALL_ZONES skips zones without the effect, so they keep their values.
-                let zone = applied.get("zone").and_then(|v| v.as_str()).map(str::to_string);
-                let mode = applied.get("mode").and_then(|v| v.as_str());
-                let hit = |l: &crate::hid::LightingSpec| {
-                    (zone.is_none() || zone.as_deref() == Some(super::controls::ALL_ZONES) || l.zone == zone)
-                        && mode.is_none_or(|m| l.modes.iter().any(|x| x == m))
-                };
-                let first_hit = r.tabs.lighting.as_ref().is_some_and(|l| hit(l));
-                for l in r.tabs.lighting_zones.iter_mut().filter(|l| hit(l)).chain(r.tabs.lighting.as_mut().filter(|_| first_hit)) {
-                    if let Some(mode) = mode {
-                        l.mode = Some(mode.to_string());
-                    }
-                    l.color = applied.get("color").and_then(|v| v.as_str()).map(str::to_string).or_else(|| l.color.take());
-                    l.color2 = applied.get("color2").and_then(|v| v.as_str()).map(str::to_string).or_else(|| l.color2.take());
-                    l.speed = applied.get("speed").and_then(|v| v.as_f64()).or(l.speed);
-                }
-            }
+            "lighting" => patch_lighting(&mut r.tabs, applied),
             _ => {}
         }
         if left_onboard {
@@ -1018,8 +1000,16 @@ impl AppView {
 
     /// The zone being edited. Game profiles save the first zone only, so the
     /// Games editor ignores a zone picked on the device page.
-    fn light_zone(&self) -> Option<String> {
-        self.devices.light_zone.clone().filter(|_| self.editing_profile().is_none())
+    pub(super) fn light_zone(&self) -> Option<String> {
+        let offered = |zone: &str| match self.devices.tiles.get(self.devices.selected).map(|t| &t.status) {
+            Some(TileStatus::Connected(r)) => {
+                let zones = &r.tabs.lighting_zones;
+                let own_all_zones = zones.iter().any(|l| l.zone.as_deref().is_some_and(is_all_zones_scope));
+                zones.len() > 1 && ((zone == super::controls::ALL_ZONES && !own_all_zones) || zones.iter().any(|l| l.zone.as_deref() == Some(zone)))
+            }
+            _ => true,
+        };
+        self.devices.light_zone.clone().filter(|zone| self.editing_profile().is_none() && offered(zone))
     }
 
     /// The lighting spec the Lighting tab edits: the picked zone's, else the first.
@@ -1036,16 +1026,71 @@ impl AppView {
         }
     }
 
-    /// The lighting as it would be written now: staged fields over the device's.
+    /// The lighting as it would be written now: staged fields over any pending
+    /// in-flight or queued lighting writes, else the device's readout.
     pub(super) fn effective_lighting(&self, spec: &crate::hid::LightingSpec) -> serde_json::Value {
-        let e = &self.devices.staged.light;
-        serde_json::json!({
-            "zone": self.light_zone(),
-            "mode": e.mode.clone().or_else(|| spec.mode.clone()),
-            "color": e.color.clone().or_else(|| spec.color.clone()),
-            "color2": e.color2.clone().or_else(|| spec.color2.clone()),
-            "speed": e.speed.or(spec.speed),
+        let device_key = self.current_light_key();
+        let zone = device_key.and_then(|key| self.resolved_light_zone(key));
+        let (pending, pending_brightness) = device_key
+            .map(|key| {
+                let entries = self.pending_light_entries();
+                pending_lighting_for(&entries, key, zone.as_deref(), &spec.modes)
+            })
+            .unwrap_or((None, None));
+        merge_lighting_payload(zone, &self.devices.staged.light, pending, pending_brightness, spec)
+    }
+
+    fn pending_light_entries(&self) -> Vec<(String, &serde_json::Value)> {
+        let mut out = Vec::new();
+        if let Some((key, value)) = &self.devices.light_writing {
+            out.push((key.clone(), value));
+        }
+        for edit in &self.devices.queued {
+            if let Queued::Setting { key, action: "lighting", value } = edit {
+                out.push((self.light_pending_key_for(key, value), value));
+            }
+        }
+        out
+    }
+
+    fn current_light_key(&self) -> Option<&str> {
+        self.devices
+            .open
+            .as_deref()
+            .or_else(|| self.devices.tiles.get(self.devices.selected).map(|t| t.key.as_str()))
+    }
+
+    /// The first named zone only where the UI can pick a named zone.
+    fn first_light_zone_name(&self, key: &str) -> Option<String> {
+        let tile = self.devices.tiles.iter().find(|t| t.key == key)?;
+        match &tile.status {
+            TileStatus::Connected(r) if r.tabs.lighting_zones.len() > 1 => {
+                r.tabs.lighting_zones.iter().find_map(|l| l.zone.clone())
+            }
+            _ => None,
+        }
+    }
+
+    fn resolved_light_zone(&self, key: &str) -> Option<String> {
+        self.light_zone().or_else(|| {
+            if self.editing_profile().is_some() {
+                return None;
+            }
+            self.first_light_zone_name(key)
         })
+    }
+
+    /// Pending key for a lighting payload: an unset zone means the first zone,
+    /// which is also what selecting that zone by name means.
+    fn light_pending_key_for(&self, key: &str, value: &serde_json::Value) -> String {
+        let zone = value.get("zone").and_then(|z| z.as_str());
+        resolved_light_pending_key(key, zone, self.first_light_zone_name(key).as_deref())
+    }
+
+    /// Rekeys the in-flight lighting write when a device hands off to its twin.
+    pub(super) fn rekey_light_writing(&mut self, from: &str, to: &str) {
+        let to_first = self.first_light_zone_name(to);
+        rekey_in_flight_light(&mut self.devices.light_writing, from, to, to_first.as_deref());
     }
 
     /// One lighting edit: written now with instant apply, staged otherwise.
@@ -1071,6 +1116,9 @@ impl AppView {
             if let Some(s) = light.speed.or(spec.speed) {
                 obj.insert("speed".into(), serde_json::json!(s));
             }
+            if let Some(b) = light.brightness.or_else(|| spec.kept_brightness()) {
+                obj.insert("brightness".into(), serde_json::json!(b));
+            }
             self.edit_profile(&gid, &dev, |p| p.lighting = Some(serde_json::Value::Object(obj)), cx);
             return;
         }
@@ -1093,6 +1141,9 @@ impl AppView {
         }
         let requested_y = value.get("y").and_then(|y| y.as_f64());
         self.devices.writing = Some(action.to_string());
+        if action == "lighting" {
+            self.devices.light_writing = Some((self.light_pending_key_for(&key, &value), value.clone()));
+        }
         self.devices.write_error = None;
         cx.notify();
         let service = self.hid_service();
@@ -1100,6 +1151,11 @@ impl AppView {
             let result = service.write(&key, &brand, action, value).await;
             let _ = view.update(cx, |v: &mut Self, cx| {
                 v.devices.writing = None;
+                let finished_light_key = if action == "lighting" {
+                    v.devices.light_writing.take().map(|(k, _)| k)
+                } else {
+                    None
+                };
                 let mut transport_failed = false;
                 let mut expected = Vec::new();
                 match result {
@@ -1109,6 +1165,15 @@ impl AppView {
                             v.devices.dpi_pending_y = None;
                         }
                         v.patch_readout(&key, action, &applied, cx);
+                        if action == "lighting" {
+                            if let Some(owner) = finished_light_key
+                                .as_deref()
+                                .and_then(|k| k.split_once('\n').map(|(dev, _)| dev))
+                                .filter(|dev| *dev != key)
+                            {
+                                v.patch_readout(owner, action, &applied, cx);
+                            }
+                        }
                         if let Some(y) = requested_y.filter(|_| applied.get("y").is_none()) {
                             v.patch_dpi_y(&key, y);
                         }
@@ -1224,7 +1289,7 @@ impl AppView {
                 if v.selected_key().as_deref() == Some(key.as_str()) {
                     v.devices.staged.clear_written(&done);
                     // A zone switched mid-write may hold an equal edit that was never sent.
-                    let same_zone = light.as_ref().is_some_and(|light| light["zone"].as_str() == v.light_zone().as_deref());
+                    let same_zone = light.as_ref().is_some_and(|light| light["zone"].as_str() == v.resolved_light_zone(&key).as_deref());
                     if same_zone && v.devices.staged.light == done.light {
                         v.devices.staged.light = LightEdit::default();
                     }
@@ -1606,11 +1671,220 @@ fn setting_name(action: &str) -> &'static str {
     })
 }
 
+fn light_pending_key(key: &str, zone: Option<&str>) -> String {
+    format!("{key}\n{}", zone.unwrap_or(""))
+}
+
+fn resolved_light_pending_key(key: &str, zone: Option<&str>, first_zone: Option<&str>) -> String {
+    light_pending_key(key, zone.or(first_zone))
+}
+
+fn is_all_zones_scope(zone: &str) -> bool {
+    zone == super::controls::ALL_ZONES || zone.eq_ignore_ascii_case("All zones")
+}
+
+fn patch_lighting(tabs: &mut crate::hid::Tabs, applied: &serde_json::Value) {
+    // The written zone, every zone for ALL_ZONES, or the only one.
+    // ALL_ZONES skips zones without the effect, so they keep their values.
+    let zone = applied.get("zone").and_then(|v| v.as_str());
+    let mode = applied.get("mode").and_then(|v| v.as_str());
+    let hit = |l: &crate::hid::LightingSpec| {
+        zone.is_none_or(|zone| is_all_zones_scope(zone) || l.zone.as_deref() == Some(zone))
+            && mode.is_none_or(|m| l.modes.iter().any(|x| x == m))
+    };
+    let first_hit = tabs.lighting.as_ref().is_some_and(|l| hit(l));
+    for l in tabs.lighting_zones.iter_mut().filter(|l| hit(l)).chain(tabs.lighting.as_mut().filter(|_| first_hit)) {
+        l.brightness = applied.get("brightness").and_then(|v| v.as_f64()).or_else(|| l.kept_brightness());
+        if let Some(mode) = mode {
+            l.mode = Some(mode.to_string());
+        }
+        l.color = applied.get("color").and_then(|v| v.as_str()).map(str::to_string).or_else(|| l.color.take());
+        l.color2 = applied.get("color2").and_then(|v| v.as_str()).map(str::to_string).or_else(|| l.color2.take());
+        l.speed = applied.get("speed").and_then(|v| v.as_f64()).or(l.speed);
+    }
+}
+
+/// Returns the latest pending payload that applies to `(device_key, zone)`
+/// plus the latest pending brightness from an applicable write: the same zone,
+/// or an all-zones write whose mode is supported by `target_modes`, matching
+/// `writeLighting` and `patch_readout`. Later writes win over earlier ones, so
+/// a named-zone brightness edit after an all-zones effect change keeps that
+/// effect's mode/colors/speed. Does not leak a single named zone into an
+/// all-zones edit or onto unrelated named zones.
+/// `entries` is in chronological order (in-flight write first, then queued writes).
+fn pending_lighting_for<'a>(
+    entries: &[(String, &'a serde_json::Value)],
+    device_key: &str,
+    zone: Option<&str>,
+    target_modes: &[String],
+) -> (Option<&'a serde_json::Value>, Option<f64>) {
+    let target_zone = zone.unwrap_or("");
+    let target_is_all = is_all_zones_scope(target_zone);
+    let prefix = format!("{device_key}\n");
+    let applies = |other_zone: &str, val: &serde_json::Value| -> bool {
+        if other_zone == target_zone {
+            return true;
+        }
+        if target_is_all || !is_all_zones_scope(other_zone) {
+            return false;
+        }
+        let pending_mode = val.get("mode").and_then(|v| v.as_str());
+        pending_mode.is_none_or(|m| target_modes.iter().any(|x| x == m))
+    };
+    let pending = entries.iter().rev().find_map(|(k, val)| {
+        let other_zone = k.strip_prefix(&prefix)?;
+        applies(other_zone, val).then_some(*val)
+    });
+    let brightness = entries.iter().rev().find_map(|(k, val)| {
+        let other_zone = k.strip_prefix(&prefix)?;
+        if !applies(other_zone, val) {
+            return None;
+        }
+        val.get("brightness").and_then(|v| v.as_f64())
+    });
+    (pending, brightness)
+}
+
+fn rekey_in_flight_light(
+    writing: &mut Option<(String, serde_json::Value)>,
+    from: &str,
+    to: &str,
+    to_first: Option<&str>,
+) {
+    let Some((current, _)) = writing.as_mut() else { return };
+    let prefix = format!("{from}\n");
+    let Some(zone) = current.strip_prefix(&prefix) else { return };
+    let mapped_zone = if zone.is_empty() || to_first.is_none() { to_first } else { Some(zone) };
+    *current = light_pending_key(to, mapped_zone);
+}
+
+/// Builds the lighting payload from staged edits over the last requested
+/// payload while its write is still in flight, falling back to the readout,
+/// except for the brightness of all zones.
+fn merge_lighting_payload(
+    zone: Option<String>,
+    staged: &LightEdit,
+    pending: Option<&serde_json::Value>,
+    pending_brightness: Option<f64>,
+    spec: &crate::hid::LightingSpec,
+) -> serde_json::Value {
+    let field = |name: &str| pending.and_then(|p| p.get(name)).filter(|v| !v.is_null());
+    let text = |name: &str| field(name).and_then(|v| v.as_str()).map(str::to_string);
+    let number = |name: &str| field(name).and_then(|v| v.as_f64());
+    let kept = spec.kept_brightness().filter(|_| zone.as_deref() != Some(super::controls::ALL_ZONES));
+    serde_json::json!({
+        "zone": zone,
+        "mode": staged.mode.clone().or_else(|| text("mode")).or_else(|| spec.mode.clone()),
+        "color": staged.color.clone().or_else(|| text("color")).or_else(|| spec.color.clone()),
+        "color2": staged.color2.clone().or_else(|| text("color2")).or_else(|| spec.color2.clone()),
+        "speed": staged.speed.or_else(|| number("speed")).or(spec.speed),
+        "brightness": staged.brightness.or(pending_brightness).or_else(|| number("brightness")).or(kept),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        asleep, is_sleep_timeout_error, is_transport_failure, should_wait_receiver_retry, writes_into_profile,
+        asleep, is_sleep_timeout_error, is_transport_failure, light_pending_key, merge_lighting_payload,
+        patch_lighting, pending_lighting_for, rekey_in_flight_light, resolved_light_pending_key, should_wait_receiver_retry,
+        writes_into_profile,
     };
+
+    #[test]
+    fn default_zone_and_named_first_zone_share_the_pending_key() {
+        assert_eq!(
+            resolved_light_pending_key("mouse", None, Some("front")),
+            resolved_light_pending_key("mouse", Some("front"), Some("front")),
+        );
+    }
+
+    #[test]
+    fn a_color_edit_keeps_the_brightness_still_being_written() {
+        let spec: crate::hid::LightingSpec = serde_json::from_str(
+            r##"{"modes":["Off","Static"],"mode":"Static","color":"#ff0000","brightness":100}"##,
+        )
+        .unwrap();
+        let pending = serde_json::json!({
+            "zone": null, "mode": "Static", "color": "#ff0000", "color2": null,
+            "speed": null, "brightness": 33,
+        });
+        let staged = super::LightEdit { color: Some("#00ff00".to_string()), ..Default::default() };
+        let merged = merge_lighting_payload(None, &staged, Some(&pending), Some(33.0), &spec);
+        assert_eq!(merged["color"], "#00ff00");
+        assert_eq!(merged["brightness"], 33.0);
+        assert_eq!(merged["mode"], "Static");
+    }
+
+    #[test]
+    fn pending_brightness_applies_only_to_targeted_zones() {
+        let static_modes = vec!["Off".to_string(), "Static".to_string()];
+        let spectrum_only = vec!["Off".to_string(), "Spectrum".to_string()];
+        let front = serde_json::json!({ "zone": "front", "mode": "Static", "brightness": 33 });
+        let all = serde_json::json!({ "zone": "*", "mode": "Static", "brightness": 66 });
+        let entries = vec![(light_pending_key("mouse", Some("front")), &front)];
+        // A single named zone's pending brightness stays scoped to that zone.
+        assert_eq!(pending_lighting_for(&entries, "mouse", Some("front"), &static_modes).1, Some(33.0));
+        assert_eq!(pending_lighting_for(&entries, "mouse", Some("*"), &static_modes).1, None);
+        assert_eq!(pending_lighting_for(&entries, "mouse", Some("logo"), &static_modes).1, None);
+
+        // An all-zones Static write applies to zones that support Static, and skips Spectrum-only zones.
+        let both = vec![
+            (light_pending_key("mouse", Some("front")), &front),
+            (light_pending_key("mouse", Some("*")), &all),
+        ];
+        assert_eq!(pending_lighting_for(&both, "mouse", Some("front"), &static_modes).1, Some(66.0));
+        assert_eq!(pending_lighting_for(&both, "mouse", Some("logo"), &static_modes).1, Some(66.0));
+        assert_eq!(pending_lighting_for(&both, "mouse", Some("logo"), &spectrum_only).1, None);
+    }
+
+    #[test]
+    fn pending_all_zones_effect_applies_to_a_later_named_zone_edit() {
+        let static_modes = vec!["Off".to_string(), "Static".to_string()];
+        let all = serde_json::json!({
+            "zone": "*", "mode": "Static", "color": "#0000ff", "color2": null,
+            "speed": null, "brightness": 66,
+        });
+        let entries = vec![(light_pending_key("mouse", Some("*")), &all)];
+        let (pending, brightness) = pending_lighting_for(&entries, "mouse", Some("front"), &static_modes);
+        let pending = pending.expect("all-zones effect applies to the named zone");
+        assert_eq!(pending.get("mode").and_then(|v| v.as_str()), Some("Static"));
+        assert_eq!(pending.get("color").and_then(|v| v.as_str()), Some("#0000ff"));
+        assert_eq!(brightness, Some(66.0));
+
+        let spec: crate::hid::LightingSpec = serde_json::from_str(
+            r##"{"modes":["Off","Static"],"mode":"Spectrum","color":"#ff0000","brightness":100}"##,
+        )
+        .unwrap();
+        let staged = super::LightEdit { brightness: Some(33.0), ..Default::default() };
+        let merged = merge_lighting_payload(Some("front".to_string()), &staged, Some(pending), brightness, &spec);
+        assert_eq!(merged["mode"], "Static");
+        assert_eq!(merged["color"], "#0000ff");
+        assert_eq!(merged["brightness"], 33.0);
+
+        // A named zone's pending effect never leaks back into an all-zones edit.
+        let front = serde_json::json!({ "zone": "front", "mode": "Static", "brightness": 33 });
+        let named_entries = vec![(light_pending_key("mouse", Some("front")), &front)];
+        let (pending, brightness) = pending_lighting_for(&named_entries, "mouse", Some("*"), &static_modes);
+        assert!(pending.is_none());
+        assert_eq!(brightness, None);
+    }
+
+    #[test]
+    fn twin_handoff_rekeys_in_flight_single_and_multi_zone_lighting() {
+        let static_modes = vec!["Off".to_string(), "Static".to_string()];
+        let payload = serde_json::json!({ "zone": null, "mode": "Static", "brightness": 33 });
+        let mut writing = Some((light_pending_key("wireless", None), payload.clone()));
+        rekey_in_flight_light(&mut writing, "wireless", "wired", Some("front"));
+        let (key, val) = writing.as_ref().unwrap();
+        assert_eq!(key, "wired\nfront");
+        let entries = vec![(key.clone(), val)];
+        assert_eq!(pending_lighting_for(&entries, "wired", Some("front"), &static_modes).1, Some(33.0));
+
+        // Named-zone source -> single-zone destination maps to the unset destination key.
+        let mut named = Some((light_pending_key("wired", Some("front")), payload));
+        rekey_in_flight_light(&mut named, "wired", "wireless", None);
+        assert_eq!(named.as_ref().map(|(k, _)| k.as_str()), Some("wireless\n"));
+    }
 
     #[test]
     fn receiver_retry_waits_only_for_keyboard_function_with_sibling_mouse() {
@@ -1799,6 +2073,83 @@ mod tests {
         view.devices.staged.light.color = Some("#ff0000".into());
         let light = view.staged_lighting().unwrap();
         assert_eq!((light["zone"].as_str(), light["color"].as_str()), (Some("logo"), Some("#ff0000")));
+        view.devices.light_zone = None;
+        let light = view.staged_lighting().unwrap();
+        assert_eq!(light["zone"].as_str(), Some("logo"));
+        assert_eq!(light["zone"].as_str(), view.resolved_light_zone("a").as_deref());
+    }
+
+    fn light(value: serde_json::Value) -> crate::hid::LightingSpec {
+        serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn a_color_for_all_zones_brings_no_brightness_of_the_first_zone() {
+        let spec = light(serde_json::json!({ "modes": ["Off", "Static"], "mode": "Static", "brightness": 100 }));
+        let red = super::LightEdit { color: Some("#ff0000".into()), ..Default::default() };
+        let sent = |zone: &str, staged: &super::LightEdit, pending| {
+            merge_lighting_payload(Some(zone.into()), staged, None, pending, &spec)["brightness"].as_f64()
+        };
+        assert_eq!(sent("*", &red, None), None);
+        assert_eq!(sent("*", &red, Some(33.0)), Some(33.0));
+        assert_eq!(sent("*", &super::LightEdit { brightness: Some(50.0), ..red.clone() }, Some(33.0)), Some(50.0));
+        assert_eq!(sent("Logo", &red, None), Some(100.0));
+    }
+
+    #[test]
+    fn an_effect_picked_while_the_light_is_off_does_not_send_its_zero_brightness() {
+        let sent = |mode: &str| {
+            let spec = light(serde_json::json!({ "modes": ["Off", "Static"], "mode": mode, "brightness": 0 }));
+            let staged = super::LightEdit { mode: Some("Static".into()), ..Default::default() };
+            merge_lighting_payload(None, &staged, None, None, &spec)["brightness"].as_f64()
+        };
+        assert_eq!(sent("Off"), None);
+        assert_eq!(sent("Static"), Some(0.0));
+    }
+
+    #[test]
+    fn a_write_for_all_zones_leaves_each_zone_its_brightness_unless_it_sets_one() {
+        let zone = |name: &str, mode: &str, level: u8| {
+            light(serde_json::json!({ "zone": name, "modes": ["Off", "Static"], "mode": mode, "brightness": level, "writeOnly": name == "Side" }))
+        };
+        let mut tabs = crate::hid::Tabs {
+            lighting: Some(zone("Logo", "Static", 20)),
+            lighting_zones: vec![zone("Logo", "Static", 20), zone("Wheel", "Static", 100), zone("Side", "Off", 0)],
+            ..Default::default()
+        };
+        let levels = |tabs: &crate::hid::Tabs| tabs.lighting_zones.iter().map(|l| l.brightness).collect::<Vec<_>>();
+        patch_lighting(&mut tabs, &serde_json::json!({ "zone": "*", "mode": "Static", "color": "#ff0000", "brightness": null }));
+        assert_eq!(levels(&tabs), [Some(20.0), Some(100.0), None]);
+        assert!(tabs.lighting_zones.iter().all(|l| l.mode.as_deref() == Some("Static") && l.color.as_deref() == Some("#ff0000")));
+        patch_lighting(&mut tabs, &serde_json::json!({ "zone": "Wheel", "mode": "Static", "brightness": 66 }));
+        assert_eq!(levels(&tabs), [Some(20.0), Some(66.0), None]);
+        patch_lighting(&mut tabs, &serde_json::json!({ "zone": "All zones", "mode": "Static", "brightness": 33 }));
+        assert_eq!(levels(&tabs), [Some(33.0); 3]);
+        assert_eq!(tabs.lighting.unwrap().brightness, Some(33.0));
+    }
+
+    #[test]
+    fn a_zone_picked_on_one_mouse_is_not_written_on_another() {
+        use super::{AppView, Tile, TileStatus};
+        let zone = |name: &str| light(serde_json::json!({ "zone": name, "mode": "Static", "modes": ["Static"] }));
+        let mut view = AppView::new();
+        view.devices.tiles = vec![Tile::test_mouse("a", Some(zone("Logo"))), Tile::test_mouse("b", Some(zone("Mouse")))];
+        let TileStatus::Connected(r) = &mut view.devices.tiles[0].status else { unreachable!() };
+        r.tabs.lighting_zones = vec![zone("Logo"), zone("Wheel")];
+        view.devices.staged.light.color = Some("#ff0000".into());
+        for (selected, picked, written) in [
+            (0, "Wheel", Some("Wheel")),
+            (0, "*", Some("*")),
+            (0, "LED 2", Some("Logo")),
+            (1, "LED 2", None),
+            (1, "*", None),
+        ] {
+            (view.devices.selected, view.devices.light_zone) = (selected, Some(picked.into()));
+            assert_eq!(view.staged_lighting().unwrap()["zone"].as_str(), written, "{picked} on {selected}");
+        }
+        let TileStatus::Connected(r) = &mut view.devices.tiles[1].status else { unreachable!() };
+        r.tabs.lighting_zones = vec![zone("All zones"), zone("Mouse")];
+        assert_eq!(view.light_zone(), None);
     }
 
     #[test]

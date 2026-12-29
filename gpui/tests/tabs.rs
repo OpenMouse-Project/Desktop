@@ -213,4 +213,32 @@ fn lighting_zones_deserialize() {
     assert_eq!(tabs.lighting.and_then(|l| l.zone).as_deref(), Some("Primary"));
     let single: Tabs = serde_json::from_str(&format!(r#"{{"lighting":{}}}"#, zone("RGB"))).expect("one zone parses");
     assert!(single.lighting_zones.is_empty());
+    assert_eq!(single.lighting.as_ref().and_then(|l| l.brightness), None);
+    assert!(single.lighting.as_ref().is_some_and(|l| l.brightness_levels.is_empty()));
+
+    let with_brightness: Tabs = serde_json::from_str(
+        r##"{"lighting":{"zone":"All zones","modes":["Off","Static","Spectrum"],"mode":"Static","color":"#ffffff","colorModes":["Static"],"reactiveModes":["Spectrum"],"speeds":[1,2,3],"speed":2,"brightness":100,"brightnessLevels":[0,33,66,100]}}"##,
+    )
+    .expect("brightness fields parse");
+    let light = with_brightness.lighting.expect("lighting present");
+    assert_eq!(light.brightness, Some(100.0));
+    assert_eq!(light.brightness_levels, [0.0, 33.0, 66.0, 100.0]);
+}
+
+#[test]
+fn brightness_is_offered_only_for_effects_that_use_it() {
+    let offered = |modes: serde_json::Value, mode: Option<&str>| {
+        let mut light = serde_json::json!({ "modes": ["Static", "Breathing"], "brightnessLevels": [25, 100] });
+        if !modes.is_null() {
+            light["brightnessModes"] = modes;
+        }
+        let light: openmouse_gpui::hid::LightingSpec = serde_json::from_value(light).unwrap();
+        !light.brightness_choices(mode).is_empty()
+    };
+    let list = serde_json::json!(["Static"]);
+    assert!(offered(serde_json::Value::Null, Some("Breathing")));
+    assert!(!offered(serde_json::Value::Null, None));
+    assert!(offered(list.clone(), Some("Static")));
+    assert!(!offered(list.clone(), Some("Breathing")));
+    assert!(!offered(list, None));
 }
