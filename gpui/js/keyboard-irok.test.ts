@@ -88,4 +88,25 @@ test("IROK MG68 Desktop adapter scopes color cache, persists macro repeat, allow
   const afterFailedCal = await irokSections(client, "dev-a");
   const calCtrl = afterFailedCal.find((s) => s.title === "Calibration")!.controls[0] as any;
   assert.equal(calCtrl.options[1].value, 0);
+
+  // Persisted per-key colours load on first readKeyColours call (simulated restart via fresh deviceKey)
+  const store = new Map<string, string>([
+    ["openmouse-irok-key-colors-v1:dev-restarted", JSON.stringify({ "9": { r: 255, g: 0, b: 0 } })],
+  ]);
+  const prevStorage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => store.set(k, v),
+      removeItem: (k: string) => store.delete(k),
+    },
+  });
+  try {
+    const restarted = (await irokOp(client, "dev-restarted", "keyColours", {})) as any;
+    assert.deepEqual(restarted.keys.find((k: any) => k.col === 9).colour, [255, 0, 0]);
+  } finally {
+    if (prevStorage) Object.defineProperty(globalThis, "localStorage", prevStorage);
+    else delete (globalThis as any).localStorage;
+  }
 });

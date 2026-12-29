@@ -261,13 +261,13 @@ function keyColorsFor(deviceKey: string): Map<number, { r: number; g: number; b:
 
 async function readKeyColours(client: any, deviceKey: string) {
   const lights: IrokMg68Lighting = await client.readLighting();
-  const cache = keyColorsByDevice.get(deviceKey);
+  const cache = keyColorsFor(deviceKey);
   return {
     layer: 0,
     layers: 1,
     width: LAYOUT_WIDTH,
     keys: IROK_MG68_KEYS.map((k) => {
-      const c = cache?.get(k.slot) ?? { r: lights.rgb.r, g: lights.rgb.g, b: lights.rgb.b };
+      const c = cache.get(k.slot) ?? { r: lights.rgb.r, g: lights.rgb.g, b: lights.rgb.b };
       return { row: k.row, col: k.slot, x: k.x, y: k.row, w: k.w, label: k.label, colour: [c.r, c.g, c.b] };
     }),
     categories: [],
@@ -553,12 +553,12 @@ export function parseMacro(text: string): IrokMg68MacroStep[] {
 
 // --- Calibration session ---------------------------------------------------
 
-const calibrationByDevice = new Map<string, { active: boolean; keys: Set<number> }>();
+const calibrationByDevice = new Map<string, { active: boolean }>();
 
-function calibrationFor(deviceKey: string): { active: boolean; keys: Set<number> } {
+function calibrationFor(deviceKey: string): { active: boolean } {
   let state = calibrationByDevice.get(deviceKey);
   if (!state) {
-    state = { active: false, keys: new Set() };
+    state = { active: false };
     calibrationByDevice.set(deviceKey, state);
   }
   return state;
@@ -583,10 +583,6 @@ export async function irokSections(client: any, deviceKey = "default") {
   ]);
   const macros = await Promise.all(Array.from({ length: 16 }, (_, slot) => client.readMacro(slot).catch(() => ({ repeatCount: 1, steps: [] }))));
   const cal = calibrationFor(deviceKey);
-  if (cal.active) {
-    const live: number[] = await client.readLiveTravel().catch(() => []);
-    live.forEach((v, slot) => { if (v > 330) cal.keys.add(slot); });
-  }
   return [
     {
       title: "Performance",
@@ -635,10 +631,10 @@ export async function irokSections(client: any, deviceKey = "default") {
           "Key travel calibration",
           -1,
           [
-            { value: -1, label: cal.active ? `Running (${cal.keys.size} keys seen)` : "Choose…" },
-            ...(cal.active ? [{ value: 1, label: "Sample & Finish" }] : [{ value: 0, label: "Start calibration" }]),
+            { value: -1, label: cal.active ? "Running — press every key fully down" : "Choose…" },
+            ...(cal.active ? [{ value: 1, label: "Finish calibration" }] : [{ value: 0, label: "Start calibration" }]),
           ],
-          "Start calibration, press every key fully down, then choose Sample & Finish.",
+          "Start calibration, press every key fully down, then choose Finish calibration.",
         ),
       ],
     },
@@ -697,12 +693,9 @@ export async function writeIrokKeyboard(client: any, deviceKey: string, action: 
     const cal = calibrationFor(deviceKey);
     if (step === 0) {
       await client.startCalibration();
-      cal.keys = new Set();
       cal.active = true;
     } else if (step === 1) {
-      const live: number[] = await client.readLiveTravel().catch(() => []);
       await client.endCalibration();
-      live.forEach((v, slot) => { if (v > 330) cal.keys.add(slot); });
       cal.active = false;
     }
     return;
