@@ -899,6 +899,8 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Onboard memory", "الذاكرة المدمجة"),
     ("Onboard memory mode", "وضع الذاكرة المدمجة"),
     ("One colour", "لون واحد"),
+    ("Only Back and Forward can have a macro here.", "يمكن هنا تعيين ماكرو للزرين «رجوع» و«للأمام» فقط."),
+    ("Only Back and Forward can have a macro here. Onboard memory mode allows more buttons.", "يمكن هنا تعيين ماكرو للزرين «رجوع» و«للأمام» فقط. يتيح وضع الذاكرة المدمجة ذلك لأزرار أكثر."),
     ("Only ordinary keys can do something else when held.", "المفاتيح العادية فقط يمكنها أداء وظيفة أخرى عند الضغط المطوّل."),
     ("Only while in focus", "فقط أثناء التركيز"),
     ("Opacity (--ascii-opacity)", "الشفافية (--ascii-opacity)"),
