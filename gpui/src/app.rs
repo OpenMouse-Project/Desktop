@@ -191,6 +191,9 @@ pub struct AppView {
     host_tries: std::collections::HashMap<String, host_reapply::HostTry>,
     /// The device being edited on the profile screen (None: the first connected).
     profile_device: Option<String>,
+    profile_twin: Option<(String, String)>,
+    profile_receiver: bool,
+    profile_units: std::collections::HashMap<String, String>,
     toast: Option<Toast>,
     toast_seq: u64,
     rescue_hotkey_gen: u64,
@@ -292,7 +295,9 @@ pub struct AppView {
     control_sliders: std::collections::HashMap<String, Entity<SliderState>>,
     /// What a slider shows while it is being dragged, before the write lands.
     slider_live: std::collections::HashMap<String, f64>,
+    slider_page: (Option<(String, String)>, Option<String>),
     slider_seq: u64,
+    slider_waiting: Option<String>,
     stage_sliders: std::collections::HashMap<(usize, bool), Entity<SliderState>>,
     stage_unlinked: std::collections::HashSet<usize>,
     stage_inputs: std::collections::HashMap<(usize, bool), Entity<InputState>>,
@@ -398,6 +403,9 @@ impl AppView {
             pointer_speed_inflight: Vec::new(),
             host_tries: Default::default(),
             profile_device: None,
+            profile_twin: None,
+            profile_receiver: false,
+            profile_units: Default::default(),
             toast: None,
             toast_seq: 0,
             rescue_hotkey_gen: 0,
@@ -471,6 +479,7 @@ impl AppView {
             vibrancy_slider: Some(vibrancy_slider),
             control_sliders: Default::default(),
             slider_live: Default::default(),
+            slider_page: Default::default(),
             stage_sliders: Default::default(),
             stage_unlinked: Default::default(),
             stage_inputs: Default::default(),
@@ -478,6 +487,7 @@ impl AppView {
             stage_seq: 0,
             stage_sent: 0,
             slider_seq: 0,
+            slider_waiting: None,
             _subscriptions: Vec::new(),
             _game_watcher: Some(game_watcher),
             _mouse_monitor: crate::active_mouse::Monitor::start().ok(),
@@ -637,6 +647,7 @@ impl Default for AppView {
             settings_search: None,
             control_sliders: Default::default(),
             slider_live: Default::default(),
+            slider_page: Default::default(),
             stage_sliders: Default::default(),
             stage_unlinked: Default::default(),
             stage_inputs: Default::default(),
@@ -644,6 +655,7 @@ impl Default for AppView {
             stage_seq: 0,
             stage_sent: 0,
             slider_seq: 0,
+            slider_waiting: None,
             sidebar_collapsed: false,
             settings: Settings::default(),
             games: Vec::new(),
@@ -673,6 +685,9 @@ impl Default for AppView {
             pointer_speed_inflight: Vec::new(),
             host_tries: Default::default(),
             profile_device: None,
+            profile_twin: None,
+            profile_receiver: false,
+            profile_units: Default::default(),
             toast: None,
             toast_seq: 0,
             rescue_hotkey_gen: 0,
@@ -1010,6 +1025,9 @@ impl AppView {
     pub fn set_page(&mut self, page: Page, cx: &mut Context<Self>) {
         let leaving_marketplace = self.page == Page::Plugins && page != Page::Plugins;
         self.page = page;
+        if matches!(page, Page::Games | Page::Plugins | Page::UsbMap | Page::Supported) {
+            self.close_device();
+        }
         if leaving_marketplace {
             self.theme_studio = None;
             if self.marketplace_preview.take().is_some() {
@@ -1039,7 +1057,7 @@ impl AppView {
             self.plugins.set_device_visibility(&old_pid, None);
         }
         self.page = Page::Overview;
-        self.devices.open = None;
+        self.close_device();
         self.goxlr_device = None;
         self.plugins.set_device_visibility(&plugin_id, Some(&device_id));
         self.plugin_device_open = Some((plugin_id, device_id));
@@ -1091,6 +1109,7 @@ impl AppView {
     /// Opens a specific plugin's configuration page on the Marketplace tab.
     pub fn open_plugin(&mut self, id: &str, cx: &mut Context<Self>) {
         self.page = Page::Plugins;
+        self.close_device();
         self.marketplace_tab = plugins_page::MarketplaceTab::Plugins;
         self.plugin_open = Some(id.to_string());
         cx.notify();
@@ -1339,9 +1358,7 @@ impl AppView {
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.page == Page::Games && self.profile_editor.is_some() {
-            if let Some(target) = self.profile_target() {
-                self.devices.selected = target;
-            }
+            self.follow_profile_target();
             self.leave_missing_tab();
         }
         let goxlr_on = self.settings.is_plugin_enabled(crate::plugins::PLUGIN_ID_GOXLR);

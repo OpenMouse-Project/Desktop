@@ -32,7 +32,7 @@ pub(super) struct Confirm {
 pub(super) enum Queued {
     Setting { key: String, action: &'static str, value: Value },
     Control { key: String, id: String, value: Value, rescue: bool },
-    Apply { key: String },
+    Apply { key: String, staged: Staged, light: Option<Value>, left: bool },
 }
 
 impl Queued {
@@ -45,13 +45,13 @@ impl Queued {
         match self {
             Queued::Setting { key, action, value } => (key, action, value.get("zone").and_then(|z| z.as_str()).unwrap_or("")),
             Queued::Control { key, id, .. } => (key, id, ""),
-            Queued::Apply { key } => (key, "", ""),
+            Queued::Apply { key, left, .. } => (key, if *left { "left" } else { "" }, ""),
         }
     }
 
     pub(super) fn rekey(&mut self, from: &str, to: &str) {
         let key = match self {
-            Queued::Setting { key, .. } | Queued::Control { key, .. } | Queued::Apply { key } => key,
+            Queued::Setting { key, .. } | Queued::Control { key, .. } | Queued::Apply { key, .. } => key,
         };
         if key == from {
             *key = to.to_string();
@@ -71,6 +71,10 @@ impl AppView {
     pub(super) fn queue(&mut self, edit: Queued) {
         self.devices.queued.retain(|waiting| waiting.target() != edit.target());
         self.devices.queued.push(edit);
+    }
+
+    pub(super) fn drop_waiting(&mut self, key: &str) {
+        self.devices.queued.retain(|edit| edit.is_rescue() || edit.target().0 != key);
     }
 
     /// Writes the oldest waiting edit, once the device is free.
@@ -101,14 +105,24 @@ impl AppView {
             self.devices.selected = shown;
             return;
         }
+        if let (Some(index), Queued::Apply { staged, light, left: true, .. }) = (target, &edit) {
+            let shown = std::mem::replace(&mut self.devices.selected, index);
+            let error = self.devices.write_error.take();
+            self.write_staged(staged.clone(), light.clone(), cx);
+            self.devices.write_error = error;
+            self.devices.selected = shown;
+            return;
+        }
         // Writes go to the selected device; an edit for another is out of date.
         if self.devices.tiles.get(self.devices.selected).map(|t| t.key.as_str()) != Some(edit.target().0) {
             crate::logging::log("[device] dropped a waiting edit for a device no longer selected");
+            self.drop_unsaved();
             return self.next_write(cx);
         }
         match edit {
             Queued::Setting { action, value, .. } => self.write_setting(action, value, cx),
             Queued::Control { id, value, .. } => self.write_control(id, value, cx),
+            Queued::Apply { .. } if self.devices.staged.is_empty() => self.next_write(cx),
             Queued::Apply { .. } => self.apply_staged(cx),
         }
     }
@@ -178,7 +192,8 @@ impl AppView {
         self.devices.dpi_pending = None;
         self.devices.dpi_pending_y = None;
         // Later edits were made expecting this one; writing them could mislead.
-        self.devices.queued.retain(Queued::is_rescue);
+        self.drop_waiting(key);
+        self.drop_unsaved();
         let problem = { let p = write_safety::problem(error); crate::i18n::lookup(&p).map(str::to_string).unwrap_or(p) };
         let on_its_page = self.page == Page::Overview && self.devices.open.as_deref() == Some(key);
         if on_its_page {
@@ -442,6 +457,7 @@ impl AppView {
             Pending::ClearProfile { game, device } => {
                 self.profiles.clear(&game, &device);
                 self.profiles.save();
+                self.reset_sliders(&device);
                 self.sync_running_profiles(cx);
             }
         }

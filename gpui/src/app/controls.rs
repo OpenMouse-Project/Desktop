@@ -133,6 +133,7 @@ impl AppView {
     /// waits until the drag pauses, so a sweep sends one command, not hundreds.
     pub(super) fn ensure_control_sliders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sync_selected();
+        self.drop_old_sliders();
         if self.devices.open.is_none() && self.profile_editor.is_none() {
             return;
         }
@@ -220,9 +221,28 @@ impl AppView {
         }
     }
 
+    pub(super) fn reset_slider(&mut self, key: &str) {
+        self.control_sliders.remove(key);
+        self.slider_live.remove(key);
+        if self.slider_waiting.as_deref() == Some(key) {
+            self.slider_waiting = None;
+            self.slider_seq += 1;
+        }
+    }
+
+    pub(super) fn drop_old_sliders(&mut self) {
+        let page = (self.editing_profile(), self.devices.open.clone());
+        if self.slider_page != page {
+            self.slider_page = page;
+            self.control_sliders.clear();
+            self.slider_live.clear();
+        }
+    }
+
     /// Shows a slider's new position at once and writes it when it stops moving.
     pub(super) fn schedule_control(&mut self, id: String, live_key: String, position: f64, sent: serde_json::Value, cx: &mut Context<Self>) {
         self.slider_live.insert(live_key.clone(), position);
+        self.slider_waiting = Some(live_key.clone());
         self.slider_seq += 1;
         let seq = self.slider_seq;
         let target = (self.editing_profile(), self.selected_key());
@@ -233,6 +253,7 @@ impl AppView {
                 if this.slider_seq != seq {
                     return;
                 }
+                this.slider_waiting = None;
                 if (this.editing_profile(), this.selected_key()) != target {
                     this.slider_live.remove(&live_key);
                     cx.notify();
@@ -1396,7 +1417,7 @@ impl AppView {
         if busy && self.settings.instant_apply {
             col = col.child(div().text_sm().text_color(muted).child(crate::i18n::t(self.progress_label("Applying…"))));
         }
-        if let Some(error) = &self.devices.write_error {
+        if let Some(error) = self.page_error() {
             col = col.child(div().text_sm().text_color(cx.theme().danger).child(crate::i18n::tf("Could not apply: {error}", &[("error", error)])));
         }
         col.into_any_element()
@@ -1406,6 +1427,20 @@ impl AppView {
 #[cfg(test)]
 mod tests {
     use gpui_kit::Keystroke;
+
+    #[test]
+    fn a_preset_only_cancels_the_waiting_change_of_its_own_slider() {
+        let mut view = super::super::AppView::new();
+        view.slider_live.insert("first".into(), 800.0);
+        view.slider_live.insert("second".into(), 1600.0);
+        view.slider_waiting = Some("second".into());
+        let seq = view.slider_seq;
+        view.reset_slider("first");
+        assert_eq!((view.slider_seq, view.slider_live.len()), (seq, 1));
+        view.reset_slider("second");
+        assert_ne!(view.slider_seq, seq);
+        assert!(view.slider_waiting.is_none());
+    }
 
     #[test]
     fn records_every_function_key_up_to_f24() {

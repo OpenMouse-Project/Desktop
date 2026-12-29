@@ -279,11 +279,7 @@ impl AppView {
         div()
             .id(SharedString::from(format!("game-{}", game.id)))
             .cursor_pointer()
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.profile_editor = Some(game_id.clone());
-                this.profile_device = None;
-                cx.notify();
-            }))
+            .on_click(cx.listener(move |this, _, _, cx| this.open_profile(&game_id, cx)))
             .flex()
             .flex_col()
             .w(px(CARD_W))

@@ -172,6 +172,10 @@ impl AppView {
         Some(OpenLight { owner, spec, edit, art })
     }
 
+    fn picked_light(&self) -> Option<OpenLight> {
+        self.open_light().filter(|open| open.owner == self.light.owner)
+    }
+
     fn light_settled(&self) -> bool {
         self.editing_profile().is_some()
             || self.devices.writing.as_deref() != Some("lighting")
@@ -300,7 +304,7 @@ impl AppView {
     }
 
     fn write_light(&mut self, slot: Slot, color: Rgb, cx: &mut Context<Self>) {
-        let Some(open) = self.open_light() else { return };
+        let Some(open) = self.picked_light() else { return };
         let color = Some(hex(color));
         self.edit_lighting(
             move |edit| match slot {
@@ -605,5 +609,26 @@ mod tests {
         for color in LIGHT_SWATCHES {
             assert_eq!(hex(parse_hex(color).unwrap()), color);
         }
+    }
+
+    #[test]
+    fn a_color_picked_for_one_mouse_is_not_saved_for_another() {
+        use super::{DeviceTab, Page, Tile};
+        let mut view = super::AppView::new();
+        view.devices.tiles = vec![Tile::test_mouse("a", Some(spec())), Tile::test_mouse("b", Some(spec()))];
+        view.page = Page::Games;
+        view.profile_editor = Some("one".into());
+        view.profile_device = Some("a".into());
+        view.devices.tab = DeviceTab::Lighting;
+        view.follow_profile_target();
+        view.light.owner = view.open_light().unwrap().owner;
+        assert!(view.picked_light().is_some());
+        view.profile_device = Some("b".into());
+        view.follow_profile_target();
+        assert!(view.open_light().is_some() && view.picked_light().is_none());
+        view.profile_device = Some("a".into());
+        view.follow_profile_target();
+        view.profile_editor = Some("two".into());
+        assert!(view.open_light().is_some() && view.picked_light().is_none());
     }
 }

@@ -86,6 +86,21 @@ impl Staged {
     pub(super) fn is_empty(&self) -> bool {
         *self == Staged::default()
     }
+
+    pub(super) fn clear_written(&mut self, done: &Staged) {
+        if (self.dpi, self.dpi_y) == (done.dpi, done.dpi_y) {
+            (self.dpi, self.dpi_y) = (None, None);
+        }
+        if self.polling == done.polling {
+            self.polling = None;
+        }
+        if self.lod == done.lod {
+            self.lod = None;
+        }
+        if self.surface == done.surface {
+            self.surface = None;
+        }
+    }
 }
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
