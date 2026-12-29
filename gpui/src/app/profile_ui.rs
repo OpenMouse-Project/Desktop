@@ -293,7 +293,7 @@ impl AppView {
     pub(super) fn follow_profile_target(&mut self) {
         let Some(target) = self.profile_target() else { return };
         self.devices.selected = target;
-        self.profile_receiver &= self.wired_twin(target).is_some();
+        self.profile_receiver &= self.profile_cable(target).is_some();
         let tiles = &self.devices.tiles;
         for tile in tiles {
             if let Some(unit) = super::mouse_twins::unit_id(tile) {
@@ -308,7 +308,7 @@ impl AppView {
             self.profile_device = Some(tile.key.clone());
         }
         if self.profile_device.as_deref() == Some(tile.key.as_str()) {
-            let wireless = (0..tiles.len()).find(|&i| self.wired_twin(i) == Some(target));
+            let wireless = (0..tiles.len()).find(|&i| self.profile_cable(i) == Some(target));
             let unplugged = |(wired, wireless): &(String, String)| *wired == tile.key && !tiles.iter().any(|t| t.key == *wireless);
             if wireless.is_some() || !self.profile_twin.as_ref().is_some_and(unplugged) {
                 self.profile_twin = wireless.map(|i| (tile.key.clone(), tiles[i].key.clone()));
@@ -1818,23 +1818,26 @@ impl AppView {
     pub(super) fn profile_target(&self) -> Option<usize> {
         let tiles = &self.devices.tiles;
         let place = |key: &String| tiles.iter().position(|t| &t.key == key);
-        let another_mouse = |i: usize, wired: usize| {
-            let seen = self.profile_units.get(&tiles[i].key);
-            seen.is_some_and(|unit| super::mouse_twins::unit_id(&tiles[wired]).is_some_and(|other| other != unit))
-        };
         let off_the_cable = |key: &String| self.profile_twin.as_ref().filter(|(wired, _)| wired == key).and_then(|(_, wireless)| place(wireless));
         self.profile_device
             .as_ref()
             .and_then(|key| place(key).or_else(|| off_the_cable(key)))
             .or_else(|| tiles.iter().position(|t| matches!(t.status, TileStatus::Connected(_))))
-            .map(|i| self.wired_twin(i).filter(|&wired| !self.profile_receiver && !another_mouse(i, wired)).unwrap_or(i))
+            .map(|i| self.profile_cable(i).filter(|_| !self.profile_receiver).unwrap_or(i))
             .or(if tiles.is_empty() { None } else { Some(0) })
+    }
+
+    fn profile_cable(&self, i: usize) -> Option<usize> {
+        let tiles = &self.devices.tiles;
+        let seen = self.profile_units.get(&tiles[i].key);
+        let same = |wired: &usize| seen.zip(super::mouse_twins::unit_id(&tiles[*wired])).is_none_or(|(a, b)| a == b);
+        self.wired_twin(i).filter(same)
     }
 
     fn profile_choices(&self, game: &str) -> Vec<usize> {
         let target = self.profile_target();
         let saved = |i: usize| self.profile_for(game, &self.devices.tiles[i].key).is_some_and(|p| p.is_meaningful());
-        (0..self.devices.tiles.len()).filter(|&i| self.wired_twin(i).is_none() || target == Some(i) || saved(i)).collect()
+        (0..self.devices.tiles.len()).filter(|&i| self.profile_cable(i).is_none() || target == Some(i) || saved(i)).collect()
     }
 
     /// One game's device profile: renders the exact 1:1 Devices page UI for the
@@ -2044,7 +2047,7 @@ impl AppView {
                     ("", brand) => crate::i18n::tf("{brand} device", &[("brand", brand)]),
                     (name, _) => name.to_string(),
                 };
-                let receiver = self.wired_twin(i).is_some();
+                let receiver = self.profile_cable(i).is_some();
                 let label = if receiver { format!("{label} ({})", crate::i18n::t("Receiver")) } else { label };
                 row = row.child(self.chip(
                     format!("pf-device-{}", tile.key),
@@ -2821,6 +2824,29 @@ mod tests {
         view.devices.tiles.push(receiver);
         view.follow_profile_target();
         assert_eq!(view.devices.selected, 1);
+    }
+
+    #[test]
+    fn a_sleeping_double_of_the_wired_mouse_keeps_its_own_place() {
+        use super::{AppView, Tile, TileStatus};
+        let mouse = |key: &str, unit: &str, link: &str| {
+            let mut tile = Tile::test_mouse(key, None);
+            let TileStatus::Connected(r) = &mut tile.status else { unreachable!() };
+            (r.unit_id, r.connection) = (Some(unit.into()), Some(link.into()));
+            tile
+        };
+        for (unit, choices) in [("2", vec![0, 1, 2]), ("1", vec![1, 2])] {
+            let mut view = AppView::new();
+            view.devices.tiles = vec![mouse("receiver", unit, "Wireless"), mouse("wired", "1", "Wired"), Tile::test_mouse("other", None)];
+            view.devices.tiles[2].default_name = "Other".into();
+            view.profile_device = Some("wired".into());
+            view.follow_profile_target();
+            view.devices.tiles[0].status = TileStatus::Idle;
+            view.follow_profile_target();
+            assert_eq!(view.profile_choices("game"), choices);
+            view.devices.tiles.remove(1);
+            assert_eq!(view.profile_target(), Some(if unit == "1" { 0 } else { 1 }));
+        }
     }
 
     #[test]
