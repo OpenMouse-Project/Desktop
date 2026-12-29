@@ -7,9 +7,10 @@ import type {
   LogitechOnboardMemory, LogitechOnboardProfileChanges, LogitechRgbColor, LogitechRgbMode,
 } from "@openmouse/keyboard-protocol/logitech";
 import {
-  capabilitiesForFormat, decodeOnboardProfile, encodeButtonAssignment, encodeProfileName, encodeReportRate,
+  capabilitiesForFormat, decodeOnboardProfile, encodeButtonAssignment, encodeProfileName,
 } from "@openmouse/protocol/drivers/logitech/onboard-profiles";
-import { hidUsage, parseShortcut } from "./keys";
+import { logitechHidKeyName } from "@openmouse/protocol/logitech";
+import { hidUsage, MODIFIER_BITS, NAMED } from "./keys";
 
 const PREFIX = "logi.keyboard.";
 const targets = { keys: "Keys", logo: "Logo", idleKeys: "Keys at idle", idleLogo: "Logo at idle" } as const;
@@ -24,21 +25,18 @@ const disabledKeyLabels: Record<string, string> = {
 };
 const selected = new Map<string, number>();
 const liveGameKeys = new Map<string, string>();
-const liveEffects = new Map<string, string>();
-const effectConnections = new Map<string, string>();
+const liveEffects = new Map<string, Map<number, string>>();
 
 export const isLogitechKeyboardControl = (action: string) => action.startsWith(`control:${PREFIX}`);
 
-/** Drop cached effect text only when the keyboard's physical connection changes. */
-export function syncLogitechKeyboardEffects(key: string, connectionToken: string | undefined) {
-  const scope = connectionToken ?? "";
-  if (effectConnections.get(key) === scope) return;
-  effectConnections.set(key, scope);
-  const prefix = `${key}:`;
-  for (const cached of [...liveEffects.keys()]) {
-    if (cached.startsWith(prefix)) liveEffects.delete(cached);
-  }
+export function forgetLogitechEffects(scope: string) {
+  liveEffects.delete(scope);
 }
+
+export function forgetLogitechConnections(active: ReadonlySet<string>) {
+  for (const scope of liveEffects.keys()) if (!active.has(scope)) liveEffects.delete(scope);
+}
+
 const text = (id: string, label: string, current: string, description?: string) => ({ id: PREFIX + id, label, kind: "text" as const, current, description });
 const info = (id: string, label: string, current: string) => ({ id: PREFIX + id, label, kind: "info" as const, current });
 const toggle = (id: string, label: string, current: boolean, description?: string) => ({ id: PREFIX + id, label, kind: "toggle" as const, current, description });
@@ -88,49 +86,34 @@ function showEffect(effect: LogitechOnboardMemory["profiles"][number]["effects"]
   return label ? [label, effect.color && hex(effect.color), effect.periodMs].filter(value => value != null).join(" ") : "";
 }
 
-const keyName = (name: string) => /^(.|f\d+)$/i.test(name) ? name.toUpperCase() : name.charAt(0).toUpperCase() + name.slice(1);
+const keyUsages = new Map([
+  ...Array.from({ length: 0x100 }, (_, usage): [string, number] => [logitechHidKeyName(usage), usage]),
+  ...Object.entries({ ...NAMED, "-": NAMED.Minus, "=": NAMED.Equal }),
+].flatMap(([name, usage]): [string, number][] => [[name.toLowerCase(), usage], [name.toLowerCase().replace(/ /g, ""), usage]]));
+const modifierBits = new Map(Object.entries(MODIFIER_BITS).map(([name, bit]) => [name.toLowerCase(), bit]));
 
-/** Map the labels decoded from Logitech profiles to the shortcut parser's names. */
-const KEY_ALIASES: Record<string, string> = {
-  Esc: "Escape",
-  "Page Up": "PageUp",
-  "Page Down": "PageDown",
-  "Caps Lock": "CapsLock",
-  "Print Screen": "PrintScreen",
-  "Scroll Lock": "ScrollLock",
-  Left: "ArrowLeft",
-  Right: "ArrowRight",
-  Up: "ArrowUp",
-  Down: "ArrowDown",
-  "[": "BracketLeft",
-  "]": "BracketRight",
-  "\\": "Backslash",
-  ";": "Semicolon",
-  "'": "Quote",
-  "`": "Backquote",
-  ",": "Comma",
-  ".": "Period",
-  "/": "Slash",
-  Meta: "Win",
-};
-function normalizeLogitechShortcut(value: string): string {
-  const entry = value.trim();
-  if (entry.toLowerCase() === "disabled" || entry.toLowerCase() === "original") return entry;
-  return entry.split("+").map(part => {
-    const name = part.trim();
-    return KEY_ALIASES[name] ?? keyName(name);
-  }).join("+");
+function keyUsage(name: string): number {
+  const usage = keyUsages.get(name.trim().toLowerCase());
+  if (usage === undefined) throw new Error(`The key ${name} can't be used here.`);
+  return usage;
 }
+
+function keyShortcut(value: string): { modifiers: number; usage: number } {
+  const [, held, key = value] = /^(?:(.*)\+)?([^+]+\+?)$/.exec(value) ?? [];
+  const modifiers = (held?.split("+") ?? []).reduce((bits, name) => {
+    const bit = modifierBits.get(name.trim().toLowerCase());
+    if (bit === undefined) throw new Error(`Unknown modifier ${name}.`);
+    return bits | bit;
+  }, 0);
+  return { modifiers, usage: keyUsage(key) };
+}
+
 const rgbLocation = (location: number) => location === 1 ? "Keys" : location === 2 ? "Logo" : location === 5 ? "Combined" : `Zone ${location}`;
 
-function effectHelp(zone: { effects: readonly { id: number }[] }): string {
-  const modes = [...new Set(zone.effects
-    .map(effect => protocol.logitechRgbMode(effect.id))
-    .filter((mode): mode is LogitechRgbMode => mode !== null))];
-  const examples = ["Static #ffffff", "Breathing #ffffff 3000", "Cycle 3000", "Wave 3000", "Ripple #ffffff 50"];
-  const words: string[] = modes.map(mode => mode === "Breathing single" ? "Breathing" : mode === "Cycling" ? "Cycle" : mode);
-  const usable = examples.filter(example => words.includes(example.split(" ")[0]!));
-  return `Available: ${modes.join(", ")}. The keyboard does not report the current effect; try ${usable.join(", ")}.`;
+function effectExamples(zone: { effects: readonly { id: number }[] }): string[] {
+  const modes = zone.effects.map(effect => protocol.logitechRgbMode(effect.id));
+  return ["Off", "Static #ffffff", "Breathing #ffffff 3000", "Cycle 3000", "Wave 3000", "Ripple #ffffff 50"]
+    .filter(example => modes.includes(effects[example.split(" ")[0].toLowerCase() as keyof typeof effects]));
 }
 
 function disabledKeys(value: string): number[] {
@@ -138,7 +121,7 @@ function disabledKeys(value: string): number[] {
   // Use the driver's physical key map once the package version that exposes it is installed.
   const controls = Reflect.get(protocol, "G915_X_TKL_GAME_MODE_KEYS") as ReadonlyMap<number, number> | undefined;
   return value.split(/[\s,]+/).map(name => {
-    const id = controls?.get(hidUsage(keyName(name)));
+    const id = controls?.get(keyUsage(name));
     if (id === undefined) throw new Error(`The key ${name} is unavailable for Game Mode.`);
     return id;
   });
@@ -150,69 +133,40 @@ function assignmentBinding(button: number, value: string) {
   if (entry.toLowerCase() === "original") {
     return { kind: "keyboard" as const, key: hidUsage(`F${button + 1}`), modifiers: 0 };
   }
-  const shortcutText = normalizeLogitechShortcut(entry);
-  let shortcut: { usage: number; modifiers: number };
   try {
-    shortcut = parseShortcut(shortcutText);
+    const { usage, modifiers } = keyShortcut(entry);
+    return { kind: "keyboard" as const, key: usage, modifiers };
   } catch {
     throw new Error("Enter a key or shortcut such as Ctrl+B, Disabled, or Original.");
   }
-  return { kind: "keyboard" as const, key: shortcut.usage, modifiers: shortcut.modifiers };
 }
 
-export async function writeLogitechKeyboardPollingRate(client: LogitechKeyboardHidClient, rate: number): Promise<number> {
-  const status = await client.readStatus();
-  const supported: readonly number[] = status.supportedPollingRates ?? status.logitech?.supportedPollingRates ?? [];
-  if (!supported.includes(rate)) throw new RangeError(`This keyboard does not advertise ${rate} Hz.`);
-  if (typeof client.readLegacyOnboardProfile !== "function" || typeof client.writeLegacyOnboardProfile !== "function") {
-    const applied = await client.setPollingRate(rate);
-    if (applied !== rate) throw new Error(`The keyboard reports ${applied ?? "no"} Hz instead of ${rate} Hz.`);
-    return applied;
-  }
-  const profile = await client.readLegacyOnboardProfile();
-  if (!profile) throw new Error("This keyboard did not report an onboard profile.");
-  const limits = capabilitiesForFormat(profile.formatId).reportRates;
-  if (!limits) throw new Error("This profile format cannot store a report rate.");
-  const updated = encodeReportRate(profile.sector, profile.formatId, "wired", rate, limits);
-  await client.writeLegacyOnboardProfile(profile.currentSector, updated);
-  try {
-    if (typeof client.setLegacyOnboardProfile === "function") await client.setLegacyOnboardProfile(profile.currentSector);
-  } catch (error) {
-    throw new Error(`The report rate was saved in onboard profile sector ${profile.currentSector}. Select that profile again to apply it: ${String(error)}`);
-  }
-  const confirmed = await client.readStatus();
-  const actual = confirmed.pollingRateHz ?? confirmed.logitech?.pollingRateHz ?? null;
-  if (actual !== rate) throw new Error(`The keyboard reports ${actual ?? "no"} Hz instead of ${rate} Hz.`);
-  return actual;
-}
-
-function legacyProfileSection(profile: { formatId: number; currentSector: number; buttonCount: number; sector: Uint8Array }): Section | null {
+function legacyProfileSection(profile: { formatId: number; currentSector: number; buttonCount: number; mode: string; sector: Uint8Array }): Section | null {
+  if (profile.formatId !== 5 || profile.currentSector >= 0x100) return null;
   const decoded = decodeOnboardProfile(profile.sector, profile.formatId, { sector: profile.currentSector, enabled: true }, true);
   if (!decoded.crcValid) return null;
   const maxName = capabilitiesForFormat(profile.formatId).maxNameLength ?? 23;
   const assignments = decoded.buttonAssignments.slice(0, Math.min(profile.buttonCount, decoded.buttonAssignments.length));
   const controls: any[] = [
+    ...(profile.mode === "Host" ? [{ ...info("legacy.mode", "Keyboard mode", "Host"), description: "This profile applies only in Onboard mode." }] : []),
     text("legacy.name", "Profile name", decoded.name ?? "", `Up to ${maxName} characters.`),
   ];
   for (const assignment of assignments) {
-    const label = assignment.binding?.kind === "keyboard"
-      ? normalizeLogitechShortcut(assignment.binding.label)
-      : assignment.label ?? assignment.action ?? "";
     controls.push(text(
       `legacy.key.${assignment.button}`,
       `F${assignment.button + 1} assignment`,
-      label,
+      (assignment.label ?? assignment.action ?? "").replace(/\bMeta\b/, "Win"),
       "A key or shortcut such as Ctrl+B, Disabled, or Original.",
     ));
   }
   return { title: "Onboard profile", controls };
 }
 
-export async function logitechKeyboardSections(client: LogitechKeyboardHidClient, key: string, state: LogitechKeyboardState) {
+export async function logitechKeyboardSections(client: LogitechKeyboardHidClient, key: string, state: LogitechKeyboardState, scope: string) {
   if (!state) return [];
   const sections: Section[] = [];
-  if (state.onboardMemory && typeof client.readOnboardMemory === "function") {
-    const memory = await client.readOnboardMemory();
+  const memory = state.onboardMemory && typeof client.readOnboardMemory === "function" ? await client.readOnboardMemory() : null;
+  if (memory) {
     const options = memory.profiles.map(profile => ({ value: profile.slot, label: profile.name || `Slot ${profile.slot}` }));
     const slot = selected.get(key) ?? memory.activeSlot;
     const profile = memory.profiles.find(item => item.slot === slot) ?? memory.profiles[0];
@@ -240,16 +194,13 @@ export async function logitechKeyboardSections(client: LogitechKeyboardHidClient
       ] });
       sections.push({ title: profile.name || `Profile ${profile.slot}`, controls });
     }
-    if (memory.animations?.some(item => item.name)) sections.push({ title: "Stored animations", controls: memory.animations.map(item =>
-      info(`animation.${item.slot}`, `Brightness + ${8 + item.slot}`, item.name || "Empty"),
-    ) });
   }
-  if (!state.onboardMemory && state.legacyProfile && typeof client.readLegacyOnboardProfile === "function") {
-    const profile = await client.readLegacyOnboardProfile();
-    if (profile) {
-      const section = legacyProfileSection(profile);
-      if (section) sections.push(section);
-    }
+  if (protocol.isLogitechProXTkl(state.productId) && state.legacyProfile && typeof client.readLegacyOnboardProfile === "function") {
+    const section = await client.readLegacyOnboardProfile().then(profile => profile && legacyProfileSection(profile), () => ({
+      title: "Onboard profile",
+      controls: [{ ...info("legacy.status", "Status", "Unknown"), description: "The profile could not be read. Reconnect the keyboard to try again." }],
+    }));
+    if (section) sections.push(section);
   }
   if (state.gameMode) sections.push({ title: "Game Mode", controls: [
     info("gameStatus", "Game Mode", state.gameMode.active ? "On" : "Off"),
@@ -276,15 +227,15 @@ export async function logitechKeyboardSections(client: LogitechKeyboardHidClient
     if (controls.length) sections.push({ title: "Analog switches", controls });
   }
   // A wired G915 X TKL applies live effects inside a host session that closes
-  // with this one-shot client, so only advertise effects that persist.
+  // with this one-shot client, so only advertise effects that stay on after it closes.
   if (!state.onboardMemory && !protocol.isLogitechG915XTkl(state.productId) && state.lighting?.rgbZones?.length && typeof client.setRgbEffect === "function") {
     const controls = state.lighting.rgbZones
-      .filter(zone => zone.effects.length > 0)
+      .filter(zone => effectExamples(zone).length > 0)
       .map(zone => text(
         `effect.${zone.index}`,
         `${rgbLocation(zone.location)} lighting`,
-        liveEffects.get(`${key}:${zone.index}`) ?? "",
-        effectHelp(zone),
+        liveEffects.get(scope)?.get(zone.index) ?? "",
+        `Available: ${effectExamples(zone).join(", ")}. An effect lasts only until the keyboard is switched off. The keyboard does not report its current effect, so this shows the last one set here.`,
       ));
     if (controls.length) sections.push({ title: "Lighting effects", controls });
   }
@@ -302,10 +253,13 @@ export async function logitechKeyboardSections(client: LogitechKeyboardHidClient
       text("startup.secondary", "Secondary color", hex(startup.secondary), "Use #RRGGBB."),
     ] });
   }
+  if (memory?.animations?.some(item => item.name)) sections.push({ title: "Stored animations", controls: memory.animations.map(item =>
+    info(`animation.${item.slot}`, `Brightness + ${8 + item.slot}`, item.name || "Empty"),
+  ) });
   return sections;
 }
 
-export async function writeLogitechKeyboard(client: LogitechKeyboardHidClient, key: string, action: string, value: unknown): Promise<void> {
+export async function writeLogitechKeyboard(client: LogitechKeyboardHidClient, key: string, action: string, value: unknown, scope: string): Promise<void> {
   const id = action.slice(`control:${PREFIX}`.length);
   if (id === "fnInversion") {
     if (typeof value !== "boolean") throw new Error("Invalid Fn-inversion setting.");
@@ -337,7 +291,7 @@ export async function writeLogitechKeyboard(client: LogitechKeyboardHidClient, k
     const effect = parseEffect(value.trim());
     if ("animationSlot" in effect) throw new Error("Stored animations are only available in onboard profiles.");
     await client.setRgbEffect(effect.mode, effect.color, effect.periodMs, { cluster: zoneIndex });
-    liveEffects.set(`${key}:${zoneIndex}`, value.trim());
+    liveEffects.set(scope, (liveEffects.get(scope) ?? new Map<number, string>()).set(zoneIndex, value.trim()));
     return;
   }
   if (id.startsWith("timers.")) {
@@ -366,6 +320,7 @@ export async function writeLogitechKeyboard(client: LogitechKeyboardHidClient, k
     }
     const profile = await client.readLegacyOnboardProfile();
     if (!profile) throw new Error("This keyboard did not report an onboard profile.");
+    if (legacyProfileSection(profile)?.controls.some(control => control.id === PREFIX + id && control.current === entry)) return;
     let updated = profile.sector;
     if (id === "legacy.name") {
       updated = encodeProfileName(updated, profile.formatId, entry);
@@ -422,9 +377,9 @@ export async function writeLogitechKeyboard(client: LogitechKeyboardHidClient, k
   else if (field === "binding") {
     const parts = /^([^=]+)\s*=\s*([^=]+)$/.exec(entry);
     if (!parts) throw new Error("Enter an assignment such as F5 = Ctrl+B or F5 = Original.");
-    const sourceUsage = hidUsage(normalizeLogitechShortcut(parts[1].trim()));
+    const sourceUsage = keyUsage(parts[1].trim());
     const target = parts[2].trim();
-    const shortcut = target.toLowerCase() === "original" ? { usage: null, modifiers: 0 } : parseShortcut(normalizeLogitechShortcut(target));
+    const shortcut = target.toLowerCase() === "original" ? { usage: null, modifiers: 0 } : keyShortcut(target);
     changes = { binding: { sourceUsage, targetUsage: shortcut.usage, modifiers: shortcut.modifiers } };
   } else if (Object.hasOwn(targets, field)) {
     const effect = parseEffect(entry);
