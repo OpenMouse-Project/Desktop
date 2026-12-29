@@ -45,7 +45,8 @@ export class Takeover {
   private queues = new Map<string, Queued[]>();
   private arrived = new Map<string, () => void>();
   private held = new Map<string, Set<number>>();
-  private listening = new Map<string, () => Promise<void>>();
+  private listening = new Map<string, { client: TakeoverClient; close: () => Promise<void> }>();
+  private stale = new Set<string>();
   private stored = new Map<string, { sector?: number; raw: Array<number[] | undefined>; fresh: boolean }>();
 
   constructor(private open: (key: string) => Promise<TakeoverClient>, private options: TakeoverOptions = {}) {}
@@ -59,7 +60,10 @@ export class Takeover {
     const before = this.plans.get(key);
     this.plans.set(key, plan);
     if (plan.hostButtons.length && (plan.fromHost || !this.hostFrom.has(key))) this.hostFrom.set(key, plan.fromHost ? "Host" : mode);
-    if (JSON.stringify(before) !== JSON.stringify(plan)) await this.end(key);
+    if (JSON.stringify(before) !== JSON.stringify(plan)) {
+      this.stale.add(key);
+      await this.end(key);
+    }
     return { ...plan, hostFrom: this.hostFrom.get(key) ?? null };
   }
 
@@ -108,8 +112,16 @@ export class Takeover {
   }
 
   assignmentsChanged(key: string) {
+    this.stale.add(key);
     const stored = this.stored.get(key);
     if (stored) stored.fresh = false;
+  }
+
+  listenerLost(key: string) {
+    if (!this.plans.get(key)?.hostButtons.length) return;
+    this.stale.add(key);
+    this.releaseHeld(key);
+    this.sessions.get(key)?.release();
   }
 
   async stop(key: string, restore?: Mode): Promise<void> {
@@ -152,6 +164,7 @@ export class Takeover {
 
   async restore(key: string, mode: Mode): Promise<void> {
     await this.pause(key);
+    this.stale.add(key);
     await withHidOpenLockRetrying(key, async () => {
       const client = await this.open(key);
       try {
@@ -194,9 +207,9 @@ export class Takeover {
   }
 
   private async stopListening(key: string): Promise<void> {
-    const close = this.listening.get(key);
+    const listening = this.listening.get(key);
     this.listening.delete(key);
-    await close?.();
+    await listening?.close();
   }
 
   private async takenOver(client: TakeoverClient, plan: TakeoverPlan): Promise<boolean> {
@@ -215,6 +228,61 @@ export class Takeover {
     this.stored.set(key, { sector: running?.sector, raw, fresh: true });
   }
 
+  private async takeOver(key: string, plan: TakeoverPlan): Promise<TakeoverClient> {
+    this.stale.delete(key);
+    const client = await this.open(key);
+    const unsubscribe: Array<() => void> = [];
+    const held = this.heldOn(key);
+    const close = async () => {
+      unsubscribe.forEach((stop) => stop());
+      await client.close().catch(() => undefined);
+    };
+    try {
+      if (held.size && !(await this.takenOver(client, plan))) this.releaseHeld(key);
+      const stale = (await client.readButtons()).filter((b) => b.diverted && !plan.controls.includes(b.controlId));
+      if (stale.length) await client.clearButtonDiversion();
+      if (plan.controls.length) {
+        try {
+          await client.divertButtons(plan.controls);
+        } catch (error) {
+          await client.clearButtonDiversion().catch(() => undefined);
+          throw error;
+        }
+      }
+      unsubscribe.push(client.onDivertedButtons((now) => {
+        for (const control of [...held]) if (!now.includes(control)) { held.delete(control); this.push(key, control, false); }
+        for (const control of now) if (!held.has(control)) { held.add(control); this.push(key, control, true); }
+      }));
+      if (plan.hostButtons.length) {
+        const unassigned = HOST_BITS.some((bit) => !plan.hostButtons.includes(bit));
+        if (unassigned && this.hostFrom.get(key) === "Onboard" && !this.stored.get(key)?.fresh) {
+          await this.readStored(client, key).catch(() => this.readStored(client, key)).catch(() => undefined);
+        }
+        await this.setMode(client, key, "Host");
+        await client.startButtonListener();
+        unsubscribe.push(client.onButtonChange((buttons) => {
+          HOST_BITS.forEach((bit, i) => {
+            const down = (buttons & bit) !== 0;
+            if (down === held.has(bit)) return;
+            if (down) held.add(bit); else held.delete(bit);
+            this.push(key, bit, down, plan.hostButtons.includes(bit) ? undefined : this.stored.get(key)?.raw[i]);
+          });
+        }));
+      } else if (this.hostFrom.has(key)) {
+        await client.stopButtonListener().catch(() => undefined);
+        await this.setMode(client, key, this.hostFrom.get(key)!);
+        this.hostFrom.delete(key);
+        this.stored.delete(key);
+      }
+    } catch (error) {
+      await close();
+      throw error;
+    }
+    await this.stopListening(key);
+    this.listening.set(key, { client, close });
+    return client;
+  }
+
   private start(key: string, plan: TakeoverPlan): Session {
     let release!: () => void, ready!: () => void, reject!: (error: unknown) => void;
     const released = new Promise<void>((resolve) => { release = resolve; });
@@ -225,69 +293,22 @@ export class Takeover {
     };
     this.sessions.set(key, session);
     session.done = withHidOpenLock(key, async () => {
-      const client = await this.open(key);
-      const unsubscribe: Array<() => void> = [];
-      const held = this.heldOn(key);
-      const close = async () => {
-        unsubscribe.forEach((stop) => stop());
-        await client.close().catch(() => undefined);
-      };
-      try {
-        if (held.size && !(await this.takenOver(client, plan))) this.releaseHeld(key);
-        const stale = (await client.readButtons()).filter((b) => b.diverted && !plan.controls.includes(b.controlId));
-        if (stale.length) await client.clearButtonDiversion();
-        if (plan.controls.length) {
-          try {
-            await client.divertButtons(plan.controls);
-          } catch (error) {
-            await client.clearButtonDiversion().catch(() => undefined);
-            throw error;
-          }
-        }
-        unsubscribe.push(client.onDivertedButtons((now) => {
-          for (const control of [...held]) if (!now.includes(control)) { held.delete(control); this.push(key, control, false); }
-          for (const control of now) if (!held.has(control)) { held.add(control); this.push(key, control, true); }
-        }));
-        if (plan.hostButtons.length) {
-          const unassigned = HOST_BITS.some((bit) => !plan.hostButtons.includes(bit));
-          if (unassigned && this.hostFrom.get(key) === "Onboard" && !this.stored.get(key)?.fresh) {
-            await this.readStored(client, key).catch(() => undefined);
-          }
-          await this.setMode(client, key, "Host");
-          await client.startButtonListener();
-          unsubscribe.push(client.onButtonChange((buttons) => {
-            HOST_BITS.forEach((bit, i) => {
-              const down = (buttons & bit) !== 0;
-              if (down === held.has(bit)) return;
-              if (down) held.add(bit); else held.delete(bit);
-              this.push(key, bit, down, plan.hostButtons.includes(bit) ? undefined : this.stored.get(key)?.raw[i]);
-            });
-          }));
-        } else if (this.hostFrom.has(key)) {
-          await client.stopButtonListener().catch(() => undefined);
-          await this.setMode(client, key, this.hostFrom.get(key)!);
-          this.hostFrom.delete(key);
-          this.stored.delete(key);
-        }
-      } catch (error) {
-        await close();
-        throw error;
-      }
-      await this.stopListening(key);
-      this.listening.set(key, close);
+      const kept = this.stale.has(key) ? undefined : this.listening.get(key)?.client;
+      const client = kept && (await this.takenOver(kept, plan))
+        ? kept
+        : await this.takeOver(key, plan).catch((error) => { this.stale.add(key); throw error; });
       ready();
-      let opened = Date.now();
+      let checked = Date.now();
       let lost = false;
       let checking: Promise<void> | undefined;
       const maxAge = this.options.maxAgeMs ?? MAX_AGE_MS;
       const watchdog = setInterval(() => {
-        const old = Date.now() - opened > maxAge;
         if (checking) return;
-        if (Date.now() - session.touched > IDLE_MS || (old && !held.size)) release();
-        else if (old) {
+        if (Date.now() - session.touched > IDLE_MS) release();
+        else if (Date.now() - checked > maxAge) {
           checking = this.takenOver(client, plan).catch(() => false).then((still) => {
             checking = undefined;
-            opened = Date.now();
+            checked = Date.now();
             lost = !still;
             if (lost) release();
           });

@@ -684,6 +684,10 @@ impl HidService {
         self.call("takeoverDrain", Some(key.to_string()), |json| serde_json::from_str(&json).map_err(|e| e.to_string()))
     }
 
+    pub fn takeover_woke(&self, key: &str) {
+        drop(self.call("takeoverWoke", Some(key.to_string()), |_| Ok(())));
+    }
+
     pub fn takeover_stop(&self, key: &str, restore: Option<&str>) -> oneshot::Receiver<Result<(), String>> {
         let args = serde_json::json!({ "key": key, "restore": restore });
         self.call("takeoverStop", Some(args.to_string()), |_| Ok(()))
