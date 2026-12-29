@@ -605,6 +605,7 @@ impl AppView {
             "dpi" => {
                 r.dpi = applied.as_f64().or_else(|| applied.get("x").and_then(|x| x.as_f64())).or(r.dpi);
                 r.dpi_y = applied.get("y").and_then(|y| y.as_f64()).or(r.dpi);
+                r.note_stage_dpi();
             }
             "pollingRate" => r.polling_hz = applied.as_f64().or(r.polling_hz),
             "liftOff" => r.lod = applied.as_str().map(str::to_string).or_else(|| r.lod.take()),

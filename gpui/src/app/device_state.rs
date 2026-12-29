@@ -316,18 +316,12 @@ impl DeviceReadout {
         self.dpi_y = if self.separate_axes { y.or(self.dpi_y) } else { self.dpi_y.and(self.dpi) };
     }
 
-    pub(super) fn keep_unverified(&mut self, old: &Self, wrote_stage: bool) {
-        if self.values_verified {
-            return;
+    pub(super) fn note_stage_dpi(&mut self) {
+        let (Some(active), Some(dpi)) = (self.active_stage(), self.dpi) else { return };
+        let id = format!("perf.info.stage{active}");
+        if let Some(row) = self.tabs.controls_mut().find(|c| c.id == id) {
+            row.current = format!("{dpi} DPI").into();
         }
-        let moved = !wrote_stage && self.active_stage() != old.active_stage() && self.dpi.is_some_and(|dpi| dpi > 0.0);
-        if !moved {
-            self.dpi = old.dpi;
-            self.dpi_y = old.dpi_y;
-        }
-        self.polling_hz = old.polling_hz;
-        self.lod = old.lod.clone();
-        self.surface = old.surface.clone();
     }
 
     pub(super) fn reads_battery(&self) -> bool {
@@ -486,19 +480,23 @@ mod tests {
     }
 
     #[test]
-    fn a_picked_stage_keeps_its_dpi_when_the_mouse_cannot_confirm_it() {
-        let stages = [600.0, 1200.0, 2400.0];
-        let mut old = staged(false, 1, &stages, 1200.0);
-        write(&mut old, "perf.dpiStage", 2.into());
-        assert_eq!(old.dpi, Some(2400.0));
-        for reported in [staged(false, 2, &stages, 2400.0), staged(false, 0, &[800.0, 1600.0, 3200.0], 800.0)] {
-            let mut new = reported;
-            new.keep_unverified(&old, true);
-            assert_eq!(new.dpi, Some(2400.0));
-        }
-        let mut verified = staged(true, 0, &stages, 600.0);
-        verified.keep_unverified(&old, true);
-        assert_eq!(verified.dpi, Some(600.0));
+    fn a_picked_stage_sets_the_dpi() {
+        let mut r = staged(false, 1, &[600.0, 1200.0, 2400.0], 1200.0);
+        write(&mut r, "perf.dpiStage", 2.into());
+        assert_eq!(r.dpi, Some(2400.0));
+        write(&mut r, "perf.dpiStage", 0.into());
+        assert_eq!(r.dpi, Some(600.0));
+    }
+
+    #[test]
+    fn a_dpi_set_on_a_stage_is_still_there_when_the_stage_is_picked_again() {
+        let mut r = staged(false, 0, &[600.0, 1200.0], 600.0);
+        r.dpi = Some(1000.0);
+        r.note_stage_dpi();
+        write(&mut r, "perf.dpiStage", 1.into());
+        assert_eq!(r.dpi, Some(1200.0));
+        write(&mut r, "perf.dpiStage", 0.into());
+        assert_eq!(r.dpi, Some(1000.0));
     }
 
     #[test]
@@ -514,21 +512,6 @@ mod tests {
         assert_eq!((r.dpi, r.dpi_y), (Some(1300.0), None));
         write(&mut r, "perf.dpiStage", serde_json::Value::Null);
         assert_eq!(r.dpi, Some(1300.0));
-    }
-
-    #[test]
-    fn a_stage_changed_on_the_mouse_shows_after_the_next_write() {
-        let stages = [600.0, 1200.0, 2400.0];
-        let old = staged(false, 1, &stages, 1200.0);
-        let read = |active: u64, dpi: f64| {
-            let mut new = staged(false, active, &stages, dpi);
-            new.polling_hz = Some(125.0);
-            new.keep_unverified(&old, false);
-            (new.dpi, new.polling_hz)
-        };
-        assert_eq!(read(2, 2400.0), (Some(2400.0), Some(1000.0)));
-        assert_eq!(read(1, 800.0), (Some(1200.0), Some(1000.0)));
-        assert_eq!(read(2, 0.0), (Some(1200.0), Some(1000.0)));
     }
 
     #[test]
