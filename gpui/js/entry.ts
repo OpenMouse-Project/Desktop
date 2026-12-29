@@ -72,6 +72,10 @@ const takeover = new Takeover(async (key) => {
   if (!info) throw new Error("The mouse isn't connected.");
   const client: any = await openLogitechClient(info);
   client.readMode = async () => (await client.readProfileState((await client.getFeature(0x8100)).index)).deviceMode;
+  client.device.addEventListener("inputreport", ({ data }: HIDInputReportEvent) => {
+    const [slot, feature, call = 0] = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+    if (feature === client.buttonListenerFeatureIndex && slot === client.deviceIndex && call >> 4 === 2) takeover.listenerLost(key);
+  });
   return client as TakeoverClient;
 }, {
   connected: (key) => lastList.has(key),
@@ -86,7 +90,7 @@ const takeover = new Takeover(async (key) => {
 });
 async function quiet(key: string, writes = false): Promise<void> {
   await travel.stop(key);
-  await takeover.pause(key);
+  await takeover.pause(lastList.get(key)?.info.receiverKey ?? key);
   if (writes) takeover.assignmentsChanged(key);
 }
 const mockWanted = (): string => String((globalThis as any).__mock ?? "");
@@ -164,6 +168,7 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
     if (isMockKey(key)) return JSON.stringify(mockDepths());
     const s = lastStatus.get(key);
     if (!s?.magneticButtons?.liveDepth && !s?.analogButtonTuning?.buttons?.length) return "[]";
+    await takeover.pause(key);
     return JSON.stringify(await travel.drain(key));
   },
   async takeoverSync(argsJson: string): Promise<string> {
@@ -175,6 +180,10 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
   async takeoverDrain(key: string): Promise<string> {
     if (isMockKey(key)) return "[]";
     return JSON.stringify(await takeover.drain(key));
+  },
+  async takeoverWoke(key: string): Promise<string> {
+    takeover.listenerLost(key);
+    return "{}";
   },
   async takeoverRestore(argsJson: string): Promise<string> {
     const { key, mode } = JSON.parse(argsJson) as { key: string; mode: "Onboard" | "Host" };
@@ -204,6 +213,7 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
     const { key, action, args } = JSON.parse(argsJson) as { key: string; action: string; args: any };
     const candidate = await resolveCandidate(key);
     if (isMockKey(key)) return JSON.stringify(mockKeyboardOp(action, args, key));
+    await takeover.pause(candidate.info.receiverKey ?? key);
     return JSON.stringify(await keyboardOp(candidate.info, action, args));
   },
   async connect(key: string, light = false): Promise<string> {

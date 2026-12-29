@@ -7,7 +7,7 @@ import { Takeover, type TakeoverClient } from "./logitech-takeover";
 function fakeMouse(options: { noReprog?: boolean; refuseDivert?: boolean; connected?: () => boolean; openFails?: () => boolean | "busy"; quietMs?: number; maxAgeMs?: number; sides?: number[][]; model?: string } = {}) {
   const calls: string[] = [];
   const modes: string[] = [];
-  const state = { mode: "Onboard", off: false, forget: () => { state.mode = "Onboard"; diverted = new Set(); } };
+  const state = { mode: "Onboard", off: false, lostReads: 0, forget: () => { state.mode = "Onboard"; diverted = new Set(); } };
   let diverted = new Set<number>();
   const held = new Set<(ids: number[]) => void>();
   const bits = new Set<(value: number) => void>();
@@ -34,6 +34,7 @@ function fakeMouse(options: { noReprog?: boolean; refuseDivert?: boolean; connec
     },
     async readOnboardProfiles() {
       calls.push("profiles");
+      if (state.lostReads-- > 0) throw new Error("The mouse did not answer.");
       return [{ sector: 1, isCurrent: state.mode === "Onboard", buttonAssignments: (options.sides ?? []).map((raw, i) => ({ button: 3 + i, raw })) }];
     },
     async startButtonListener() { calls.push("listen"); },
@@ -46,6 +47,7 @@ function fakeMouse(options: { noReprog?: boolean; refuseDivert?: boolean; connec
     modes,
     state,
     takeover: new Takeover(async () => {
+      calls.push("open");
       const fails = options.openFails?.();
       if (fails) throw new Error(fails === "busy" ? "This device is already busy with another request. Try again in a moment." : "The mouse isn't connected.");
       return client;
@@ -126,6 +128,79 @@ test("the take-over is set up again after a write, a restored mode or a mouse th
     await mouse.takeover.stop("m");
     assert.deepEqual(setups(calls), ["divert 195", "mode Host", "listen"], name);
   }
+});
+
+test("a button listener that was stopped or a mouse that woke is set up again at once and lets go", async () => {
+  const mouse = fakeMouse();
+  await mouse.takeover.sync("m", { controls: [], hostButtons: [0x08, 0x10] }, "Onboard");
+  await mouse.takeover.drain("m");
+  mouse.host(0x08);
+  mouse.calls.length = 0;
+  mouse.takeover.listenerLost("m");
+  const events = await drainFor(mouse, 250);
+  mouse.host(0x10);
+  events.push(...strip(await mouse.takeover.drain("m")));
+  const calls = [...mouse.calls];
+  await mouse.takeover.stop("m");
+  assert.deepEqual(setups(calls), ["mode Host", "listen"]);
+  assert.deepEqual(events, [{ control: 0x08, down: true }, { control: 0x08, down: false }, { control: 0x10, down: true }]);
+});
+
+test("a take-over without a button listener ignores that one was stopped", async () => {
+  const mouse = fakeMouse();
+  await mouse.takeover.sync("m", { controls: [0x00c3], hostButtons: [] });
+  await mouse.takeover.drain("m");
+  mouse.press([0x00c3]);
+  mouse.calls.length = 0;
+  mouse.takeover.listenerLost("m");
+  const events = await drainFor(mouse, 250);
+  const calls = [...mouse.calls];
+  await mouse.takeover.stop("m");
+  assert.deepEqual(calls, []);
+  assert.deepEqual(events, [{ control: 0x00c3, down: true }]);
+});
+
+test("a changed plan never goes on with the client it closes", async () => {
+  const mouse = fakeMouse();
+  await mouse.takeover.sync("m", { controls: [], hostButtons: [0x08] }, "Onboard");
+  await mouse.takeover.drain("m");
+  await mouse.takeover.pause("m");
+  mouse.calls.length = 0;
+  const changed = mouse.takeover.sync("m", { controls: [], hostButtons: [0x08, 0x10] }, "Onboard");
+  await Promise.all([changed, mouse.takeover.drain("m")]);
+  const calls = [...mouse.calls];
+  await mouse.takeover.stop("m");
+  assert.deepEqual(setups(calls), ["mode Host", "listen"]);
+  assert.equal(calls.filter((call) => call === "open").length, 1);
+});
+
+test("a mouse that does not answer is asked once, not once more for a new set-up", async () => {
+  const mouse = fakeMouse();
+  await mouse.takeover.sync("m", { controls: [], hostButtons: [0x08, 0x10] }, "Onboard");
+  await mouse.takeover.drain("m");
+  await mouse.takeover.pause("m");
+  mouse.calls.length = 0;
+  mouse.state.off = true;
+  await assert.rejects(mouse.takeover.drain("m"), /did not answer/);
+  const calls = [...mouse.calls];
+  mouse.state.off = false;
+  await mouse.takeover.drain("m");
+  const later = mouse.calls.slice(calls.length);
+  await mouse.takeover.stop("m");
+  assert.deepEqual(calls, ["close"]);
+  assert.deepEqual(setups(later), ["mode Host", "listen"]);
+});
+
+test("one lost reply while reading the stored side buttons is read again", async () => {
+  const copy = [0x80, 0x02, 0x01, 0x06];
+  const mouse = fakeMouse({ sides: [[0x80, 0x01, 0x00, 0x08], copy] });
+  mouse.state.lostReads = 1;
+  await mouse.takeover.sync("m", { controls: [], hostButtons: [0x08] }, "Onboard");
+  await mouse.takeover.drain("m");
+  mouse.host(0x10);
+  const events = await mouse.takeover.drain("m");
+  await mouse.takeover.stop("m");
+  assert.deepEqual(events.map((event) => event.stored), [copy]);
 });
 
 test("a set-up that failed is not taken for a finished one", async () => {
@@ -224,7 +299,7 @@ test("stop hands every button back and restores the starting onboard mode", asyn
   await mouse.takeover.drain("m");
   mouse.calls.length = 0;
   await mouse.takeover.stop("m");
-  assert.deepEqual(mouse.calls, ["close", "clear", "unlisten", "mode Onboard", "close"]);
+  assert.deepEqual(mouse.calls, ["close", "open", "clear", "unlisten", "mode Onboard", "close"]);
   assert.deepEqual(await mouse.takeover.drain("m"), []);
 });
 

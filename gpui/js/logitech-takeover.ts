@@ -60,7 +60,10 @@ export class Takeover {
     const before = this.plans.get(key);
     this.plans.set(key, plan);
     if (plan.hostButtons.length && (plan.fromHost || !this.hostFrom.has(key))) this.hostFrom.set(key, plan.fromHost ? "Host" : mode);
-    if (JSON.stringify(before) !== JSON.stringify(plan)) await this.end(key);
+    if (JSON.stringify(before) !== JSON.stringify(plan)) {
+      this.stale.add(key);
+      await this.end(key);
+    }
     return { ...plan, hostFrom: this.hostFrom.get(key) ?? null };
   }
 
@@ -112,6 +115,13 @@ export class Takeover {
     this.stale.add(key);
     const stored = this.stored.get(key);
     if (stored) stored.fresh = false;
+  }
+
+  listenerLost(key: string) {
+    if (!this.plans.get(key)?.hostButtons.length) return;
+    this.stale.add(key);
+    this.releaseHeld(key);
+    this.sessions.get(key)?.release();
   }
 
   async stop(key: string, restore?: Mode): Promise<void> {
@@ -246,7 +256,7 @@ export class Takeover {
       if (plan.hostButtons.length) {
         const unassigned = HOST_BITS.some((bit) => !plan.hostButtons.includes(bit));
         if (unassigned && this.hostFrom.get(key) === "Onboard" && !this.stored.get(key)?.fresh) {
-          await this.readStored(client, key).catch(() => undefined);
+          await this.readStored(client, key).catch(() => this.readStored(client, key)).catch(() => undefined);
         }
         await this.setMode(client, key, "Host");
         await client.startButtonListener();
@@ -284,7 +294,7 @@ export class Takeover {
     this.sessions.set(key, session);
     session.done = withHidOpenLock(key, async () => {
       const kept = this.stale.has(key) ? undefined : this.listening.get(key)?.client;
-      const client = kept && (await this.takenOver(kept, plan).catch(() => false))
+      const client = kept && (await this.takenOver(kept, plan))
         ? kept
         : await this.takeOver(key, plan).catch((error) => { this.stale.add(key); throw error; });
       ready();
