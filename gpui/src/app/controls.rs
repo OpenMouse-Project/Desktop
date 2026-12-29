@@ -15,6 +15,8 @@ pub(super) const LIGHT_SWATCHES: [&str; 14] = [
 pub(super) const BUTTON_NAMES: [&str; 5] = ["Left button", "Right button", "Middle button", "Back", "Forward"];
 /// What each onboard-profile button does out of the box.
 pub(super) const BUTTON_DEFAULTS: [&str; 5] = ["Left click", "Right click", "Middle click", "Back", "Forward"];
+const ONLY_SIDE: &str = "Only Back and Forward can have a macro here.";
+const MORE_ONBOARD: &str = "Only Back and Forward can have a macro here. Onboard memory mode allows more buttons.";
 pub(super) const BUTTON_ID: &str = "logi.button.primary.";
 /// The same buttons on the layer used while the G-Shift button is held.
 pub(super) const GSHIFT_ID: &str = "logi.button.g-shift.";
@@ -661,7 +663,7 @@ impl AppView {
             }
         }
         for ((path, map), buttons) in maps.into_iter().zip(marked).filter(|(_, buttons)| !buttons.is_empty()) {
-            card = card.child(self.render_button_map(path, &map, buttons, cx));
+            card = card.child(self.render_button_map(path, &map, buttons, false, cx));
         }
         card = card.children(rows);
         if r.onboard_profiles_writable && !gshift {
@@ -751,39 +753,54 @@ impl AppView {
         let spec = self.button_macro_spec(r).filter(|spec| spec.takeover && r.mode.as_deref() == Some("Host"))?;
         let (fg, muted) = (cx.theme().foreground, cx.theme().muted_foreground);
         let hover = Hsla { a: 0.06, ..fg };
-        let rows: Vec<AnyElement> = (0..BUTTON_NAMES.len())
-            .filter_map(|n| Some((n, super::macro_panel::row_target(&spec, n)?)))
-            .map(|(n, target)| {
-                let shown = if self.has_takeover_macro(target) {
-                    self.macro_label(&spec, target)
-                } else {
-                    crate::i18n::t(BUTTON_DEFAULTS[n]).to_string()
-                };
-                let spec = spec.clone();
-                h_flex()
-                    .id(SharedString::from(format!("host-button-{n}")))
-                    .justify_between()
-                    .items_center()
-                    .gap_4()
-                    .px_2()
-                    .py_1p5()
-                    .rounded_lg()
-                    .cursor_pointer()
-                    .hover(move |style| style.bg(hover))
-                    .child(div().text_sm().text_color(fg).child(crate::i18n::t(BUTTON_NAMES[n])))
-                    .child(div().text_sm().text_color(muted).child(format!("{shown}  ›")))
-                    .on_click(cx.listener(move |this, _, _, cx| this.open_macro(spec.clone(), target, BUTTON_NAMES[n].to_string(), cx)))
-                    .into_any_element()
-            })
-            .collect();
-        (!rows.is_empty()).then(|| {
-            let about = crate::i18n::lookup(&spec.note).map(str::to_string).unwrap_or_else(|| spec.note.clone());
-            super::widgets::panel(cx)
-                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(crate::i18n::t("Macros")))
-                .children(rows)
-                .child(div().text_xs().text_color(muted).child(about))
+        let mut buttons = self.host_buttons(&spec);
+        if buttons.iter().all(|button| button.offer.is_none()) {
+            return None;
+        }
+        let mut card = super::widgets::panel(cx).child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(fg).child(crate::i18n::t("Macros")));
+        let hint = self.host_hint(r, &buttons);
+        for (path, map) in super::button_map::with_offers(self.open_button_maps(), &buttons) {
+            let (marked, rest): (Vec<_>, Vec<_>) = buttons.into_iter().partition(|button| map.marks(button.n));
+            buttons = rest;
+            if !marked.is_empty() {
+                card = card.child(self.render_button_map(path, &map, marked, true, cx));
+            }
+        }
+        let rows = buttons.into_iter().map(|button| {
+            let row = h_flex()
+                .id(SharedString::from(format!("host-button-{}", button.n)))
+                .justify_between()
+                .items_center()
+                .gap_4()
+                .px_2()
+                .py_1p5()
+                .rounded_lg();
+            let Some((spec, target, name)) = button.offer else {
+                return row
+                    .child(div().text_sm().text_color(muted).child(button.label))
+                    .child(div().text_sm().text_color(muted).child(button.shown))
+                    .into_any_element();
+            };
+            row.cursor_pointer()
+                .hover(move |style| style.bg(hover))
+                .child(div().text_sm().text_color(fg).child(button.label))
+                .child(div().text_sm().text_color(muted).child(format!("{}  ›", button.shown)))
+                .on_click(cx.listener(move |this, _, _, cx| this.open_macro(spec.clone(), target, name.clone(), cx)))
                 .into_any_element()
-        })
+        });
+        card = card.children(rows.collect::<Vec<_>>());
+        let about = crate::i18n::lookup(&spec.note).map(str::to_string).unwrap_or(spec.note);
+        card = card.child(div().text_xs().text_color(muted).child(about));
+        card = card.children(hint.map(|hint| div().text_xs().text_color(muted).child(crate::i18n::t(hint))));
+        Some(card.into_any_element())
+    }
+
+    pub(super) fn host_hint(&self, r: &DeviceReadout, buttons: &[super::button_map::MapButton]) -> Option<&'static str> {
+        let on_side = |target: i64| crate::macro_runner::HOST_BUTTONS.iter().any(|control| i64::from(*control) == target);
+        let only_side = buttons.iter().filter_map(|button| button.offer.as_ref()).all(|(_, target, _)| on_side(*target));
+        let on_the_mouse = r.tabs.macros.as_ref().is_some_and(|spec| !spec.takeover);
+        let more = r.onboard_profiles_writable && (on_the_mouse || self.editing_profile().is_some());
+        only_side.then_some(if more { MORE_ONBOARD } else { ONLY_SIDE })
     }
 
     /// The picker for the Logitech button whose row was clicked, over the whole

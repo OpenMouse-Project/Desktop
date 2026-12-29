@@ -166,6 +166,11 @@ pub(super) fn map_for(path: &std::path::Path) -> Option<ButtonMap> {
     Some(ButtonMap { height, aspect, inset, points, labels })
 }
 
+pub(super) fn with_offers(maps: Vec<(std::path::PathBuf, ButtonMap)>, buttons: &[MapButton]) -> Vec<(std::path::PathBuf, ButtonMap)> {
+    let useful = maps.iter().any(|(_, map)| buttons.iter().any(|button| button.offer.is_some() && map.marks(button.n)));
+    if useful { maps } else { Vec::new() }
+}
+
 impl ButtonMap {
     pub(super) fn marks(&self, n: usize) -> bool {
         self.points.iter().any(|(at, _, _)| *at == n)
@@ -216,6 +221,30 @@ impl AppView {
         art.into_iter().flatten().flatten().filter_map(|path| Some((path.clone(), map_for(path)?))).collect()
     }
 
+    pub(super) fn host_buttons(&self, spec: &crate::hid::MacroPanel) -> Vec<MapButton> {
+        let key = self.editing_profile().map(|(_, device)| device).or_else(|| self.devices.open.clone());
+        let buttons = self.stored_buttons(key.as_deref().unwrap_or_default());
+        (0..BUTTON_NAMES.len())
+            .map(|row| {
+                let n = buttons.macro_row(row);
+                let label = buttons.name(n);
+                let offer = super::macro_panel::row_target(spec, row).map(|target| (spec.clone(), target, label.clone()));
+                let shown = match &offer {
+                    Some((spec, target, _)) if self.has_takeover_macro(*target) => self.macro_label(spec, *target),
+                    _ => crate::i18n::t(BUTTON_DEFAULTS[row]).to_string(),
+                };
+                MapButton { n, printed: buttons.printed(n), label, shown, offer }
+            })
+            .collect()
+    }
+
+    fn press_button(&mut self, n: usize, host: bool, offer: MacroOffer, cx: &mut Context<Self>) {
+        match offer {
+            Some((spec, target, name)) if host => self.open_macro(spec, target, name, cx),
+            offer => self.pick_button(n, false, offer, cx),
+        }
+    }
+
     pub(super) fn pick_button(&mut self, n: usize, gshift: bool, offer: MacroOffer, cx: &mut Context<Self>) {
         self.macros.offer = offer;
         self.macros.tab = false;
@@ -228,7 +257,7 @@ impl AppView {
         cx.notify();
     }
 
-    pub(super) fn render_button_map(&self, path: std::path::PathBuf, map: &ButtonMap, buttons: Vec<MapButton>, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_button_map(&self, path: std::path::PathBuf, map: &ButtonMap, buttons: Vec<MapButton>, host: bool, cx: &mut Context<Self>) -> AnyElement {
         let (fg, muted) = (cx.theme().foreground, cx.theme().muted_foreground);
         let (surface, edge) = (cx.theme().background, cx.theme().border);
         let hover = Hsla { a: 0.06, ..fg };
@@ -246,6 +275,8 @@ impl AppView {
         for button in buttons {
             let Some((x, y, side, at)) = map.place(button.n) else { continue };
             let n = button.n;
+            let fixed = host && button.offer.is_none();
+            let ink = if fixed { muted } else { fg };
             let line = div().absolute().bg(edge);
             canvas = match side {
                 Side::Left | Side::Right if at != y => canvas.child(bent_line(map.bend(side), at + 0.5, (x, y), edge)),
@@ -264,11 +295,14 @@ impl AppView {
                 .flex_col()
                 .justify_center()
                 .rounded_lg()
-                .cursor_pointer()
-                .hover(move |style| style.bg(hover))
-                .child(div().max_w_full().truncate().text_sm().text_color(fg).child(crate::i18n::lookup(&button.label).map(str::to_string).unwrap_or(button.label)))
+                .child(div().max_w_full().truncate().text_sm().text_color(ink).child(crate::i18n::lookup(&button.label).map(str::to_string).unwrap_or(button.label)))
                 .child(div().max_w_full().truncate().text_xs().text_color(muted).child(crate::i18n::lookup(&button.shown).map(str::to_string).unwrap_or(button.shown)))
-                .on_click(cx.listener(move |this, _, _, cx| this.pick_button(n, false, label_offer.clone(), cx)));
+                .when(!fixed, |label| {
+                    label
+                        .cursor_pointer()
+                        .hover(move |style| style.bg(hover))
+                        .on_click(cx.listener(move |this, _, _, cx| this.press_button(n, host, label_offer.clone(), cx)))
+                });
             canvas = canvas.child(match side {
                 Side::Left => label.left_0().top(px(at - 22.0)).items_end(),
                 Side::Right => label.right_0().top(px(at - 22.0)).items_start(),
@@ -292,11 +326,13 @@ impl AppView {
                     .justify_center()
                     .text_xs()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(fg)
-                    .cursor_pointer()
-                    .hover(|style| style.opacity(0.8))
+                    .text_color(ink)
                     .child(format!("{}", button.printed))
-                    .on_click(cx.listener(move |this, _, _, cx| this.pick_button(n, false, offer.clone(), cx))),
+                    .when(!fixed, |dot| {
+                        dot.cursor_pointer()
+                            .hover(|style| style.opacity(0.8))
+                            .on_click(cx.listener(move |this, _, _, cx| this.press_button(n, host, offer.clone(), cx)))
+                    }),
             );
         }
         canvas.into_any_element()

@@ -899,6 +899,8 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Onboard memory", "Встроенная память"),
     ("Onboard memory mode", "Режим встроенной памяти"),
     ("One colour", "Один цвет"),
+    ("Only Back and Forward can have a macro here.", "Здесь макрос можно назначить только кнопкам «Назад» и «Вперёд»."),
+    ("Only Back and Forward can have a macro here. Onboard memory mode allows more buttons.", "Здесь макрос можно назначить только кнопкам «Назад» и «Вперёд». В режиме встроенной памяти доступно больше кнопок."),
     ("Only ordinary keys can do something else when held.", "Другое действие при удержании доступно только обычным клавишам."),
     ("Only while in focus", "Только в фокусе"),
     ("Opacity (--ascii-opacity)", "Непрозрачность (--ascii-opacity)"),

@@ -899,6 +899,8 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Onboard memory", "板载内存"),
     ("Onboard memory mode", "板载内存模式"),
     ("One colour", "单色"),
+    ("Only Back and Forward can have a macro here.", "此处只有“返回”和“前进”可以设置宏。"),
+    ("Only Back and Forward can have a macro here. Onboard memory mode allows more buttons.", "此处只有“返回”和“前进”可以设置宏。板载内存模式下可以为更多按键设置宏。"),
     ("Only ordinary keys can do something else when held.", "只有普通按键才能在按住时执行其他操作。"),
     ("Only while in focus", "仅在聚焦时"),
     ("Opacity (--ascii-opacity)", "不透明度（--ascii-opacity）"),

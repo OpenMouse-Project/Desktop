@@ -899,6 +899,8 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Onboard memory", "온보드 메모리"),
     ("Onboard memory mode", "온보드 메모리 모드"),
     ("One colour", "단색"),
+    ("Only Back and Forward can have a macro here.", "여기서는 “뒤로”와 “앞으로” 버튼에만 매크로를 지정할 수 있습니다."),
+    ("Only Back and Forward can have a macro here. Onboard memory mode allows more buttons.", "여기서는 “뒤로”와 “앞으로” 버튼에만 매크로를 지정할 수 있습니다. 온보드 메모리 모드에서는 더 많은 버튼에 지정할 수 있습니다."),
     ("Only ordinary keys can do something else when held.", "일반 키만 길게 눌렀을 때 다른 동작을 할 수 있습니다."),
     ("Only while in focus", "포커스 상태일 때만"),
     ("Opacity (--ascii-opacity)", "불투명도 (--ascii-opacity)"),

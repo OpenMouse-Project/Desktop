@@ -1281,6 +1281,47 @@ mod tests {
     }
 
     #[test]
+    fn in_host_mode_every_button_is_shown_and_back_and_forward_open_a_macro() {
+        let host_view = |model: &str| {
+            let mut view = onboard_view(2, &["Left click", "Right click", "Middle click", "Keyboard: A", "Forward"]);
+            view.devices.tiles[0].default_name = model.into();
+            let super::TileStatus::Connected(r) = &mut view.devices.tiles[0].status else { unreachable!() };
+            r.mode = Some("Host".into());
+            r.onboard_profiles_writable = true;
+            r.tabs.macros = serde_json::from_value(super::json!({
+                "slots": [], "buttons": [{ "value": 3, "label": "Button 4" }], "maxSteps": 10, "modifiers": true, "mouse": false, "readable": false, "warning": null,
+                "note": "Stored on the mouse.", "takeover": false, "inline": true, "gameButtons": [{ "value": 8, "label": "Back" }, { "value": 16, "label": "Forward" }],
+            }))
+            .ok();
+            let r = r.clone();
+            (view, r)
+        };
+        for (model, rows, printed) in [("PRO X 3 SUPERSTRIKE", [0, 1, 2, 3, 4], [1, 2, 3, 4, 5]), ("G502 X PLUS", [0, 1, 2, 3, 5], [1, 2, 3, 4, 5])] {
+            let (mut view, mut r) = host_view(model);
+            let host = crate::profiles::GameProfile { button_macros: [(16, super::trigger_macro(0x68))].into(), ..Default::default() };
+            view.profiles.set(super::HOST_PROFILE, "046d:c54f", host, false);
+            let buttons = view.host_buttons(&view.button_macro_spec(&r).unwrap());
+            assert_eq!(buttons.iter().map(|b| b.n).collect::<Vec<_>>(), rows, "{model}");
+            assert_eq!(buttons.iter().map(|b| b.printed).collect::<Vec<_>>(), printed, "{model}");
+            let offered: Vec<_> = buttons.iter().map(|b| b.offer.as_ref().map(|(_, target, name)| (*target, name.as_str()))).collect();
+            assert_eq!(offered, [None, None, None, Some((8, "Back")), Some((16, "Forward"))], "{model}");
+            assert_eq!(buttons.iter().map(|b| b.shown.as_str()).collect::<Vec<_>>(), ["Left click", "Right click", "Middle click", "Back", "Macro"], "{model}");
+            assert_eq!(view.host_hint(&r, &buttons), Some("Only Back and Forward can have a macro here. Onboard memory mode allows more buttons."));
+            r.onboard_profiles_writable = false;
+            assert_eq!(view.host_hint(&r, &buttons), Some("Only Back and Forward can have a macro here."));
+            let shown = |names: &[&str]| {
+                let maps = names.iter().map(|name| (std::path::PathBuf::from(name), super::super::button_map::map_for(std::path::Path::new(name)).unwrap())).collect();
+                super::super::button_map::with_offers(maps, &buttons).len()
+            };
+            assert_eq!(shown(&["logitech-g502.png"]), 0, "{model}");
+            assert_eq!(shown(&["logitech-pro-x3-superstrike.png"]), 1, "{model}");
+            let mut buttons = view.host_buttons(&view.button_macro_spec(&r).unwrap());
+            buttons[2].offer = buttons[3].offer.clone().map(|(spec, _, name)| (spec, 4, name));
+            assert_eq!(view.host_hint(&r, &buttons), None);
+        }
+    }
+
+    #[test]
     fn a_place_tells_the_game_and_take_over_buttons_from_the_ones_on_the_mouse() {
         assert_eq!(super::split_place("steam-730/046d:c54f/8"), Some((Some("steam-730"), "046d:c54f", 8)));
         assert_eq!(super::split_place("046d:b034/195"), Some((None, "046d:b034", 195)));
