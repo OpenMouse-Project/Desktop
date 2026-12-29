@@ -333,6 +333,12 @@ test("HFD SOCD display validates both slots, swaps reversed priority, and preser
   assert.deepEqual(matrix.find((b) => b.slot === 49), { slot: 49, kind: "keyboard", hidUsage: 0x05, modMask: 0 });
 });
 
+test("a control of the other AULA keyboard family is refused", async () => {
+  const hfd = createFakeHfdClient();
+  await assert.rejects(() => writeAulaKeyboard(hfd, "control:aula.kb.sideMode", 1, { aula: {} }), /HERO 68 XS/);
+  await assert.rejects(() => writeAulaKeyboard({}, "control:aula.hfd.system", 1), /HFD/);
+});
+
 test("HFD remembered lighting effect is scoped per physical device", async () => {
   const boardA = createFakeHfdClient();
   const boardB = createFakeHfdClient();

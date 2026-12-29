@@ -1143,6 +1143,7 @@ export async function writeAulaKeyboard(client: any, action: string, value: unkn
     await writeHfdKeyboard(client, action, value);
     return;
   }
+  if (isAulaHfdClient(client)) throw new Error("This control requires an AULA HERO 68 XS.");
   const id = action.slice(`control:${PREFIX}`.length);
   if (id === "profile") {
     if (!Number.isInteger(value)) throw new RangeError("Pick a profile.");
