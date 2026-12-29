@@ -133,6 +133,7 @@ impl AppView {
                 let refreshed = v.follow_wired_twin(cx);
                 v.recheck_battery(&before, &after, refreshed.as_deref());
                 v.close_unplugged_page(&old, cx);
+                v.rewatch_dpi(&candidates, cx);
                 for tile in &old {
                     crate::macro_runner::triggers::mouse_left(&tile.key);
                 }

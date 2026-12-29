@@ -1330,6 +1330,11 @@ impl AppView {
         }
     }
 
+    pub(super) fn queue_battery_read(&self, key: &str) -> bool {
+        let has_battery = self.connected_battery_devices().iter().any(|(k, r)| k == key && r.battery.is_some());
+        has_battery && self.battery_due.as_ref().is_some_and(|due| due.unbounded_send(key.to_string()).is_ok())
+    }
+
     pub(super) fn watch_charging(&mut self, cx: &mut Context<Self>) {
         use futures::StreamExt as _;
         let mut charges = crate::logitech_wake::subscribe_charge();

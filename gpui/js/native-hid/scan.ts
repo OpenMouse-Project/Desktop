@@ -17,9 +17,10 @@
 
 import type { MouseStatus } from "@openmouse/protocol/drivers/mouse-types";
 import { allKnownVendorIds, candidatesForDevice, createCandidateClient, displayBrand, pruneRetainedClients, type SupportedClient } from "./brands";
-import { listHidInterfaces, type HidInterfaceInfo } from "./tauri-hid-device";
+import { listHidInterfaces, takeEndedInterfaces, type HidInterfaceInfo } from "./tauri-hid-device";
 import { withHidOpenLock } from "./hid-open-lock";
 import { silentKeychronReceiverError } from "./keychron-receiver";
+import { dpiWatcherFor, dpiWatchLost, syncDpiConnections } from "../dpi-watch";
 
 // `open()` never touches the wire (see TauriHidDevice.open()/LogitechHidppClient.open())
 // - it just claims the HID handle and registers a listener - so it has no
@@ -77,6 +78,7 @@ export interface CandidateInterface {
   /** Brand(s) whose driver(s) might answer on this interface. */
   brands: string[];
   displayBrand?: string;
+  dpiLost?: boolean;
 }
 
 export interface ConnectedDevice {
@@ -113,14 +115,16 @@ let lastUnmatchedSignature: string | null = null;
  */
 export async function listCandidateInterfaces(): Promise<CandidateInterface[]> {
   const interfaces = await listHidInterfaces(allKnownVendorIds());
-  pruneRetainedClients(new Map(interfaces.map((info) => [info.key, info.connectionToken ?? ""])));
+  const tokens = new Map(interfaces.map((info) => [info.key, info.connectionToken ?? ""]));
+  pruneRetainedClients(tokens);
+  syncDpiConnections(tokens, new Set(await takeEndedInterfaces()));
   const matched: CandidateInterface[] = [];
   const unmatched: string[] = [];
   for (const info of interfaces) {
     const candidates = candidatesForDevice(info);
     if (candidates.length > 0) {
       const brands = [...new Set(candidates.map((candidate) => candidate.brand))];
-      matched.push({ info, brands, displayBrand: displayBrand(info, candidates[0]) });
+      matched.push({ info, brands, displayBrand: displayBrand(info, candidates[0]), dpiLost: dpiWatchLost(info.key) });
     } else {
       const pages = (info.collections ?? [])
         .map((c) => `0x${c.usagePage.toString(16)}:0x${c.usage.toString(16)}`)
@@ -141,20 +145,6 @@ export async function listCandidateInterfaces(): Promise<CandidateInterface[]> {
   return matched;
 }
 
-/**
- * Opens one specific interface (as picked from `listCandidateInterfaces()`),
- * tries each of its candidate driver classes in turn until one answers, and
- * closes it again immediately after reading its status once - this never
- * stays open in the background. Reproduced on real hardware: leaving a
- * device open with a continuously-running background reader (needed for
- * request/response protocols that reply via input reports, not feature
- * reports) froze the device's own input for as long as the connection
- * stayed open, on more than one brand/collection - not tied to a specific
- * usage page after all. Read once, release immediately, and re-open only
- * for an explicit user action (a manual refresh, or eventually a write)
- * until that's understood well enough to hold a connection open safely.
- * Throws with the attempted candidates' errors when none answer.
- */
 export interface ConnectOptions {
   /**
    * Whether an X11's full configuration pass (the 0xa0 query handshakes for
@@ -168,6 +158,9 @@ export interface ConnectOptions {
   configuration?: boolean;
 }
 
+/** Probe the selected interface and close each client after reading status.
+ * Only clients reporting physical DPI changes stay subscribed. Keeping
+ * arbitrary readers active has previously frozen input on some devices. */
 export async function connectToInterface(info: HidInterfaceInfo, options?: ConnectOptions): Promise<ConnectedDevice> {
   return withHidOpenLock(info.key, () => connectToInterfaceLocked(info, options?.configuration ?? true));
 }
@@ -231,6 +224,7 @@ function dpiOptionsOf(client: SupportedClient): number[] | undefined {
 }
 
 async function connectToInterfaceLocked(info: HidInterfaceInfo, configuration: boolean): Promise<ConnectedDevice> {
+  const watchDpi = dpiWatcherFor(info.key, info.connectionToken ?? "");
   const attempts: string[] = [];
   const candidates = candidatesForDevice(info);
   if (candidates.length === 0) {
@@ -246,7 +240,7 @@ async function connectToInterfaceLocked(info: HidInterfaceInfo, configuration: b
       const silentReceiver = silentKeychronReceiverError(info, status);
       if (silentReceiver) throw new Error(silentReceiver);
       if (candidate.brand !== "Logitech") Object.assign(status, { dpiOptions: dpiOptionsOf(client) });
-      await client.close().catch(() => undefined);
+      if (!watchDpi(client, status.supportsSeparateDpiAxes)) await client.close().catch(() => undefined);
       return { key: info.key, brand: candidate.brand, status, driver: name };
     } catch (error) {
       await client.close().catch(() => undefined);
