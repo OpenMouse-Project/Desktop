@@ -361,7 +361,7 @@ export async function connectKeyboard(info: KeyboardInterface) {
       ? await logitechKeyboardSections(client, info.key, status.logitech)
       : brand === "MCHOSE" ? await mchoseSections(client)
       : isAulaHero(brand, status) ? aulaSections(status)
-      : isIrokMg68(status) ? await irokSections(client, info.key) : [];
+      : isIrokMg68(status) ? await irokSections(client, connectionScope(info)) : [];
     const sections = brandSections.length || brand === "VIA" ? brandSections : await genericSections(client, brand, status, connectionScope(info));
     const readout = describeKeyboard(info.key, brand, {
       ...status, pollingRateHz: rates.pollingRateHz, supportedPollingRates: rates.supportedPollingRates,
@@ -398,10 +398,10 @@ export async function keyboardOp(info: HidInterfaceInfo, op: string, args: any):
     if (brand === "Wuque Studio") return wuqueOp(client, op, args);
     if (brand === "MCHOSE") return mchoseOp(client, op, args);
     if (brand === "AULA" && (await client.readStatus()).aula) return aulaOp(client, op, args);
-    if (isIrokMg68(await client.readStatus())) return irokOp(client, info.key, op, args);
     if (brand === "Keychron") return keychronOp(client, op, args, connectionScope(info));
     if (brand === "SteelSeries") return steelseriesOp(client, op, args, connectionScope(info));
     if (brand === "Wooting") return wootingOp(client, op, args);
+    if (isIrokMg68(await client.readStatus())) return irokOp(client, connectionScope(info), op, args);
     if (brand === "Attack Shark" && typeof client.writeActuationSlots === "function") return attacksharkOp(client, op, args);
     throw new Error("This app can't change that on this keyboard yet.");
   });
@@ -443,10 +443,11 @@ export async function writeKeyboard(info: KeyboardInterface, action: string, val
     return withKeyboard(info, async (client, brand) => {
       const current = await client.readStatus();
       if (!isIrokMg68(current)) throw new Error("This control requires an IROK MG68 keyboard.");
-      await writeIrokKeyboard(client, info.key, action, value);
+      const scope = connectionScope(info);
+      await writeIrokKeyboard(client, scope, action, value);
       const status = await client.readStatus();
       const readout = describeKeyboard(info.key, brand, status);
-      return { tabs: { ...readout.tabs, advanced: [...await irokSections(client, info.key), ...readout.tabs.advanced] } };
+      return { tabs: { ...readout.tabs, advanced: [...await irokSections(client, scope), ...readout.tabs.advanced] } };
     });
   }
   if (isAulaKeyboardControl(action)) {

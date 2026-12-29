@@ -537,8 +537,12 @@ export async function irokSections(client: any, deviceKey = "default") {
     client.readSleepTime().catch(() => null),
     client.readCharging().catch(() => null),
   ]);
-  const macros = await Promise.all([0, 1, 2, 3].map((slot) => client.readMacro(slot).catch(() => ({ repeatCount: 1, steps: [] }))));
+  const macros = await Promise.all(Array.from({ length: 16 }, (_, slot) => client.readMacro(slot).catch(() => ({ repeatCount: 1, steps: [] }))));
   const cal = calibrationFor(deviceKey);
+  if (cal.active) {
+    const live: number[] = await client.readLiveTravel().catch(() => []);
+    live.forEach((v, slot) => { if (v > 330) cal.keys.add(slot); });
+  }
   return [
     {
       title: "Performance",
