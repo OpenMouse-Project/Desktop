@@ -95,9 +95,6 @@ const DEVICE_IMAGES: ReadonlyMap<string, string> = new Map([
   ["3434:0440", "keychron-nape-pro.png"],
   ["3434:d026", "keychron-nape-pro.png"],
   ["3434:d029", "keychron-nape-pro.png"],
-  // Redragon M910-KS Ranger Lite (wired and 2.4 GHz wireless).
-  ["258a:002e", "redragon-m910-ks.png"],
-  ["258a:002f", "redragon-m910-ks.png"],
   // MCHOSE Ace 68 V2 III.
   ["3837:3024", "mchose-ace68-v2.png"],
   // Teevolution Terra Pro wired / receiver Compx transports.
@@ -366,9 +363,7 @@ export function deviceImageFallback(event: Event): void {
  * fallback for shared receiver product ids, same as the webapp.
  */
 function resolveDeviceImageFilename(key: string | null | undefined, displayName: string): string {
-  const sharedM690Ids = key === "258a:002e" || key === "258a:002f";
-  const isM690 = sharedM690Ids && /\bm690\b/i.test(displayName);
-  const mapped = key && !isM690 ? DEVICE_IMAGES.get(key) ?? null : null;
+  const mapped = key ? DEVICE_IMAGES.get(key) ?? null : null;
   if (mapped) return mapped;
   // Lightspeed receivers are shared product IDs, so paired G502 X variants
   // must use the friendly name read from the mouse itself.
