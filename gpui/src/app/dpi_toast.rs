@@ -98,15 +98,29 @@ impl AppView {
         Some(title.map(|title| (tile.name.clone(), title)))
     }
 
-    pub(super) fn rewatch_dpi(&mut self, candidates: &[crate::hid::Candidate]) {
-        let lost = self.lost_dpi_watches(candidates);
-        if lost.is_empty() {
-            return;
+    pub(super) fn rewatch_dpi(&mut self, candidates: &[crate::hid::Candidate], cx: &mut Context<Self>) {
+        for key in self.lost_dpi_watches(candidates) {
+            if self.queue_battery_read(&key) {
+                continue;
+            }
+            let service = self.hid_service();
+            cx.spawn(async move |view, cx| {
+                let Ok(Ok(device)) = service.connect_battery(&key).await else { return };
+                let _ = view.update(cx, |v: &mut Self, cx| {
+                    if v.host_chosen(&key) {
+                        v.reapply_host(&key, Some(&device.status), cx);
+                    } else if v.mode_changed(&key, &device.status) {
+                        v.read_back(&key, Vec::new(), cx);
+                    }
+                });
+            })
+            .detach();
         }
-        let service = self.hid_service();
-        for key in lost {
-            drop(service.connect_battery(&key));
-        }
+    }
+
+    fn mode_changed(&self, key: &str, status: &serde_json::Value) -> bool {
+        let mode = status.get("deviceMode").and_then(|mode| mode.as_str());
+        mode.is_some() && self.host_readout(key).is_some_and(|r| r.mode.as_deref() != mode)
     }
 
     fn lost_dpi_watches(&self, candidates: &[crate::hid::Candidate]) -> Vec<String> {
@@ -175,6 +189,27 @@ mod tests {
         };
         let found = [listed("a", Some(false)), listed("b", Some(true)), listed("c", Some(true)), listed("d", None)];
         assert_eq!(view.lost_dpi_watches(&found), ["b"]);
+    }
+
+    #[test]
+    fn a_replugged_mouse_with_a_battery_waits_for_the_battery_check() {
+        let (tx, mut due) = futures::channel::mpsc::unbounded();
+        let mut view = AppView::new();
+        view.battery_due = Some(tx);
+        let connected = |key, battery| {
+            let mut tile = Tile::test_mouse(key, None);
+            tile.brand = "Logitech".into();
+            tile.status = TileStatus::Connected(DeviceReadout { battery, mode: Some("Host".into()), ..mouse(false) });
+            tile
+        };
+        view.devices.tiles = vec![connected("wireless", Some(80.0)), connected("wired", None)];
+        assert!(view.queue_battery_read("wireless"));
+        assert!(!view.queue_battery_read("wired"));
+        assert_eq!(due.try_recv().ok().as_deref(), Some("wireless"));
+        assert!(due.try_recv().is_err());
+        assert!(view.mode_changed("wired", &json!({"deviceMode": "Onboard"})));
+        assert!(!view.mode_changed("wired", &json!({"deviceMode": "Host"})));
+        assert!(!view.mode_changed("wired", &json!({})));
     }
 
     fn mouse(separate: bool) -> DeviceReadout {

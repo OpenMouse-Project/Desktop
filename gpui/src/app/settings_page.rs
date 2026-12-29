@@ -944,16 +944,17 @@ impl AppView {
                     },
                 ));
             }
-            overlay_card = overlay_card
-                .child(settings_divider(cx))
-                .child(self.render_switch_row(
+            if self.settings.overlay_enabled || self.settings.low_battery_alert || self.settings.full_charge_alert {
+                overlay_card = overlay_card.child(settings_divider(cx)).child(self.render_switch_row(
                     "overlay-sound",
                     IconName::Volume2,
                     "Play a sound",
                     "A short, quiet chime with each on-screen notification.",
                     self.settings.overlay_sound,
                     cx,
-                ))
+                ));
+            }
+            overlay_card = overlay_card
                 .child(settings_divider(cx))
                 .child(settings_row(
                     IconName::PictureInPicture2,
