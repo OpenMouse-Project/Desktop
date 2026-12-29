@@ -8,14 +8,14 @@ use super::*;
 /// is connected, other idle mice are left alone unless one is the last-used
 /// device; likewise for keyboards, so a connected mouse does not prevent a
 /// receiver's keyboard from auto-connecting (and vice versa).
-fn order(devices: &[(&str, bool, bool)], last: Option<&str>) -> Vec<String> {
+fn order(devices: &[(&str, bool, bool)], wanted: &[&str]) -> Vec<String> {
     let mouse_connected = devices.iter().any(|&(_, keyboard, connected)| !keyboard && connected);
     let keyboard_connected = devices.iter().any(|&(_, keyboard, connected)| keyboard && connected);
     let waiting = devices.iter().filter(|&&(_, _, connected)| !connected);
-    let preferred = waiting.clone().filter(|&&(key, _, _)| Some(key) == last).map(|&(key, _, _)| key);
+    let preferred = wanted.iter().copied().filter(|key| devices.iter().any(|(name, _, connected)| name == key && !connected));
     let others = waiting
         .filter(|&&(key, keyboard, _)| {
-            Some(key) != last && ((keyboard && !keyboard_connected) || (!keyboard && !mouse_connected))
+            !wanted.contains(&key) && ((keyboard && !keyboard_connected) || (!keyboard && !mouse_connected))
         })
         .map(|&(key, _, _)| key);
     preferred.chain(others).map(str::to_string).collect()
@@ -80,14 +80,16 @@ impl AppView {
             .filter(|t| eligible(t.keyboard, &t.status))
             .map(|t| (t.key.as_str(), t.keyboard, matches!(t.status, TileStatus::Connected(_))))
             .collect();
-        let order = order(&devices, self.settings.last_device.as_deref());
+        let mut wanted: Vec<String> = [self.idle_profile_mouse(), self.settings.last_device.clone()].into_iter().flatten().collect();
+        wanted.dedup();
+        let order = order(&devices, &wanted.iter().map(String::as_str).collect::<Vec<_>>());
         if order.is_empty() {
             return;
         }
-        let preferred_key = self.settings.last_device.clone();
+        let first = order.iter().filter(|key| wanted.contains(key)).count();
         cx.spawn(async move |view, cx| {
             let mut first_connected: Option<String> = None;
-            for key in order {
+            for (turn, key) in order.into_iter().enumerate() {
                 let state = view.update(cx, |v: &mut Self, _| {
                     let keyboard = v.devices.tiles.iter().find(|t| t.key == key).map(|t| t.keyboard)?;
                     let mouse_connected = v
@@ -102,13 +104,13 @@ impl AppView {
                         .any(|t| t.keyboard && matches!(t.status, TileStatus::Connected(_)));
                     Some((keyboard, mouse_connected, keyboard_connected))
                 });
-                let Ok(Some((keyboard, mouse_connected, keyboard_connected))) = state else { return };
+                let Ok(state) = state else { return };
+                let Some((keyboard, mouse_connected, keyboard_connected)) = state else { continue };
                 // A receiver can present both a mouse and a keyboard. One
                 // connection of each kind is the whole setup; other idle mice
                 // must not take the turn meant for the missing keyboard. The
                 // last-used device still gets its turn when it comes back.
-                let preferred = preferred_key.as_deref() == Some(key.as_str());
-                if !preferred && ((keyboard && keyboard_connected) || (!keyboard && mouse_connected)) {
+                if turn >= first && ((keyboard && keyboard_connected) || (!keyboard && mouse_connected)) {
                     continue;
                 }
                 let attempt = view.update(cx, |v: &mut Self, cx| {
@@ -139,7 +141,7 @@ impl AppView {
                                 && ((t.keyboard && !kb_up) || (!t.keyboard && !mouse_up))
                         })
                     });
-                    if !matches!(more, Ok(true)) {
+                    if turn + 1 >= first && !matches!(more, Ok(true)) {
                         break;
                     }
                 }
@@ -223,6 +225,7 @@ impl AppView {
             brand,
             art: None,
             stock_art: None,
+            side_art: None,
             status: TileStatus::Idle,
         }
     }
@@ -248,9 +251,29 @@ impl AppView {
     }
 }
 
+pub(super) fn changed_name<'a>(status: &'a serde_json::Value, known: &str) -> Option<&'a str> {
+    let name = status.get("name")?.as_str()?;
+    let unidentified = name == "Attack Shark mouse (2.4 GHz receiver)" && matches!(known, "Attack Shark X3" | "Attack Shark X6" | "Attack Shark X11");
+    (!name.is_empty() && name != known && !unidentified).then_some(name)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{eligible, listed_label, order, preferred_selection, TileStatus};
+    use super::{changed_name, eligible, listed_label, order, preferred_selection, TileStatus};
+
+    #[test]
+    fn a_mouse_keeps_its_model_name_while_the_receiver_cannot_tell() {
+        let unidentified = serde_json::json!({ "name": "Attack Shark mouse (2.4 GHz receiver)" });
+        assert_eq!(changed_name(&unidentified, "Attack Shark X11"), None);
+        let heard = serde_json::json!({ "name": "Attack Shark mouse (2.4 GHz receiver)", "batteryPercent": 60 });
+        assert_eq!(changed_name(&heard, "Attack Shark X11"), None);
+        assert_eq!(changed_name(&heard, "Attack Shark X6"), None);
+        assert_eq!(changed_name(&unidentified, "2.4G Wireless Device"), Some("Attack Shark mouse (2.4 GHz receiver)"));
+        let x3 = serde_json::json!({ "name": "Attack Shark X3" });
+        assert_eq!(changed_name(&x3, "Attack Shark X11"), Some("Attack Shark X3"));
+        assert_eq!(changed_name(&x3, "Attack Shark X3"), None);
+        assert_eq!(changed_name(&serde_json::json!({ "name": "" }), "Attack Shark X3"), None);
+    }
 
     fn listed(known: Option<&str>, brands: &[&str], display_brand: Option<&str>) -> (String, String) {
         let known = known.map(|json| serde_json::from_str(json).unwrap());
@@ -289,18 +312,19 @@ mod tests {
 
     #[test]
     fn the_last_used_mouse_comes_first() {
-        assert_eq!(order(&IDLE, Some("b")), ["b", "a", "c"]);
+        assert_eq!(order(&IDLE, &["b"]), ["b", "a", "c"]);
         // Unplugged, or nothing remembered: list order.
-        assert_eq!(order(&IDLE, Some("gone")), ["a", "b", "c"]);
-        assert_eq!(order(&IDLE, None), ["a", "b", "c"]);
+        assert_eq!(order(&IDLE, &["c", "b"]), ["c", "b", "a"]);
+        assert_eq!(order(&IDLE, &["gone"]), ["a", "b", "c"]);
+        assert_eq!(order(&IDLE, &[]), ["a", "b", "c"]);
     }
 
     #[test]
     fn a_working_connection_is_left_unless_the_last_used_returns() {
         let one_up = [("a", false, true), ("b", false, false), ("c", false, false)];
-        assert_eq!(order(&one_up, Some("c")), ["c"]);
-        assert!(order(&one_up, Some("a")).is_empty());
-        assert!(order(&one_up, None).is_empty());
+        assert_eq!(order(&one_up, &["c"]), ["c"]);
+        assert!(order(&one_up, &["a"]).is_empty());
+        assert!(order(&one_up, &[]).is_empty());
     }
 
     #[test]
@@ -310,8 +334,8 @@ mod tests {
             ("046d:c547#fam2", false, false),
             ("046d:c547#fam2/keyboard", true, false),
         ];
-        assert_eq!(order(&mixed, Some("046d:c547#fam1")), ["046d:c547#fam2/keyboard"]);
-        assert_eq!(order(&mixed, None), ["046d:c547#fam2/keyboard"]);
+        assert_eq!(order(&mixed, &["046d:c547#fam1"]), ["046d:c547#fam2/keyboard"]);
+        assert_eq!(order(&mixed, &[]), ["046d:c547#fam2/keyboard"]);
     }
 
     #[test]

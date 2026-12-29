@@ -7,16 +7,19 @@
 // VIA, so those are found by VIA's own collection.
 
 import { invoke } from "@tauri-apps/api/core";
+import { AULA_F99_PRO_LIGHTING_EFFECTS } from "@openmouse/keyboard-protocol/aula";
 import { VIA_USAGE, VIA_USAGE_PAGE } from "@openmouse/keyboard-protocol/via";
 import { WUQUE_FEATURES, wuqueOp } from "./keyboard-wuque";
 import { VIA_FEATURES, viaMacroOp, viaMacroPanel, viaOp, viaSections, viaWrite } from "./keyboard-via";
 import { isMchoseKeyboardControl, MCHOSE_FEATURES, mchoseOp, mchoseSections, writeMchoseKeyboard } from "./keyboard-mchose";
-import { AULA_FEATURES, aulaLightingSections, aulaOp, aulaSections, isAulaKeyboardControl, writeAulaKeyboard } from "./keyboard-aula";
+import { attacksharkFeatures, attacksharkOp } from "./keyboard-attackshark";
+import { AULA_FEATURES, aulaLightingSections, aulaOp, aulaSections, isAulaHfdClient, isAulaKeyboardControl, writeAulaKeyboard } from "./keyboard-aula";
+import { IROK_FEATURES, forgetIrokConnections, irokOp, irokSections, isIrokKeyboardControl, isIrokMg68, writeIrokKeyboard } from "./keyboard-irok";
 import { DEVICE_DRIVERS, type DeviceDriver } from "@openmouse/keyboard-protocol/drivers/registry";
 import { SUPPORTED_HID_FILTERS } from "@openmouse/keyboard-protocol/drivers/vendors";
 import { listHidInterfaces, TauriHidDevice, type HidInterfaceInfo } from "./native-hid/tauri-hid-device";
 import { isHidBusyError, withHidOpenLock } from "./native-hid/hid-open-lock";
-import { isLogitechKeyboardControl, logitechKeyboardSections, writeLogitechKeyboard } from "./keyboard-logitech";
+import { forgetLogitechConnections, forgetLogitechEffects, isLogitechKeyboardControl, logitechKeyboardSections, writeLogitechKeyboard } from "./keyboard-logitech";
 import { isRazerKeyboardControl, razerSections, writeRazerKeyboard } from "./keyboard-razer";
 import { forgetWootingConnections, isWootingKeyboardControl, wootingFeatures, wootingOp, wootingSections, writeWootingKeyboard } from "./keyboard-wooting";
 import { forgetSteelseriesConnections, isSteelseriesKeyboardControl, steelseriesFeatures, steelseriesOp, steelseriesSections, writeSteelseriesKeyboard } from "./keyboard-steelseries";
@@ -133,9 +136,11 @@ export async function listKeyboards(taken: Set<string>, previous: ReadonlyMap<st
     if (driver) found.push({ info, brands: [driver.brand], kind: "keyboard" });
   }
   const active = new Set(found.map((candidate) => connectionScope(candidate.info)));
+  forgetLogitechConnections(active);
   forgetSteelseriesConnections(active);
   forgetWootingConnections(active);
   forgetKeychronConnections(active);
+  forgetIrokConnections(active);
   return found;
 }
 
@@ -213,14 +218,14 @@ async function genericSections(client: any, brand: string, status: any, scope: s
   return [...sharedSections(client, status), ...extras];
 }
 
-async function writeSharedKeyboard(client: any, action: string, value: unknown): Promise<void> {
+async function writeSharedKeyboard(client: any, action: string, value: unknown): Promise<number | void> {
   const id = action.slice(`control:${SHARED}`.length);
   if (id === "profile") {
     if (!Number.isInteger(value)) throw new RangeError("Pick a profile.");
     await client.setActiveProfile(value);
   } else if (id === "brightness") {
     if (!Number.isInteger(value)) throw new RangeError("Pick a whole-number brightness.");
-    await client.setBrightness(value);
+    return await client.setBrightness(value);
   } else if (id === "effect") {
     if (typeof value !== "string") throw new RangeError("Pick an effect.");
     await client.setLightingEffect(value);
@@ -276,6 +281,15 @@ function keyboardBatteryFields(status: any): Record<string, unknown> {
   return {};
 }
 
+// Several unrelated AULA drivers share a brand. Only the HERO reports this state.
+function isAulaHero(brand: string, status: any): boolean {
+  return brand === "AULA" && Boolean(status.aula);
+}
+
+function isAulaPaged(brand: string, status: any): boolean {
+  return isAulaHero(brand, status) || (brand === "AULA" && Boolean(status.aulaHfd));
+}
+
 /** A board's status in the shape the app's pages read. */
 export function describeKeyboard(key: string, brand: string, status: any) {
   const info = status.wuque?.device?.info;
@@ -301,8 +315,15 @@ export function describeKeyboard(key: string, brand: string, status: any) {
     facts.push(["VIA protocol", String(status.via.protocolVersion)]);
     facts.push(["Layers", status.via.layerCount == null ? null : String(status.via.layerCount)]);
   }
-  if (status.aula) {
+  if (isAulaHero(brand, status)) {
     facts.push(["Model ID", status.aula.modelId]);
+  }
+  if (status.aulaF99Pro) {
+    const { batteryPercent, custom, effect, brightness, speed } = status.aulaF99Pro;
+    facts.push(["Connection", status.connectionDetail]);
+    facts.push(["Battery", batterySummary({ percent: batteryPercent, status: status.batteryState })]);
+    facts.push(["Lighting effect", custom ? "Custom" : AULA_F99_PRO_LIGHTING_EFFECTS[effect]]);
+    facts.push(["Brightness", String(brightness)], ["Speed", String(speed)]);
   }
   const controls = facts
     .filter(([, value]) => value)
@@ -317,7 +338,7 @@ export function describeKeyboard(key: string, brand: string, status: any) {
       ...status,
       firmware: version ? [version] : status.firmware ?? [],
       ...keyboardBatteryFields(status),
-      keyboardFeatures: brand === "Wuque Studio" ? WUQUE_FEATURES : brand === "VIA" ? VIA_FEATURES : brand === "MCHOSE" ? MCHOSE_FEATURES : brand === "AULA" ? (status.aulaHfd || status.aula ? AULA_FEATURES : null) : brand === "Keychron" ? KEYCHRON_FEATURES : brand === "SteelSeries" ? steelseriesFeatures(status) : brand === "Wooting" ? wootingFeatures(status) : null,
+      keyboardFeatures: brand === "Wuque Studio" ? WUQUE_FEATURES : brand === "VIA" ? VIA_FEATURES : brand === "MCHOSE" ? MCHOSE_FEATURES : isAulaPaged(brand, status) ? AULA_FEATURES : isIrokMg68(status) ? IROK_FEATURES : brand === "Keychron" ? KEYCHRON_FEATURES : brand === "SteelSeries" ? steelseriesFeatures(status) : brand === "Wooting" ? wootingFeatures(status) : brand === "Attack Shark" ? attacksharkFeatures(status) : null,
     },
     controls: null,
     tabs: {
@@ -328,6 +349,13 @@ export function describeKeyboard(key: string, brand: string, status: any) {
       macros: brand === "VIA" && (status.via?.macroCount ?? 0) > 0 ? viaMacroPanel(status.via.macroCount, status.via.protocolVersion) : null,
     },
   };
+}
+
+async function logitechSections(client: any, info: KeyboardInterface, status: any) {
+  return [
+    ...await logitechKeyboardSections(client, info.key, status.logitech, connectionScope(info)),
+    ...await genericSections(client, "Logitech", status, connectionScope(info)),
+  ];
 }
 
 export async function connectKeyboard(info: KeyboardInterface) {
@@ -342,19 +370,20 @@ export async function connectKeyboard(info: KeyboardInterface) {
       });
     }
     const rates = sharedRates(status) ?? await polling(client);
-    const brandSections = status.logitech?.onboardMemory
-      ? await logitechKeyboardSections(client, info.key, status.logitech)
+    const brandSections = brand === "Logitech" ? await logitechSections(client, info, status)
       : brand === "MCHOSE" ? await mchoseSections(client)
-      : brand === "AULA" ? await aulaSections(status, client) : [];
+      : isAulaPaged(brand, status) ? await aulaSections(status, client)
+      : isIrokMg68(status) ? await irokSections(client, connectionScope(info)) : [];
     const sections = brandSections.length || brand === "VIA" ? brandSections : await genericSections(client, brand, status, connectionScope(info));
+    const tested = brand === "Logitech" ? status.logitech?.onboardMemory : brandSections.length;
     const readout = describeKeyboard(info.key, brand, {
       ...status, pollingRateHz: rates.pollingRateHz, supportedPollingRates: rates.supportedPollingRates,
-      ui: brandSections.length ? { ...status.ui, settingsReady: true, statusNote: undefined }
+      ui: tested ? { ...status.ui, settingsReady: true, statusNote: undefined }
         : brand === "VIA" || sections.length || rates.supportedPollingRates.length ? { ...status.ui, settingsReady: true }
         : status.ui,
     });
     readout.tabs.advanced.unshift(...sections);
-    if (brand === "AULA") {
+    if (isAulaPaged(brand, status)) {
       (readout.tabs as any).keyboardLighting = aulaLightingSections(status);
     }
     if (brand === "VIA") {
@@ -365,6 +394,9 @@ export async function connectKeyboard(info: KeyboardInterface) {
       }
     }
     return readout;
+  }).catch((error: unknown) => {
+    if (!isHidBusyError(error)) forgetLogitechEffects(connectionScope(info));
+    throw error;
   });
 }
 
@@ -381,10 +413,14 @@ export async function keyboardOp(info: HidInterfaceInfo, op: string, args: any):
     if (brand === "VIA") return viaOp(client, info, op, args);
     if (brand === "Wuque Studio") return wuqueOp(client, op, args);
     if (brand === "MCHOSE") return mchoseOp(client, op, args);
-    if (brand === "AULA") return aulaOp(client, op, args, connectionScope(info));
+    if (brand === "AULA" && (isAulaHfdClient(client) || (await client.readStatus()).aula)) return aulaOp(client, op, args, connectionScope(info));
     if (brand === "Keychron") return keychronOp(client, op, args, connectionScope(info));
     if (brand === "SteelSeries") return steelseriesOp(client, op, args, connectionScope(info));
     if (brand === "Wooting") return wootingOp(client, op, args);
+    if (brand === "Attack Shark" && typeof client.writeActuationSlots === "function") {
+      const status = await client.readStatus();
+      return isIrokMg68(status) ? irokOp(client, connectionScope(info), op, args) : attacksharkOp(client, op, args, status);
+    }
     throw new Error("This app can't change that on this keyboard yet.");
   });
 }
@@ -395,10 +431,10 @@ export async function writeKeyboard(info: KeyboardInterface, action: string, val
   if (isLogitechKeyboardControl(action)) {
     return withKeyboard(info, async (client, brand) => {
       if (brand !== "Logitech") throw new Error("This control requires a Logitech keyboard.");
-      await writeLogitechKeyboard(client, info.key, action, value);
+      await writeLogitechKeyboard(client, info.key, action, value, connectionScope(info));
       const status = await client.readStatus();
       const readout = describeKeyboard(info.key, brand, status);
-      const sections = await logitechKeyboardSections(client, info.key, status.logitech);
+      const sections = await logitechSections(client, info, status);
       return { tabs: { ...readout.tabs, advanced: [...sections, ...readout.tabs.advanced] } };
     });
   }
@@ -421,11 +457,25 @@ export async function writeKeyboard(info: KeyboardInterface, action: string, val
       return { tabs: { ...readout.tabs, advanced: [...await mchoseSections(client), ...readout.tabs.advanced] } };
     });
   }
+  if (isIrokKeyboardControl(action)) {
+    return withKeyboard(info, async (client, brand) => {
+      const current = await client.readStatus();
+      if (!isIrokMg68(current)) throw new Error("This control requires an IROK MG68 keyboard.");
+      const scope = connectionScope(info);
+      await writeIrokKeyboard(client, scope, action, value);
+      const status = await client.readStatus();
+      const readout = describeKeyboard(info.key, brand, status);
+      return { tabs: { ...readout.tabs, advanced: [...await irokSections(client, scope), ...readout.tabs.advanced] } };
+    });
+  }
   if (isAulaKeyboardControl(action)) {
     return withKeyboard(info, async (client, brand) => {
       if (brand !== "AULA") throw new Error("This control requires an AULA keyboard.");
-      await writeAulaKeyboard(client, action, value);
+      const current = await client.readStatus();
+      if (!isAulaPaged(brand, current)) throw new Error("This control requires an AULA HERO 68 XS or MINI60HE MAX.");
+      await writeAulaKeyboard(client, action, value, current);
       const status = await client.readStatus();
+      if (!isAulaPaged(brand, status)) throw new Error("The connected AULA keyboard changed.");
       const readout = describeKeyboard(info.key, brand, status);
       return {
         tabs: {
@@ -438,6 +488,7 @@ export async function writeKeyboard(info: KeyboardInterface, action: string, val
   }
   if (isSharedKeyboardControl(action) || isRazerKeyboardControl(action) || isKeychronKeyboardControl(action) || isSteelseriesKeyboardControl(action) || isWootingKeyboardControl(action)) {
     return withKeyboard(info, async (client, brand) => {
+      let applied: number | void;
       if (isRazerKeyboardControl(action)) {
         if (brand !== "Razer") throw new Error("This control requires a Razer keyboard.");
         await writeRazerKeyboard(client, action, value);
@@ -451,11 +502,17 @@ export async function writeKeyboard(info: KeyboardInterface, action: string, val
         if (brand !== "Wooting") throw new Error("This control requires a Wooting keyboard.");
         await writeWootingKeyboard(client, action, value, connectionScope(info));
       } else {
-        await writeSharedKeyboard(client, action, value);
+        applied = await writeSharedKeyboard(client, action, value);
       }
       const status = await client.readStatus();
       const readout = describeKeyboard(info.key, brand, status);
-      return { tabs: { ...readout.tabs, advanced: [...await genericSections(client, brand, status, connectionScope(info)), ...readout.tabs.advanced] } };
+      const sections = brand === "Logitech"
+        ? await logitechSections(client, info, status).catch(() => null)
+        : await genericSections(client, brand, status, connectionScope(info));
+      return {
+        ...(typeof applied === "number" ? { value: applied } : {}),
+        ...(sections ? { tabs: { ...readout.tabs, advanced: [...sections, ...readout.tabs.advanced] } } : {}),
+      };
     });
   }
   if (action !== "pollingRate") throw new Error("This app can't change that on a keyboard yet.");

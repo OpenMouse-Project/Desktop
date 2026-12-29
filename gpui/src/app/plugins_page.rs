@@ -2118,7 +2118,7 @@ impl AppView {
                                 move |this, _, window, cx| {
                                     this.goxlr_device = Some(serial.clone());
                                     this.close_goxlr_panel(window, cx);
-                                    this.devices.open = None;
+                                    this.close_device();
                                     this.set_page(Page::Overview, cx);
                                 },
                             )))

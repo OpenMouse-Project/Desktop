@@ -31,7 +31,7 @@ fn readout(t: &Tile) -> Option<&DeviceReadout> {
     }
 }
 
-fn unit_id(t: &Tile) -> Option<&String> {
+pub(super) fn unit_id(t: &Tile) -> Option<&String> {
     readout(t).and_then(|r| r.unit_id.as_ref())
 }
 
@@ -137,12 +137,7 @@ impl AppView {
                 match result {
                     Ok(Ok(device)) => {
                         v.twins.failed.remove(&key);
-                        if let Some(name) = device
-                            .status
-                            .get("name")
-                            .and_then(|n| n.as_str())
-                            .filter(|n| !n.is_empty() && *n != tile.default_name)
-                        {
+                        if let Some(name) = super::reconnect::changed_name(&device.status, &tile.default_name) {
                             tile.default_name = name.to_string();
                             tile.name = custom_name.unwrap_or_else(|| name.to_string());
                             new_name = Some(tile.default_name.clone());
@@ -159,6 +154,7 @@ impl AppView {
                             device.tabs.clone().unwrap_or_default(),
                         ));
                         crate::logging::log(&format!("[device] checked {key} for a cable twin"));
+                        host_reapply::watch_link(&key, &device.status);
                         v.remember_name(&key);
                         v.sample_battery(&key, false);
                         v.sync_running_profiles(cx);
@@ -246,6 +242,7 @@ impl AppView {
         self.devices.staged = staged;
         self.devices.unlinked_axes = unlinked_axes;
         self.devices.queued = queued;
+        self.rekey_light_writing(from, to);
         let refreshed = refresh
             && self
                 .devices

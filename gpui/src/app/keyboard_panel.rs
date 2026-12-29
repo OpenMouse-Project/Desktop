@@ -107,6 +107,8 @@ pub(super) struct Board {
     mode_title: Option<String>,
     #[serde(default, rename = "modeHint")]
     mode_hint: Option<String>,
+    #[serde(default, rename = "coloursUnknown")]
+    colours_unknown: bool,
 }
 
 impl Board {
@@ -119,7 +121,18 @@ impl Board {
             .map(|&(id, name, hint, min, max)| Field { id: id.into(), name: name.into(), hint: hint.into(), min, max, step: None, unit: None, reset: None })
             .collect()
     }
+
+    fn travel_digits(&self) -> usize {
+        let step = self.fields.iter().find(|field| field.id == "travel").and_then(|field| field.step);
+        places(step.filter(|step| *step > 0.0).unwrap_or(0.01)).max(2)
+    }
+
+    fn colours_note(&self) -> Option<&'static str> {
+        self.colours_unknown.then(|| crate::i18n::t(COLOURS_UNKNOWN))
+    }
 }
+
+const COLOURS_UNKNOWN: &str = "The app does not know the key colours this keyboard has now. If you colour one key, all other keys lose theirs.";
 
 /// One backlight effect a keyboard offers, with the settings it responds to.
 #[derive(Debug, Clone, Deserialize)]
@@ -128,9 +141,9 @@ pub(super) struct Effect {
     name: String,
     speed: bool,
     colour: bool,
-    /// What the keyboard's two directions are called, when it has them.
+    /// What the keyboard's directions are called, when it has them (e.g. 2 or 4).
     #[serde(default)]
-    directions: Option<[String; 2]>,
+    directions: Option<Vec<String>>,
 }
 
 /// The backlight. Wuque Studio boards choose a colour from a palette and name
@@ -278,6 +291,14 @@ fn step_text(by: f64) -> String {
     if text.contains('.') { text.trim_end_matches('0').trim_end_matches('.').to_string() } else { text }
 }
 
+fn key_label(text: String) -> Div {
+    div().max_w_full().flex_shrink_0().text_center().line_clamp(2).text_ellipsis().text_xs().font_weight(FontWeight::MEDIUM).child(text)
+}
+
+fn key_caption(text: String) -> Div {
+    div().max_w_full().flex_shrink_0().truncate().text_size(px(9.)).child(text)
+}
+
 /// Decimal places that show a value on `fine` steps: none for whole steps, else at least two.
 fn places(fine: f64) -> usize {
     if fine >= 1.0 {
@@ -348,14 +369,13 @@ impl AppView {
                     // Both recovery reads finished; keep the original write error visible.
                     v.keyboard.error = v.keyboard.recovery_error.take();
                 }
-                if !v.keyboard.busy && v.keyboard.lights.is_some() {
-                    if let Some(rgb) = v.keyboard.pending_rgb.take() {
-                        if v.keyboard.lights.as_ref().and_then(|l| l.rgb) != Some(rgb) {
-                            let preserved_error = v.keyboard.error.clone();
-                            v.send_rgb(rgb, cx);
-                            if v.keyboard.busy && v.keyboard.error.is_none() {
-                                v.keyboard.error = preserved_error;
-                            }
+                let queued = if v.keyboard.busy || v.keyboard.lights.is_none() { None } else { v.keyboard.pending_rgb.take() };
+                if let Some(rgb) = queued {
+                    if v.keyboard.lights.as_ref().and_then(|l| l.rgb) != Some(rgb) {
+                        let preserved_error = v.keyboard.error.clone();
+                        v.send_rgb(rgb, cx);
+                        if v.keyboard.busy && v.keyboard.error.is_none() {
+                            v.keyboard.error = preserved_error;
                         }
                     }
                 }
@@ -428,6 +448,9 @@ impl AppView {
                 }
             }
             v.keyboard.lights = Some(done.lights);
+            if v.keyboard.colours.as_ref().is_some_and(|board| board.colours_unknown) {
+                v.load_key_colours(cx);
+            }
             v.show_toast(if count == 1 { crate::i18n::tf("Coloured {count} key.", &[("count", &count.to_string())]) } else { crate::i18n::tf("Coloured {count} keys.", &[("count", &count.to_string())]) }, false, cx);
             Ok(())
         });
@@ -669,18 +692,15 @@ impl AppView {
                 .cursor_pointer()
                 .when(!selected && key.colour.is_none(), |face| face.hover(move |face| face.bg(Hsla { a: 0.13, ..fg })))
                 .child(
-                    div()
-                        .text_xs()
-                        .font_weight(FontWeight::MEDIUM)
+                    key_label(key.label.clone())
                         .text_color(match key.colour.filter(|c| *c != [0, 0, 0]) {
                             // Dark letters on a light key, light letters on a dark one.
                             Some([r, g, b]) => if u32::from(r) * 299 + u32::from(g) * 587 + u32::from(b) * 114 > 140_000 { gpui::black() } else { gpui::white() },
                             None if marked(key) => accent,
                             None => fg,
-                        })
-                        .child(key.label.clone()),
+                        }),
                 )
-                .children(caption(key).map(|text| div().text_size(px(9.)).text_color(muted).child(text)))
+                .children(caption(key).map(|text| key_caption(text).text_color(muted)))
                 .on_click(cx.listener(move |this, _, _, cx| on_click(this, row, col, cx)));
             grid = grid.child(
                 div()
@@ -789,9 +809,10 @@ impl AppView {
             .child(pick("kb-all", "All", Some(&[]), cx))
             .child(pick("kb-wasd", "WASD", Some(&["W", "A", "S", "D"]), cx))
             .child(pick("kb-none", "Clear", None, cx));
+        let digits = board.travel_digits();
         let grid = self.key_grid(
             board,
-            |key| key.actuation.as_ref().and_then(|a| a.get("travel")).map(|mm| format!("{mm:.2}")),
+            |key| key.actuation.as_ref().and_then(|a| a.get("travel")).map(|mm| format!("{mm:.digits$}")),
             |_| false,
             cx,
             |this, row, col, cx| {
@@ -1177,7 +1198,7 @@ impl AppView {
                 .child(super::device_page::divider(cx))
                 .child(row("Speed", self.light_stepper("speed", lights.speed, 1, lights.speed_max, |l, v| l.speed = v, cx)));
         }
-        if let Some(names) = current.and_then(|e| e.directions.as_ref()) {
+        if let Some(names) = current.and_then(|e| e.directions.as_ref()).filter(|n| !n.is_empty()) {
             let mut directions = segmented(cx);
             for (value, name) in names.iter().enumerate() {
                 directions = directions.child(self.chip(
@@ -1267,6 +1288,7 @@ impl AppView {
                     .text_color(muted)
                     .child(crate::i18n::t("Pick keys, choose a colour and colour them. The keyboard shows these with the Custom effect, which is switched on for you.")),
             )
+            .children(board.colours_note().map(|note| div().text_xs().text_color(cx.theme().warning).child(note)))
             .child(h_flex().gap_1().child(pick("kb-colour-all", "All", true, cx)).child(pick("kb-colour-none", "Clear", false, cx)))
             .child(grid)
             .child(paint)
@@ -1321,7 +1343,7 @@ impl AppView {
 
 #[cfg(test)]
 mod tests {
-    use super::{hsla_rgb, nudged, places, rgb_hsla, step_text, Board, Key, KeyboardPanel, Lights};
+    use super::{hsla_rgb, key_caption, key_label, nudged, places, rgb_hsla, step_text, Board, Key, KeyboardPanel, Lights, Styled};
     use std::collections::{BTreeMap, BTreeSet};
 
     #[test]
@@ -1337,9 +1359,19 @@ mod tests {
     }
 
     #[test]
+    fn the_grid_shows_travel_as_finely_as_the_keyboard_sets_it() {
+        let board = |fields: serde_json::Value| -> Board {
+            serde_json::from_value(serde_json::json!({ "layer": 0, "layers": 1, "width": 15.0, "keys": [], "categories": [], "fields": fields })).unwrap()
+        };
+        let travel = |step: f64| serde_json::json!([{ "id": "travel", "name": "", "hint": "", "min": 0.1, "max": 3.3, "step": step }]);
+        assert_eq!([0.005, 0.01, 0.1, 1.0].map(|step| board(travel(step)).travel_digits()), [3, 2, 2, 2]);
+        assert_eq!(board(serde_json::json!([])).travel_digits(), 2);
+    }
+
+    #[test]
     fn a_selection_shows_a_value_only_when_it_agrees() {
         let key = |col: u8, travel: f64| Key { col, actuation: Some(BTreeMap::from([("travel".to_string(), travel)])), ..Default::default() };
-        let board = Board { layer: 0, layers: 4, width: 15.0, keys: vec![key(0, 1.5), key(1, 1.5), key(2, 0.4)], categories: Vec::new(), fields: Vec::new(), modes: Vec::new(), layer_names: Vec::new(), compose: false, stored: false, mode_title: None, mode_hint: None };
+        let board = Board { layer: 0, layers: 4, width: 15.0, keys: vec![key(0, 1.5), key(1, 1.5), key(2, 0.4)], categories: Vec::new(), fields: Vec::new(), modes: Vec::new(), layer_names: Vec::new(), compose: false, stored: false, mode_title: None, mode_hint: None, colours_unknown: false };
         let mut panel = KeyboardPanel { board: Some(board), selected: BTreeSet::from([(0, 0), (0, 1)]), ..Default::default() };
         assert_eq!(panel.shared("travel"), Some(1.5));
         panel.selected.insert((0, 2));
@@ -1391,6 +1423,28 @@ mod tests {
         .unwrap();
         assert_eq!(board.keys[0].colour, Some([0, 255, 0]));
         assert_eq!(board.keys[1].colour, None, "a Wuque key has none");
+    }
+
+    #[test]
+    fn a_long_key_name_wraps_to_two_lines_and_its_caption_stays_on_one() {
+        let (mut label, mut caption) = (key_label("Page Down".into()), key_caption("1.20".into()));
+        let (label, caption) = (&label.style().text, &caption.style().text);
+        assert_eq!((label.line_clamp, label.white_space), (Some(2), None));
+        assert_eq!((caption.line_clamp, caption.white_space), (None, Some(gpui_kit::WhiteSpace::Nowrap)));
+    }
+
+    #[test]
+    fn the_page_says_when_colouring_a_key_replaces_unknown_colours() {
+        let board = |unknown: serde_json::Value| -> Board {
+            let mut data = serde_json::json!({ "layer": 0, "layers": 1, "width": 16.0, "keys": [], "categories": [] });
+            data["coloursUnknown"] = unknown;
+            serde_json::from_value(data).unwrap()
+        };
+        assert_eq!(board(false.into()).colours_note(), None);
+        assert!(board(true.into()).colours_note().is_some());
+        for (name, table) in crate::i18n::tests::ALL_TABLES {
+            assert!(table.iter().any(|(key, text)| *key == super::COLOURS_UNKNOWN && text != key), "{name}");
+        }
     }
 
     #[test]

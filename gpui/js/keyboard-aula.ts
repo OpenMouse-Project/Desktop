@@ -1137,7 +1137,7 @@ export function aulaLightingSections(status: any) {
   ];
 }
 
-export async function writeAulaKeyboard(client: any, action: string, value: unknown): Promise<void> {
+export async function writeAulaKeyboard(client: any, action: string, value: unknown, status?: any): Promise<void> {
   if (action.startsWith(`control:${HFD_PREFIX}`)) {
     if (!isAulaHfdClient(client)) throw new Error("This control requires an AULA HFD keyboard.");
     await writeHfdKeyboard(client, action, value);
@@ -1155,7 +1155,6 @@ export async function writeAulaKeyboard(client: any, action: string, value: unkn
     return;
   }
   if (id === "sideMode" || id === "sideColorful" || id === "sideBrightness" || id === "sideSpeed") {
-    const status = await client.readStatus();
     const current: AulaLightingState = status.aula?.sideLighting ?? {
       mode: 1, colorful: true, r: 0, g: 0, b: 0, brightness: 2, speed: 1,
     };

@@ -14,6 +14,7 @@ pub mod hid;
 pub mod i18n;
 pub mod hid_access;
 mod hotplug;
+mod lights;
 pub mod logging;
 pub mod logitech_wake;
 pub mod macro_runner;

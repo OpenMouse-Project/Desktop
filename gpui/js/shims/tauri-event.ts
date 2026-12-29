@@ -1,5 +1,5 @@
-// Stands in for `@tauri-apps/api/event`. Rust pushes events (the HID reader
-// threads' `hid-input-report`) through `globalThis.__dispatch`.
+// Stands in for `@tauri-apps/api/event`. HID reports use a dedicated binary
+// dispatch path so the native reader can filter them before queueing.
 
 export type UnlistenFn = () => void;
 
@@ -8,37 +8,56 @@ interface TauriEvent<T> {
   payload: T;
 }
 
+export type InputProtocol = "all" | "hidpp" | "razer-dpi";
+type InputListener = (reportId: number, data: Uint8Array) => void;
+type InputRoute = [string, InputProtocol];
 declare const __host:
-  | { setInputListenerCount?: (count: number) => void }
+  | { setInputListeners?: (routes: InputRoute[]) => void }
   | undefined;
 
 const listeners = new Map<string, Set<(event: TauriEvent<any>) => void>>();
 
-function syncInputListenerCount(event: string): void {
-  if (event !== "hid-input-report") return;
-  const count = listeners.get(event)?.size ?? 0;
+const inputs = new Map<InputListener, InputRoute>();
+
+function syncInputs(): void {
   if (typeof __host !== "undefined") {
-    __host.setInputListenerCount?.(count);
+    __host.setInputListeners?.([...inputs.values()]);
   }
 }
 
+export function listenInputReport(key: string, protocol: InputProtocol, handler: InputListener): UnlistenFn {
+  inputs.set(handler, [key, protocol]);
+  syncInputs();
+  return () => {
+    if (inputs.delete(handler)) syncInputs();
+  };
+}
+
 (globalThis as any).__dispatch = (event: string, payloadJson: string): void => {
+  // The synthetic HID host also supplies reports through the JSON bridge.
+  if (event === "hid-input-report") {
+    const { key, reportId, data } = JSON.parse(payloadJson);
+    dispatchInputReport(key, reportId, Uint8Array.from(data));
+    return;
+  }
   const set = listeners.get(event);
   if (!set || set.size === 0) return;
   const payload = JSON.parse(payloadJson);
   for (const listener of [...set]) listener({ event, payload });
 };
 
-(globalThis as any).__dispatchInputReport = (
+function dispatchInputReport(
   key: string,
   reportId: number,
   data: Uint8Array,
-): void => {
-  const set = listeners.get("hid-input-report");
-  if (!set || set.size === 0) return;
-  const event = { event: "hid-input-report", payload: { key, reportId, data } };
-  for (const listener of [...set]) listener(event);
-};
+): void {
+  // A callback can replace a listener. New listeners start with the next report.
+  for (const [listener, [deviceKey]] of [...inputs]) {
+    if (deviceKey === key) listener(reportId, data);
+  }
+}
+
+(globalThis as any).__dispatchInputReport = dispatchInputReport;
 
 export async function listen<T>(
   event: string,
@@ -47,9 +66,7 @@ export async function listen<T>(
   let set = listeners.get(event);
   if (!set) listeners.set(event, (set = new Set()));
   set.add(handler);
-  syncInputListenerCount(event);
   return () => {
     set!.delete(handler);
-    syncInputListenerCount(event);
   };
 }
