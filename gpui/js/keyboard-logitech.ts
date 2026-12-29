@@ -320,11 +320,11 @@ export async function writeLogitechKeyboard(client: LogitechKeyboardHidClient, k
     }
     const profile = await client.readLegacyOnboardProfile();
     if (!profile) throw new Error("This keyboard did not report an onboard profile.");
-    if (legacyProfileSection(profile)?.controls.some(control => control.id === PREFIX + id && control.current === entry)) return;
+    const unchanged = legacyProfileSection(profile)?.controls.some(control => control.id === PREFIX + id && control.current === entry);
     let updated = profile.sector;
-    if (id === "legacy.name") {
+    if (!unchanged && id === "legacy.name") {
       updated = encodeProfileName(updated, profile.formatId, entry);
-    } else {
+    } else if (!unchanged) {
       const match = /^legacy\.key\.(\d+)$/.exec(id);
       if (!match) throw new Error("Unknown Logitech keyboard control.");
       const button = Number(match[1]);
@@ -334,7 +334,8 @@ export async function writeLogitechKeyboard(client: LogitechKeyboardHidClient, k
       const shortcut = assignmentBinding(button, entry);
       updated = encodeButtonAssignment(updated, profile.formatId, "primary", button, shortcut);
     }
-    await client.writeLegacyOnboardProfile(profile.currentSector, updated);
+    if (!unchanged) await client.writeLegacyOnboardProfile(profile.currentSector, updated);
+    if (profile.mode === "Host") return;
     try {
       if (typeof client.setLegacyOnboardProfile === "function") await client.setLegacyOnboardProfile(profile.currentSector);
     } catch (error) {

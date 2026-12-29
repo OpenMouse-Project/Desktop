@@ -214,9 +214,27 @@ test("an unchanged profile entry is not written again", async t => {
   const page = await connectKeyboard(info);
   for (const id of ["legacy.name", "legacy.key.0", "legacy.key.1", "legacy.key.2"]) await write(id, control(page, id).current);
   assert.equal(client.writeLegacyOnboardProfile.mock.callCount(), 0);
-  assert.equal(client.setLegacyOnboardProfile.mock.callCount(), 0);
+  assert.equal(client.setLegacyOnboardProfile.mock.callCount(), 4);
   await write("legacy.name", "Other");
   assert.equal(client.writeLegacyOnboardProfile.mock.callCount(), 1);
+});
+
+test("a profile saved in Host mode is not selected", async t => {
+  const client = fakeKeyboard(t);
+  client.profile.mode = "Host";
+  await write("legacy.key.4", "Ctrl+B");
+  assert.equal(client.writeLegacyOnboardProfile.mock.callCount(), 1);
+  assert.equal(client.setLegacyOnboardProfile.mock.callCount(), 0);
+});
+
+test("saving again after a failed select selects the profile", async t => {
+  const client = fakeKeyboard(t);
+  const select = client.setLegacyOnboardProfile;
+  select.mock.mockImplementationOnce(async () => { throw new Error("offline"); });
+  await assert.rejects(write("legacy.key.4", "Ctrl+B"), /was saved.*offline/);
+  await write("legacy.key.4", "Ctrl+B");
+  assert.equal(client.writeLegacyOnboardProfile.mock.callCount(), 1);
+  assert.equal(select.mock.callCount(), 2);
 });
 
 test("the G915 X TKL keeps the order of its onboard sections", async t => {
