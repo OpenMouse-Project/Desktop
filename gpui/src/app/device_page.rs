@@ -36,9 +36,7 @@ impl AppView {
                     .icon(IconName::ArrowLeft)
                     .accessibility_label(crate::i18n::t("Back to devices"))
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.devices.open = None;
-                        this.devices.write_error = None;
-                        this.devices.staged = Staged::default();
+                        this.close_device();
                         cx.notify();
                     })),
             )
@@ -81,8 +79,7 @@ impl AppView {
                             .compact()
                             .label(crate::i18n::t("Revert"))
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.devices.staged = Staged::default();
-                                this.devices.write_error = None;
+                                this.revert_staged();
                                 cx.notify();
                             })),
                     )
@@ -215,8 +212,9 @@ impl AppView {
                 if let (Some(current), Some(c), false) = (r.dpi.filter(|d| *d > 0.0), &r.controls, staged_dpi || profile_stages) {
                     let unlinked = r.separate_axes && self.devices.unlinked_axes;
                     let cur_y = r.dpi_y.unwrap_or(current);
-                    let x_now = self.devices.dpi_pending.or(staged.dpi).unwrap_or(current);
-                    let y_now = self.devices.dpi_pending_y.or(staged.dpi_y).unwrap_or(cur_y);
+                    let (unsaved_x, unsaved_y) = self.unsaved_dpi();
+                    let x_now = unsaved_x.unwrap_or(current);
+                    let y_now = unsaved_y.unwrap_or(cur_y);
                     let (min, max, step) = (c.dpi.min, c.dpi.max, c.dpi.step.max(1.0));
                     let mut presets = segmented(cx);
                     for preset in c.dpi_presets.iter().copied().filter(|p| *p >= min && *p <= max) {
@@ -226,7 +224,7 @@ impl AppView {
                             (x_now - preset).abs() < 0.5,
                             cx,
                             move |this, cx| {
-                                let y = this.devices.unlinked_axes.then(|| this.devices.staged.dpi_y.unwrap_or(cur_y));
+                                let y = this.devices.unlinked_axes.then(|| this.unsaved_dpi().1.unwrap_or(cur_y));
                                 this.edit_dpi(preset, y, cx)
                             },
                         ));
@@ -235,8 +233,8 @@ impl AppView {
                     let axis_row = |label: Option<&str>, value: f64, is_y: bool, cx: &mut Context<Self>| {
                         let (down_id, up_id) = (format!("dpi-down-{is_y}"), format!("dpi-up-{is_y}"));
                         let apply = move |this: &mut Self, by: f64, cx: &mut Context<Self>| {
-                            let x_cur = this.devices.dpi_pending.or(this.devices.staged.dpi.filter(|_| !profile_mode)).unwrap_or(current);
-                            let y_cur = this.devices.dpi_pending_y.or(this.devices.staged.dpi_y.filter(|_| !profile_mode)).unwrap_or(cur_y);
+                            let (unsaved_x, unsaved_y) = this.unsaved_dpi();
+                            let (x_cur, y_cur) = (unsaved_x.unwrap_or(current), unsaved_y.unwrap_or(cur_y));
                             let to = |from: f64| this.dpi_bounds().map_or(from + by, |b| b.nudge(from, by)).clamp(min, max);
                             if is_y {
                                 let y = to(y_cur);
@@ -280,10 +278,12 @@ impl AppView {
                                     Switch::new("dpi-link").checked(!unlinked).on_change(cx.listener(move |this, linked: &bool, _, cx| {
                                         if *linked {
                                             // Re-linking puts Y back on X, so what is written is what is shown.
-                                            let x = this.devices.staged.dpi.unwrap_or(current);
+                                            let x = this.relinked_dpi(current, cur_y);
                                             this.devices.unlinked_axes = false;
-                                            this.devices.staged.dpi_y = None;
-                                            if (cur_y - x).abs() > 0.5 {
+                                            if !profile_mode {
+                                                this.devices.staged.dpi_y = None;
+                                            }
+                                            if let Some(x) = x {
                                                 this.edit_dpi(x, None, cx);
                                             }
                                         } else {
@@ -310,6 +310,111 @@ impl AppView {
                 for group in r.tabs.performance.iter().filter(|g| g.title == "DPI stages") {
                     let presets = r.controls.as_ref().map(|c| c.dpi_presets.as_slice()).unwrap_or_default();
                     col = col.child(self.render_dpi_stages(group, presets, cx));
+                }
+
+                if profile_mode && !tile.keyboard && crate::pointer_speed::SUPPORTED {
+                    if let Some((gid, dev)) = self.editing_profile() {
+                        let current_os = crate::pointer_speed::get();
+                        let override_speed = self
+                            .profile_for(&gid, &dev)
+                            .and_then(|p| p.pointer_speed)
+                            .map(crate::pointer_speed::clamp);
+                        let shown = override_speed.or(current_os).unwrap_or(crate::pointer_speed::DEFAULT);
+                        let mut presets = segmented(cx);
+                        for preset in [4u8, 6, 8, 10, 12, 14, 16, 20] {
+                            let (gid_p, dev_p) = (gid.clone(), dev.clone());
+                            presets = presets.child(self.chip(
+                                format!("ptr-speed-{preset}"),
+                                format!("{preset}"),
+                                override_speed == Some(preset),
+                                cx,
+                                move |this, cx| {
+                                    this.edit_profile(&gid_p, &dev_p, |p| p.pointer_speed = Some(preset), cx);
+                                },
+                            ));
+                        }
+                        let (gid_down, dev_down) = (gid.clone(), dev.clone());
+                        let (gid_up, dev_up) = (gid.clone(), dev.clone());
+                        let (gid_reset, dev_reset) = (gid.clone(), dev.clone());
+                        let header_row = h_flex()
+                            .justify_between()
+                            .items_center()
+                            .child(heading("Windows pointer speed"))
+                            .when(override_speed.is_some(), |row| {
+                                row.child(
+                                    Button::new("ptr-speed-clear")
+                                        .ghost()
+                                        .compact()
+                                        .label(crate::i18n::t("Reset"))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.edit_profile(&gid_reset, &dev_reset, |p| p.pointer_speed = None, cx);
+                                        })),
+                                )
+                            });
+                        let stepper = h_flex()
+                            .gap_3()
+                            .items_center()
+                            .child(
+                                Button::new("ptr-speed-down")
+                                    .compact()
+                                    .label("−")
+                                    .disabled(shown <= crate::pointer_speed::MIN)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let next = crate::pointer_speed::clamp(shown.saturating_sub(1));
+                                        this.edit_profile(&gid_down, &dev_down, |p| p.pointer_speed = Some(next), cx);
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .min_w(px(96.))
+                                    .text_center()
+                                    .text_2xl()
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(if override_speed.is_some() { fg } else { muted })
+                                    .child(format!("{shown} / 20")),
+                            )
+                            .child(
+                                Button::new("ptr-speed-up")
+                                    .compact()
+                                    .label("+")
+                                    .disabled(shown >= crate::pointer_speed::MAX)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let next = crate::pointer_speed::clamp(shown.saturating_add(1));
+                                        this.edit_profile(&gid_up, &dev_up, |p| p.pointer_speed = Some(next), cx);
+                                    })),
+                            )
+                            .when(override_speed.is_none(), |row| {
+                                row.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(muted)
+                                        .child(crate::i18n::t("Not overridden")),
+                                )
+                            });
+                        let note = match (override_speed, current_os) {
+                            (Some(_), Some(cur)) => crate::i18n::tf(
+                                "Overrides Windows pointer speed while this profile is active (Windows is currently {cur}/20).",
+                                &[("cur", &cur.to_string())],
+                            ),
+                            (Some(_), None) => {
+                                crate::i18n::t("Overrides Windows pointer speed while this profile is active.").to_string()
+                            }
+                            (None, Some(cur)) => crate::i18n::tf(
+                                "Windows is currently {cur}/20 (10 is default). Pick a value to override it for this game.",
+                                &[("cur", &cur.to_string())],
+                            ),
+                            (None, None) => {
+                                crate::i18n::t("Pick a speed (1–20, 10 is default) to override Windows pointer speed for this game.").to_string()
+                            }
+                        };
+                        col = col.child(
+                            panel(cx)
+                                .child(header_row)
+                                .child(stepper)
+                                .child(h_flex().child(presets))
+                                .child(div().text_xs().text_color(muted).child(note)),
+                        );
+                    }
                 }
 
                 if !r.polling_rates.is_empty() {
@@ -406,7 +511,7 @@ impl AppView {
                 if busy && instant {
                     col = col.child(div().text_sm().text_color(muted).child(crate::i18n::t(self.progress_label("Applying…"))));
                 }
-                if let Some(error) = &self.devices.write_error {
+                if let Some(error) = self.page_error() {
                     col = col.child(div().text_sm().text_color(cx.theme().danger).child(crate::i18n::tf("Could not apply: {error}", &[("error", error)])));
                 }
                 col.into_any_element()
@@ -433,40 +538,9 @@ impl AppView {
         let art_side = if facts.is_some() { column.min(view_height - 360.0).max(200.0) } else { column };
 
         let mut tab_bar = segmented(cx);
-        // Only tabs this device has something for: Buttons if its driver (or a
-        // Logitech profile) has remappable buttons, Lighting if it reports
-        // lighting, Advanced if its brand has extras.
-        let has_receiver = matches!(&tile.status, TileStatus::Connected(r) if !r.tabs.receiver.is_empty());
-        let (has_buttons, has_lighting, has_advanced, has_profiles) = match &tile.status {
-            TileStatus::Connected(r) => (
-                !r.tabs.buttons.is_empty() || r.onboard_profiles || r.tabs.macros.is_some(),
-                r.tabs.lighting.is_some() || !r.tabs.keyboard_lighting.is_empty(),
-                !r.tabs.advanced.is_empty(),
-                r.onboard_profiles,
-            ),
-            _ => (false, false, false, false),
-        };
-        let features = match &tile.status {
-            TileStatus::Connected(r) if tile.keyboard => r.keyboard,
-            _ => Default::default(),
-        };
-        let tabs: Vec<DeviceTab> = [
-            (DeviceTab::Overview, !profile_mode),
-            // A keyboard's polling rate is on its Overview.
-            (DeviceTab::Performance, !tile.keyboard),
-            (DeviceTab::Actuation, features.actuation),
-            (DeviceTab::Keys, features.remap),
-            (DeviceTab::Lighting, features.lighting),
-            (DeviceTab::Buttons, has_buttons),
-            (DeviceTab::Lighting, has_lighting && !features.lighting),
-            (DeviceTab::Receiver, has_receiver),
-            (DeviceTab::Advanced, has_advanced),
-            (DeviceTab::Profiles, has_profiles && !profile_mode),
-        ]
-        .into_iter()
-        .filter_map(|(tab, shown)| shown.then_some(tab))
-        .collect();
-        for tab in tabs {
+        let has_profiles = matches!(&tile.status, TileStatus::Connected(r) if r.onboard_profiles);
+        let features = tile.keyboard_features();
+        for tab in tile.tabs(profile_mode) {
             tab_bar = tab_bar.child(self.chip(
                 format!("tab-{}", tab.id_key()),
                 if tile.keyboard && tab == DeviceTab::Buttons {

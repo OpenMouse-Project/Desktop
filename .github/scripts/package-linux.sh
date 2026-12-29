@@ -49,13 +49,14 @@ By hand, install the runtime libraries first:
 Run:
   ./openmouse-desktop
 
-HID permissions (udev rule):
-  If your mouse's /dev/hidraw* node is root-only, OpenMouse Desktop shows a
-  "Mouse access is blocked" banner with a one-click "Fix permissions" button
-  (using pkexec) that installs
-  /etc/udev/rules.d/69-openmouse-desktop.rules and its mouse-only helper
-  /etc/udev/openmouse-desktop-is-mouse. Without a polkit agent it offers a
-  "Copy command" fallback for your terminal.
+HID permissions (udev rules):
+  If your mouse's or keyboard's /dev/hidraw* node is root-only, OpenMouse
+  Desktop shows a "Device access is blocked" banner with a one-click
+  "Fix permissions" button (using pkexec) that installs
+  /etc/udev/rules.d/69-openmouse-desktop.rules and its helpers
+  /etc/udev/openmouse-desktop-is-mouse and
+  /etc/udev/openmouse-desktop-is-keyboard. Without a polkit agent it offers
+  a "Copy command" fallback for your terminal.
 
 Logs are written to:
   ~/.local/share/openmouse/logs/openmouse-<version>.log

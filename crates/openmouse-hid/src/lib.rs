@@ -292,6 +292,7 @@ mod windows_hid_enumerate {
 const RAZER_VENDOR_ID: u16 = 0x1532;
 
 const GLORIOUS_MODEL_O_WIRED: (u16, u16) = (0x258a, 0x0036);
+const AULA_F75_WIRED: (u16, u16) = (0x258a, 0x010c);
 
 /// Devices whose feature reports must go *only* to interfaces whose descriptor
 /// declares the report, never to non-declaring siblings, for writes and reads
@@ -308,8 +309,11 @@ const GLORIOUS_MODEL_O_WIRED: (u16, u16) = (0x258a, 0x0036);
 ///
 /// The wired Glorious Model O/O- (258a:0036) declares reports 4/5 only on its
 /// vendor interface; the pointer interface cannot answer them.
+/// The wired AULA F75 (258a:010c) exposes a boot keyboard on interface 0.
+/// Only interface 1 declares the 519-byte vendor feature report 0x06.
 fn feature_reports_declaring_only(vendor_id: u16, product_id: u16) -> bool {
-    vendor_id == RAZER_VENDOR_ID || (vendor_id, product_id) == GLORIOUS_MODEL_O_WIRED
+    vendor_id == RAZER_VENDOR_ID
+        || matches!((vendor_id, product_id), GLORIOUS_MODEL_O_WIRED | AULA_F75_WIRED)
 }
 
 /// The split indices a declaring-only request may use: those that declare the
@@ -506,6 +510,9 @@ impl Drop for WriterLock<'_> {
 
 struct OpenGroup {
     splits: Vec<Arc<OpenSplit>>,
+    /// The receiver function this group was opened for; `None` when opened in
+    /// the merged (single-family) view.
+    family: Option<String>,
     readers: Vec<JoinHandle<()>>,
     /// Set by any reader thread that observes a hardware disconnect error
     /// (e.g. Windows `0x0000048F` "The device is not connected"), so `hid_open`
@@ -546,7 +553,7 @@ impl Default for HidApiHandle {
 }
 
 #[derive(Default)]
-pub struct HidRegistry(Mutex<HashMap<(u16, u16), Arc<OpenGroup>>>);
+pub struct HidRegistry(Mutex<HashMap<String, Arc<OpenGroup>>>);
 
 /// Extra device-interface paths discovered on Windows via `SetupDi*` that
 /// hidapi's own enumeration missed (sub-collection paths with `&colNN` in
@@ -558,6 +565,93 @@ static EXTRA_WINDOWS_PATHS: LazyLock<Mutex<HashMap<(u16, u16), Vec<String>>>> =
 
 fn interface_key(vendor_id: u16, product_id: u16) -> String {
     format!("{vendor_id:04x}:{product_id:04x}")
+}
+
+/// Identifies the USB composite function a HID collection path belongs to.
+///
+/// A LIGHTSPEED receiver can pair two peripherals (a 046d:c547 with a G705 and
+/// a PRO X TKL does): Windows exposes one composite function per peripheral,
+/// all with the receiver's vendor/product id, and each answers HID++ at its
+/// own device index 1. Merged into a single device only one of them can ever
+/// be addressed. The function identity is the HID instance prefix shared by
+/// every collection of that function (`8&235a1e6b` in
+/// `...&MI_02&Col01#8&235a1e6b&0&0000#{guid}`).
+fn path_family(path: &str) -> Option<String> {
+    let lower = path.to_ascii_lowercase();
+    if !lower.starts_with("\\\\?\\hid#") {
+        return None;
+    }
+    let mut parts = lower.split('#');
+    parts.next()?;
+    parts.next()?;
+    let instance = parts.next()?;
+    let segments: Vec<&str> = instance.split('&').collect();
+    if segments.len() < 4 {
+        return None;
+    }
+    Some(segments[..segments.len() - 2].join("&"))
+}
+
+/// Distinct composite-function families carrying a Logitech HID++ vendor
+/// collection (0xFF00), sorted for a stable listing order.
+fn hidpp_families(infos: &[&hidapi::DeviceInfo]) -> Vec<String> {
+    let mut families: Vec<String> = infos
+        .iter()
+        .filter(|info| info.usage_page() == 0xFF00)
+        .filter_map(|info| path_family(&info.path().to_string_lossy()))
+        .collect();
+    families.sort();
+    families.dedup();
+    families
+}
+
+/// Which key each composite-function family of a receiver was given, so a
+/// family keeps its key when a sibling function arrives or disappears. The
+/// first family ever seen for a (vendor, product) keeps the plain key; every
+/// later family gets `base#<family>`.
+static FAMILY_BINDINGS: LazyLock<Mutex<HashMap<(u16, u16), HashMap<String, String>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Number of HID++ composite-function families currently enumerated for each
+/// `(vendor_id, product_id)`, updated on list/open so staleness checks reflect
+/// live topology rather than historical `FAMILY_BINDINGS` entries.
+static LIVE_FAMILY_COUNTS: LazyLock<Mutex<HashMap<(u16, u16), usize>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn record_live_family_count(vendor_id: u16, product_id: u16, count: usize) {
+    LIVE_FAMILY_COUNTS.lock().insert((vendor_id, product_id), count);
+}
+
+fn is_currently_split(vendor_id: u16, product_id: u16) -> bool {
+    LIVE_FAMILY_COUNTS
+        .lock()
+        .get(&(vendor_id, product_id))
+        .is_some_and(|&count| count > 1)
+}
+
+fn bind_family_keys(
+    vendor_id: u16,
+    product_id: u16,
+    families: &[String],
+) -> Vec<(String, String)> {
+    let base = interface_key(vendor_id, product_id);
+    let mut all = FAMILY_BINDINGS.lock();
+    let entry = all.entry((vendor_id, product_id)).or_default();
+    for family in families {
+        if !entry.contains_key(family) {
+            let plain_taken = entry.values().any(|key| key == &base);
+            let key = if plain_taken {
+                format!("{base}#{family}")
+            } else {
+                base.clone()
+            };
+            entry.insert(family.clone(), key);
+        }
+    }
+    families
+        .iter()
+        .filter_map(|family| entry.get(family).map(|key| (family.clone(), key.clone())))
+        .collect()
 }
 
 /// The one message the frontend reads as "someone else is using this device,
@@ -945,45 +1039,92 @@ pub fn hid_list_interfaces(
             .keys()
             .any(|&(vid, pid)| vid == LOGITECH_VENDOR_ID && (0xC500..=0xC5FF).contains(&pid));
 
-        let mut result: Vec<HidInterface> = groups
-            .into_iter()
-            .filter_map(|((vendor_id, product_id), infos)| {
-                #[cfg(target_os = "linux")]
-                if is_linux_logitech_dj_duplicate(vendor_id, product_id, has_logitech_receiver) {
-                    applog!(
-                        "[hid] skipping Linux hid-logitech-dj virtual sub-device {:04x}:{:04x} (already exposed via USB receiver)",
-                        vendor_id,
-                        product_id
-                    );
-                    return None;
-                }
-                let product_string = infos
+        let mut result: Vec<HidInterface> = Vec::new();
+        for ((vendor_id, product_id), infos) in groups {
+            #[cfg(target_os = "linux")]
+            if is_linux_logitech_dj_duplicate(vendor_id, product_id, has_logitech_receiver) {
+                applog!(
+                    "[hid] skipping Linux hid-logitech-dj virtual sub-device {:04x}:{:04x} (already exposed via USB receiver)",
+                    vendor_id,
+                    product_id
+                );
+                continue;
+            }
+            let product_string = infos
+                .iter()
+                .find_map(|info| info.product_string())
+                .unwrap_or("")
+                .to_string();
+            if is_non_mouse_logitech_audio(vendor_id, product_id, &product_string) {
+                applog!(
+                    "[hid] skipping non-mouse Logitech audio/video device {:04x}:{:04x} ({})",
+                    vendor_id,
+                    product_id,
+                    product_string
+                );
+                continue;
+            }
+            let manufacturer_string = infos
+                .iter()
+                .find_map(|info| info.manufacturer_string())
+                .unwrap_or("")
+                .to_string();
+            #[cfg(target_os = "windows")]
+            let extra_all: &[String] = windows_extra
+                .get(&(vendor_id, product_id))
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            #[cfg(not(target_os = "windows"))]
+            let extra_all: &[String] = &[];
+            // A Logitech receiver whose paired peripherals appear as separate
+            // USB composite functions gets one device entry per function;
+            // merging them left every function but the first unreachable.
+            let families = if vendor_id == LOGITECH_VENDOR_ID {
+                hidpp_families(&infos)
+            } else {
+                Vec::new()
+            };
+            if vendor_id == LOGITECH_VENDOR_ID {
+                record_live_family_count(vendor_id, product_id, families.len());
+            }
+            let bindings = if families.is_empty() {
+                Vec::new()
+            } else {
+                bind_family_keys(vendor_id, product_id, &families)
+            };
+            let base = interface_key(vendor_id, product_id);
+            let separate = families.len() > 1
+                || bindings.iter().any(|(_, key)| key != &base);
+            let partitions: Vec<(Option<String>, String, Vec<&hidapi::DeviceInfo>)> = if separate {
+                bindings
+                    .into_iter()
+                    .map(|(family, key)| {
+                        let members: Vec<&hidapi::DeviceInfo> = infos
+                            .iter()
+                            .copied()
+                            .filter(|info| {
+                                path_family(&info.path().to_string_lossy()).as_deref()
+                                    == Some(family.as_str())
+                            })
+                            .collect();
+                        (Some(family), key, members)
+                    })
+                    .collect()
+            } else {
+                vec![(None, base.clone(), infos.clone())]
+            };
+            for (family, key, members) in partitions {
+                let part_product_string = members
                     .iter()
                     .find_map(|info| info.product_string())
-                    .unwrap_or("")
+                    .unwrap_or(product_string.as_str())
                     .to_string();
-                if is_non_mouse_logitech_audio(vendor_id, product_id, &product_string) {
-                    applog!(
-                        "[hid] skipping non-mouse Logitech audio/video device {:04x}:{:04x} ({})",
-                        vendor_id,
-                        product_id,
-                        product_string
-                    );
-                    return None;
-                }
-                let manufacturer_string = infos
+                let part_manufacturer = members
                     .iter()
                     .find_map(|info| info.manufacturer_string())
-                    .unwrap_or("")
+                    .unwrap_or(manufacturer_string.as_str())
                     .to_string();
-                #[cfg(target_os = "windows")]
-                let extra: &[String] = windows_extra
-                    .get(&(vendor_id, product_id))
-                    .map(Vec::as_slice)
-                    .unwrap_or(&[]);
-                #[cfg(not(target_os = "windows"))]
-                let extra: &[String] = &[];
-                let mut identity_parts: Vec<String> = infos
+                let mut identity_parts: Vec<String> = members
                     .iter()
                     .map(|info| {
                         let serial = info.serial_number().unwrap_or("");
@@ -993,17 +1134,30 @@ pub fn hid_list_interfaces(
                 identity_parts.sort();
                 identity_parts.dedup();
                 let connection_token = identity_parts.join("\n");
-                Some(HidInterface {
-                    key: interface_key(vendor_id, product_id),
+                let extra: Vec<String> = extra_all
+                    .iter()
+                    .filter(|path| match family.as_deref() {
+                        Some(wanted) => path_family(path).as_deref() == Some(wanted),
+                        None => true,
+                    })
+                    .cloned()
+                    .collect();
+                if key != base {
+                    applog!(
+                        "[hid] {vendor_id:04x}:{product_id:04x}: separate composite function keyed {key}"
+                    );
+                }
+                result.push(HidInterface {
+                    key,
                     vendor_id,
                     product_id,
-                    product_string,
-                    manufacturer_string,
-                    collections: interface_collections(api, vendor_id, product_id, &infos, extra),
+                    product_string: part_product_string,
+                    manufacturer_string: part_manufacturer,
+                    collections: interface_collections(api, vendor_id, product_id, &members, &extra),
                     connection_token,
-                })
-            })
-            .collect();
+                });
+            }
+        }
         result.sort_by(|a, b| a.key.cmp(&b.key));
         Ok(result)
     })
@@ -1015,13 +1169,21 @@ pub fn hid_open(
     sink: ReportSink,
     api_handle: &HidApiHandle,
     registry: &HidRegistry,
+    key: Option<&str>,
     vendor_id: u16,
     product_id: u16,
     preferred_usage_page: Option<u16>,
     preferred_usage: Option<u16>,
 ) -> Result<(), String> {
-    let group_key = (vendor_id, product_id);
-    applog!("[hid] hid_open start {vendor_id:04x}:{product_id:04x}");
+    let base_key = interface_key(vendor_id, product_id);
+    let group_key = key.map(str::to_string).unwrap_or_else(|| base_key.clone());
+    let physical_key = group_key.split('/').next().unwrap_or(group_key.as_str());
+    let family_token = physical_key
+        .strip_prefix(&base_key)
+        .and_then(|suffix| suffix.strip_prefix('#'))
+        .filter(|token| !token.is_empty())
+        .map(str::to_string);
+    applog!("[hid] hid_open start {vendor_id:04x}:{product_id:04x} key={group_key}");
     {
         let mut map = registry.0.lock();
         if let Some(existing) = map.get(&group_key) {
@@ -1036,7 +1198,9 @@ pub fn hid_open(
             // itself is gone - treating partial death as staleness reopened the
             // device on nearly every request, which is the churn holding the
             // link is meant to remove.
-            if !existing.disconnected.load(Ordering::Relaxed)
+            let family_stale = existing.family.is_none() && is_currently_split(vendor_id, product_id);
+            if !family_stale
+                && !existing.disconnected.load(Ordering::Relaxed)
                 && existing.readers.iter().any(|reader| !reader.is_finished())
             {
                 applog!("[hid] hid_open: already open and alive, returning");
@@ -1055,7 +1219,7 @@ pub fn hid_open(
         }
     }
 
-    let devices = with_hid_api(api_handle, |api| {
+    let (devices, family) = with_hid_api(api_handle, |api| {
         // `mut` looks unnecessary from a macOS build's perspective -
         // pushed into only in the #[cfg(target_os = "windows")] block
         // below, so Windows genuinely needs it mutable even though macOS
@@ -1068,6 +1232,49 @@ pub fn hid_open(
                     && info.product_id() == product_id
             })
             .collect();
+        let families = if vendor_id == LOGITECH_VENDOR_ID {
+            hidpp_families(&infos)
+        } else {
+            Vec::new()
+        };
+        if vendor_id == LOGITECH_VENDOR_ID {
+            record_live_family_count(vendor_id, product_id, families.len());
+        }
+        let selected_family: Option<String> = if families.is_empty() {
+            if family_token.is_some() {
+                return Err(format!("The HID interface {physical_key} is no longer connected."));
+            }
+            None
+        } else if let Some(token) = family_token.as_deref() {
+            match families.iter().find(|family| family.as_str() == token) {
+                Some(family) => Some(family.clone()),
+                None => {
+                    return Err(format!("The HID interface {physical_key} is no longer connected."));
+                }
+            }
+        } else if families.len() == 1 {
+            // A lone family keeps the old merged-interface path unless its
+            // bound key is a numbered sibling (its plain-key sibling vanished).
+            let bindings = bind_family_keys(vendor_id, product_id, &families);
+            if bindings[0].1 == physical_key {
+                None
+            } else {
+                return Err(format!("The HID interface {physical_key} is no longer connected."));
+            }
+        } else {
+            let bindings = bind_family_keys(vendor_id, product_id, &families);
+            match bindings.iter().find(|(_, assigned)| assigned == physical_key) {
+                Some((family, _)) => Some(family.clone()),
+                None => {
+                    return Err(format!("The HID interface {physical_key} is no longer connected."));
+                }
+            }
+        };
+        if let Some(family) = selected_family.as_deref() {
+            infos.retain(|info| {
+                path_family(&info.path().to_string_lossy()).as_deref() == Some(family)
+            });
+        }
         // Split order decides where `try_each` sends a request first, and a
         // split that accepts a write but never answers pins the route cache to
         // itself - every request then reads back an all-zero packet.
@@ -1134,6 +1341,11 @@ pub fn hid_open(
             if let Some(extra) = EXTRA_WINDOWS_PATHS.lock().get(&(vendor_id, product_id)).cloned()
             {
                 for path in &extra {
+                    if let Some(family) = selected_family.as_deref() {
+                        if path_family(path).as_deref() != Some(family) {
+                            continue;
+                        }
+                    }
                     if !paths.iter().any(|p| p.eq_ignore_ascii_case(path)) {
                         applog!(
                             "[hid] hid_open: extra windows path for {vendor_id:04x}:{product_id:04x}: {path}"
@@ -1177,10 +1389,10 @@ pub fn hid_open(
             return Err(last_error.unwrap_or_else(|| "No HID interface could be opened.".into()));
         }
         applog!("[hid] hid_open: opened {} split(s)", opened.len());
-        Ok(opened)
+        Ok((opened, selected_family))
     })?;
 
-    let key = interface_key(vendor_id, product_id);
+    let key = group_key.clone();
     // Shared across every split's reader thread for this group - see
     // `spawn_reader`'s own docs for why this exists.
     let last_reply = Arc::new(Mutex::new(None));
@@ -1235,6 +1447,7 @@ pub fn hid_open(
         group_key,
         Arc::new(OpenGroup {
             splits,
+            family,
             readers,
             disconnected,
             routes: Mutex::new(HashMap::new()),
@@ -1635,6 +1848,7 @@ fn spawn_reader(
 
 pub fn hid_close(
     _registry: &HidRegistry,
+    _key: &str,
     vendor_id: u16,
     product_id: u16,
 ) -> Result<(), String> {
@@ -1652,6 +1866,7 @@ pub fn hid_close(
 
 pub fn hid_send_report(
     registry: &HidRegistry,
+    key: &str,
     vendor_id: u16,
     product_id: u16,
     report_id: u8,
@@ -1661,7 +1876,7 @@ pub fn hid_send_report(
         "[hid] hid_send_report {vendor_id:04x}:{product_id:04x} reportId=0x{report_id:02x} {}",
         describe_hidpp_request(&data),
     );
-    let result = with_open_group(registry, vendor_id, product_id, |group| {
+    let result = with_open_group(registry, key, vendor_id, product_id, |group| {
         let mut frame = Vec::with_capacity(data.len() + 1);
         frame.push(report_id);
         frame.extend_from_slice(&data);
@@ -1672,7 +1887,7 @@ pub fn hid_send_report(
         send_each(&group.splits, &frame, false, vendor_id == RAZER_VENDOR_ID, true)
     });
     if let Err(error) = &result {
-        drop_group_if_disconnected(registry, vendor_id, product_id, error);
+        drop_group_if_disconnected(registry, key, vendor_id, product_id, error);
     }
     applog!("[hid] hid_send_report done: {result:?}");
     result
@@ -1680,6 +1895,7 @@ pub fn hid_send_report(
 
 pub fn hid_send_feature_report(
     registry: &HidRegistry,
+    key: &str,
     vendor_id: u16,
     product_id: u16,
     report_id: u8,
@@ -1689,7 +1905,7 @@ pub fn hid_send_feature_report(
         "[hid] hid_send_feature_report {vendor_id:04x}:{product_id:04x} reportId=0x{report_id:02x} {}",
         describe_hidpp_request(&data),
     );
-    let result = with_open_group(registry, vendor_id, product_id, |group| {
+    let result = with_open_group(registry, key, vendor_id, product_id, |group| {
         let mut frame = Vec::with_capacity(data.len() + 1);
         frame.push(report_id);
         frame.extend_from_slice(&data);
@@ -1708,7 +1924,7 @@ pub fn hid_send_feature_report(
         )
     });
     if let Err(error) = &result {
-        drop_group_if_disconnected(registry, vendor_id, product_id, error);
+        drop_group_if_disconnected(registry, key, vendor_id, product_id, error);
     }
     applog!("[hid] hid_send_feature_report done: {result:?}");
     result
@@ -1716,13 +1932,14 @@ pub fn hid_send_feature_report(
 
 pub fn hid_get_input_report(
     registry: &HidRegistry,
+    key: &str,
     vendor_id: u16,
     product_id: u16,
     report_id: u8,
     length: usize,
 ) -> Result<Vec<u8>, String> {
     applog!("[hid] hid_get_input_report {vendor_id:04x}:{product_id:04x} reportId=0x{report_id:02x} length={length}");
-    let result = with_open_group(registry, vendor_id, product_id, |group| {
+    let result = with_open_group(registry, key, vendor_id, product_id, |group| {
         let mut result: Option<Vec<u8>> = None;
         let outcome = try_each(&group.splits, &group.routes, &group.silent, report_id, false, false, None, |device, _layout| {
             let mut buffer = vec![0u8; length + 1];
@@ -1742,20 +1959,21 @@ pub fn hid_get_input_report(
         outcome.and(result.ok_or_else(|| "no split returned data".to_string()))
     });
     if let Err(error) = &result {
-        drop_group_if_disconnected(registry, vendor_id, product_id, error);
+        drop_group_if_disconnected(registry, key, vendor_id, product_id, error);
     }
     applog!("[hid] hid_get_input_report done: {result:?}");
     result
 }
 pub fn hid_get_feature_report(
     registry: &HidRegistry,
+    key: &str,
     vendor_id: u16,
     product_id: u16,
     report_id: u8,
     length: usize,
 ) -> Result<Vec<u8>, String> {
     applog!("[hid] hid_get_feature_report {vendor_id:04x}:{product_id:04x} reportId=0x{report_id:02x} length={length}");
-    let result = with_open_group(registry, vendor_id, product_id, |group| {
+    let result = with_open_group(registry, key, vendor_id, product_id, |group| {
         let mut result: Option<Vec<u8>> = None;
         let expected_len = group
             .last_sent
@@ -1825,7 +2043,7 @@ pub fn hid_get_feature_report(
         }
     });
     if let Err(error) = &result {
-        drop_group_if_disconnected(registry, vendor_id, product_id, error);
+        drop_group_if_disconnected(registry, key, vendor_id, product_id, error);
     }
     applog!("[hid] hid_get_feature_report done: {result:?}");
     result
@@ -1838,14 +2056,15 @@ pub fn hid_get_feature_report(
 /// `sendReport`/`receiveFeatureReport`.
 fn with_open_group<T>(
     registry: &HidRegistry,
-    vendor_id: u16,
-    product_id: u16,
+    key: &str,
+    _vendor_id: u16,
+    _product_id: u16,
     operation: impl FnOnce(&OpenGroup) -> Result<T, String>,
 ) -> Result<T, String> {
     let group = registry
         .0
         .lock()
-        .get(&(vendor_id, product_id))
+        .get(key)
         .cloned()
         .ok_or_else(|| "This HID interface is not open.".to_string())?;
     wake_readers(&group);
@@ -1976,33 +2195,37 @@ fn send_each(
 /// `queried_vendors` that is no longer present in the latest USB/HID
 /// enumeration, so a subsequent replug always opens fresh handles instead of
 /// hitting stale ones on the first read.
-pub fn hid_prune_disconnected(registry: &HidRegistry, queried_vendors: &[u16], present: &[(u16, u16)]) {
-    let missing: Vec<(u16, u16)> = {
+pub fn hid_prune_disconnected(registry: &HidRegistry, queried_vendors: &[u16], present_keys: &[String]) {
+    let missing: Vec<String> = {
         let map = registry.0.lock();
         map.keys()
-            .copied()
-            .filter(|&(vid, pid)| queried_vendors.contains(&vid) && !present.contains(&(vid, pid)))
+            .filter(|key| {
+                let vendor = u16::from_str_radix(key.split(':').next().unwrap_or(""), 16).ok();
+                vendor.is_some_and(|vid| queried_vendors.contains(&vid)) && !present_keys.contains(key)
+            })
+            .cloned()
             .collect()
     };
-    for (vid, pid) in missing {
-        drop_group(registry, vid, pid);
+    for key in missing {
+        drop_group(registry, &key);
     }
 }
 
-fn drop_group_if_disconnected(registry: &HidRegistry, vendor_id: u16, product_id: u16, error: &str) {
+fn drop_group_if_disconnected(registry: &HidRegistry, key: &str, vendor_id: u16, product_id: u16, error: &str) {
+    let _ = (vendor_id, product_id);
     let flagged = registry
         .0
         .lock()
-        .get(&(vendor_id, product_id))
+        .get(key)
         .is_some_and(|group| group.disconnected.load(Ordering::Relaxed));
     if flagged || is_disconnected_error(error) || is_wedged_io_error(error) {
-        drop_group(registry, vendor_id, product_id);
+        drop_group(registry, key);
     }
 }
 
-fn drop_group(registry: &HidRegistry, vendor_id: u16, product_id: u16) {
-    if let Some(group) = registry.0.lock().remove(&(vendor_id, product_id)) {
-        applog!("[hid] dropped the handles for {vendor_id:04x}:{product_id:04x}: they no longer work");
+fn drop_group(registry: &HidRegistry, key: &str) {
+    if let Some(group) = registry.0.lock().remove(key) {
+        applog!("[hid] dropped the handles for {key}: they no longer work");
         for split in &group.splits {
             split.stop.store(true, Ordering::Relaxed);
         }
@@ -2399,6 +2622,45 @@ mod tests {
         assert!(!feature_reports_declaring_only(glorious, 0x0033));
     }
 
+    #[test]
+    fn aula_f75_wired_routes_the_full_feature_report_to_interface_one() {
+        assert!(feature_reports_declaring_only(0x258a, 0x010c));
+
+        // Report descriptors captured from the wired F75, in USB interface order.
+        let boot = [
+            0x05, 0x01, 0x09, 0x06, 0xa1, 0x01, 0x05, 0x07, 0x19, 0xe0, 0x29, 0xe7, 0x15, 0x00,
+            0x25, 0x01, 0x95, 0x08, 0x75, 0x01, 0x81, 0x02, 0x95, 0x01, 0x75, 0x08, 0x81, 0x03,
+            0x95, 0x06, 0x75, 0x08, 0x15, 0x00, 0x26, 0xff, 0x00, 0x05, 0x07, 0x19, 0x00, 0x2a,
+            0xff, 0x00, 0x81, 0x00, 0x25, 0x01, 0x95, 0x05, 0x75, 0x01, 0x05, 0x08, 0x19, 0x01,
+            0x29, 0x05, 0x91, 0x02, 0x95, 0x01, 0x75, 0x03, 0x91, 0x03, 0xc0,
+        ];
+        let vendor = [
+            0x06, 0x01, 0x00, 0x09, 0x80, 0xa1, 0x01, 0x85, 0x01, 0x19, 0x81, 0x29, 0x83, 0x15,
+            0x00, 0x25, 0x01, 0x95, 0x03, 0x75, 0x01, 0x81, 0x02, 0x95, 0x01, 0x75, 0x05, 0x81,
+            0x01, 0xc0, 0x05, 0x0c, 0x09, 0x01, 0xa1, 0x01, 0x85, 0x02, 0x19, 0x00, 0x2a, 0xff,
+            0x02, 0x15, 0x00, 0x26, 0xff, 0x7f, 0x95, 0x01, 0x75, 0x10, 0x81, 0x00, 0xc0, 0x06,
+            0x00, 0xff, 0x09, 0x01, 0xa1, 0x01, 0x85, 0x03, 0x15, 0x00, 0x26, 0xff, 0x00, 0x09,
+            0x2f, 0x75, 0x08, 0x95, 0x03, 0x81, 0x02, 0xc0, 0x05, 0x01, 0x09, 0x06, 0xa1, 0x01,
+            0x85, 0x04, 0x05, 0x07, 0x19, 0x04, 0x29, 0x70, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01,
+            0x95, 0x78, 0x81, 0x02, 0xc0, 0x06, 0x00, 0xff, 0x09, 0x01, 0xa1, 0x01, 0x85, 0x05,
+            0x15, 0x00, 0x26, 0xff, 0x00, 0x19, 0x01, 0x29, 0x02, 0x75, 0x08, 0x95, 0x05, 0xb1,
+            0x02, 0xc0, 0x06, 0x00, 0xff, 0x09, 0x01, 0xa1, 0x01, 0x85, 0x06, 0x15, 0x00, 0x26,
+            0xff, 0x00, 0x75, 0x08, 0x95, 0x07, 0x09, 0x02, 0x81, 0x00, 0x15, 0x00, 0x26, 0xff,
+            0x00, 0x19, 0x01, 0x29, 0x02, 0x75, 0x08, 0x96, 0x07, 0x02, 0xb1, 0x02, 0xc0, 0x05,
+            0x01, 0x09, 0x02, 0xa1, 0x01, 0x85, 0x07, 0x09, 0x01, 0xa1, 0x00, 0x05, 0x09, 0x15,
+            0x00, 0x25, 0x01, 0x19, 0x01, 0x29, 0x05, 0x75, 0x01, 0x95, 0x05, 0x81, 0x02, 0x95,
+            0x03, 0x81, 0x01, 0x05, 0x01, 0x16, 0x00, 0x80, 0x26, 0xff, 0x7f, 0x09, 0x30, 0x09,
+            0x31, 0x75, 0x10, 0x95, 0x02, 0x81, 0x06, 0x15, 0x81, 0x25, 0x7f, 0x09, 0x38, 0x75,
+            0x08, 0x95, 0x01, 0x81, 0x06, 0x05, 0x0c, 0x0a, 0x38, 0x02, 0x95, 0x01, 0x81, 0x06,
+            0xc0, 0xc0,
+        ];
+        let boot = parse_report_descriptor(&boot).unwrap().1;
+        let vendor = parse_report_descriptor(&vendor).unwrap().1;
+        let declares = [boot.declares(0x06, true), vendor.declares(0x06, true)];
+        assert_eq!(declaring_only_splits(&declares), vec![1]);
+        assert_eq!(feature_read_len(&vendor, 0x06, 90), 520);
+    }
+
     /// Descriptor-based declaring-only routing applies to every Razer device
     /// (covering 0x0091, 0x007d, 0x0099, 0x00b4 and future models without a PID
     /// allowlist), while other vendors keep their existing routing.
@@ -2442,6 +2704,48 @@ mod tests {
         for path in ["", "/dev/sda", "/dev/hidraw0/../../etc", "IOService:/x", r"\\?\hid#vid_0bda", "/dev/hidraw999999"] {
             assert_eq!(linux_sysfs_descriptor(path), None, "{path}");
         }
+    }
+
+    /// Each composite function of a receiver gets its own family token, while
+    /// both collections of one HID interface share theirs.
+    #[test]
+    fn path_family_separates_receiver_composite_functions() {
+        let g705_col1 = r"\\?\HID#VID_046D&PID_C547&MI_02&Col01#8&160c9d34&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}";
+        let g705_col2 = r"\\?\HID#VID_046D&PID_C547&MI_02&Col02#8&160c9d34&0&0001#{4d1e55b2-f16f-11cf-88cb-001111000030}";
+        let pro_x_col1 = r"\\?\HID#VID_046D&PID_C547&MI_02&Col01#8&235a1e6b&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}";
+        let pro_x_col2 = r"\\?\HID#VID_046D&PID_C547&MI_02&Col02#8&235a1e6b&0&0001#{4d1e55b2-f16f-11cf-88cb-001111000030}";
+        assert_eq!(path_family(g705_col1).as_deref(), Some("8&160c9d34"));
+        assert_eq!(path_family(g705_col2).as_deref(), Some("8&160c9d34"));
+        assert_eq!(path_family(pro_x_col1).as_deref(), Some("8&235a1e6b"));
+        assert_eq!(path_family(pro_x_col2).as_deref(), Some("8&235a1e6b"));
+        assert_ne!(path_family(g705_col1), path_family(pro_x_col1));
+        assert_eq!(path_family("/dev/hidraw0"), None);
+        assert_eq!(path_family(""), None);
+    }
+
+    #[test]
+    fn family_keys_stay_bound_when_families_come_and_go() {
+        let (vendor, product) = (0x9991, 0x0001);
+        let key_of = |pairs: &[(String, String)], family: &str| {
+            pairs.iter().find(|(f, _)| f == family).map(|(_, k)| k.clone())
+        };
+        let one = bind_family_keys(vendor, product, &["fam_b".to_string()]);
+        assert_eq!(one, vec![("fam_b".into(), "9991:0001".into())]);
+        let two = bind_family_keys(vendor, product, &["fam_a".to_string(), "fam_b".to_string()]);
+        assert_eq!(key_of(&two, "fam_b").as_deref(), Some("9991:0001"));
+        assert_eq!(key_of(&two, "fam_a").as_deref(), Some("9991:0001#fam_a"));
+        let back = bind_family_keys(vendor, product, &["fam_a".to_string()]);
+        assert_eq!(key_of(&back, "fam_a").as_deref(), Some("9991:0001#fam_a"));
+    }
+
+    #[test]
+    fn live_split_state_clears_when_second_family_leaves() {
+        let (vendor, product) = (0x9992, 0x0002);
+        assert!(!is_currently_split(vendor, product));
+        record_live_family_count(vendor, product, 2);
+        assert!(is_currently_split(vendor, product));
+        record_live_family_count(vendor, product, 1);
+        assert!(!is_currently_split(vendor, product));
     }
 
     #[test]

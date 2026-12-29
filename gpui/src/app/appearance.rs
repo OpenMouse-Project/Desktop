@@ -158,6 +158,35 @@ impl AppView {
         cx.notify();
     }
 
+    /// Reload the active CSS theme from disk (`--apply-theme`); crossfade
+    /// only if the painted palette changed.
+    pub fn reload_custom_theme(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.settings.custom_theme.as_deref() else {
+            return;
+        };
+        // Cached path: filename may differ from the sanitized id (e.g. `My Theme.css`).
+        if let Some(slot) = self.installed_themes.iter().position(|t| t.theme.id == id) {
+            let Some(fresh) =
+                crate::marketplace::load_installed_entry_at(&self.installed_themes[slot].path)
+            else {
+                crate::logging::log(&format!(
+                    "[theme] --apply-theme: could not load active theme {id} (missing or invalid)"
+                ));
+                return;
+            };
+            self.installed_themes[slot] = fresh;
+        }
+        if self.marketplace_preview.is_some() {
+            cx.notify();
+            return;
+        }
+        let previous = cx.theme().colors;
+        self.repaint_theme(None, cx);
+        self.theme_seq += 1;
+        crate::theme::crossfade_colors(previous, cx.theme().colors, cx);
+        cx.notify();
+    }
+
     /// Temporarily preview a CSS theme without persisting it to settings.
     pub fn set_preview_theme(
         &mut self,

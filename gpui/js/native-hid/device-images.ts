@@ -54,10 +54,7 @@ const DEVICE_IMAGES: ReadonlyMap<string, string> = new Map([
   // Attack Shark R5 Ultra wired and wireless transports share the same shell.
   ["373e:0046", "attackshark-r5-ultra.png"],
   ["373e:0047", "attackshark-r5-ultra.png"],
-  // Attack Shark X11: wired (0xfa55) and the 2.4 GHz receiver (0xfa60) share
-  // the same shell. 0xfa61 is the R1, a different mouse.
   ["1d57:fa55", "attackshark-x11.png"],
-  ["1d57:fa60", "attackshark-x11.png"],
   // ATK A9 Plus 2.0+: wired (0x1263) and the shared NearLink Nano receiver
   // (0x1216) are the same mouse. The plain A9 Plus is a different shell.
   ["373b:1263", "atk-a9-plus-2-0.png"],
@@ -400,9 +397,11 @@ function resolveDeviceImageFilename(key: string | null | undefined, displayName:
   if (/\bg303\b/i.test(displayName)) return "logitech-g303.png";
   if (/\bg402\b/i.test(displayName)) return "logitech-g402.png";
   if (/\bg403\b/i.test(displayName)) return "logitech-g403.png";
+  if (/\bg705\b/i.test(displayName)) return "logitech-g705.png";
   if (/\bg903\b/i.test(displayName)) return "logitech-g903.png";
   if (/\bg30[45]\b/i.test(displayName)) return "logitech-g305.png";
   if (/\bg309\b/i.test(displayName)) return "logitech-g309.png";
+  if (/\bpro\s*x\s*tkl\b/i.test(displayName)) return "logitech-pro-x-tkl.png";
   if (/\bg\s*pro\s*2\b/i.test(displayName)) return "logitech-g-pro-2.png";
   if (/\bg\s*pro\b/i.test(displayName)) return "logitech-g-pro.png";
   if (/\bmx\s*anywhere\s*3\b/i.test(displayName)) return "logitech-mx-anywhere-3.png";

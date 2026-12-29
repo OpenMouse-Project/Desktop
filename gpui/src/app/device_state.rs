@@ -86,6 +86,21 @@ impl Staged {
     pub(super) fn is_empty(&self) -> bool {
         *self == Staged::default()
     }
+
+    pub(super) fn clear_written(&mut self, done: &Staged) {
+        if (self.dpi, self.dpi_y) == (done.dpi, done.dpi_y) {
+            (self.dpi, self.dpi_y) = (None, None);
+        }
+        if self.polling == done.polling {
+            self.polling = None;
+        }
+        if self.lod == done.lod {
+            self.lod = None;
+        }
+        if self.surface == done.surface {
+            self.surface = None;
+        }
+    }
 }
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
@@ -152,7 +167,42 @@ pub(super) struct Tile {
     pub(super) display_brand: String,
     pub(super) art: Option<LoadedArt>,
     pub(super) stock_art: Option<std::path::PathBuf>,
+    pub(super) side_art: Option<std::path::PathBuf>,
     pub(super) status: TileStatus,
+}
+
+impl Tile {
+    pub(super) fn keyboard_features(&self) -> KeyboardFeatures {
+        match &self.status {
+            TileStatus::Connected(r) if self.keyboard => r.keyboard,
+            _ => Default::default(),
+        }
+    }
+
+    pub(super) fn tabs(&self, game_profile: bool) -> Vec<DeviceTab> {
+        let features = self.keyboard_features();
+        let read = match &self.status {
+            TileStatus::Connected(r) => Some(r),
+            _ => None,
+        };
+        let has = |test: fn(&DeviceReadout) -> bool| read.is_some_and(test);
+        let lighting = has(|r| r.tabs.lighting.is_some() || !r.tabs.keyboard_lighting.is_empty());
+        [
+            (DeviceTab::Overview, !game_profile),
+            (DeviceTab::Performance, !self.keyboard),
+            (DeviceTab::Actuation, features.actuation),
+            (DeviceTab::Keys, features.remap),
+            (DeviceTab::Lighting, features.lighting),
+            (DeviceTab::Buttons, has(|r| !r.tabs.buttons.is_empty() || r.onboard_profiles || r.tabs.macros.is_some())),
+            (DeviceTab::Lighting, lighting && !features.lighting),
+            (DeviceTab::Receiver, has(|r| !r.tabs.receiver.is_empty())),
+            (DeviceTab::Advanced, has(|r| !r.tabs.advanced.is_empty())),
+            (DeviceTab::Profiles, has(|r| r.onboard_profiles) && !game_profile),
+        ]
+        .into_iter()
+        .filter_map(|(tab, shown)| shown.then_some(tab))
+        .collect()
+    }
 }
 
 #[derive(Clone)]
@@ -210,6 +260,8 @@ pub(super) struct DeviceReadout {
     pub(super) battery: Option<f64>,
     pub(super) charging: bool,
     pub(super) full: bool,
+    pub(super) level_due: bool,
+    pub(super) charge_heard: Option<std::time::Instant>,
     pub(super) dpi: Option<f64>,
     pub(super) polling_hz: Option<f64>,
     pub(super) connection: Option<String>,
@@ -227,6 +279,23 @@ pub(super) struct DeviceReadout {
 }
 
 impl DeviceReadout {
+    pub(super) fn keep_newer_charge(&mut self, shown: &Self, read_since: std::time::Instant) {
+        if shown.charge_heard.is_some_and(|heard| heard >= read_since) {
+            (self.charging, self.full, self.level_due, self.charge_heard) = (shown.charging, shown.full, shown.level_due, shown.charge_heard);
+            if !shown.level_due {
+                self.battery = shown.battery;
+            }
+        }
+    }
+
+    pub(super) fn is_low(&self, threshold: u8) -> bool {
+        !self.charging && !self.level_due && self.battery.is_some_and(|level| level.round() <= f64::from(threshold))
+    }
+
+    pub(super) fn is_full(&self, latest: Option<f64>) -> bool {
+        self.full || self.charging && !self.level_due && latest.is_some_and(|level| level >= 99.5)
+    }
+
     pub(super) fn status_banner_text(&self) -> Option<String> {
         if let Some(note) = self.status_note.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             return Some(crate::i18n::lookup(note).map(str::to_string).unwrap_or_else(|| note.to_string()));
@@ -296,6 +365,8 @@ impl DeviceReadout {
             battery: num("batteryPercent"),
             charging: battery_state.starts_with("Charging") || battery_state == "Almost full",
             full: battery_state == "Full",
+            level_due: false,
+            charge_heard: None,
             dpi: num("dpi"),
             polling_hz: num("pollingRateHz"),
             connection: s.get("connectionType").and_then(|v| v.as_str()).map(str::to_string),
@@ -327,11 +398,47 @@ impl DeviceReadout {
 }
 
 #[cfg(test)]
+impl Tile {
+    pub(super) fn test_mouse(key: &str, lighting: Option<crate::hid::LightingSpec>) -> Self {
+        let mut read = DeviceReadout::from_status(&serde_json::json!({}), None, Default::default());
+        read.tabs.lighting = lighting;
+        Self {
+            keyboard: false,
+            key: key.into(),
+            name: String::new(),
+            default_name: String::new(),
+            brand: "Logitech".into(),
+            display_brand: "Logitech".into(),
+            art: None,
+            stock_art: None,
+            side_art: None,
+            status: TileStatus::Connected(read),
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::DeviceReadout;
 
     fn readout(state: &str) -> DeviceReadout {
         DeviceReadout::from_status(&serde_json::json!({ "batteryState": state }), None, Default::default())
+    }
+
+    #[test]
+    fn readout_maps_keyboard_battery_fields() {
+        let r = DeviceReadout::from_status(
+            &serde_json::json!({
+                "batteryPercent": 2,
+                "batteryState": "Discharging",
+                "firmware": ["Firmware: 1.2.3"],
+            }),
+            None,
+            Default::default(),
+        );
+        assert_eq!(r.battery, Some(2.0));
+        assert!(!r.charging && !r.full);
+        assert_eq!(r.firmware, vec!["Firmware: 1.2.3".to_string()]);
     }
 
     #[test]

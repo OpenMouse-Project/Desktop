@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { viaWantedCode } from "./keyboard-via";
+import { placeRotated, viaWantedCode } from "./keyboard-via";
 
 const via = { protocolVersion: 12, layerCount: 4 };
 
@@ -36,4 +36,15 @@ test("keycodes the keyboard cannot use are refused", () => {
   assert.throws(() => viaWantedCode({ code: 4, hold: { layer: 4 } }, via), /doesn't have that layer/);
   assert.throws(() => viaWantedCode({ code: 0x5101, hold: { layer: 1 } }, via), /Only ordinary keys/);
   assert.throws(() => viaWantedCode({ code: 1, hold: { layer: 1 } }, via), /Only ordinary keys/);
+});
+
+test("a rotated key is placed where its rotated centre lands", () => {
+  const near = (key: Parameters<typeof placeRotated>[0], x: number, y: number) => {
+    const placed = placeRotated(key);
+    assert.ok(Math.abs(placed.x - x) < 1e-9 && Math.abs(placed.y - y) < 1e-9, `${placed.x},${placed.y}`);
+  };
+  near({ x: 3, y: 2, w: 1.5, h: 1, r: 0, rx: 9, ry: 9 }, 3, 2);
+  near({ x: 2, y: 0, w: 1, h: 1, r: 90, rx: 0, ry: 0 }, -1, 2);
+  near({ x: 2, y: 0, w: 1, h: 1, r: -90, rx: 0, ry: 0 }, 0, -3);
+  near({ x: 1, y: 1, w: 2, h: 1, r: 10, rx: 2, ry: 1.5 }, 1, 1);
 });

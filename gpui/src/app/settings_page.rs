@@ -1195,6 +1195,7 @@ impl AppView {
                 div()
                     .w_full()
                     .max_w(px(860.))
+                    .mx_auto()
                     .p_6()
                     .flex()
                     .flex_col()

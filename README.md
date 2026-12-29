@@ -45,6 +45,8 @@ Built with [GPUI](https://www.gpui.rs/) and Rust on top of [`@openmouse/protocol
 Download and run the installer from the latest release:
 - **[OpenMouseDesktopSetup.exe](https://github.com/OpenMouse-Project/Desktop/releases/latest/download/OpenMouseDesktopSetup.exe)** (x86_64)
 
+See the [Code signing policy](#code-signing-policy) for how Windows binaries are signed.
+
 ### macOS
 Download the disk image and drag **OpenMouse.app** to Applications:
 - **[OpenMouse.dmg](https://github.com/OpenMouse-Project/Desktop/releases/latest/download/OpenMouse.dmg)** (Apple Silicon / arm64)
@@ -52,7 +54,7 @@ Download the disk image and drag **OpenMouse.app** to Applications:
 ### Linux
 `x86_64` portable build (compiled on Ubuntu 22.04 / `glibc 2.35`, compatible with Ubuntu 22.04+, Debian 12+, Fedora, Arch/CachyOS, and openSUSE).
 
-Run the interactive CLI installer - it detects your distro (`pacman`, `apt`, `dnf`, `zypper`), installs missing runtime libraries, verifies the SHA-256 checksum, sets up the mouse-only `udev` rule so no root is needed at runtime, and adds an app-menu launcher:
+Run the interactive CLI installer - it detects your distro (`pacman`, `apt`, `dnf`, `zypper`), installs missing runtime libraries, verifies the SHA-256 checksum, sets up the `udev` rules so mice and keyboards are accessible without root at runtime, and adds an app-menu launcher:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/OpenMouse-Project/Desktop/main/install-linux.sh | bash
@@ -163,7 +165,7 @@ The AULA HERO 68 XS uses the same keyboard controls over its 8K receiver and ove
 - [x] Verify its SHA-256 before running it
 - [x] Close the app, install and relaunch (Windows + macOS automatic `.app` swap)
 - [x] Handle failed or interrupted updates
-- [ ] Code-sign the Windows build
+- [x] Code-sign the Windows build
 - [ ] Sign and notarize macOS `.dmg` builds (currently ad-hoc signed)
 - [x] Fix "View release" on macOS
 - [x] Add an automatic updates setting
@@ -201,6 +203,17 @@ The AULA HERO 68 XS uses the same keyboard controls over its 8K receiver and ove
 - [x] Automatic in-app self-updates on Linux (extracts verified tarball, atomically swaps the binary, and relaunches)
 
 </details>
+
+---
+
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+
+- Committers and reviewers: [@snekxs](https://github.com/snekxs)
+- Approvers: [@snekxs](https://github.com/snekxs)
+
+This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it.
 
 ---
 

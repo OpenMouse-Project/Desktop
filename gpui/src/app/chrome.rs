@@ -285,7 +285,7 @@ impl AppView {
                     // Choosing the page you are on goes back to its top level.
                     match page {
                         Page::Overview => {
-                            this.devices.open = None;
+                            this.close_device();
                             this.goxlr_device = None;
                         }
                         Page::UsbMap => this.ensure_usb_topology(cx),

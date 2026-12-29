@@ -36,7 +36,7 @@ pub fn write(path: &std::path::Path) {
             .into_iter()
             .map(|candidate| Entry {
                 name: candidate.info.product_string,
-                brand: candidate.brands.into_iter().next().unwrap_or_default(),
+                brand: candidate.display_brand.or_else(|| candidate.brands.into_iter().next()).unwrap_or_default(),
             })
             .collect(),
         _ => Vec::new(),

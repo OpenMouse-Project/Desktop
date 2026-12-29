@@ -142,8 +142,10 @@ impl AppView {
 
     pub(super) fn button_macro_spec(&self, r: &DeviceReadout) -> Option<MacroPanel> {
         let spec = r.tabs.macros.as_ref().filter(|m| m.inline)?;
-        let spec = if self.editing_profile().is_some() {
-            for_game_profile(spec)?
+        let spec = if let Some((_, device)) = self.editing_profile() {
+            let game = for_game_profile(spec)?;
+            let rows = self.running_onboard().map(|p| p.button_assignments.len()).filter(|_| r.onboard_profiles_writable && !self.runs_from_software(&device));
+            with_stored_rows(game, rows)
         } else if r.mode.as_deref() == Some("Host") && !spec.takeover {
             MacroPanel { note: "Plays while OpenMouse is running.".into(), ..for_game_profile(spec)? }
         } else {
@@ -300,10 +302,39 @@ impl AppView {
         self.takeover_put(control, saved, cx);
     }
 
-    fn takeover_put(&mut self, control: i64, saved: Option<TakeoverMacro>, cx: &mut Context<Self>) {
-        let Ok(control) = u16::try_from(control) else { return };
+    fn full_for_macro(&self, game: &str, device: &str, control: u16) -> Option<usize> {
+        use crate::macro_runner::{needs_key, triggers};
+        let buttons = self.stored_buttons(device);
+        let mut profile = self.profile_for(game, device).unwrap_or_default();
+        let mut controls: Vec<u16> = profile.button_macros.keys().copied().collect();
+        if game == HOST_PROFILE || controls.contains(&control) {
+            return None;
+        }
+        controls.push(control);
+        let rows: Vec<usize> = controls.iter().filter_map(|c| buttons.stored_row(*c)).collect();
+        super::profile_ui::drop_covered_buttons(&mut profile, &rows);
+        let running = self.running_onboard().filter(|_| self.devices.onboard_key.as_deref() == Some(device));
+        let kept = running.into_iter().flat_map(|p| p.button_assignments.iter().enumerate()).filter(|(row, _)| !rows.contains(row));
+        let shifted = running.into_iter().flat_map(|p| &p.g_shift_assignments);
+        let in_use = kept
+            .map(|(_, a)| a)
+            .chain(shifted)
+            .filter_map(|a| triggers::key_in(a.get("raw")?))
+            .chain(profile.controls.values().filter_map(|v| triggers::key_in_command(v.as_str()?)))
+            .collect();
+        let room = triggers::game_room(&self.holder(device), &in_use);
+        (controls.iter().any(|c| needs_key(*c)) && rows.len() > room).then_some(room)
+    }
+
+    fn takeover_put(&mut self, control: i64, saved: Option<TakeoverMacro>, cx: &mut Context<Self>) -> bool {
+        let Ok(control) = u16::try_from(control) else { return false };
         let removed = saved.is_none();
         if let Some((game, device)) = self.macro_profile() {
+            if let Some(room) = self.full_for_macro(&game, &device, control).filter(|_| !removed) {
+                self.macros.error = Some(no_room(room));
+                cx.notify();
+                return false;
+            }
             self.edit_profile(&game, &device, |p| match saved {
                 Some(m) => drop(p.button_macros.insert(control, m)),
                 None => drop(p.button_macros.remove(&control)),
@@ -312,14 +343,15 @@ impl AppView {
             if game == HOST_PROFILE && in_host {
                 self.remember_host(&device, "mode", &json!("Host"));
             }
-            self.sync_game_macros(cx);
+            self.sync_running_profiles(cx);
         } else {
-            let Some(key) = self.devices.open.clone() else { return };
+            let Some(key) = self.devices.open.clone() else { return false };
             crate::macro_runner::global(&self.hid_service()).set_device_macro(&key, control, saved);
         }
         self.macros.error = None;
         self.show_toast(if removed { "Macro removed." } else { "Macro saved." }, false, cx);
         cx.notify();
+        true
     }
 
     fn place(&self, spec: &MacroPanel, target: i64) -> Option<String> {
@@ -390,18 +422,16 @@ impl AppView {
         let Some(body) = self.library().get(id).map(|m| m.body.clone()) else { return };
         let Some(place) = self.place(spec, target) else { return };
         if spec.takeover {
-            self.takeover_put(target, Some(body), cx);
-            self.library().set_used(&place, Some(id));
+            if self.takeover_put(target, Some(body), cx) {
+                self.library().set_used(&place, Some(id));
+            }
         } else {
             use crate::macro_runner::triggers;
             let Some(device) = self.devices.open.clone().filter(|_| !self.macros.busy) else { return };
             let Some(sector) = self.running_onboard().map(|p| p.sector) else { return };
             let (body, toggle) = if body.mode == Mode::Toggle {
                 let Some(key) = triggers::toggle_key(&place) else {
-                    self.macros.error = Some(crate::i18n::tf(
-                        "All {n} toggle keys are in use. Remove a Toggle macro from another button first.",
-                        &[("n", &triggers::KEYS.to_string())],
-                    ));
+                    self.macros.error = Some(crate::i18n::tf(KEYS_IN_USE, &[("n", &triggers::KEYS.to_string())]));
                     cx.notify();
                     return;
                 };
@@ -804,6 +834,20 @@ impl AppView {
                     })),
             );
         }
+        #[cfg(target_os = "windows")]
+        if spec.takeover && spec.modifiers {
+            let spec = spec.clone();
+            card = card.child(h_flex().child(self.chip(
+                "macro-add-win-tab".to_string(),
+                "+ Win + Tab".to_string(),
+                false,
+                cx,
+                move |this, cx| {
+                    this.macros.record("Tab", &["Win"], &spec);
+                    cx.notify();
+                },
+            )));
+        }
         if spec.mouse {
             let mut clicks = h_flex().gap_1().flex_wrap();
             for name in ["Left", "Right", "Middle", "Back", "Forward"] {
@@ -1029,8 +1073,18 @@ fn split_place(place: &str) -> Option<(Option<&str>, &str, u16)> {
     device.contains(':').then_some((game, device, control.parse().ok()?))
 }
 
+const KEYS_IN_USE: &str = "All {n} toggle keys are in use. Remove a Toggle macro from another button first.";
+const MOST_GAME_MACROS: &str = "Games can use macros on {n} buttons at a time. Remove one from another button first.";
+
+pub(super) fn no_room(buttons: usize) -> String {
+    match buttons {
+        0 => crate::i18n::tf(KEYS_IN_USE, &[("n", &crate::macro_runner::triggers::KEYS.to_string())]),
+        n => crate::i18n::tf(MOST_GAME_MACROS, &[("n", &n.to_string())]),
+    }
+}
+
 fn trigger_macro(key: u8) -> TakeoverMacro {
-    let name = format!("F{}", key - 0x68 + 13);
+    let name = crate::macro_runner::triggers::key_name(key);
     let steps = vec![Step { key: name.clone(), down: true, delay: 0 }, Step { key: name, down: false, delay: 20 }];
     TakeoverMacro { steps, mode: Mode::Once, hold: vec![], release: vec![] }
 }
@@ -1062,11 +1116,7 @@ fn modes(spec: &MacroPanel) -> &'static [(Mode, &'static str)] {
 
 pub(super) fn row_target(spec: &MacroPanel, row: usize) -> Option<i64> {
     let target = if spec.takeover {
-        match row {
-            3 => 0x08,
-            4 => 0x10,
-            _ => return None,
-        }
+        1i64 << u32::try_from(row).ok().filter(|row| (2..16).contains(row))?
     } else {
         i64::try_from(row).ok()?
     };
@@ -1107,6 +1157,14 @@ pub(super) fn for_game_profile(spec: &MacroPanel) -> Option<MacroPanel> {
     })
 }
 
+fn with_stored_rows(mut game: MacroPanel, rows: Option<usize>) -> MacroPanel {
+    let on_profile = game.buttons.iter().any(|b| b.value == i64::from(crate::macro_runner::HOST_BUTTONS[0]));
+    if let Some(rows) = rows.filter(|_| on_profile) {
+        game.buttons = (2..rows.min(16)).map(|row| crate::hid::MacroChoice { value: 1 << row, label: String::new() }).collect();
+    }
+    game
+}
+
 #[cfg(test)]
 mod tests {
     use super::{control_target, for_game_profile, modes, row_label, row_target, typed_delay, MacroEditor, MacroPanel, Mode};
@@ -1144,6 +1202,7 @@ mod tests {
             display_brand: "Logitech".into(),
             art: None,
             stock_art: None,
+            side_art: None,
             status: super::TileStatus::Connected(super::DeviceReadout::from_status(&status, None, Default::default())),
         }];
         view.devices.open = Some("046d:c54f".into());
@@ -1278,6 +1337,73 @@ mod tests {
         assert_eq!(row_target(&onboard, 1), None);
         assert_eq!(row_target(&onboard, 3), Some(3));
         assert_eq!(control_target(&onboard, 3), None);
+    }
+
+    #[test]
+    fn every_stored_button_but_left_and_right_takes_a_game_macro() {
+        let mut view = onboard_view(1, &["Left click"; 11]);
+        let super::TileStatus::Connected(r) = &mut view.devices.tiles[0].status else { unreachable!() };
+        r.tabs.macros = serde_json::from_value(super::json!({
+            "slots": [], "buttons": [{ "value": 2, "label": "Button 3" }], "maxSteps": 10, "modifiers": true, "mouse": false, "readable": false, "warning": null,
+            "note": "Stored on the mouse.", "takeover": false, "inline": true, "gameButtons": [{ "value": 8, "label": "Back" }, { "value": 16, "label": "Forward" }],
+        }))
+        .ok();
+        r.onboard_profiles_writable = true;
+        let offered = |view: &super::AppView| -> Vec<usize> {
+            let super::TileStatus::Connected(r) = &view.devices.tiles[0].status else { unreachable!() };
+            let spec = view.button_macro_spec(r).unwrap();
+            assert!(spec.takeover);
+            (0..20).filter(|row| row_target(&spec, *row) == Some(1 << row)).collect()
+        };
+        view.page = super::Page::Games;
+        view.profile_editor = Some("steam-1".into());
+        assert_eq!(offered(&view), (2..11).collect::<Vec<_>>());
+        let set = |view: &mut super::AppView, mode: &str, writable: bool| {
+            let super::TileStatus::Connected(r) = &mut view.devices.tiles[0].status else { unreachable!() };
+            (r.mode, r.onboard_profiles_writable) = (Some(mode.into()), writable);
+        };
+        set(&mut view, "Host", true);
+        assert_eq!(offered(&view), [3, 4]);
+        set(&mut view, "Onboard", true);
+        assert_eq!(offered(&view), (2..11).collect::<Vec<_>>());
+        set(&mut view, "Onboard", false);
+        assert_eq!(offered(&view), [3, 4]);
+    }
+
+    fn one_more_game_macro(set: impl FnOnce(&mut crate::profiles::GameProfile, &mut crate::hid::OnboardProfile, usize, u8)) -> (usize, Option<usize>) {
+        use crate::macro_runner::triggers::game_room;
+        let mouse = "046d:c54f";
+        let room = game_room(mouse, &Default::default());
+        let key = (0x68..0x74).find(|key| game_room(mouse, &[*key].into()) < room).unwrap();
+        let last = 1 + room;
+        let mut view = onboard_view(1, &["Left click"; 16]);
+        let mut profile = crate::profiles::GameProfile { button_macros: (2..last).map(|row| (1 << row, Default::default())).collect(), ..Default::default() };
+        set(&mut profile, &mut view.devices.onboard.as_mut().unwrap().profiles[0], last, key);
+        view.profiles.set("steam-1", mouse, profile, false);
+        (room, view.full_for_macro("steam-1", mouse, 1 << last))
+    }
+
+    #[test]
+    fn a_command_the_new_macro_replaces_takes_no_spare_key() {
+        let command = |row: usize, key: u8| (format!("logi.button.primary.{row}"), super::json!(format!("Keyboard: {}", crate::macro_runner::triggers::key_name(key))));
+        assert_eq!(one_more_game_macro(|_, _, _, _| {}).1, None);
+        assert_eq!(one_more_game_macro(|profile, _, last, key| profile.controls.extend([command(last, key)])).1, None);
+        let (room, full) = one_more_game_macro(|profile, _, last, key| profile.controls.extend([command(last + 1, key)]));
+        assert_eq!(full, Some(room - 1));
+    }
+
+    #[test]
+    fn a_spare_key_on_the_g_shift_layer_leaves_one_macro_less() {
+        let (room, full) = one_more_game_macro(|_, mouse, _, key| mouse.g_shift_assignments = vec![super::json!({ "raw": [0x80, 2, 0, key] })]);
+        assert_eq!(full, Some(room - 1));
+    }
+
+    #[test]
+    fn a_mouse_with_take_over_buttons_keeps_them_in_a_game() {
+        let mut mx = spec(true);
+        mx.game_buttons = choices(&[0xc3]);
+        let game = super::with_stored_rows(for_game_profile(&mx).unwrap(), Some(11));
+        assert_eq!(game.buttons.iter().map(|b| b.value).collect::<Vec<_>>(), [0xc3]);
     }
 
     #[test]
