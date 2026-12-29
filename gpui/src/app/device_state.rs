@@ -258,6 +258,7 @@ pub(super) struct DeviceReadout {
     pub(super) lod_options: Vec<String>,
     pub(super) surface: Option<String>,
     pub(super) battery: Option<f64>,
+    pub(super) awaits_battery: bool,
     pub(super) charging: bool,
     pub(super) full: bool,
     pub(super) level_due: bool,
@@ -286,6 +287,10 @@ impl DeviceReadout {
                 self.battery = shown.battery;
             }
         }
+    }
+
+    pub(super) fn reads_battery(&self) -> bool {
+        self.battery.is_some() || self.awaits_battery
     }
 
     pub(super) fn is_low(&self, threshold: u8) -> bool {
@@ -363,6 +368,7 @@ impl DeviceReadout {
             lod_options: strings("supportedLiftOffDistances"),
             surface: s.get("gamingSurfaceMode").and_then(|v| v.as_str()).map(str::to_string),
             battery: num("batteryPercent"),
+            awaits_battery: s.get("awaitsBattery").and_then(|v| v.as_bool()).unwrap_or(false),
             charging: battery_state.starts_with("Charging") || battery_state == "Almost full",
             full: battery_state == "Full",
             level_due: false,

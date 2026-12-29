@@ -18,7 +18,7 @@
 import type { MouseStatus } from "@openmouse/protocol/drivers/mouse-types";
 import { allKnownVendorIds, candidatesForDevice, createCandidateClient, displayBrand, pruneRetainedClients, type SupportedClient } from "./brands";
 import { listHidInterfaces, type HidInterfaceInfo } from "./tauri-hid-device";
-import { withHidOpenLock } from "./hid-open-lock";
+import { withHidOpenLock, withHidOpenLockRetrying } from "./hid-open-lock";
 import { silentKeychronReceiverError } from "./keychron-receiver";
 
 // `open()` never touches the wire (see TauriHidDevice.open()/LogitechHidppClient.open())
@@ -70,6 +70,18 @@ export function readsX11Configuration(info: HidInterfaceInfo, client: SupportedC
   const family = (client as unknown as { family?: unknown }).family;
   if (typeof family === "string") return family === "1d57-x11";
   return client.constructor.name === "AttackSharkHidClient";
+}
+
+export function awaitsBattery(client: SupportedClient, status: MouseStatus): boolean {
+  if (client.constructor.name !== "AttackSharkHidClient" || status.batteryPercent !== null) return false;
+  const { family, receiverModel, sharkModel, unknownModelHeard } = client as unknown as {
+    family?: string;
+    unknownModelHeard?: boolean;
+    receiverModel?: { battery?: string };
+    sharkModel?: string | null;
+  };
+  return family === "1d57-x11" && status.connectionType === "Wireless" && !unknownModelHeard
+    && (!receiverModel || receiverModel.battery !== undefined || sharkModel === "X3");
 }
 
 export interface CandidateInterface {
@@ -169,7 +181,9 @@ export interface ConnectOptions {
 }
 
 export async function connectToInterface(info: HidInterfaceInfo, options?: ConnectOptions): Promise<ConnectedDevice> {
-  return withHidOpenLock(info.key, () => connectToInterfaceLocked(info, options?.configuration ?? true));
+  const configuration = options?.configuration ?? true;
+  const lock = configuration ? withHidOpenLockRetrying : withHidOpenLock;
+  return lock(info.key, () => connectToInterfaceLocked(info, configuration));
 }
 
 /**
@@ -246,6 +260,7 @@ async function connectToInterfaceLocked(info: HidInterfaceInfo, configuration: b
       const silentReceiver = silentKeychronReceiverError(info, status);
       if (silentReceiver) throw new Error(silentReceiver);
       if (candidate.brand !== "Logitech") Object.assign(status, { dpiOptions: dpiOptionsOf(client) });
+      if (awaitsBattery(client, status)) Object.assign(status, { awaitsBattery: true });
       await client.close().catch(() => undefined);
       return { key: info.key, brand: candidate.brand, status, driver: name };
     } catch (error) {
