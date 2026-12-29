@@ -115,7 +115,8 @@ export function commandFor(action: string, raw: readonly number[]): string {
     // Right-hand modifiers (0x10-0x80) have no name here; showing the key
     // without them would be wrong, and saving it back would drop them.
     if ((!name && !alone) || ((raw[2] ?? 0) & 0xf0) !== 0) return "Custom";
-    const held = Object.entries(MODIFIER_BITS).filter(([, bit]) => ((raw[2] ?? 0) & bit) !== 0).map(([mod]) => mod);
+    // Canonical left-hand names only: Meta is an input alias for Win.
+    const held = ["Ctrl", "Shift", "Alt", "Win"].filter((mod) => ((raw[2] ?? 0) & (MODIFIER_BITS[mod] ?? 0)) !== 0);
     return KEY + (alone ? held : [...held, name]).join("+");
   }
   if (raw[0] === 0x80 && raw[1] === 0x03) return `${MEDIA}${((raw[2] ?? 0) << 8) | (raw[3] ?? 0)}`;
