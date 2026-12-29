@@ -263,7 +263,12 @@ export function createCandidateClient(
   const existing = retainedClients.get(cacheKey);
   if (existing && existing.connectionToken === token) return existing.client;
   if (existing) retainedClients.delete(cacheKey);
-  const client = candidate.create(new TauriHidDevice(info, candidate.preferredCollection));
+  const device = new TauriHidDevice(info, candidate.preferredCollection);
+  const client = candidate.create(device);
+  // Only narrow input for drivers whose report formats we know. In particular
+  // other clients on the same physical receiver keep their own subscriptions.
+  if (client && candidate.brand === "Logitech" && "onDpiStageChange" in client) device.inputProtocol = "hidpp";
+  if (client && candidate.brand === "Razer" && "onDpiChange" in client) device.inputProtocol = "razer-dpi";
   if (client && RETAINED_DRIVER_NAMES.has(client.constructor.name)) {
     retainedClients.set(cacheKey, { interfaceKey: info.key, connectionToken: token, client });
   }

@@ -1,47 +1,92 @@
-// DPI changes a mouse makes on its own (its DPI button), for the on-screen toast.
-// The driver that just read a mouse stays subscribed instead of closing; only
-// drivers that can report them qualify: onDpiChange hands the DPI itself
-// (Razer), onDpiStageChange only the stage (Logitech in onboard mode), so that
-// one costs a DPI read per press, under the device lock. Idle, it sends nothing.
-
-import { withHidOpenLock } from "./native-hid/hid-open-lock";
+// Razer reports the actual DPI. Logitech in onboard mode reports a stage,
+// then needs a sensor read under the same lock as a configuration change.
+import { withHidOpenLockRetrying } from "./native-hid/hid-open-lock";
 
 export type DpiChange = { key: string; stage: number | null; dpi: number | null };
 
-const watching = new Map<string, () => Promise<void>>();
+interface DpiClient {
+  close(): Promise<void>;
+  onDpiChange?(listener: (dpi: number) => void): () => void;
+  onDpiStageChange?(listener: (stage: number) => void): () => void;
+  readCurrentDpi?(): Promise<number>;
+}
+
+type Connection = { token: string; stop?: () => void };
+const connections = new Map<string, Connection>();
+const MAX_PENDING = 16;
 const pending: DpiChange[] = [];
 let wake: (() => void) | null = null;
 
 function push(change: DpiChange): void {
   pending.push(change);
-  if (pending.length > 16) pending.shift();
+  if (pending.length > MAX_PENDING) pending.shift();
   wake?.();
 }
 
-/** Keeps `client` listening for `key` when it can report DPI changes, replacing the
- * previous one for that key. False when it cannot: the caller closes it as usual. */
-export function watchDpi(key: string, client: any, stages: readonly number[] | undefined): boolean {
-  let unsubscribe: () => void;
-  if (typeof client?.onDpiChange === "function") {
-    unsubscribe = client.onDpiChange((dpi: number) => push({ key, stage: null, dpi }));
-  } else if (typeof client?.onDpiStageChange === "function") {
-    unsubscribe = client.onDpiStageChange(async (stage: number) => {
-      // The event names only the stage, so ask the mouse for the DPI itself.
-      const dpi = typeof client.readCurrentDpi === "function"
-        ? await withHidOpenLock<number>(key, () => client.readCurrentDpi()).catch(() => null)
-        : stages?.[stage] ?? null;
-      push({ key, stage, dpi });
-    });
-  } else {
-    return false;
+/** A key can survive a physical reconnect. Invalidate both installed watchers
+ * and scans still waiting for their status read on the old connection. */
+export function syncDpiConnections(tokens: ReadonlyMap<string, string>): void {
+  for (const [key, connection] of connections) {
+    if (tokens.get(key) !== connection.token) {
+      connections.delete(key);
+      connection.stop?.();
+    }
   }
-  const previous = watching.get(key);
-  watching.set(key, async () => {
-    unsubscribe();
-    await client.close().catch(() => undefined);
-  });
-  void previous?.();
-  return true;
+  for (const [key, token] of tokens) {
+    if (!connections.has(key)) connections.set(key, { token });
+  }
+}
+
+/** Capture the connection before scanning. The caller closes clients we decline. */
+export function dpiWatcherFor(key: string, token: string) {
+  const connection = connections.get(key);
+  return (client: DpiClient, stages?: readonly number[]): boolean => {
+    if (!connection || connection.token !== token || connections.get(key) !== connection) return false;
+    connection.stop?.();
+    connection.stop = undefined;
+    let active = true;
+    let unsubscribe: () => void;
+    if (typeof client.onDpiChange === "function") {
+      unsubscribe = client.onDpiChange((dpi) => {
+        if (active) push({ key, stage: null, dpi });
+      });
+    } else if (typeof client.onDpiStageChange === "function") {
+      // Keep rapid presses ordered per mouse, bounding work while the device is busy.
+      const queued: number[] = [];
+      const read = client.readCurrentDpi?.bind(client);
+      let reading = false;
+      async function drain() {
+        reading = true;
+        while (active && queued.length) {
+          const stage = queued.shift()!;
+          const dpi = read
+            ? await withHidOpenLockRetrying(key, async () => active ? read() : null, {
+                intervalMs: 50, timeoutMs: 500,
+              }).catch(() => null)
+            : stages?.[stage] ?? null;
+          if (active) push({ key, stage, dpi });
+        }
+        reading = false;
+      }
+      unsubscribe = client.onDpiStageChange((stage) => {
+        if (!active) return;
+        queued.push(stage);
+        if (queued.length > MAX_PENDING) queued.shift();
+        if (!reading) void drain();
+      });
+    } else {
+      return false;
+    }
+    connection.stop = () => {
+      active = false;
+      unsubscribe();
+      for (let i = pending.length - 1; i >= 0; i--) {
+        if (pending[i].key === key) pending.splice(i, 1);
+      }
+      void client.close().catch(() => undefined);
+    };
+    return true;
+  };
 }
 
 /** The next DPI change any watched mouse reports; waits until there is one. */

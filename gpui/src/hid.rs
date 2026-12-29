@@ -14,8 +14,7 @@
 //! short-lived thread, so a connected-but-quiet app does no polling beyond the
 //! reader threads `openmouse-hid` already keeps per open interface.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
 use futures::channel::{mpsc, oneshot};
@@ -844,6 +843,23 @@ fn log_device_changes(found: &[Candidate]) {
     }
 }
 
+// The reader threads share the service-call queue with QuickJS. Route by
+// physical interface before enqueueing, including when multiple clients share
+// a receiver. The persistent mouse listeners only consume these protocol IDs.
+type InputListeners = Arc<RwLock<Vec<(String, String)>>>;
+
+fn accepts_input(listeners: &[(String, String)], report: &core::HidInputReportPayload) -> bool {
+    listeners.iter().any(|(key, protocol)| {
+        key == &report.key && match protocol.as_str() {
+            "hidpp" => matches!(report.report_id, 0x10 | 0x11),
+            // Without a parsed layout, the Razer report ID is in byte zero.
+            "razer-dpi" => report.report_id == 0x05
+                || (report.report_id == 0 && report.data.first() == Some(&0x05)),
+            _ => true,
+        }
+    })
+}
+
 async fn run(
     mut rx: mpsc::UnboundedReceiver<Msg>,
     sink_tx: mpsc::UnboundedSender<Msg>,
@@ -855,11 +871,11 @@ async fn run(
 
     let api = Arc::new(core::HidApiHandle::default());
     let registry = Arc::new(core::HidRegistry::default());
-    let input_listeners = Arc::new(AtomicUsize::new(0));
+    let input_listeners = InputListeners::default();
     let sink_listeners = input_listeners.clone();
     let sink: core::ReportSink = Arc::new(move |payload| {
         crate::logitech_wake::note(&payload.key, payload.report_id, &payload.data);
-        if sink_listeners.load(Ordering::Relaxed) == 0 {
+        if !accepts_input(&sink_listeners.read().unwrap(), &payload) {
             return;
         }
         let _ = sink_tx.unbounded_send(Msg::InputReport(payload));
@@ -967,7 +983,7 @@ fn install_host<'js>(
     api: Arc<core::HidApiHandle>,
     registry: Arc<core::HidRegistry>,
     sink: core::ReportSink,
-    input_listeners: Arc<AtomicUsize>,
+    input_listeners: InputListeners,
 ) -> rquickjs::Result<()> {
     // Everything that touches `HidApi` (enumerate, open) must stay on ONE
     // long-lived thread: on macOS the IOHID manager is bound to the run loop
@@ -1040,11 +1056,11 @@ fn install_host<'js>(
             }),
         )?,
     )?;
-    let host_listeners = input_listeners.clone();
     host.set(
-        "setInputListenerCount",
-        Function::new(ctx.clone(), move |count: usize| {
-            host_listeners.store(count, Ordering::Relaxed);
+        "setInputListeners",
+        Function::new(ctx.clone(), move |listeners: Vec<rquickjs::prelude::List<(String, String)>>| {
+            let routes = listeners.into_iter().map(|route| route.0).collect();
+            *input_listeners.write().unwrap() = routes;
         })?,
     )?;
     let bin_reg = registry.clone();
@@ -1505,6 +1521,24 @@ mod erased {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn persistent_input_listeners_filter_before_queueing() {
+        let mut listeners = vec![("mouse".into(), "hidpp".into()), ("receiver".into(), "razer-dpi".into())];
+        let report = |key: &str, report_id, data| core::HidInputReportPayload {
+            key: key.into(), report_id, data,
+        };
+        assert!(!accepts_input(&[], &report("mouse", 0x10, vec![])));
+        assert!(!accepts_input(&listeners, &report("other", 0x10, vec![])));
+        assert!(!accepts_input(&listeners, &report("mouse", 1, vec![])));
+        assert!(accepts_input(&listeners, &report("mouse", 0x10, vec![])));
+        assert!(accepts_input(&listeners, &report("mouse", 0x11, vec![])));
+        assert!(accepts_input(&listeners, &report("receiver", 5, vec![])));
+        assert!(accepts_input(&listeners, &report("receiver", 0, vec![5])));
+        assert!(!accepts_input(&listeners, &report("receiver", 0, vec![1])));
+        listeners.push(("receiver".into(), "all".into()));
+        assert!(accepts_input(&listeners, &report("receiver", 0, vec![1])));
+    }
 
     #[test]
     fn dpi_snaps_onto_a_segmented_grid() {
