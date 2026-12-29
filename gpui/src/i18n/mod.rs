@@ -365,10 +365,10 @@ pub fn lookup(english: &str) -> Option<&'static str> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    const ALL_TABLES: &[(&str, &[(&str, &str)])] = &[
+    pub(crate) const ALL_TABLES: &[(&str, &[(&str, &str)])] = &[
         ("zh-CN", zh_cn::TABLE),
         ("pt", pt::TABLE),
         ("es", es::TABLE),

@@ -999,7 +999,8 @@ export function describeControls(brand: string, status: any, caps: DeviceCapabil
   const hitsTravel = brand === "Logitech" && t?.buttons?.length && t.maxActuation > 0
     ? { triggers: [0, 1].map((i) => (t.buttons[i] ? (t.buttons[i].actuation / t.maxActuation) * 100 : null)) }
     : null;
-  return { ...tabs, lighting: status.lighting ?? null, lightingZones: status.lightingZones ?? [], receiver: keychron.receiver, magnetic: magneticPanel(status), macros: macroPanel(status), hitsTravel };
+  const lightingZones = (status.lightingZones ?? []).filter((zone: any) => brand !== "Razer" || zone.hardwareZoneId == null);
+  return { ...tabs, lighting: status.lighting ?? null, lightingZones, receiver: keychron.receiver, magnetic: magneticPanel(status), macros: macroPanel(status), hitsTravel };
 }
 
 /** Writes HITS tuning live for the affected buttons, then saves both into the running profile. */
@@ -1336,25 +1337,43 @@ export async function writeControl(info: HidInterfaceInfo, status: any, id: stri
 }
 
 /** The lighting write DeviceLightingTab.applyAll does, from the edited fields. */
-/** `zone` names one of `status.lightingZones`, or "*" for every zone that has the effect. */
-export async function writeLighting(info: HidInterfaceInfo, status: any, edit: { zone?: string | null; mode: string; color?: string | null; color2?: string | null; speed?: number | null }) {
+/** `zone` names one of `status.lightingZones`, or "*" for every zone that has the effect, single LEDs only if no other zone has it. */
+export async function writeLighting(
+  info: HidInterfaceInfo,
+  status: any,
+  edit: { zone?: string | null; mode: string; color?: string | null; color2?: string | null; speed?: number | null; brightness?: number | null },
+) {
   const zones: any[] = status.lightingZones?.length ? status.lightingZones : status.lighting ? [status.lighting] : [];
   if (!zones.length) throw new Error("This device has no lighting controls.");
   if (edit.zone === "*") {
+    const offers = zones.filter((z) => z.modes.includes(edit.mode));
+    const whole = offers.filter((z) => z.hardwareZoneId == null);
     let last: any = null;
-    for (const zone of zones.filter((z) => z.modes.includes(edit.mode))) last = await writeZoneLighting(info, zone, edit);
+    for (const zone of whole.length ? whole : offers) last = await writeZoneLighting(info, zone, edit);
     if (!last) throw new Error(`No lighting zone offers ${edit.mode}.`);
-    return { ...last, zone: "*" };
+    return { ...last, zone: "*", brightness: edit.brightness };
   }
   return writeZoneLighting(info, zones.find((z) => z.zone === edit.zone) ?? status.lighting ?? zones[0], edit);
 }
 
-function writeZoneLighting(info: HidInterfaceInfo, l: any, edit: { mode: string; color?: string | null; color2?: string | null; speed?: number | null }) {
+export const profileLighting = (info: HidInterfaceInfo, lighting: any) =>
+  info.vendorId === 0x1b1c && lighting.mode === "Off" ? { ...lighting, brightness: null } : lighting;
+
+async function writeZoneLighting(
+  info: HidInterfaceInfo,
+  l: any,
+  edit: { mode: string; color?: string | null; color2?: string | null; speed?: number | null; brightness?: number | null },
+) {
+  if (info.vendorId === 0x1532 && l.hardwareZoneId != null) throw new Error("Single LEDs of Razer mice are not supported yet.");
   const showColor = l.colorModes.includes(edit.mode);
   const showDual = l.dualColorModes.includes(edit.mode);
   const showSpeed = l.reactiveModes.includes(edit.mode);
-  return w.setLighting(info, {
+  const brightness = edit.brightness ?? (l.mode === "Off" && l.brightness === 0 ? null : l.brightness);
+  const goesOff = info.vendorId === 0x1b1c && edit.mode === "Off" && (l.mode !== "Off" || brightness === l.brightness);
+  const payload = {
     zone: l.zone,
+    ...(l.group ? { group: l.group } : {}),
+    ...(l.hardwareZoneId != null ? { hardwareZoneId: l.hardwareZoneId } : {}),
     modes: l.modes,
     mode: edit.mode,
     color: showColor ? edit.color ?? l.color ?? "#ff0000" : null,
@@ -1364,8 +1383,14 @@ function writeZoneLighting(info: HidInterfaceInfo, l: any, edit: { mode: string;
     reactiveModes: l.reactiveModes,
     speeds: l.speeds,
     speed: showSpeed ? edit.speed ?? l.speed ?? 1 : null,
+    ...(brightness != null && !goesOff ? { brightness } : {}),
+    ...(l.brightnessLevels?.length ? { brightnessLevels: l.brightnessLevels } : {}),
     writeOnly: l.writeOnly,
-  } as any);
+  };
+  const applied: any = (await w.setLighting(info, payload as any)) ?? payload;
+  l.mode = edit.mode;
+  l.brightness = applied.brightness ?? brightness;
+  return applied;
 }
 
 const B64_LOOKUP = (() => {

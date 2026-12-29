@@ -32,7 +32,7 @@ pub(super) struct Confirm {
 pub(super) enum Queued {
     Setting { key: String, action: &'static str, value: Value },
     Control { key: String, id: String, value: Value, rescue: bool },
-    Apply { key: String },
+    Apply { key: String, staged: Staged, light: Option<Value>, left: bool },
 }
 
 impl Queued {
@@ -45,13 +45,13 @@ impl Queued {
         match self {
             Queued::Setting { key, action, value } => (key, action, value.get("zone").and_then(|z| z.as_str()).unwrap_or("")),
             Queued::Control { key, id, .. } => (key, id, ""),
-            Queued::Apply { key } => (key, "", ""),
+            Queued::Apply { key, left, .. } => (key, if *left { "left" } else { "" }, ""),
         }
     }
 
     pub(super) fn rekey(&mut self, from: &str, to: &str) {
         let key = match self {
-            Queued::Setting { key, .. } | Queued::Control { key, .. } | Queued::Apply { key } => key,
+            Queued::Setting { key, .. } | Queued::Control { key, .. } | Queued::Apply { key, .. } => key,
         };
         if key == from {
             *key = to.to_string();
@@ -73,6 +73,10 @@ impl AppView {
         self.devices.queued.push(edit);
     }
 
+    pub(super) fn drop_waiting(&mut self, key: &str) {
+        self.devices.queued.retain(|edit| edit.is_rescue() || edit.target().0 != key);
+    }
+
     /// Writes the oldest waiting edit, once the device is free.
     pub(super) fn next_write(&mut self, cx: &mut Context<Self>) {
         if self.devices.writing.is_some() {
@@ -85,7 +89,7 @@ impl AppView {
                 sync |= d.write_rounds.get(&key) == Some(&round) && d.sync_after_read.remove(&key);
             }
             if sync {
-                self.sync_running_profiles(cx);
+                self.resync_profiles(cx);
             }
             return;
         }
@@ -101,14 +105,24 @@ impl AppView {
             self.devices.selected = shown;
             return;
         }
+        if let (Some(index), Queued::Apply { staged, light, left: true, .. }) = (target, &edit) {
+            let shown = std::mem::replace(&mut self.devices.selected, index);
+            let error = self.devices.write_error.take();
+            self.write_staged(staged.clone(), light.clone(), cx);
+            self.devices.write_error = error;
+            self.devices.selected = shown;
+            return;
+        }
         // Writes go to the selected device; an edit for another is out of date.
         if self.devices.tiles.get(self.devices.selected).map(|t| t.key.as_str()) != Some(edit.target().0) {
             crate::logging::log("[device] dropped a waiting edit for a device no longer selected");
+            self.drop_unsaved();
             return self.next_write(cx);
         }
         match edit {
             Queued::Setting { action, value, .. } => self.write_setting(action, value, cx),
             Queued::Control { id, value, .. } => self.write_control(id, value, cx),
+            Queued::Apply { .. } if self.devices.staged.is_empty() => self.next_write(cx),
             Queued::Apply { .. } => self.apply_staged(cx),
         }
     }
@@ -178,7 +192,8 @@ impl AppView {
         self.devices.dpi_pending = None;
         self.devices.dpi_pending_y = None;
         // Later edits were made expecting this one; writing them could mislead.
-        self.devices.queued.retain(Queued::is_rescue);
+        self.drop_waiting(key);
+        self.drop_unsaved();
         let problem = { let p = write_safety::problem(error); crate::i18n::lookup(&p).map(str::to_string).unwrap_or(p) };
         let on_its_page = self.page == Page::Overview && self.devices.open.as_deref() == Some(key);
         if on_its_page {
@@ -235,12 +250,14 @@ impl AppView {
                 v.hid_service().into()
             });
             let Ok(Some(service)) = service else { return };
+            let mut read_since = std::time::Instant::now();
             let mut read = service.connect(&key).await;
             for _ in 0..10 {
                 if !matches!(&read, Ok(Err(error)) if error.contains("busy")) {
                     break;
                 }
                 cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
+                read_since = std::time::Instant::now();
                 read = service.connect(&key).await;
             }
             let _ = view.update(cx, |v: &mut Self, cx| {
@@ -248,7 +265,7 @@ impl AppView {
                     v.devices.writing = None;
                 }
                 match read {
-                    Ok(Ok(device)) => v.show_read_back(&key, device, &expected, cx),
+                    Ok(Ok(device)) => v.show_read_back(&key, device, read_since, &expected, cx),
                     other => {
                         let error = match other {
                             Ok(Err(error)) => error,
@@ -264,7 +281,7 @@ impl AppView {
                     }
                 }
                 if v.devices.sync_after_read.remove(&key) {
-                    v.sync_running_profiles(cx);
+                    v.resync_profiles(cx);
                 }
                 v.next_write(cx);
                 cx.notify();
@@ -277,6 +294,7 @@ impl AppView {
         &mut self,
         key: &str,
         device: crate::hid::ConnectedDevice,
+        read_since: std::time::Instant,
         expected: &[Expected],
         cx: &mut Context<Self>,
     ) {
@@ -285,20 +303,18 @@ impl AppView {
         let mut new = DeviceReadout::from_status(&device.status, device.controls.clone(), device.tabs.unwrap_or_default());
         // A Logitech mouse answers with the old polling rate just after a live
         // change (see `patch_readout`): keep the confirmed one.
+        new.keep_newer_charge(old, read_since);
         let polling_written = self.devices.polling_written.remove(key);
         let stale_polling = tile.brand == "Logitech" && polling_written && expected.iter().any(|e| e.action == "pollingRate");
         if stale_polling {
             new.polling_hz = old.polling_hz;
         }
-        // Write-only lighting cannot be read; what was sent is all that is known.
+        // Write-only lighting cannot be read; what was sent is all that is known, except a brightness the driver reports.
         if old.tabs.lighting.as_ref().is_some_and(|l| l.write_only) {
             new.tabs.lighting = old.tabs.lighting.clone();
         }
-        for l in new.tabs.lighting_zones.iter_mut().filter(|l| l.write_only) {
-            if let Some(o) = old.tabs.lighting_zones.iter().find(|o| o.zone == l.zone) {
-                *l = o.clone();
-            }
-        }
+        keep_written_zones(&mut new.tabs.lighting_zones, &old.tabs.lighting_zones);
+        share_zone_brightness(&mut new.tabs);
         // Write-only drivers (e.g. SteelSeries Prime Mini Wireless, issue #77)
         // return hard-coded fallback defaults on a fresh status read; preserve
         // all previously known settings rather than snapping back to defaults.
@@ -438,6 +454,8 @@ impl AppView {
             Pending::ClearProfile { game, device } => {
                 self.profiles.clear(&game, &device);
                 self.profiles.save();
+                self.reset_sliders(&device);
+                self.sync_running_profiles(cx);
             }
         }
     }
@@ -495,6 +513,21 @@ impl AppView {
     }
 }
 
+fn keep_written_zones(new: &mut [crate::hid::LightingSpec], old: &[crate::hid::LightingSpec]) {
+    for l in new.iter_mut().filter(|l| l.write_only) {
+        if let Some(o) = old.iter().find(|o| o.zone == l.zone) {
+            *l = crate::hid::LightingSpec { brightness: l.brightness.or(o.brightness), ..o.clone() };
+        }
+    }
+}
+
+fn share_zone_brightness(tabs: &mut crate::hid::Tabs) {
+    let Some(first) = tabs.lighting.as_mut().filter(|l| l.write_only) else { return };
+    if let Some(zone) = tabs.lighting_zones.iter().find(|l| l.zone == first.zone) {
+        first.brightness = zone.brightness;
+    }
+}
+
 /// The name of the setting, if the mouse does not report what was written.
 fn mismatch(readout: &DeviceReadout, expected: &Expected) -> Option<String> {
     if !readout.values_verified {
@@ -518,4 +551,27 @@ fn mismatch(readout: &DeviceReadout, expected: &Expected) -> Option<String> {
     // A value the mouse does not report cannot be checked.
     let read = read.filter(|read| !read.is_null())?;
     (!same_value(wrote, &read)).then_some(name)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_write_only_zone_keeps_its_effect_but_takes_the_brightness_the_mouse_reports() {
+        let zone = |color: &str, brightness: Option<u8>, write_only: bool| -> crate::hid::LightingSpec {
+            serde_json::from_value(serde_json::json!({ "zone": "Side", "modes": ["Static"], "color": color, "brightness": brightness, "writeOnly": write_only })).unwrap()
+        };
+        let old = [zone("#00ff00", Some(100), true)];
+        for (read, color, brightness) in [
+            (zone("#ffffff", Some(33), true), "#00ff00", Some(33.0)),
+            (zone("#ffffff", None, true), "#00ff00", Some(100.0)),
+            (zone("#ffffff", Some(33), false), "#ffffff", Some(33.0)),
+        ] {
+            let mut new = [read];
+            super::keep_written_zones(&mut new, &old);
+            assert_eq!((new[0].color.as_deref(), new[0].brightness), (Some(color), brightness));
+        }
+        let mut tabs = crate::hid::Tabs { lighting: Some(old[0].clone()), lighting_zones: vec![zone("#00ff00", Some(25), true)], ..Default::default() };
+        super::share_zone_brightness(&mut tabs);
+        assert_eq!(tabs.lighting.unwrap().brightness, Some(25.0));
+    }
 }
