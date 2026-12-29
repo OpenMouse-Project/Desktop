@@ -1314,7 +1314,28 @@ impl AppView {
                 crate::active_mouse::used_secs(key),
                 polling_hz,
             );
+        } else if self.awaits_battery(key) {
+            if let Some(due) = &self.battery_due {
+                let _ = due.unbounded_send(key.to_string());
+            }
         }
+    }
+
+    fn is_connecting(&self, key: &str) -> bool {
+        self.devices.tiles.iter().any(|t| t.key == key && matches!(t.status, TileStatus::Connecting))
+    }
+
+    fn awaits_battery(&self, key: &str) -> bool {
+        self.connected_battery_devices().iter().any(|(k, r)| k == key && r.awaits_battery)
+    }
+
+    fn still_without_battery(&mut self, key: &str, awaits: bool) -> bool {
+        let tile = self.devices.tiles.iter_mut().find(|t| t.key == key);
+        let Some(TileStatus::Connected(r)) = tile.map(|t| &mut t.status) else { return false };
+        if r.battery.is_none() {
+            r.awaits_battery = awaits;
+        }
+        r.battery.is_none()
     }
 
     pub(super) fn recheck_battery(&self, before: &[String], after: &[String], skip: Option<&str>) {
@@ -1427,10 +1448,10 @@ impl AppView {
                     let in_game = v.focused_game.is_some() || !v.profile_overrides.is_empty();
                     let devices = v.connected_battery_devices();
                     sleeping.retain(|key| devices.iter().any(|(k, _)| k == key));
-                    kicked.retain(|key| devices.iter().any(|(k, r)| k == key && r.battery.is_some()));
+                    kicked.retain(|key| devices.iter().any(|(k, r)| k == key && r.reads_battery()));
                     let connected: Vec<String> = devices
                         .into_iter()
-                        .filter(|(key, r)| r.battery.is_some() || sleeping.contains(key))
+                        .filter(|(key, r)| r.reads_battery() || sleeping.contains(key))
                         .map(|(key, _)| key)
                         .collect();
                     let keys: Vec<String> = if busy || in_game {
@@ -1488,9 +1509,23 @@ impl AppView {
                     }
                     kicked.remove(&key);
                     let read_since = Instant::now();
-                    let error = match service.connect_battery(&key).await {
+                    let read = service.connect_battery(&key).await;
+                    if matches!(view.update(cx, |v: &mut Self, _| v.is_connecting(&key)), Ok(true)) {
+                        continue;
+                    }
+                    let error = match read {
                         Ok(Ok(device)) => {
                             let mut readout = DeviceReadout::from_status(&device.status, None, Default::default());
+                            let awaits = readout.awaits_battery;
+                            if readout.battery.is_none()
+                                && !sleeping.contains(&key)
+                                && matches!(view.update(cx, |v: &mut Self, _| v.still_without_battery(&key, awaits)), Ok(true))
+                            {
+                                if awaits {
+                                    kicked.insert(key);
+                                }
+                                continue;
+                            }
                             let woke = readout.battery.is_some() && sleeping.remove(&key);
                             let missed_again = readout.battery.is_none() && !sleeping.insert(key.clone());
                             let updated = view.update(cx, |v: &mut Self, cx| {
@@ -1506,6 +1541,7 @@ impl AppView {
                                 }
                                 readout.keep_newer_charge(r, read_since);
                                 r.battery = readout.battery;
+                                r.awaits_battery = false;
                                 r.charging = readout.charging;
                                 r.full = readout.full;
                                 r.level_due = readout.level_due;
@@ -1563,6 +1599,10 @@ impl AppView {
                             continue;
                         }
                     };
+                    if matches!(view.update(cx, |v: &mut Self, _| v.awaits_battery(&key)), Ok(true)) {
+                        kicked.insert(key);
+                        continue;
+                    }
                     if sleeping.insert(key.clone()) {
                         continue;
                     }
@@ -2169,6 +2209,35 @@ mod tests {
             assert!(!view.take_charge(&charge(key, true, false)));
         }
         assert!(due.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_mouse_that_connects_without_its_battery_is_read_again() {
+        use super::super::{AppView, DeviceReadout, TileStatus};
+        let key = "1d57:fa60";
+        let mut view = AppView::new();
+        view.battery = BatteryLog::default();
+        let found = serde_json::json!({ "info": { "key": key, "vendorId": 0x1d57, "productId": 0xfa60, "productString": "", "manufacturerString": "" }, "brands": ["Attack Shark"] });
+        view.devices.tiles = vec![view.new_tile(&serde_json::from_value(found).unwrap())];
+        let (tx, mut due) = futures::channel::mpsc::unbounded();
+        view.battery_due = Some(tx);
+        let mut connect = |percent: Option<u8>, awaits: bool| {
+            let status = serde_json::json!({ "brand": "Attack Shark", "batteryPercent": percent, "awaitsBattery": awaits });
+            let readout = DeviceReadout::from_status(&status, None, Default::default());
+            let reads = readout.reads_battery();
+            view.devices.tiles[0].status = TileStatus::Connected(readout);
+            view.sample_battery(key, false);
+            let kicked = due.try_recv().ok();
+            let still = view.still_without_battery(key, true) && view.awaits_battery(key);
+            let done = view.still_without_battery(key, false) && !view.awaits_battery(key);
+            (reads, kicked, still, done)
+        };
+        assert_eq!(connect(None, true), (true, Some(key.to_string()), true, true));
+        assert_eq!(connect(None, false), (false, None, true, true));
+        assert_eq!(connect(Some(60), false), (true, None, false, false));
+        assert!(!view.still_without_battery("046d:c547", true) && !view.is_connecting(key));
+        view.devices.tiles[0].status = TileStatus::Connecting;
+        assert!(view.is_connecting(key) && !view.awaits_battery(key));
     }
 
     #[test]
