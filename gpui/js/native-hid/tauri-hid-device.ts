@@ -68,6 +68,10 @@ export async function listHidInterfaces(vendorIds: number[]): Promise<HidInterfa
   return await invoke<HidInterfaceInfo[]>("hid_list_interfaces", { vendorIds });
 }
 
+export async function takeEndedInterfaces(): Promise<string[]> {
+  return await invoke<string[]>("hid_take_ended");
+}
+
 /**
  * The HID collection a brand's driver actually talks on, when it is a
  * *standard* one. The bridge opens every collection of a (vendor, product)

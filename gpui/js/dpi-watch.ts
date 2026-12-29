@@ -12,35 +12,58 @@ interface DpiClient {
   readStatus?(): Promise<{ dpi?: number | null; dpiY?: number | null }>;
 }
 
-type Connection = { token: string; stop?: () => void };
+interface AxesClient {
+  resolveDpiFeature(): Promise<{ index: number; legacy: boolean }>;
+  readDpi(featureIndex: number): Promise<{ dpi: number; dpiY: number }>;
+}
+
+declare const __host: { dpiChanged?: (json: string) => void } | undefined;
+
+type Connection = { token: string; stop?: () => void; lost?: boolean };
 const connections = new Map<string, Connection>();
-const MAX_PENDING = 16;
-const pending: DpiChange[] = [];
-let wake: (() => void) | null = null;
 
 function push(change: DpiChange): void {
-  pending.push(change);
-  if (pending.length > MAX_PENDING) pending.shift();
-  wake?.();
+  if (typeof __host !== "undefined") __host.dpiChanged?.(JSON.stringify(change));
+}
+
+function readsAxes(client: object): client is AxesClient {
+  const { resolveDpiFeature, readDpi } = client as Partial<AxesClient>;
+  return typeof resolveDpiFeature === "function" && typeof readDpi === "function";
+}
+
+async function readAxes(client: DpiClient): Promise<{ dpi?: number | null; dpiY?: number | null } | undefined> {
+  if (readsAxes(client)) {
+    const { index, legacy } = await client.resolveDpiFeature();
+    if (!legacy) return client.readDpi(index);
+  }
+  return client.readStatus?.();
 }
 
 /** A key can survive a physical reconnect. Invalidate both installed watchers
  * and scans still waiting for their status read on the old connection. */
-export function syncDpiConnections(tokens: ReadonlyMap<string, string>): void {
+export function syncDpiConnections(tokens: ReadonlyMap<string, string>, ended: ReadonlySet<string> = new Set()): void {
+  const lost = new Set<string>();
   for (const [key, connection] of connections) {
+    if (connection.stop && ended.has(key)) connection.lost = true;
     if (tokens.get(key) !== connection.token) {
+      if (connection.stop || connection.lost) lost.add(key);
       connections.delete(key);
       connection.stop?.();
     }
   }
   for (const [key, token] of tokens) {
-    if (!connections.has(key)) connections.set(key, { token });
+    if (!connections.has(key)) connections.set(key, { token, lost: lost.has(key) });
   }
+}
+
+export function dpiWatchLost(key: string): boolean {
+  return connections.get(key)?.lost === true;
 }
 
 /** Capture the connection before scanning. The caller closes clients we decline. */
 export function dpiWatcherFor(key: string, token: string) {
   const connection = connections.get(key);
+  if (connection?.token === token) connection.lost = false;
   return (client: DpiClient, separateAxes = false): boolean => {
     if (!connection || connection.token !== token || connections.get(key) !== connection) return false;
     connection.stop?.();
@@ -66,11 +89,11 @@ export function dpiWatcherFor(key: string, token: string) {
             stage = latest ?? stage;
             latest = undefined;
             // readCurrentDpi exposes X only. A split-axis sensor needs both
-            // values from the same status read, even after a profile switch.
+            // values from the same read, even after a profile switch.
             if (separateAxes) {
-              const status = await client.readStatus?.();
-              if (status?.dpi == null || status.dpiY == null) return null;
-              return { dpi: status.dpi, dpiY: status.dpiY };
+              const axes = await readAxes(client);
+              if (axes?.dpi == null || axes.dpiY == null) return null;
+              return { dpi: axes.dpi, dpiY: axes.dpiY };
             }
             return { dpi: await client.readCurrentDpi?.() ?? null };
           }, { intervalMs: 50, timeoutMs: 500 }).catch(() => null);
@@ -89,18 +112,8 @@ export function dpiWatcherFor(key: string, token: string) {
     connection.stop = () => {
       active = false;
       unsubscribe();
-      for (let i = pending.length - 1; i >= 0; i--) {
-        if (pending[i].key === key) pending.splice(i, 1);
-      }
       void client.close().catch(() => undefined);
     };
     return true;
   };
-}
-
-/** The next DPI change any watched mouse reports; waits until there is one. */
-export async function nextDpiChange(): Promise<DpiChange> {
-  while (pending.length === 0) await new Promise<void>((resolve) => { wake = resolve; });
-  wake = null;
-  return pending.shift()!;
 }

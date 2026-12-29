@@ -14,7 +14,7 @@
 //! short-lived thread, so a connected-but-quiet app does no polling beyond the
 //! reader threads `openmouse-hid` already keeps per open interface.
 
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use futures::channel::{mpsc, oneshot};
@@ -50,6 +50,8 @@ pub struct Candidate {
     /// `keyboard`, or empty for a mouse.
     #[serde(default)]
     pub kind: String,
+    #[serde(default, rename = "dpiLost")]
+    pub dpi_lost: bool,
 }
 
 /// Where the visible mouse sits in its artwork, pre-normalised by the shared
@@ -367,13 +369,38 @@ pub struct TakeoverEvent {
 
 /// A DPI change the mouse made on its own (its DPI button). `stage` is 0-based,
 /// when the mouse names one (Razer sends only the DPI); `dpi` when known.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct DpiChange {
     pub key: String,
     pub stage: Option<u32>,
     pub dpi: Option<u32>,
     #[serde(rename = "dpiY")]
     pub dpi_y: Option<u32>,
+}
+
+#[derive(Default)]
+struct DpiChanges {
+    waiting: Mutex<Vec<DpiChange>>,
+    reader: futures::task::AtomicWaker,
+}
+
+impl DpiChanges {
+    fn push(&self, change: DpiChange) {
+        let mut waiting = self.waiting.lock().unwrap();
+        waiting.retain(|other| other.key != change.key);
+        waiting.push(change);
+        drop(waiting);
+        self.reader.wake();
+    }
+
+    async fn next(&self) -> Vec<DpiChange> {
+        std::future::poll_fn(|cx| {
+            self.reader.register(cx.waker());
+            let changes = std::mem::take(&mut *self.waiting.lock().unwrap());
+            if changes.is_empty() { std::task::Poll::Pending } else { std::task::Poll::Ready(changes) }
+        })
+        .await
+    }
 }
 
 /// A Logitech onboard profile, as decoded by the shared protocol library.
@@ -629,6 +656,7 @@ enum Msg {
 #[derive(Clone)]
 pub struct HidService {
     tx: mpsc::UnboundedSender<Msg>,
+    dpi_changes: Arc<DpiChanges>,
 }
 
 impl HidService {
@@ -640,17 +668,19 @@ impl HidService {
         core::set_idle_backoff(true);
         let (tx, rx) = mpsc::unbounded();
         let sink_tx = tx.clone();
+        let dpi_changes = Arc::new(DpiChanges::default());
+        let changes = dpi_changes.clone();
         std::thread::Builder::new()
             .name("openmouse-hid-js".into())
             .spawn(move || {
                 futures::executor::block_on(async move {
-                    if let Err(error) = run(rx, sink_tx).await {
+                    if let Err(error) = run(rx, sink_tx, changes).await {
                         crate::logging::log(&format!("[hid] js runtime stopped: {error}"));
                     }
                 })
             })
             .expect("spawn hid js thread");
-        Self { tx }
+        Self { tx, dpi_changes }
     }
 
     /// Every connected interface at least one known driver might answer on.
@@ -714,9 +744,9 @@ impl HidService {
         drop(self.call("stopButtonDepth", None, |_| Ok(())));
     }
 
-    /// Waits for the next DPI change a mouse makes on its own (see `js/dpi-watch.ts`).
-    pub fn next_dpi_change(&self) -> oneshot::Receiver<Result<DpiChange, String>> {
-        self.call("nextDpiChange", None, |json| serde_json::from_str(&json).map_err(|e| e.to_string()))
+    /// Waits for DPI changes mice make on their own (see `js/dpi-watch.ts`). For one reader.
+    pub async fn next_dpi_changes(&self) -> Vec<DpiChange> {
+        self.dpi_changes.next().await
     }
 
     /// The Logitech mouse's stored (onboard) profiles. Read on demand - a full
@@ -860,9 +890,7 @@ fn accepts_input(listeners: &[(String, String)], report: &core::HidInputReportPa
     listeners.iter().any(|(key, protocol)| {
         key == &report.key && match protocol.as_str() {
             "hidpp" => matches!(report.report_id, 0x10 | 0x11),
-            // Without a parsed layout, the Razer report ID is in byte zero.
-            "razer-dpi" => report.report_id == 0x05
-                || (report.report_id == 0 && report.data.first() == Some(&0x05)),
+            "razer-dpi" => report.report_id == 0x05,
             _ => true,
         }
     })
@@ -871,6 +899,7 @@ fn accepts_input(listeners: &[(String, String)], report: &core::HidInputReportPa
 async fn run(
     mut rx: mpsc::UnboundedReceiver<Msg>,
     sink_tx: mpsc::UnboundedSender<Msg>,
+    dpi_changes: Arc<DpiChanges>,
 ) -> Result<(), String> {
     const GC_MIN_INTERVAL: Duration = Duration::from_secs(5);
 
@@ -890,7 +919,7 @@ async fn run(
     });
 
     ctx.with(|ctx| {
-        install_host(&ctx, api, registry, sink, input_listeners)?;
+        install_host(&ctx, api, registry, sink, input_listeners, dpi_changes)?;
         // OPENMOUSE_MOCK=slx,x3 adds fake devices (no hardware) for looking at their UI.
         if let Ok(wanted) = std::env::var("OPENMOUSE_MOCK") {
             let wanted: String = wanted.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, ',' | '!')).collect();
@@ -992,6 +1021,7 @@ fn install_host<'js>(
     registry: Arc<core::HidRegistry>,
     sink: core::ReportSink,
     input_listeners: InputListeners,
+    dpi_changes: Arc<DpiChanges>,
 ) -> rquickjs::Result<()> {
     // Everything that touches `HidApi` (enumerate, open) must stay on ONE
     // long-lived thread: on macOS the IOHID manager is bound to the run loop
@@ -1069,6 +1099,13 @@ fn install_host<'js>(
         Function::new(ctx.clone(), move |listeners: Vec<rquickjs::prelude::List<(String, String)>>| {
             let routes = listeners.into_iter().map(|route| route.0).collect();
             *input_listeners.write().unwrap() = routes;
+        })?,
+    )?;
+    host.set(
+        "dpiChanged",
+        Function::new(ctx.clone(), move |json: String| match serde_json::from_str(&json) {
+            Ok(change) => dpi_changes.push(change),
+            Err(error) => crate::logging::log(&format!("[device] unreadable DPI change: {error}")),
         })?,
     )?;
     let bin_reg = registry.clone();
@@ -1327,6 +1364,7 @@ fn dispatch(
             core::hid_prune_disconnected(registry, &vendor_ids, &present);
             json(&listed)
         }
+        "hid_take_ended" => json(&core::hid_take_ended(registry)),
         "hid_vendors_with_usage" => {
             let number = |name: &str| args.get(name).and_then(Value::as_u64).unwrap_or(0) as u16;
             json(&core::hid_vendors_with_usage(api, number("usagePage"), number("usage"))?)
@@ -1542,10 +1580,68 @@ mod tests {
         assert!(accepts_input(&listeners, &report("mouse", 0x10, vec![])));
         assert!(accepts_input(&listeners, &report("mouse", 0x11, vec![])));
         assert!(accepts_input(&listeners, &report("receiver", 5, vec![])));
-        assert!(accepts_input(&listeners, &report("receiver", 0, vec![5])));
+        assert!(!accepts_input(&listeners, &report("receiver", 0, vec![5])));
         assert!(!accepts_input(&listeners, &report("receiver", 0, vec![1])));
+        assert!(!accepts_input(&listeners, &report("receiver", 1, vec![5])));
         listeners.push(("receiver".into(), "all".into()));
         assert!(accepts_input(&listeners, &report("receiver", 0, vec![1])));
+    }
+
+    fn dpi_change(key: &str, dpi: u32) -> DpiChange {
+        DpiChange { key: key.into(), stage: None, dpi: Some(dpi), dpi_y: None }
+    }
+
+    #[test]
+    fn dpi_changes_wait_for_the_app_and_only_newer_ones_replace_them() {
+        let changes = DpiChanges::default();
+        for dpi in 1..=1000 {
+            changes.push(dpi_change("a", dpi));
+            changes.push(dpi_change("b", dpi + 1));
+        }
+        assert_eq!(futures::executor::block_on(changes.next()), [dpi_change("a", 1000), dpi_change("b", 1001)]);
+        assert!(changes.next().now_or_never().is_none());
+
+        let changes = Arc::new(changes);
+        let reader = changes.clone();
+        let (seen_tx, seen) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for _ in 0..2 {
+                let _ = seen_tx.send(futures::executor::block_on(reader.next()));
+            }
+        });
+        for dpi in [400, 800] {
+            std::thread::sleep(Duration::from_millis(50));
+            changes.push(dpi_change("a", dpi));
+            assert_eq!(seen.recv_timeout(Duration::from_secs(5)).unwrap(), [dpi_change("a", dpi)]);
+        }
+    }
+
+    #[test]
+    fn a_dpi_change_from_the_script_leaves_the_engine_idle_for_its_clean_up() {
+        futures::executor::block_on(async {
+            let rt = AsyncRuntime::new().unwrap();
+            let ctx = AsyncContext::full(&rt).await.unwrap();
+            let changes = Arc::new(DpiChanges::default());
+            ctx.with(|ctx| {
+                install_host(&ctx, Default::default(), Default::default(), Arc::new(|_| {}), Default::default(), changes.clone())?;
+                ctx.eval::<(), _>(BUNDLE)?;
+                ctx.eval::<(), _>(r#"__host.dpiChanged('{"key":"a","stage":1,"dpi":800,"dpiY":900}'); __host.dpiChanged('{}')"#)
+            })
+            .await
+            .unwrap();
+            let change = DpiChange { key: "a".into(), stage: Some(1), dpi: Some(800), dpi_y: Some(900) };
+            assert_eq!(changes.next().await, [change]);
+            futures::select! {
+                () = rt.idle().fuse() => {}
+                () = futures_timer::Delay::new(Duration::from_secs(10)).fuse() => panic!("the script engine never gets idle"),
+            }
+        });
+    }
+
+    #[test]
+    fn a_scan_can_ask_which_connections_ended() {
+        let sink: core::ReportSink = Arc::new(|_| {});
+        assert_eq!(dispatch(&Default::default(), &Default::default(), &sink, "hid_take_ended", "{}"), Ok("[]".to_string()));
     }
 
     #[test]

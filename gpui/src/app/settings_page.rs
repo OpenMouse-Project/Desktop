@@ -174,6 +174,8 @@ impl AppView {
                     } else if let Some(open) = this.overlay.take() {
                         let _ = open.update(cx, |_, window, _| window.remove_window());
                     }
+                } else if switch_id == "dpi-switch" {
+                    this.settings.dpi_notifications = *enabled;
                 } else if switch_id == "tray-battery-switch" {
                     this.settings.tray_battery_enabled = *enabled;
                     this.refresh_tray_battery();
@@ -898,16 +900,26 @@ impl AppView {
                 .child(h_flex().pl(px(ROW_INDENT)).child(chips));
         }
 
-        let mut overlay_card = settings_card(cx).child(self.render_switch_row(
-            "overlay-switch",
-            IconName::Bell,
-            "Game notifications",
-            "Show a message on screen when a game with a profile launches or closes. Appears over the game without taking focus.",
-            self.settings.overlay_enabled,
-            cx,
-        ));
+        let mut overlay_card = settings_card(cx)
+            .child(self.render_switch_row(
+                "overlay-switch",
+                IconName::Bell,
+                "Game notifications",
+                "Show a message on screen when a game with a profile launches or closes. Appears over the game without taking focus.",
+                self.settings.overlay_enabled,
+                cx,
+            ))
+            .child(settings_divider(cx))
+            .child(self.render_switch_row(
+                "dpi-switch",
+                IconName::Gauge,
+                super::dpi_toast::SWITCH_TITLE,
+                super::dpi_toast::SWITCH_TEXT,
+                self.settings.dpi_notifications,
+                cx,
+            ));
 
-        if self.settings.overlay_enabled || self.settings.low_battery_alert || self.settings.full_charge_alert {
+        if self.settings.overlay_enabled || self.settings.dpi_notifications || self.settings.low_battery_alert || self.settings.full_charge_alert {
             let mut corners = segmented(cx);
             for corner in crate::native_window::OverlayCorner::ALL {
                 corners = corners.child(self.chip(
@@ -1035,6 +1047,7 @@ impl AppView {
             (3, IconName::BatteryFull, "Fully charged alerts", "Show an on-screen notice when a charging mouse reaches 100%.", "charge complete"),
             (3, IconName::BatteryLow, "Low battery alerts", "Show an on-screen warning when a mouse drops below your threshold.", "warning threshold"),
             (3, IconName::Bell, "Game notifications", "Show a message when a game with a profile launches or closes.", "overlay toast hud"),
+            (3, IconName::Gauge, super::dpi_toast::SWITCH_TITLE, super::dpi_toast::SWITCH_TEXT, "overlay card stage sensitivity"),
             (3, IconName::PictureInPicture2, "Notification position", "Which corner of the screen notifications appear in.", "overlay corner sound"),
         ];
 

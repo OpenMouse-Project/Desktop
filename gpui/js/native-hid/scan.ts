@@ -17,10 +17,10 @@
 
 import type { MouseStatus } from "@openmouse/protocol/drivers/mouse-types";
 import { allKnownVendorIds, candidatesForDevice, createCandidateClient, displayBrand, pruneRetainedClients, type SupportedClient } from "./brands";
-import { listHidInterfaces, type HidInterfaceInfo } from "./tauri-hid-device";
+import { listHidInterfaces, takeEndedInterfaces, type HidInterfaceInfo } from "./tauri-hid-device";
 import { withHidOpenLock } from "./hid-open-lock";
 import { silentKeychronReceiverError } from "./keychron-receiver";
-import { dpiWatcherFor, syncDpiConnections } from "../dpi-watch";
+import { dpiWatcherFor, dpiWatchLost, syncDpiConnections } from "../dpi-watch";
 
 // `open()` never touches the wire (see TauriHidDevice.open()/LogitechHidppClient.open())
 // - it just claims the HID handle and registers a listener - so it has no
@@ -78,6 +78,7 @@ export interface CandidateInterface {
   /** Brand(s) whose driver(s) might answer on this interface. */
   brands: string[];
   displayBrand?: string;
+  dpiLost?: boolean;
 }
 
 export interface ConnectedDevice {
@@ -116,14 +117,14 @@ export async function listCandidateInterfaces(): Promise<CandidateInterface[]> {
   const interfaces = await listHidInterfaces(allKnownVendorIds());
   const tokens = new Map(interfaces.map((info) => [info.key, info.connectionToken ?? ""]));
   pruneRetainedClients(tokens);
-  syncDpiConnections(tokens);
+  syncDpiConnections(tokens, new Set(await takeEndedInterfaces()));
   const matched: CandidateInterface[] = [];
   const unmatched: string[] = [];
   for (const info of interfaces) {
     const candidates = candidatesForDevice(info);
     if (candidates.length > 0) {
       const brands = [...new Set(candidates.map((candidate) => candidate.brand))];
-      matched.push({ info, brands, displayBrand: displayBrand(info, candidates[0]) });
+      matched.push({ info, brands, displayBrand: displayBrand(info, candidates[0]), dpiLost: dpiWatchLost(info.key) });
     } else {
       const pages = (info.collections ?? [])
         .map((c) => `0x${c.usagePage.toString(16)}:0x${c.usage.toString(16)}`)

@@ -1,7 +1,18 @@
 //! Shows the on-screen card when a mouse changes DPI with its own button.
-//! Follows the game toast's switch: overlay off means nothing on the screen.
+//! Has its own switch in Settings, which leaves the tile and the plugins alone.
 
 use super::*;
+
+pub(super) const SWITCH_TITLE: &str = "DPI change notifications";
+pub(super) const SWITCH_TEXT: &str = "Show the new DPI on screen when you press the DPI button on your mouse. Works with many Logitech and Razer mice.";
+const STAGE_TITLE: &str = "DPI stage {n}";
+
+fn card_title(dpi: Option<u32>, stage: Option<u32>) -> Option<String> {
+    match (dpi, stage) {
+        (Some(dpi), _) => Some(format!("{dpi} DPI")),
+        (None, stage) => stage.map(|stage| crate::i18n::tf(STAGE_TITLE, &[("n", &(stage + 1).to_string())])),
+    }
+}
 
 /// Returns whether the stage editor can follow a known active stage.
 fn apply_button_dpi(
@@ -56,43 +67,115 @@ impl AppView {
     pub(super) fn watch_dpi_changes(&mut self, cx: &mut Context<Self>) {
         let service = self.hid_service();
         cx.spawn(async move |view, cx| loop {
-            let Ok(Ok(change)) = service.next_dpi_change().await else {
-                // The runtime stopped or the call failed; do not spin on it.
-                cx.background_executor().timer(std::time::Duration::from_secs(5)).await;
-                continue;
-            };
-            let shown = view.update(cx, |v: &mut Self, cx| {
-                let Some((index, tile)) = v.devices.tiles.iter_mut().enumerate().find(|(_, t)| t.key == change.key) else {
-                    return;
-                };
-                let TileStatus::Connected(r) = &mut tile.status else { return };
-                let onboard = v.devices.onboard.as_ref()
-                    .filter(|_| v.devices.onboard_key.as_ref() == Some(&change.key) && r.mode.as_deref() == Some("Onboard"))
-                    .and_then(|list| list.profiles.iter().find(|p| p.is_current && p.crc_valid));
-                if apply_button_dpi(r, change.stage, change.dpi, change.dpi_y, onboard) && index == v.devices.selected {
-                    v.devices.stage_picked = None;
-                }
-                let name = tile.name.clone();
-                v.refresh_presence(cx);
-                cx.notify();
-                if !v.settings.overlay_enabled {
+            for change in service.next_dpi_changes().await {
+                let shown = view.update(cx, |v: &mut Self, cx| {
+                    let Some(card) = v.take_dpi_change(&change) else { return };
+                    v.refresh_presence(cx);
+                    cx.notify();
+                    if let Some((name, title)) = card {
+                        let corner = v.settings.overlay_corner;
+                        v.overlay = crate::overlay::show_dpi(cx, v.overlay.take(), name, title, corner);
+                    }
+                });
+                if shown.is_err() {
                     return;
                 }
-                let corner = v.settings.overlay_corner;
-                v.overlay = crate::overlay::show_dpi(cx, v.overlay.take(), Some(name), change.dpi, change.stage, corner);
-            });
-            if shown.is_err() {
-                return;
             }
         })
         .detach();
+    }
+
+    fn take_dpi_change(&mut self, change: &crate::hid::DpiChange) -> Option<Option<(String, String)>> {
+        let (index, tile) = self.devices.tiles.iter_mut().enumerate().find(|(_, t)| t.key == change.key)?;
+        let TileStatus::Connected(r) = &mut tile.status else { return None };
+        let onboard = self.devices.onboard.as_ref()
+            .filter(|_| self.devices.onboard_key.as_ref() == Some(&change.key) && r.mode.as_deref() == Some("Onboard"))
+            .and_then(|list| list.profiles.iter().find(|p| p.is_current && p.crc_valid));
+        if apply_button_dpi(r, change.stage, change.dpi, change.dpi_y, onboard) && index == self.devices.selected {
+            self.devices.stage_picked = None;
+        }
+        let title = card_title(change.dpi, change.stage).filter(|_| self.settings.dpi_notifications);
+        Some(title.map(|title| (tile.name.clone(), title)))
+    }
+
+    pub(super) fn rewatch_dpi(&mut self, candidates: &[crate::hid::Candidate]) {
+        let lost = self.lost_dpi_watches(candidates);
+        if lost.is_empty() {
+            return;
+        }
+        let service = self.hid_service();
+        for key in lost {
+            drop(service.connect_battery(&key));
+        }
+    }
+
+    fn lost_dpi_watches(&self, candidates: &[crate::hid::Candidate]) -> Vec<String> {
+        let connected = |key: &str| self.devices.tiles.iter().any(|t| t.key == key && matches!(t.status, TileStatus::Connected(_)));
+        candidates.iter().filter(|c| c.dpi_lost && connected(&c.info.key)).map(|c| c.info.key.clone()).collect()
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{apply_button_dpi, DeviceReadout};
+    use super::{apply_button_dpi, card_title, AppView, DeviceReadout, Tile, TileStatus, STAGE_TITLE, SWITCH_TEXT, SWITCH_TITLE};
     use serde_json::json;
+
+    #[test]
+    fn the_card_and_its_switch_are_translated_in_every_language() {
+        assert_eq!(card_title(Some(800), Some(2)).as_deref(), Some("800 DPI"));
+        assert!(card_title(None, Some(2)).unwrap().contains('3'));
+        assert_eq!(card_title(None, None), None);
+        for (name, table) in crate::i18n::tests::ALL_TABLES {
+            for text in [STAGE_TITLE, SWITCH_TITLE, SWITCH_TEXT] {
+                let (_, translated) = table.iter().find(|(key, _)| *key == text).unwrap_or_else(|| panic!("{name}: {text}"));
+                assert!(*translated != text && translated.contains("DPI"), "{name}: {translated}");
+                assert_eq!(translated.contains("{n}"), text.contains("{n}"), "{name}: {translated}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_switch_hides_only_the_card() {
+        let mut view = AppView::new();
+        let mut tile = Tile::test_mouse("a", None);
+        tile.status = TileStatus::Connected(mouse(false));
+        let name = tile.name.clone();
+        view.devices.tiles = vec![tile];
+        let mut press = |shown, game, dpi| {
+            (view.settings.dpi_notifications, view.settings.overlay_enabled) = (shown, game);
+            let change = serde_json::from_value(json!({"key": "a", "dpi": dpi})).unwrap();
+            let card = view.take_dpi_change(&change).expect("the tile is there");
+            let TileStatus::Connected(r) = &view.devices.tiles[0].status else { panic!() };
+            assert_eq!(r.dpi, Some(f64::from(dpi)));
+            card
+        };
+        assert_eq!(press(true, false, 1600), Some((name, "1600 DPI".into())));
+        assert_eq!(press(false, true, 3200), None);
+        let gone = serde_json::from_value(json!({"key": "b", "dpi": 800})).unwrap();
+        assert_eq!(view.take_dpi_change(&gone), None);
+    }
+
+    #[test]
+    fn only_a_connected_mouse_is_read_again_after_a_replug() {
+        let mut view = AppView::new();
+        let connected = |key| {
+            let mut tile = Tile::test_mouse(key, None);
+            tile.status = TileStatus::Connected(mouse(false));
+            tile
+        };
+        let mut idle = Tile::test_mouse("c", None);
+        idle.status = TileStatus::Idle;
+        view.devices.tiles = vec![connected("a"), connected("b"), idle];
+        let listed = |key: &str, lost: Option<bool>| {
+            let info = json!({"key": key, "vendorId": 1, "productId": 2, "productString": "", "manufacturerString": ""});
+            serde_json::from_value(match lost {
+                Some(lost) => json!({"info": info, "brands": [], "dpiLost": lost}),
+                None => json!({"info": info, "brands": []}),
+            }).unwrap()
+        };
+        let found = [listed("a", Some(false)), listed("b", Some(true)), listed("c", Some(true)), listed("d", None)];
+        assert_eq!(view.lost_dpi_watches(&found), ["b"]);
+    }
 
     fn mouse(separate: bool) -> DeviceReadout {
         let tabs = serde_json::from_value(json!({

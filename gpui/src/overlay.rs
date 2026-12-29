@@ -34,7 +34,7 @@ enum OverlayKind {
     Message { text: String, error: bool },
     Battery { device: String, percent: u8 },
     Charged { device: String },
-    Dpi { device: Option<String>, dpi: Option<u32>, stage: Option<u32> },
+    Dpi { device: String, title: String },
 }
 
 struct OverlayView {
@@ -105,14 +105,9 @@ impl Render for OverlayView {
                 Some(100),
                 (AsciiPattern::Stars, 3.0, 1.0, false),
             ),
-            OverlayKind::Dpi { device, dpi, stage } => {
-                let title = match (dpi, stage) {
-                    (Some(dpi), _) => format!("{dpi} DPI"),
-                    (None, Some(stage)) => crate::i18n::tf("DPI stage {n}", &[("n", &(stage + 1).to_string())]),
-                    (None, None) => t("DPI changed").to_string(),
-                };
+            OverlayKind::Dpi { device, title } => {
                 let icon = Icon::new(gpui_kit::assets::IconName::Gauge);
-                (icon, primary, primary, title, device.clone(), None, (AsciiPattern::Clouds, 1.0, 0.55, false))
+                (icon, primary, primary, title.clone(), Some(device.clone()), None, (AsciiPattern::Clouds, 1.0, 0.55, false))
             }
         };
 
@@ -237,12 +232,11 @@ pub fn show_charged(
 pub fn show_dpi(
     cx: &mut App,
     previous: Option<AnyWindowHandle>,
-    device: Option<String>,
-    dpi: Option<u32>,
-    stage: Option<u32>,
+    device: String,
+    title: String,
     corner: OverlayCorner,
 ) -> Option<AnyWindowHandle> {
-    show_kind(cx, previous, OverlayKind::Dpi { device, dpi, stage }, corner)
+    show_kind(cx, previous, OverlayKind::Dpi { device, title }, corner)
 }
 
 fn show_kind(
