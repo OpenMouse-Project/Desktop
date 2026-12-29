@@ -14,7 +14,7 @@ import { VIA_FEATURES, viaMacroOp, viaMacroPanel, viaOp, viaSections, viaWrite }
 import { isMchoseKeyboardControl, MCHOSE_FEATURES, mchoseOp, mchoseSections, writeMchoseKeyboard } from "./keyboard-mchose";
 import { attacksharkFeatures, attacksharkOp } from "./keyboard-attackshark";
 import { AULA_FEATURES, aulaLightingSections, aulaOp, aulaSections, isAulaKeyboardControl, writeAulaKeyboard } from "./keyboard-aula";
-import { IROK_FEATURES, irokOp, irokSections, isIrokKeyboardControl, isIrokMg68, writeIrokKeyboard } from "./keyboard-irok";
+import { IROK_FEATURES, forgetIrokConnections, irokOp, irokSections, isIrokKeyboardControl, isIrokMg68, writeIrokKeyboard } from "./keyboard-irok";
 import { DEVICE_DRIVERS, type DeviceDriver } from "@openmouse/keyboard-protocol/drivers/registry";
 import { SUPPORTED_HID_FILTERS } from "@openmouse/keyboard-protocol/drivers/vendors";
 import { listHidInterfaces, TauriHidDevice, type HidInterfaceInfo } from "./native-hid/tauri-hid-device";
@@ -139,6 +139,7 @@ export async function listKeyboards(taken: Set<string>, previous: ReadonlyMap<st
   forgetSteelseriesConnections(active);
   forgetWootingConnections(active);
   forgetKeychronConnections(active);
+  forgetIrokConnections(active);
   return found;
 }
 
@@ -401,8 +402,10 @@ export async function keyboardOp(info: HidInterfaceInfo, op: string, args: any):
     if (brand === "Keychron") return keychronOp(client, op, args, connectionScope(info));
     if (brand === "SteelSeries") return steelseriesOp(client, op, args, connectionScope(info));
     if (brand === "Wooting") return wootingOp(client, op, args);
-    if (isIrokMg68(await client.readStatus())) return irokOp(client, connectionScope(info), op, args);
-    if (brand === "Attack Shark" && typeof client.writeActuationSlots === "function") return attacksharkOp(client, op, args);
+    if (brand === "Attack Shark" && typeof client.writeActuationSlots === "function") {
+      const status = await client.readStatus();
+      return isIrokMg68(status) ? irokOp(client, connectionScope(info), op, args) : attacksharkOp(client, op, args, status);
+    }
     throw new Error("This app can't change that on this keyboard yet.");
   });
 }

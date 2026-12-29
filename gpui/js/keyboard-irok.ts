@@ -15,9 +15,10 @@ import {
   IROK_MG68_MAX_DEADZONE_MM,
   IROK_MG68_MAX_TRAVEL_MM,
   IROK_MG68_POLLING_RATES,
+  IROK_MG68_REPORT_ID,
   IROK_MG68_RT_STAB_VALUES,
-  IROK_MG68_SLOT_COUNT,
   IROK_MG68_SPEED_MAX,
+  irokMg68BuildFnWriteSlot,
   type IrokMg68DksAction,
   type IrokMg68KeyEntry,
   type IrokMg68Lighting,
@@ -90,15 +91,27 @@ const unpackCode = (code: number): [number, number, number, number] => [
   code & 0xff,
 ];
 
-function entryToTuple(entry?: IrokMg68KeyEntry): [number, number, number, number] {
+type KeyTuple = [number, number, number, number];
+
+function entryToTuple(entry?: IrokMg68KeyEntry): KeyTuple {
   return [entry?.kind ?? 0, entry?.modifier ?? 0, entry?.usage ?? 0, entry?.extra ?? 0];
 }
 
+const FN_ACTION: KeyTuple = [0x0a, 1, 0, 0];
+
+const fnDefault = (slot: number): KeyTuple => [...(IROK_MG68_FN_FACTORY_DEFAULTS.get(slot) ?? [0, 0, 0, 0])] as KeyTuple;
+
+function defaultTuple(slot: number, hid: number, layer: number, stored?: IrokMg68KeyEntry): KeyTuple {
+  if (slot === IROK_MG68_FN_SLOT) return layer === 1 ? entryToTuple(stored) : FN_ACTION;
+  return layer === 1 ? fnDefault(slot) : [0, 0, hid, 0];
+}
+
+const usageLabel = (usage: number) => HID_LABEL.get(usage) ?? `0x${usage.toString(16).toUpperCase()}`;
+
 function entryLabel(entry?: IrokMg68KeyEntry): string {
   if (!entry) return "Disabled";
-  const { kind, modifier, usage } = entry;
-  if (kind === 0 && modifier === 0 && usage === 0) return "Disabled";
-  if (kind === 0) return HID_LABEL.get(usage) ?? `0x${usage.toString(16).toUpperCase()}`;
+  const { kind, modifier, usage, extra } = entry;
+  if (kind === 0) return [modifier, usage, extra].filter(Boolean).map(usageLabel).join("+") || "Disabled";
   if (kind === 1) return MOUSE_BUTTONS.find((m) => m.code === usage)?.label ?? `Mouse ${usage}`;
   if (kind === 3) {
     const media = (entry.extra << 8) | usage;
@@ -212,11 +225,12 @@ async function setLights(client: any, deviceKey: string, wanted: any) {
 
 const keyColorsByDevice = new Map<string, Map<number, { r: number; g: number; b: number }>>();
 const KEY_COLORS_STORAGE_PREFIX = "openmouse-irok-key-colors-v1:";
+const usbId = (deviceKey: string) => deviceKey.split("|")[0]!;
 
-function loadKeyColors(deviceKey: string): Map<number, { r: number; g: number; b: number }> {
+function loadKeyColors(id: string): Map<number, { r: number; g: number; b: number }> {
   try {
     if (typeof localStorage === "undefined") return new Map();
-    const raw = localStorage.getItem(KEY_COLORS_STORAGE_PREFIX + deviceKey);
+    const raw = localStorage.getItem(KEY_COLORS_STORAGE_PREFIX + id);
     if (!raw) return new Map();
     const parsed = JSON.parse(raw) as Record<string, { r?: unknown; g?: unknown; b?: unknown }>;
     const out = new Map<number, { r: number; g: number; b: number }>();
@@ -232,29 +246,32 @@ function loadKeyColors(deviceKey: string): Map<number, { r: number; g: number; b
 }
 
 function saveKeyColors(deviceKey: string, colors: Map<number, { r: number; g: number; b: number }>): void {
-  keyColorsByDevice.set(deviceKey, colors);
+  const id = usbId(deviceKey);
+  keyColorsByDevice.set(id, colors);
   try {
     if (typeof localStorage === "undefined") return;
-    localStorage.setItem(KEY_COLORS_STORAGE_PREFIX + deviceKey, JSON.stringify(Object.fromEntries(colors)));
+    localStorage.setItem(KEY_COLORS_STORAGE_PREFIX + id, JSON.stringify(Object.fromEntries(colors)));
   } catch {
     // Storage is best effort; the in-memory cache still protects this session.
   }
 }
 
 function forgetKeyColors(deviceKey: string): void {
-  keyColorsByDevice.delete(deviceKey);
+  const id = usbId(deviceKey);
+  keyColorsByDevice.delete(id);
   try {
-    if (typeof localStorage !== "undefined") localStorage.removeItem(KEY_COLORS_STORAGE_PREFIX + deviceKey);
+    if (typeof localStorage !== "undefined") localStorage.removeItem(KEY_COLORS_STORAGE_PREFIX + id);
   } catch {
     // Ignore blocked storage.
   }
 }
 
 function keyColorsFor(deviceKey: string): Map<number, { r: number; g: number; b: number }> {
-  let cache = keyColorsByDevice.get(deviceKey);
+  const id = usbId(deviceKey);
+  let cache = keyColorsByDevice.get(id);
   if (!cache) {
-    cache = loadKeyColors(deviceKey);
-    keyColorsByDevice.set(deviceKey, cache);
+    cache = loadKeyColors(id);
+    keyColorsByDevice.set(id, cache);
   }
   return cache;
 }
@@ -266,6 +283,7 @@ async function readKeyColours(client: any, deviceKey: string) {
     layer: 0,
     layers: 1,
     width: LAYOUT_WIDTH,
+    coloursUnknown: cache.size === 0,
     keys: IROK_MG68_KEYS.map((k) => {
       const c = cache.get(k.slot) ?? { r: lights.rgb.r, g: lights.rgb.g, b: lights.rgb.b };
       return { row: k.row, col: k.slot, x: k.x, y: k.row, w: k.w, label: k.label, colour: [c.r, c.g, c.b] };
@@ -371,8 +389,7 @@ async function readKeys(client: any, layerArg?: unknown) {
     categories: categories(),
     keys: IROK_MG68_KEYS.map((k) => {
       const entry = map[k.slot] as IrokMg68KeyEntry | undefined;
-      const fnDef = IROK_MG68_FN_FACTORY_DEFAULTS.get(k.slot) ?? [0, 0, 0, 0];
-      const stdTuple: [number, number, number, number] = layer === 1 ? [...fnDef] : [0, 0, k.hid, 0];
+      const stdTuple = defaultTuple(k.slot, k.hid, layer, entry);
       const stdEntry: IrokMg68KeyEntry = { kind: stdTuple[0], modifier: stdTuple[1], usage: stdTuple[2], extra: stdTuple[3] };
       return {
         row: k.row,
@@ -486,10 +503,42 @@ const PAIRS = [
   { id: "ud", label: "Up / Down arrow", a: 82, b: 83 },
 ] as const;
 
+const PAIR_OFF = 0;
+const PAIR_LAST = IROK_MG68_KEY_MODE.kme;
+const PAIR_CUSTOM = -1;
 const PAIR_OPTIONS = [
-  { value: 0, label: "Off" },
-  { value: 7, label: "Last input wins" },
+  { value: PAIR_OFF, label: "Off" },
+  { value: PAIR_LAST, label: "Last input wins" },
 ];
+
+const keyMode = (modes: readonly number[], slot: number) => (modes[slot] ?? 0) & 0x0f;
+const isOpposing = (mode: number) => mode >= IROK_MG68_KEY_MODE.kme && mode <= 10;
+const usesOpposing = (modes: readonly number[], { a, b }: (typeof PAIRS)[number]) => isOpposing(keyMode(modes, a)) || isOpposing(keyMode(modes, b));
+
+function pairValue(pair: (typeof PAIRS)[number], modes: number[] | null, partners: number[] | null): number | null {
+  if (!modes) return null;
+  if (!usesOpposing(modes, pair)) return PAIR_OFF;
+  if (!partners) return null;
+  const { a, b } = pair;
+  const together = keyMode(modes, a) === PAIR_LAST && keyMode(modes, b) === PAIR_LAST && partners[a] === b && partners[b] === a;
+  return together ? PAIR_LAST : PAIR_CUSTOM;
+}
+
+const BINDING_NAMES: Readonly<Record<number, string>> = {
+  [IROK_MG68_KEY_MODE.dks]: "DKS",
+  [IROK_MG68_KEY_MODE.mt]: "mod-tap",
+  [IROK_MG68_KEY_MODE.tgl]: "toggle",
+  [IROK_MG68_KEY_MODE.tglContinue]: "continuous toggle",
+};
+
+function boundKeys(modes: number[] | null): string {
+  if (!modes) return "Unknown";
+  const bound = IROK_MG68_KEYS.flatMap((k) => {
+    const name = BINDING_NAMES[keyMode(modes, k.slot)];
+    return name ? [`${k.label} (${name})`] : [];
+  });
+  return bound.join(", ") || "None";
+}
 
 // --- Macros ----------------------------------------------------------------
 
@@ -551,6 +600,53 @@ export function parseMacro(text: string): IrokMg68MacroStep[] {
   return steps;
 }
 
+const MACRO_COUNT = 16;
+type StoredMacro = { repeatCount: number; steps: IrokMg68MacroStep[] };
+const macrosByDevice = new Map<string, Map<number, StoredMacro>>();
+
+function macrosFor(deviceKey: string): Map<number, StoredMacro> {
+  let macros = macrosByDevice.get(deviceKey);
+  if (!macros) {
+    macros = new Map();
+    macrosByDevice.set(deviceKey, macros);
+  }
+  return macros;
+}
+
+async function readMacros(client: any, deviceKey: string): Promise<(StoredMacro | null)[]> {
+  const macros = macrosFor(deviceKey);
+  return Promise.all(Array.from({ length: MACRO_COUNT }, async (_, slot) => {
+    const known = macros.get(slot);
+    if (known) return known;
+    const read: StoredMacro | null = await client.readMacro(slot).catch(() => null);
+    if (read) macros.set(slot, read);
+    return read;
+  }));
+}
+
+async function writeMacro(client: any, deviceKey: string, slot: number, steps: IrokMg68MacroStep[], repeat: number) {
+  const macros = macrosFor(deviceKey);
+  macros.delete(slot);
+  macros.set(slot, await client.writeMacro(slot, steps, repeat > 1 ? 1 : 0, repeat));
+}
+
+const FN_WRITE_SETTLE_MS = 120;
+
+async function changedFnSlots(client: any): Promise<number[]> {
+  const stored: IrokMg68KeyEntry[] = await client.readFnKeymap();
+  return IROK_MG68_KEYS.map((k) => k.slot).filter((slot) =>
+    slot !== IROK_MG68_FN_SLOT && packCode(entryToTuple(stored[slot])) !== packCode(fnDefault(slot)));
+}
+
+async function restoreFnKeys(client: any) {
+  for (const slot of await changedFnSlots(client)) {
+    await client.device.sendFeatureReport(IROK_MG68_REPORT_ID, irokMg68BuildFnWriteSlot(slot, fnDefault(slot)));
+    await new Promise((resolve) => setTimeout(resolve, FN_WRITE_SETTLE_MS));
+    await client.device.receiveFeatureReport(IROK_MG68_REPORT_ID);
+  }
+  if ((await changedFnSlots(client)).length > 0) throw new Error("The keyboard did not restore every Fn key. Try again.");
+}
+
 // --- Calibration session ---------------------------------------------------
 
 const calibrationByDevice = new Map<string, { active: boolean }>();
@@ -564,24 +660,37 @@ function calibrationFor(deviceKey: string): { active: boolean } {
   return state;
 }
 
+export function forgetIrokConnections(active: ReadonlySet<string>) {
+  for (const map of [macrosByDevice, calibrationByDevice]) {
+    for (const scope of map.keys()) if (!active.has(scope)) map.delete(scope);
+  }
+}
+
 // --- Sections & writes -----------------------------------------------------
 
-const choice = (id: string, label: string, current: number, options: { value: number; label: string }[], description?: string) =>
+const choice = (id: string, label: string, current: number | boolean | null, options: { value: number | boolean; label: string }[], description?: string) =>
   ({ id: PREFIX + id, label, kind: "choice", current, options, description });
 const toggle = (id: string, label: string, current: boolean, description?: string) =>
   ({ id: PREFIX + id, label, kind: "toggle", current, description });
 const text = (id: string, label: string, current: string, description?: string, optional = false) =>
   ({ id: PREFIX + id, label, kind: "text", current, description, ...(optional ? { optional: true } : {}) });
+const info = (id: string, label: string, current: string, description?: string) =>
+  ({ id: `${PREFIX}info.${id}`, label, kind: "info", current, description });
+
+const TOUCH_GUARD_HINT = "Prevents accidental touches from registering.";
 
 export async function irokSections(client: any, deviceKey = "default") {
-  const [rate, info, modes, sleep, charging] = await Promise.all([
+  const [rate, settings, modes, sleep, charging]: [number | null, any, number[] | null, any, any] = await Promise.all([
     client.readPollingRate().catch(() => null),
     client.readKeyboardInfo().catch(() => null),
-    client.readKeyModes().catch(() => Array(IROK_MG68_SLOT_COUNT).fill(0)),
+    client.readKeyModes().catch(() => null),
     client.readSleepTime().catch(() => null),
     client.readCharging().catch(() => null),
   ]);
-  const macros = await Promise.all(Array.from({ length: 16 }, (_, slot) => client.readMacro(slot).catch(() => ({ repeatCount: 1, steps: [] }))));
+  const partners: number[] | null = modes && PAIRS.some((pair) => usesOpposing(modes, pair))
+    ? await client.readMagnetU8(IROK_MG68_MAG_SUBOP.kmePair).catch(() => null)
+    : null;
+  const macros = await readMacros(client, deviceKey);
   const cal = calibrationFor(deviceKey);
   return [
     {
@@ -590,20 +699,17 @@ export async function irokSections(client: any, deviceKey = "default") {
         choice(
           "rate",
           "Polling rate",
-          rate ?? 1000,
+          rate,
           IROK_MG68_POLLING_RATES.map((r) => ({ value: r.hz, label: `${r.hz} Hz` })),
           "USB report rate.",
         ),
-        toggle(
-          "touchGuard",
-          "Touch guard",
-          Boolean(info?.touchGuard),
-          "Prevents accidental touches from registering.",
-        ),
+        settings
+          ? toggle("touchGuard", "Touch guard", settings.touchGuard, TOUCH_GUARD_HINT)
+          : choice("touchGuard", "Touch guard", null, [{ value: false, label: "Off" }, { value: true, label: "On" }], TOUCH_GUARD_HINT),
         choice(
           "rtStab",
           "Rapid trigger stabilization",
-          info?.rtStabilization ?? 0,
+          settings?.rtStabilization ?? null,
           IROK_MG68_RT_STAB_VALUES.map((v) => ({ value: v, label: v === 0 ? "Off" : String(v) })),
           "Filters small Hall-effect jitter during rapid trigger.",
         ),
@@ -612,15 +718,16 @@ export async function irokSections(client: any, deviceKey = "default") {
     {
       title: "Opposing keys (SOCD / KME)",
       controls: PAIRS.map((p) => {
-        const m = (modes[p.a] ?? 0) & 0x0f;
-        const cur = m === IROK_MG68_KEY_MODE.kme ? IROK_MG68_KEY_MODE.kme : 0;
-        return choice(`pair.${p.id}`, p.label, cur, PAIR_OPTIONS, "Resolves simultaneous presses of opposite movement keys.");
+        const current = pairValue(p, modes, partners);
+        const options = current === PAIR_CUSTOM ? [...PAIR_OPTIONS, { value: PAIR_CUSTOM, label: "Custom" }] : PAIR_OPTIONS;
+        return choice(`pair.${p.id}`, p.label, current, options, "Resolves simultaneous presses of opposite movement keys. Replaces an advanced binding on these keys.");
       }),
     },
     {
       title: "Advanced keys (MT / TGL / DKS)",
       controls: [
-        text("adv.spec", "Apply binding", "", "Examples: `9=mt:A,LCtrl,20` (MT 200ms), `20=tgl:E` (TGL), `20=tgl+:E` (continuous), `21=dks:D,F,50` (DKS), `9=A` (clear)."),
+        text("adv.spec", "Apply binding", "", "Start with the name of the key. Examples: `G=mt:G,LCtrl,20` (mod-tap, held after 200 ms), `E=tgl:E` (toggle), `E=tgl+:E` (continuous toggle), `D=dks:D,F,50` (DKS), `G=G` (clear)."),
+        info("bindings", "Keys with a binding", boundKeys(modes)),
       ],
     },
     {
@@ -631,7 +738,7 @@ export async function irokSections(client: any, deviceKey = "default") {
           "Key travel calibration",
           -1,
           [
-            { value: -1, label: cal.active ? "Running — press every key fully down" : "Choose…" },
+            { value: -1, label: cal.active ? "Running - press every key fully down" : "Choose…" },
             ...(cal.active ? [{ value: 1, label: "Finish calibration" }] : [{ value: 0, label: "Start calibration" }]),
           ],
           "Start calibration, press every key fully down, then choose Finish calibration.",
@@ -640,7 +747,8 @@ export async function irokSections(client: any, deviceKey = "default") {
     },
     {
       title: "Macros",
-      controls: macros.flatMap((m, i) => {
+      controls: macros.flatMap((m, i): any[] => {
+        if (!m) return [info(`macro.${i}`, `Macro ${i + 1}`, "Unknown", "The keyboard did not answer when this macro was read.")];
         const counts = Array.from(new Set([1, 2, 3, 5, 10, m.repeatCount])).sort((a, b) => a - b);
         return [
           text(`macro.${i}`, `Macro ${i + 1}`, formatMacro(m.steps), i === 0 ? "Syntax: +Ctrl C -Ctrl 50 Enter. Leave empty to clear." : "Leave empty to clear.", true),
@@ -651,16 +759,14 @@ export async function irokSections(client: any, deviceKey = "default") {
     {
       title: "Fn & reset",
       controls: [
-        choice("fnReset", "Restore Fn defaults", 0, [
-          { value: 0, label: "Choose…" },
+        choice("fnReset", "Restore Fn defaults", null, [
           { value: 1, label: "Restore all Fn keys" },
         ], "Resets every factory Fn shortcut back to default."),
-        choice("factoryReset", "Factory reset", 0, [
-          { value: 0, label: "Choose…" },
+        choice("factoryReset", "Factory reset", null, [
           { value: 1, label: "Reset keyboard to defaults" },
         ], "Erases all custom settings on the keyboard."),
-        ...(charging ? [{ id: `${PREFIX}info.power`, label: "Reported power", kind: "info", current: `${charging.batteryPercent}%` }] : []),
-        ...(sleep ? [{ id: `${PREFIX}info.sleep`, label: "Sleep timers", kind: "info", current: `${sleep.wireless24}s / ${sleep.deepWireless24}s` }] : []),
+        ...(charging ? [info("power", "Reported power", `${charging.batteryPercent}%`)] : []),
+        ...(sleep ? [info("sleep", "Sleep timers", `${sleep.wireless24}s / ${sleep.deepWireless24}s`)] : []),
       ],
     },
   ];
@@ -684,8 +790,8 @@ export async function writeIrokKeyboard(client: any, deviceKey: string, action: 
   if (pairMatch) {
     const pair = PAIRS.find((p) => p.id === pairMatch[1]);
     if (!pair) throw new RangeError("Unknown opposing key pair.");
-    const v = Number(value);
-    await client.setKmePair(pair.a, pair.b, v === 0 ? "off" : "last");
+    if (value === PAIR_CUSTOM) return;
+    await client.setKmePair(pair.a, pair.b, value === PAIR_OFF ? "off" : "last");
     return;
   }
   if (id === "calibrate") {
@@ -703,13 +809,10 @@ export async function writeIrokKeyboard(client: any, deviceKey: string, action: 
   if (id === "adv.spec") {
     const raw = String(value ?? "").trim();
     if (!raw) return;
-    const eq = raw.indexOf("=");
-    const slotStr = eq >= 0 ? raw.slice(0, eq) : "";
-    const rest = eq >= 0 ? raw.slice(eq + 1) : "";
-    const slot = Number(slotStr);
-    if (!Number.isInteger(slot) || !KEYS_BY_SLOT.has(slot) || slot === IROK_MG68_FN_SLOT || !rest) {
-      throw new RangeError("Use format slot=key[,hold[,ms]] (e.g. 9=mt:A,LCtrl,20).");
-    }
+    const [, name = "", rest = ""] = /^(=|[^=]+)=(.+)$/.exec(raw) ?? [];
+    const target = NAME_TO_HID.get(name.trim().toLowerCase());
+    const slot = IROK_MG68_KEYS.find((k) => k.hid === target)?.slot;
+    if (slot === undefined) throw new RangeError("Start with the name of a key on this keyboard, for example G=mt:G,LCtrl,20.");
     const rawSpec = rest.trim();
     const prefixMatch = /^(mt|tgl\+|tgl|dks):(.+)$/i.exec(rawSpec);
     const kind = prefixMatch ? prefixMatch[1]!.toLowerCase() : null;
@@ -725,14 +828,14 @@ export async function writeIrokKeyboard(client: any, deviceKey: string, action: 
       const hold = lookup(parts[1] ?? "");
       const dur = parts[2] !== undefined ? Number(parts[2]) : 20;
       if (!hold || !Number.isInteger(dur) || dur < 1 || dur > 255) {
-        throw new RangeError("MT format: slot=mt:tap,hold[,durationSteps 1-255].");
+        throw new RangeError("MT format: key=mt:tap,hold[,durationSteps 1-255].");
       }
       await client.setMtKey(slot, { tap: [0, 0, first, 0], hold: [0, 0, hold, 0], durationSteps: dur });
     } else if (kind === "dks") {
       const second = lookup(parts[1] ?? "");
       const press = parts[2] !== undefined ? Number(parts[2]) : 50;
       if (!second || !Number.isInteger(press) || press < 1 || press > 340) {
-        throw new RangeError("DKS format: slot=dks:first,second[,pressCounts 1-340].");
+        throw new RangeError("DKS format: key=dks:first,second[,pressCounts 1-340].");
       }
       await client.setDksKey(slot, {
         pressCount: press,
@@ -746,7 +849,7 @@ export async function writeIrokKeyboard(client: any, deviceKey: string, action: 
     } else if (parts.length === 2 && parts[1]!.toLowerCase() === "tgl+") {
       await client.setTglKey(slot, [0, 0, first, 0], true);
     } else {
-      throw new RangeError("Use slot=key, slot=mt:tap,hold,steps, slot=tgl:key, slot=tgl+:key, or slot=dks:first,second,press.");
+      throw new RangeError("Use key=key, key=mt:tap,hold,steps, key=tgl:key, key=tgl+:key, or key=dks:first,second,press.");
     }
     return;
   }
@@ -755,7 +858,7 @@ export async function writeIrokKeyboard(client: any, deviceKey: string, action: 
     const slot = Number(repMatch[1]);
     const rep = Math.max(1, Math.min(65534, Math.round(Number(value) || 1)));
     const existing = await client.readMacro(slot);
-    await client.writeMacro(slot, existing.steps, rep > 1 ? 1 : 0, rep);
+    await writeMacro(client, deviceKey, slot, existing.steps, rep);
     return;
   }
   const macroMatch = /^macro\.(\d+)$/.exec(id);
@@ -764,16 +867,12 @@ export async function writeIrokKeyboard(client: any, deviceKey: string, action: 
     const steps = parseMacro(typeof value === "string" ? value : "");
     const existing = await client.readMacro(slot);
     const rep = steps.length === 0 ? 1 : Math.max(1, existing.repeatCount || 1);
-    await client.writeMacro(slot, steps, rep > 1 ? 1 : 0, rep);
+    await writeMacro(client, deviceKey, slot, steps, rep);
     return;
   }
-  if (id === "fnReset" && Number(value) === 1) {
-    for (const key of IROK_MG68_KEYS) {
-      await client.writeFnSlot(key.slot, IROK_MG68_FN_FACTORY_DEFAULTS.get(key.slot) ?? [0, 0, 0, 0]);
-    }
-    return;
-  }
+  if (id === "fnReset" && Number(value) === 1) return restoreFnKeys(client);
   if (id === "factoryReset" && Number(value) === 1) {
+    macrosByDevice.delete(deviceKey);
     await client.factoryReset();
     forgetKeyColors(deviceKey);
     calibrationByDevice.delete(deviceKey);
