@@ -209,6 +209,7 @@ impl AppView {
                     this.check_low_battery_alerts(cx);
                 } else if switch_id == "full-charge-switch" {
                     this.settings.full_charge_alert = *enabled;
+                    this.check_low_battery_alerts(cx);
                 } else if switch_id == "instant-apply-switch" {
                     this.settings.instant_apply = *enabled;
                     if *enabled {

@@ -148,6 +148,18 @@ struct StoredBatteryHistory {
     devices: HashMap<String, Vec<BatterySample>>,
 }
 
+struct ChargeState {
+    low: u8,
+    plugged: bool,
+    alerted_peak: Option<u8>,
+}
+
+impl Default for ChargeState {
+    fn default() -> Self {
+        Self { low: 100, plugged: false, alerted_peak: None }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct BatteryLog {
     /// Samples per device key, oldest first.
@@ -159,8 +171,7 @@ pub(super) struct BatteryLog {
     /// Devices that already fired a low-battery alert; cleared once they
     /// start charging or rise comfortably above the threshold.
     alerted: std::collections::HashSet<String>,
-    charged: HashMap<String, u8>,
-    charging: HashMap<String, Option<u8>>,
+    charges: HashMap<String, ChargeState>,
     use_base: HashMap<String, u64>,
     /// Whether changes should be written to disk (off in `Default::default()` for tests).
     persist: bool,
@@ -340,36 +351,26 @@ impl BatteryLog {
 
     fn note_charging(&mut self, key: &str) {
         self.alerted.remove(key);
-        self.charging.entry(key.to_string()).or_default();
+        self.charges.entry(key.to_string()).or_default().plugged = true;
     }
 
-    fn charge_started(&mut self, key: &str, percent: u8, threshold: u8) {
-        let start = self.charging.entry(key.to_string()).or_default();
-        if start.is_none() && (threshold..95).contains(&percent) {
-            self.charged.remove(key);
+    pub(super) fn should_alert_full(&mut self, key: &str, percent: u8, charging: bool, full: bool, threshold: u8, show: bool) -> bool {
+        let charge = self.charges.entry(key.to_string()).or_default();
+        if let Some(peak) = charge.alerted_peak {
+            let drained = percent + 5 < peak;
+            if drained {
+                charge.low = percent;
+            }
+            let raised = percent < threshold && peak < threshold;
+            charge.alerted_peak = (!drained && !raised).then_some(peak.max(percent));
         }
-        *start = Some(start.map_or(percent, |start| start.min(percent)));
-    }
-
-    pub(super) fn should_alert_full(&mut self, key: &str, percent: u8, charging: bool, full: bool, threshold: u8) -> bool {
-        let was_charging = self.charging.contains_key(key);
-        if charging {
-            self.charge_started(key, percent, threshold);
-        } else {
-            self.charging.remove(key);
-        }
-        if percent < threshold.saturating_sub(5) {
-            self.charged.remove(key);
-            return false;
-        }
-        if percent < threshold && self.charged.get(key).is_some_and(|alerted_at| *alerted_at < threshold) {
-            self.charged.remove(key);
-        }
-        let started_below = self.charging.get(key).copied().flatten().is_some_and(|start| start < threshold);
-        let reached = charging && (percent >= 100 || percent >= threshold && started_below);
-        let alert = (reached || full && was_charging) && !self.charged.contains_key(key);
+        charge.low = if charging { charge.low.min(percent) } else { percent };
+        let done = full && charge.plugged && percent >= 95;
+        charge.plugged = charging || full && charge.plugged && !show;
+        let reached = charging && (percent >= 100 || percent >= threshold && charge.low < threshold);
+        let alert = show && (reached || done) && charge.alerted_peak.is_none();
         if alert {
-            self.charged.insert(key.to_string(), if full { 100 } else { percent });
+            charge.alerted_peak = Some(if full { 100 } else { percent });
         }
         alert
     }
@@ -1144,11 +1145,8 @@ impl AppView {
         }
         for (key, name, percent, charging, full) in readings {
             let overlay_open = self.overlay.is_some_and(|handle| handle.update(cx, |_, _, _| ()).is_ok());
-            let hold_full = self.settings.full_charge_alert && overlay_open;
-            if charging {
-                self.battery.charge_started(&key, percent, charged_at);
-            }
-            if !hold_full && self.battery.should_alert_full(&key, percent, charging, full, charged_at) && self.settings.full_charge_alert {
+            let show = self.settings.full_charge_alert && !overlay_open;
+            if self.battery.should_alert_full(&key, percent, charging, full, charged_at, show) {
                 self.notify_full_charge(&name, if full { 100 } else { percent }, cx);
             }
             if self.settings.low_battery_alert && self.battery.should_alert(&key, percent, charging, threshold) {
@@ -2233,7 +2231,7 @@ mod tests {
         assert!(view.fresh_levels().is_empty());
         view.devices.tiles[0].status = status("Full", Some(100));
         let [(_, _, percent, charging, full)] = view.fresh_levels().try_into().unwrap();
-        assert!(view.battery.should_alert_full(key, percent, charging, full, 100));
+        assert!(view.battery.should_alert_full(key, percent, charging, full, 100, true));
         for unread in [status("Unknown", None), TileStatus::Idle] {
             view.devices.tiles[0].status = unread;
             assert!(!view.take_charge(&charge(key, true, false)));
@@ -2751,64 +2749,83 @@ mod tests {
     #[test]
     fn full_charge_alert_fires_once_and_rearms_below_95() {
         let mut log = BatteryLog::default();
-        assert!(!log.should_alert_full("m", 99, true, false, 100));
-        assert!(!log.should_alert_full("m", 100, false, false, 100));
-        assert!(log.should_alert_full("m", 100, true, false, 100));
-        assert!(!log.should_alert_full("m", 100, true, false, 100));
-        assert!(!log.should_alert_full("m", 100, false, false, 100));
-        assert!(!log.should_alert_full("m", 97, false, false, 100));
-        assert!(!log.should_alert_full("m", 100, true, false, 100));
-        assert!(!log.should_alert_full("m", 94, false, false, 100));
-        assert!(log.should_alert_full("m", 100, true, false, 100));
-        assert!(log.should_alert_full("other", 100, true, false, 100));
-        assert!(!log.should_alert_full("ends-early", 98, true, false, 100));
-        assert!(log.should_alert_full("ends-early", 99, false, true, 100));
-        assert!(!log.should_alert_full("ends-early", 100, false, true, 100));
-        assert!(!log.should_alert_full("full-at-start", 100, false, true, 100));
+        assert!(!log.should_alert_full("m", 99, true, false, 100, true));
+        assert!(!log.should_alert_full("m", 100, false, false, 100, true));
+        assert!(log.should_alert_full("m", 100, true, false, 100, true));
+        assert!(!log.should_alert_full("m", 100, true, false, 100, true));
+        assert!(!log.should_alert_full("m", 100, false, false, 100, true));
+        assert!(!log.should_alert_full("m", 97, false, false, 100, true));
+        assert!(!log.should_alert_full("m", 100, true, false, 100, true));
+        assert!(!log.should_alert_full("m", 94, false, false, 100, true));
+        assert!(log.should_alert_full("m", 100, true, false, 100, true));
+        assert!(log.should_alert_full("other", 100, true, false, 100, true));
+        assert!(!log.should_alert_full("ends-early", 98, true, false, 100, true));
+        assert!(log.should_alert_full("ends-early", 99, false, true, 100, true));
+        assert!(!log.should_alert_full("ends-early", 100, false, true, 100, true));
+        assert!(!log.should_alert_full("full-at-start", 100, false, true, 100, true));
         log.note_charging("charged-unread");
-        assert!(log.should_alert_full("charged-unread", 100, false, true, 100));
+        assert!(log.should_alert_full("charged-unread", 100, false, true, 100, true));
         assert!(log.should_alert("lifted-early", 15, false, 20));
         assert!(!log.should_alert("lifted-early", 15, false, 20));
         log.note_charging("lifted-early");
         assert!(log.should_alert("lifted-early", 15, false, 20));
         log.note_charging("taken-off");
-        assert!(!log.should_alert_full("taken-off", 97, false, false, 100));
-        assert!(!log.should_alert_full("taken-off", 100, false, true, 100));
+        assert!(!log.should_alert_full("taken-off", 97, false, false, 100, true));
+        assert!(!log.should_alert_full("taken-off", 100, false, true, 100, true));
     }
 
     #[test]
     fn charge_alert_fires_once_at_the_chosen_level() {
         let mut log = BatteryLog::default();
-        let mut run = |key: &str, levels: &[(u8, bool)]| levels.iter().map(|(percent, charging)| log.should_alert_full(key, *percent, *charging, false, 80)).collect::<Vec<_>>();
+        let mut run = |key: &str, levels: &[(u8, bool)]| levels.iter().map(|(percent, charging)| log.should_alert_full(key, *percent, *charging, false, 80, true)).collect::<Vec<_>>();
         assert_eq!(run("passes", &[(60, false), (62, true), (79, true), (82, true), (90, true), (100, true)]), [false, false, false, true, false, false]);
         assert_eq!(run("wobbles", &[(79, true), (80, true), (79, false), (79, true), (80, true)]), [false, true, false, false, false]);
         assert_eq!(run("again", &[(78, true), (80, true), (74, false), (74, true), (81, true)]), [false, true, false, false, true]);
         assert_eq!(run("above", &[(85, false), (85, true), (99, true), (100, true), (100, true)]), [false, false, false, true, false]);
-        assert_eq!(run("above after an alert", &[(70, true), (80, true), (88, false), (86, true), (100, true)]), [false, true, false, false, true]);
         assert_eq!(run("on battery", &[(100, false), (85, false), (80, false)]), [false; 3]);
+        assert_eq!(run("plugged in between readings", &[(78, false), (84, true)]), [false, true]);
+        assert_eq!(run("cable gone in between", &[(60, true), (82, true), (100, true), (85, true), (100, true)]), [false, true, false, false, true]);
         assert_eq!(run("slept", &[(85, true), (50, true), (79, true), (81, true)]), [false, false, false, true]);
-        log.note_charging("heard first");
-        assert!(!log.should_alert_full("heard first", 85, true, false, 80));
-        assert!(log.should_alert_full("heard first", 100, true, false, 80));
-        assert!(!log.should_alert_full("stops early", 78, true, false, 80));
-        assert!(log.should_alert_full("stops early", 79, false, true, 80));
-        log.charge_started("behind another notice", 78, 80);
-        assert!(log.should_alert_full("behind another notice", 82, true, false, 80));
+        assert_eq!(run("first seen charging", &[(85, true), (100, true)]), [false, true]);
+    }
+
+    #[test]
+    fn a_mouse_topping_up_on_its_dock_alerts_once() {
+        let mut log = BatteryLog::default();
+        assert!(!log.should_alert_full("m", 78, true, false, 80, true));
+        assert!(log.should_alert_full("m", 82, true, false, 80, true));
+        for _ in 0..3 {
+            assert!(!log.should_alert_full("m", 97, false, true, 80, true));
+            assert!(!log.should_alert_full("m", 96, true, false, 80, true));
+        }
+    }
+
+    #[test]
+    fn a_charge_alert_that_cannot_be_shown_yet_is_kept() {
+        let mut log = BatteryLog::default();
+        assert!(!log.should_alert_full("level", 60, true, false, 80, false));
+        assert!(!log.should_alert_full("level", 82, true, false, 80, false));
+        assert!(log.should_alert_full("level", 85, true, false, 80, true));
+        assert!(!log.should_alert_full("full", 96, true, false, 100, false));
+        assert!(!log.should_alert_full("full", 98, false, true, 100, false));
+        assert!(log.should_alert_full("full", 98, false, true, 100, true));
+        assert!(!log.should_alert_full("heard", 60, false, false, 80, true));
+        log.note_charging("heard");
+        assert!(log.should_alert_full("heard", 85, true, false, 80, true));
     }
 
     #[test]
     fn a_new_charge_alert_level_counts_for_the_charge_that_is_running() {
         let mut log = BatteryLog::default();
-        assert!(!log.should_alert_full("m", 60, true, false, 100));
-        assert!(!log.should_alert_full("m", 86, true, false, 100));
-        assert!(log.should_alert_full("m", 86, true, false, 85));
-        assert!(!log.should_alert_full("m", 87, true, false, 100));
-        assert!(log.should_alert_full("m", 100, true, false, 100));
-        assert!(!log.should_alert_full("raised", 70, true, false, 80));
-        assert!(log.should_alert_full("raised", 80, true, false, 80));
-        assert!(!log.should_alert_full("raised", 81, true, false, 85));
-        assert!(log.should_alert_full("raised", 85, true, false, 85));
-        assert!(!log.should_alert_full("raised", 86, true, false, 80));
+        assert!(!log.should_alert_full("lowered", 60, true, false, 100, true));
+        assert!(!log.should_alert_full("lowered", 86, true, false, 100, true));
+        assert!(log.should_alert_full("lowered", 86, true, false, 85, true));
+        assert!(!log.should_alert_full("raised", 70, true, false, 80, true));
+        assert!(log.should_alert_full("raised", 80, true, false, 80, true));
+        assert!(!log.should_alert_full("raised", 81, true, false, 85, true));
+        assert!(log.should_alert_full("raised", 85, true, false, 85, true));
+        assert!(!log.should_alert_full("raised", 86, true, false, 80, true));
+        assert!(log.should_alert_full("raised", 100, true, false, 100, true));
     }
 
     #[test]
