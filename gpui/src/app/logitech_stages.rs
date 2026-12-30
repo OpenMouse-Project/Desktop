@@ -28,6 +28,7 @@ impl StageDraft {
         (!stages.is_empty()).then_some(Self { key: key.to_string(), sector: p.sector, stages, default })
     }
 
+    #[cfg(test)]
     fn set_dpi(&mut self, index: usize, value: i64) {
         let Some(stage) = self.stages.get_mut(index) else { return };
         let (Some(x), Some(y)) = (stage["x"].as_i64(), stage["y"].as_i64()) else { return };
@@ -44,8 +45,11 @@ impl StageDraft {
         }
     }
 
-    pub(super) fn set_default_dpi(&mut self, value: i64) {
-        self.set_dpi(self.default, value);
+    pub(super) fn set_stage_dpi(&mut self, index: usize, x: i64, y: i64) {
+        if let Some(stage) = self.stages.get_mut(index) {
+            stage["x"] = json!(x.max(1));
+            stage["y"] = json!(y.max(1));
+        }
     }
 
     pub(super) fn set_default_y(&mut self, value: i64) {
