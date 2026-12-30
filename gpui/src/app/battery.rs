@@ -1594,6 +1594,10 @@ impl AppView {
                             }
                             continue;
                         }
+                        Ok(Err(error)) if error.contains("already busy with another request") => {
+                            kicked.insert(key);
+                            continue;
+                        }
                         Ok(Err(error)) => error,
                         Err(_) => {
                             sleeping.remove(&key);

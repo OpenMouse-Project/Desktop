@@ -297,8 +297,7 @@ pub struct AppView {
     /// What a slider shows while it is being dragged, before the write lands.
     slider_live: std::collections::HashMap<String, f64>,
     slider_page: (Option<(String, String)>, Option<String>),
-    slider_seq: u64,
-    slider_waiting: Option<String>,
+    slider_seqs: std::collections::HashMap<String, u64>,
     stage_sliders: std::collections::HashMap<(usize, bool), Entity<SliderState>>,
     stage_unlinked: std::collections::HashSet<usize>,
     stage_inputs: std::collections::HashMap<(usize, bool), Entity<InputState>>,
@@ -487,8 +486,7 @@ impl AppView {
             profile_name: None,
             stage_seq: 0,
             stage_sent: 0,
-            slider_seq: 0,
-            slider_waiting: None,
+            slider_seqs: Default::default(),
             _subscriptions: Vec::new(),
             _game_watcher: Some(game_watcher),
             _mouse_monitor: crate::active_mouse::Monitor::start().ok(),
@@ -540,6 +538,7 @@ impl AppView {
         .detach();
         cx.on_app_quit(|_: &mut Self, _| async move { openmouse_goxlr::shutdown() }).detach();
         view.watch_dpi_changes(cx);
+        view.follow_open_mouse(cx);
         view.watch_active_mouse(cx);
         view.reconcile_update_channel(cx);
         view
@@ -665,8 +664,7 @@ impl Default for AppView {
             profile_name: None,
             stage_seq: 0,
             stage_sent: 0,
-            slider_seq: 0,
-            slider_waiting: None,
+            slider_seqs: Default::default(),
             sidebar_collapsed: false,
             settings: Settings::default(),
             games: Vec::new(),

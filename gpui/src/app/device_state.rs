@@ -189,7 +189,7 @@ impl Tile {
             _ => None,
         };
         let has = |test: fn(&DeviceReadout) -> bool| read.is_some_and(test);
-        let lighting = has(|r| r.tabs.lighting.is_some() || !r.tabs.keyboard_lighting.is_empty());
+        let lighting = has(|r| r.tabs.lighting.is_some() || !r.tabs.lighting_sections.is_empty() || !r.tabs.keyboard_lighting.is_empty());
         [
             (DeviceTab::Overview, !game_profile),
             (DeviceTab::Performance, !self.keyboard),

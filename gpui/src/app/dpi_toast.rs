@@ -6,6 +6,9 @@ use super::*;
 pub(super) const SWITCH_TITLE: &str = "DPI change notifications";
 pub(super) const SWITCH_TEXT: &str = "Show the new DPI on screen when you press the DPI button on your mouse. Works with many Logitech and Razer mice.";
 const STAGE_TITLE: &str = "DPI stage {n}";
+const FOLLOW_EVERY: std::time::Duration = std::time::Duration::from_secs(3);
+const FOLLOW_AFTER_ERROR: std::time::Duration = std::time::Duration::from_secs(15);
+const HAND_STILL: std::time::Duration = std::time::Duration::from_millis(600);
 
 fn card_title(dpi: Option<u32>, stage: Option<u32>) -> Option<String> {
     match (dpi, stage) {
@@ -83,6 +86,67 @@ impl AppView {
             }
         })
         .detach();
+    }
+
+    pub(super) fn follow_open_mouse(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |view, cx| {
+            let executor = cx.background_executor().clone();
+            loop {
+                crate::activity::ACTIVITY.wait_until_active().await;
+                let Ok(target) = view.update(cx, |v: &mut Self, _| Some((v.mouse_to_follow()?, v.hid_service()))) else { return };
+                let mut wait = FOLLOW_EVERY;
+                if let Some(((key, round), service)) = target.filter(|_| crate::active_mouse::quiet_for(HAND_STILL)) {
+                    if let Ok(Ok(device)) = service.connect_battery(&key).await {
+                        let shown = view.update(cx, |v: &mut Self, cx| {
+                            if v.mouse_to_follow() == Some((key, round)) && v.show_followed(device) {
+                                cx.notify();
+                            }
+                        });
+                        if shown.is_err() {
+                            return;
+                        }
+                    } else {
+                        wait = FOLLOW_AFTER_ERROR;
+                    }
+                }
+                executor.timer(wait).await;
+            }
+        })
+        .detach();
+    }
+
+    fn mouse_to_follow(&self) -> Option<(String, u64)> {
+        let d = &self.devices;
+        let free = self.page == Page::Overview
+            && d.tab != DeviceTab::Buttons
+            && d.writing.is_none()
+            && d.queued.is_empty()
+            && self.focused_game.is_none()
+            && self.profile_overrides.is_empty();
+        let tile = d.tiles.iter().find(|t| d.open.as_deref() == Some(t.key.as_str())).filter(|_| free)?;
+        let silent = tile.brand == "Attack Shark" && tile.default_name.ends_with("V2 Air") && matches!(tile.status, TileStatus::Connected(_));
+        silent.then(|| (tile.key.clone(), d.write_rounds.get(&tile.key).copied().unwrap_or_default()))
+    }
+
+    fn show_followed(&mut self, device: crate::hid::ConnectedDevice) -> bool {
+        let new = DeviceReadout::from_status(&device.status, None, device.tabs.unwrap_or_default());
+        let Some(TileStatus::Connected(r)) = self.devices.tiles.iter_mut().find(|t| t.key == device.key).map(|t| &mut t.status) else { return false };
+        if !new.values_verified || new.dpi.is_none() {
+            return false;
+        }
+        let stage = |r: &DeviceReadout| r.tabs.controls().find(|c| c.id == "perf.dpiStage").map(|c| c.current.clone());
+        let (before, now) = (stage(r), stage(&new));
+        if (r.dpi, r.dpi_y, &before) == (new.dpi, new.dpi_y, &now) {
+            return false;
+        }
+        (r.dpi, r.dpi_y) = (new.dpi, new.dpi_y);
+        if let (Some(active), Some(now)) = (r.tabs.controls_mut().find(|c| c.id == "perf.dpiStage"), now) {
+            if active.current != now {
+                active.current = now;
+                self.devices.stage_picked = None;
+            }
+        }
+        true
     }
 
     fn take_dpi_change(&mut self, change: &crate::hid::DpiChange) -> Option<Option<(String, String)>> {
@@ -167,6 +231,61 @@ mod tests {
         assert_eq!(press(false, true, 3200), None);
         let gone = serde_json::from_value(json!({"key": "b", "dpi": 800})).unwrap();
         assert_eq!(view.take_dpi_change(&gone), None);
+    }
+
+    #[test]
+    fn only_the_open_v2_air_is_followed() {
+        let mut view = AppView::new();
+        let named = |key: &str, brand: &str, name: &str| {
+            let mut tile = Tile::test_mouse(key, None);
+            (tile.brand, tile.default_name) = (brand.into(), name.into());
+            tile.status = TileStatus::Connected(mouse(false));
+            tile
+        };
+        view.devices.tiles = vec![named("air", "Attack Shark", "V2 Air"), named("x3", "Attack Shark", "X3"), named("g", "Logitech", "V2 Air")];
+        let mut open = |key: Option<&str>| {
+            view.devices.open = key.map(str::to_string);
+            view.mouse_to_follow()
+        };
+        assert_eq!(open(None), None);
+        assert_eq!(open(Some("x3")), None);
+        assert_eq!(open(Some("g")), None);
+        assert_eq!(open(Some("air")), Some(("air".to_string(), 0)));
+        view.devices.write_rounds.insert("air".into(), 2);
+        assert_eq!(view.mouse_to_follow(), Some(("air".to_string(), 2)));
+        view.devices.writing = Some("Saving".into());
+        assert_eq!(view.mouse_to_follow(), None);
+        view.devices.writing = None;
+        view.devices.tab = super::DeviceTab::Buttons;
+        assert_eq!(view.mouse_to_follow(), None);
+        view.devices.tab = super::DeviceTab::Overview;
+        view.devices.tiles[0].status = TileStatus::Idle;
+        assert_eq!(view.mouse_to_follow(), None);
+    }
+
+    #[test]
+    fn a_followed_mouse_shows_its_new_stage_but_never_a_guess() {
+        let read = |dpi: u32, stage: u32, verified: bool| -> crate::hid::ConnectedDevice {
+            serde_json::from_value(json!({
+                "key": "air", "brand": "Attack Shark", "driver": "test",
+                "status": { "dpi": dpi, "dpiY": dpi, "ui": { "valuesVerified": verified } },
+                "tabs": { "performance": [{ "title": "DPI stages", "controls": [{ "id": "perf.dpiStage", "kind": "choice", "label": "Active stage", "current": stage }] }] },
+            })).unwrap()
+        };
+        let mut view = AppView::new();
+        let mut tile = Tile::test_mouse("air", None);
+        let first = read(800, 0, true);
+        tile.status = TileStatus::Connected(DeviceReadout::from_status(&first.status, None, first.tabs.unwrap()));
+        view.devices.tiles = vec![tile];
+        view.devices.stage_picked = Some(3);
+        assert!(!view.show_followed(read(800, 0, true)));
+        assert!(!view.show_followed(read(400, 1, false)));
+        assert_eq!(view.devices.stage_picked, Some(3));
+        assert!(view.show_followed(read(1600, 2, true)));
+        assert_eq!(view.devices.stage_picked, None);
+        let TileStatus::Connected(r) = &view.devices.tiles[0].status else { panic!() };
+        assert_eq!((r.dpi, r.dpi_y), (Some(1600.0), Some(1600.0)));
+        assert_eq!(r.tabs.controls().find(|c| c.id == "perf.dpiStage").unwrap().current, json!(2));
     }
 
     #[test]

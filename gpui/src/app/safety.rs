@@ -155,8 +155,9 @@ impl AppView {
         });
         readout
             .and_then(|r| {
+                let shown = id.replacen("perf.stage.both.", "perf.stage.x.", 1);
                 r.tabs.controls()
-                    .find(|c| c.id == id)
+                    .find(|c| c.id == shown)
             })
             .map_or_else(|| crate::i18n::t("Setting").to_string(), |c| crate::i18n::lookup(&c.label).map(str::to_string).unwrap_or_else(|| c.label.clone()))
     }
