@@ -170,6 +170,7 @@ impl AppView {
         );
 
         let hero = panel(cx)
+            .w_full()
             .p_5()
             .gap_4()
             .child(
@@ -308,19 +309,20 @@ impl AppView {
         }
 
         let sponsors_card = panel(cx)
+            .w_full()
             .gap_4()
             .child(sponsors_header)
             .when(!credits.sponsors.is_empty(), |card| card.child(sponsors_grid));
 
         // 3. Contributors & Protocol Credits
-        let mut contributors_card = panel(cx).gap_3().child(section_header(
+        let mut contributors_card = panel(cx).w_full().gap_3().child(section_header(
             IconName::BadgeCheck,
             "Contributors & Protocol Credits",
             "The people and open-source projects behind OpenMouse and its device protocols.",
             cx,
         ));
         if !credits.contributors.is_empty() {
-            let mut chips = h_flex().flex_wrap().gap_2();
+            let mut chips = h_flex().w_full().flex_wrap().gap_2();
             for (i, c) in credits.contributors.iter().enumerate() {
                 let chip = div()
                     .id(SharedString::from(format!("contrib-{i}")))
@@ -346,7 +348,7 @@ impl AppView {
             }
             contributors_card = contributors_card.child(chips);
         }
-        let mut upstream_list = div().flex().flex_col().gap_2();
+        let mut upstream_list = div().w_full().flex().flex_col().gap_2();
         for (i, u) in credits.upstream.iter().enumerate() {
             upstream_list = upstream_list.child(link_row(
                 format!("upstream-{i}"),
@@ -359,13 +361,13 @@ impl AppView {
         contributors_card = contributors_card.child(upstream_list);
 
         // 4. Open-source stack & license
-        let mut stack_card = panel(cx).gap_3().child(section_header(
+        let mut stack_card = panel(cx).w_full().gap_3().child(section_header(
             IconName::Blocks,
             "Built With",
             "Open-source libraries and protocols powering OpenMouse Desktop.",
             cx,
         ));
-        let mut stack_grid = div().flex().flex_row().flex_wrap().gap_2();
+        let mut stack_grid = div().w_full().flex().flex_row().flex_wrap().gap_2();
         for (i, item) in credits.stack.iter().enumerate() {
             stack_grid = stack_grid.child(
                 div().min_w(px(240.)).flex_1().child(link_row(

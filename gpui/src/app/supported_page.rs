@@ -161,6 +161,7 @@ impl AppView {
             )
         };
         let header = h_flex()
+            .w_full()
             .justify_between()
             .items_start()
             .gap_4()
@@ -193,6 +194,7 @@ impl AppView {
             }));
         }
         let search_row = h_flex()
+            .w_full()
             .gap_2()
             .items_center()
             .children(self.supported_search.as_ref().map(|(state, _)| {
@@ -202,7 +204,7 @@ impl AppView {
             }))
             .child(kinds);
 
-        let mut brand_row = h_flex().flex_wrap().gap_2().child(
+        let mut brand_row = h_flex().w_full().flex_wrap().gap_2().child(
             filter_button("brand-all".into(), crate::i18n::tf("All {n}", &[("n", &hits.len().to_string())]), picked.is_none(), cx).on_click(cx.listener(
                 |this, _, _, cx| {
                     this.supported_brand = None;
@@ -261,10 +263,11 @@ impl AppView {
             ))
         };
 
-        let mut results = div().flex().flex_col().gap_4();
+        let mut results = div().w_full().flex().flex_col().gap_4();
         if shown.is_empty() {
             results = results.child(
                 panel(cx)
+                    .w_full()
                     .items_center()
                     .gap_2()
                     .py_8()
@@ -305,6 +308,7 @@ impl AppView {
                 };
                 results = results.child(
                     h_flex()
+                        .w_full()
                         .justify_between()
                         .items_center()
                         .child(div().text_xs().text_color(muted).child(note))
@@ -312,8 +316,9 @@ impl AppView {
                 );
             }
             let chips = |models: Vec<String>, color: Hsla| {
-                h_flex().flex_wrap().gap_2().children(models.into_iter().map(move |model| {
+                h_flex().w_full().flex_wrap().gap_2().children(models.into_iter().map(move |model| {
                     div()
+                        .whitespace_nowrap()
                         .px_3()
                         .py_1()
                         .rounded_full()
@@ -328,7 +333,7 @@ impl AppView {
             };
             for group in visible.chunk_by(|a, b| a.brand == b.brand) {
                 let (ready, untested): (Vec<&Device>, Vec<&Device>) = group.iter().partition(|d| d.confirmed());
-                let mut card = panel(cx).gap_3().child(
+                let mut card = panel(cx).w_full().gap_3().child(
                     h_flex()
                         .gap_2()
                         .items_baseline()
