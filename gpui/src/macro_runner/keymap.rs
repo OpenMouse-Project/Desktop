@@ -59,6 +59,72 @@ const NAMED: &[(&str, u8)] = &[
     ("NumLock", 0x53), ("IntlBackslash", 0x64), ("Ctrl", 0xe0), ("Shift", 0xe1), ("Alt", 0xe2), ("Win", 0xe3),
 ];
 
+struct NumpadKey {
+    name: &'static str,
+    label: &'static str,
+    usage: u8,
+    scan: u16,
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    vk: Option<i32>,
+}
+
+const fn numpad(name: &'static str, label: &'static str, usage: u8, scan: u16, vk: Option<i32>) -> NumpadKey {
+    NumpadKey { name, label, usage, scan, vk }
+}
+
+const NUMPAD: [NumpadKey; 16] = [
+    numpad("NumpadDivide", "Numpad /", 0x54, 0xe035, Some(0x6f)),
+    numpad("NumpadMultiply", "Numpad *", 0x55, 0x37, Some(0x6a)),
+    numpad("NumpadSubtract", "Numpad -", 0x56, 0x4a, Some(0x6d)),
+    numpad("NumpadAdd", "Numpad +", 0x57, 0x4e, Some(0x6b)),
+    numpad("NumpadEnter", "Numpad Enter", 0x58, 0xe01c, None),
+    numpad("Numpad1", "Numpad 1", 0x59, 0x4f, Some(0x61)),
+    numpad("Numpad2", "Numpad 2", 0x5a, 0x50, Some(0x62)),
+    numpad("Numpad3", "Numpad 3", 0x5b, 0x51, Some(0x63)),
+    numpad("Numpad4", "Numpad 4", 0x5c, 0x4b, Some(0x64)),
+    numpad("Numpad5", "Numpad 5", 0x5d, 0x4c, Some(0x65)),
+    numpad("Numpad6", "Numpad 6", 0x5e, 0x4d, Some(0x66)),
+    numpad("Numpad7", "Numpad 7", 0x5f, 0x47, Some(0x67)),
+    numpad("Numpad8", "Numpad 8", 0x60, 0x48, Some(0x68)),
+    numpad("Numpad9", "Numpad 9", 0x61, 0x49, Some(0x69)),
+    numpad("Numpad0", "Numpad 0", 0x62, 0x52, Some(0x60)),
+    numpad("NumpadDecimal", "Numpad .", 0x63, 0x53, Some(0x6e)),
+];
+
+fn numpad_named(name: &str) -> Option<&'static NumpadKey> {
+    NUMPAD.iter().find(|key| key.name == name)
+}
+
+pub fn numpad_scan(usage: u8) -> Option<u16> {
+    NUMPAD.iter().find(|key| key.usage == usage).map(|key| key.scan)
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn typed_on_numpad(typed: &str, held: impl Fn(i32) -> bool) -> Option<&'static str> {
+    let mut chars = typed.chars();
+    let (Some(c), None) = (chars.next(), chars.next()) else { return None };
+    let fits = |key: &NumpadKey| key.label.ends_with(c) || key.name == "NumpadDecimal" && !c.is_alphanumeric() && !"/*-+".contains(c);
+    NUMPAD.iter().find(|key| fits(key) && key.vk.is_some_and(&held)).map(|key| key.name)
+}
+
+#[cfg(target_os = "windows")]
+pub fn numpad_key(typed: &str) -> Option<&'static str> {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetKeyState;
+    typed_on_numpad(typed, |vk| unsafe { GetKeyState(vk) } < 0)
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn numpad_key(typed: &str) -> Option<&'static str> {
+    Some(match typed {
+        "divide" => "NumpadDivide",
+        "multiply" => "NumpadMultiply",
+        "subtract" => "NumpadSubtract",
+        "add" => "NumpadAdd",
+        "decimal" | "separator" => "NumpadDecimal",
+        _ => return None,
+    })
+}
+
 const SYMBOLS: &[(char, &str)] = &[
     ('-', "Minus"), ('=', "Equal"), ('[', "BracketLeft"), (']', "BracketRight"), ('\\', "Backslash"),
     (';', "Semicolon"), ('\'', "Quote"), ('`', "Backquote"), (',', "Comma"), ('.', "Period"), ('/', "Slash"),
@@ -85,7 +151,8 @@ pub fn usage_of(name: &str) -> Option<u8> {
             _ => None,
         };
     }
-    NAMED.iter().find(|(n, _)| *n == name).map(|(_, usage)| *usage)
+    let named = NAMED.iter().find(|(n, _)| *n == name).map(|(_, usage)| *usage);
+    named.or_else(|| numpad_named(name).map(|key| key.usage))
 }
 
 pub fn name_of(usage: u8) -> Option<String> {
@@ -93,7 +160,10 @@ pub fn name_of(usage: u8) -> Option<String> {
         0x04..=0x1d => Some(char::from(b'A' + usage - 0x04).to_string()),
         0x1e..=0x26 => Some(char::from(b'1' + usage - 0x1e).to_string()),
         0x27 => Some("0".to_string()),
-        _ => NAMED.iter().find(|(_, u)| *u == usage).map(|(n, _)| n.to_string()),
+        _ => {
+            let named = NAMED.iter().find(|(_, u)| *u == usage).map(|(n, _)| *n);
+            named.or_else(|| NUMPAD.iter().find(|key| key.usage == usage).map(|key| key.name)).map(str::to_string)
+        }
     }
 }
 
@@ -155,13 +225,17 @@ pub fn layout_key(_key: &str) -> Option<(String, u8)> {
 }
 
 #[cfg(target_os = "windows")]
-pub fn layout_label(name: &str) -> String {
+fn local_label(name: &str) -> String {
     usage_of(name).and_then(layout_char).map_or_else(|| name.to_string(), |c| capital(c).to_string())
 }
 
 #[cfg(not(target_os = "windows"))]
-pub fn layout_label(name: &str) -> String {
+fn local_label(name: &str) -> String {
     name.to_string()
+}
+
+pub fn layout_label(name: &str) -> String {
+    numpad_named(name).map_or_else(|| local_label(name), |key| key.label.to_string())
 }
 
 #[cfg(target_os = "windows")]
@@ -326,7 +400,7 @@ pub fn can_press(usage: u8) -> bool {
     } else if cfg!(target_os = "linux") {
         linux_key(usage).is_some()
     } else {
-        scan_code(usage).or_else(|| virtual_key(usage)).is_some()
+        scan_code(usage).or_else(|| numpad_scan(usage)).or_else(|| virtual_key(usage)).is_some()
     }
 }
 
@@ -413,6 +487,39 @@ mod tests {
     #[test]
     fn capitals_stay_one_letter_and_belong_to_the_same_key() {
         assert_eq!(['a', 'ü', 'ß', 'ı', 'µ', '-'].map(capital), ['A', 'Ü', 'ß', 'ı', 'µ', '-']);
+    }
+
+    #[test]
+    fn numpad_keys_keep_their_own_names_labels_and_codes() {
+        for usage in 0x54..=0x63u8 {
+            let name = name_of(usage).unwrap();
+            assert_eq!(usage_of(&name), Some(usage), "{name}");
+            assert_eq!(typing_key(&name), name);
+            assert!(layout_label(&name).starts_with("Numpad "), "{name}");
+            assert!(can_press(usage), "{name}");
+            assert_eq!((scan_code(usage), virtual_key(usage)), (None, None), "{name}");
+            assert!(linux_key(usage).is_some() && mac_key(usage).is_some(), "{name}");
+        }
+        assert_eq!([0x54, 0x58, 0x59, 0x62, 0x63].map(numpad_scan), [Some(0xe035), Some(0xe01c), Some(0x4f), Some(0x52), Some(0x53)]);
+        assert_eq!([0x54, 0x58, 0x59, 0x62, 0x63].map(linux_key), [Some(98), Some(96), Some(79), Some(82), Some(83)]);
+        assert_eq!(numpad_scan(0x1e), None);
+        assert_eq!(shortcut_label("Keyboard: Ctrl+NumpadAdd"), "Ctrl+Numpad +");
+        assert_eq!(shortcut_label("Keyboard: Numpad1"), "Numpad 1");
+    }
+
+    #[test]
+    fn a_typed_character_counts_as_numpad_only_while_its_numpad_key_is_down() {
+        let down = |vk: i32| move |asked: i32| asked == vk;
+        assert_eq!(typed_on_numpad("1", down(0x61)), Some("Numpad1"));
+        assert_eq!(typed_on_numpad("1", down(0x31)), None);
+        assert_eq!(typed_on_numpad("a", down(0x61)), None);
+        assert_eq!(typed_on_numpad("2", down(0x61)), None);
+        assert_eq!(typed_on_numpad("+", down(0x6b)), Some("NumpadAdd"));
+        assert_eq!(typed_on_numpad(",", down(0x6e)), Some("NumpadDecimal"));
+        assert_eq!(typed_on_numpad(".", down(0x6e)), Some("NumpadDecimal"));
+        assert_eq!(typed_on_numpad("-", down(0x6e)), None);
+        assert_eq!(typed_on_numpad("enter", |_| true), None);
+        assert_eq!(typed_on_numpad("r", |_| true), None);
     }
 
     #[test]

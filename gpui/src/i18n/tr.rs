@@ -903,6 +903,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Now: {now}", "Şimdi: {now}"),
     ("Number", "Numara"),
     ("Number of stages", "Kademe sayısı"),
+    ("Numpad", "Sayısal tuş takımı"),
     ("Oct", "Eki"),
     ("Off", "Kapalı"),
     ("Off keeps one actuation point. The trigger modes move it with the key.", "Kapalı seçeneği tek bir algılama noktası tutar. Tetikleme modları bunu tuşla birlikte hareket ettirir."),

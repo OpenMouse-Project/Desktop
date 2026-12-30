@@ -10,7 +10,7 @@ import { macroPanel } from "./macros";
 import { extraControls, isExtraControl, writeExtra } from "./extra-controls";
 import { keychronControls, writeKeychron } from "./keychron-controls";
 import { isStageControl, stageSections, writeStage } from "./dpi-stages";
-import { isShortcut, parseShortcut } from "./keys";
+import { NUMPAD, isShortcut, parseShortcut } from "./keys";
 import { razerWrites } from "./razer-session";
 import { RAZER_BUTTON_CONTROLS, RAZER_BUTTON_CONTROL_LABEL, RAZER_BUTTON_MAPPINGS, RAZER_HYPERSHIFT_LAYER, RAZER_LOCKED_BUTTON_CONTROL, RAZER_TOGGLE_CONTROLS, RAZER_TOGGLE_CONTROL_INFO } from "@openmouse/protocol/razer";
 import { EGG_BUTTON_NAMES, EGG_BUTTON_MAPPINGS } from "@openmouse/protocol/drivers/endgame/egg-op1-hid";
@@ -88,6 +88,7 @@ const RAZER_TO_CAPTURE_KEY: Record<string, string> = {
   Up: "ArrowUp",
   "Num Lock": "NumLock",
   "0x64": "IntlBackslash",
+  ...Object.fromEntries(NUMPAD.map(({ label, name }) => [label, name])),
 };
 
 function normalizeRazerKeyLabel(raw: string): string {
@@ -115,6 +116,7 @@ const RAZER_KEY_OPTIONS: ReadonlyArray<{ value: string; label: string; keyLabel:
   { value: "key:0:41", label: "Key Escape", keyLabel: "Esc" },
   { value: "key:0:44", label: "Key Space", keyLabel: "Space" },
   { value: "key:0:43", label: "Key Tab", keyLabel: "Tab" },
+  ...NUMPAD.map(({ label, usage }) => ({ value: `key:0:${usage}`, label, keyLabel: label })),
   { value: "key:1:6", label: "Copy (Ctrl+C)", keyLabel: "Ctrl+C" },
   { value: "key:1:25", label: "Paste (Ctrl+V)", keyLabel: "Ctrl+V" },
   { value: "key:1:27", label: "Cut (Ctrl+X)", keyLabel: "Ctrl+X" },

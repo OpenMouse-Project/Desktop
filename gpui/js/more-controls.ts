@@ -10,7 +10,7 @@ import { XIAOMI_BUTTON_NAMES, XIAOMI_KEY_CODES, XIAOMI_KEY_COMBOS } from "@openm
 import { callClientMethod } from "./generic-write";
 import { withLogitechClient } from "./native-hid/logitech-actions";
 import { SWATCHES, rgbOf } from "./extra-controls";
-import { hidUsage, isShortcut, parseShortcut } from "./keys";
+import { NUMPAD, hidUsage, isShortcut, parseShortcut } from "./keys";
 import { nameOf } from "./macros";
 import type { Control, Section } from "./controls";
 import type { HidInterfaceInfo } from "./native-hid/tauri-hid-device";
@@ -78,6 +78,7 @@ function actions(driver: MapDriver, wheel: boolean): Option[] {
     { value: "dpiSwitch", label: "Change DPI" },
     { value: "disabled", label: "Do nothing" },
     ...KEYS.map((key) => ({ value: `keyboard:${hidUsage(key)}`, label: `Key ${key}` })),
+    ...NUMPAD.map(({ label, usage }) => ({ value: `keyboard:${usage}`, label })),
     ...MEDIA.map(([label, code]) => ({ value: `multimedia:${code}`, label })),
   ];
 }
@@ -150,6 +151,7 @@ const LOGI_PERSIST_OPTIONS: Option[] = [
   { value: "key:0:44", label: "Key Space" },
   { value: "key:0:43", label: "Key Tab" },
   ...[13, 14, 15, 16].map((n) => ({ value: `key:0:${0x68 + n - 13}`, label: `Key F${n}` })),
+  ...NUMPAD.map(({ label, usage }) => ({ value: `key:0:${usage}`, label })),
   ...MEDIA.map(([label, code]) => ({ value: `consumer:${code}`, label })),
   { value: "empty", label: "Disabled" },
 ];
@@ -202,10 +204,7 @@ const RAZER_BUTTON_ACTION_OPTIONS: Option[] = [
   ...[..."1234567890"].map((ch) => ({ value: `keyboard:0:${hidUsage(ch)}`, label: `Key ${ch}` })),
   { value: `keyboard:0:${hidUsage("Minus")}`, label: "Key -" },
   { value: `keyboard:0:${hidUsage("Equal")}`, label: "Key =" },
-  // Keypad usages run 1 to 9 and then 0, from 0x59.
-  ...[..."1234567890"].map((ch, i) => ({ value: `keyboard:0:${0x59 + i}`, label: `Numpad ${ch}` })),
-  ...["/", "*", "-", "+", "Enter"].map((key, i) => ({ value: `keyboard:0:${0x54 + i}`, label: `Numpad ${key}` })),
-  { value: `keyboard:0:${0x63}`, label: "Numpad ." },
+  ...NUMPAD.map(({ label, usage }) => ({ value: `keyboard:0:${usage}`, label })),
   { value: "keyboard:1:6", label: "Copy (Ctrl+C)" },
   { value: "keyboard:1:25", label: "Paste (Ctrl+V)" },
   { value: "keyboard:1:27", label: "Cut (Ctrl+X)" },

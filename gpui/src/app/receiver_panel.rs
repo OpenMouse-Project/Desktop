@@ -366,6 +366,11 @@ fn key_name(key: &str) -> Option<String> {
 /// `Keyboard: Ctrl+Shift+A`, with modifiers in the receiver's order.
 pub(super) fn combination(keystroke: &Keystroke) -> Option<String> {
     let mut modifiers = keystroke.modifiers;
+    if let Some(key) = crate::macro_runner::keymap::numpad_key(&keystroke.key) {
+        let mut parts = held(modifiers);
+        parts.push(key.to_string());
+        return Some(format!("{KEY_PREFIX}{}", parts.join("+")));
+    }
     let key = match crate::macro_runner::keymap::layout_key(&keystroke.key) {
         Some((key, state)) => {
             modifiers.shift |= state & 1 != 0;

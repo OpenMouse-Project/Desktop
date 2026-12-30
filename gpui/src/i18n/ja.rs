@@ -903,6 +903,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Now: {now}", "現在: {now}"),
     ("Number", "数字"),
     ("Number of stages", "ステージ数"),
+    ("Numpad", "テンキー"),
     ("Oct", "10月"),
     ("Off", "オフ"),
     ("Off keeps one actuation point. The trigger modes move it with the key.", "オフではアクチュエーションポイントが固定されます。トリガーモードではキーの動きに連動します。"),

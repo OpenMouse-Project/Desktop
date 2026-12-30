@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { foldPauses, macroOp, macroPanel, onboardMacroEntry, PAUSE, stepsToChords, waitsAfter, waitsBefore, type MacroStep } from "./macros";
-import { bindingFor, commandFor } from "./lib/logitech-commands";
+import { NUMPAD } from "./keys";
+import { LOGITECH_COMMANDS, bindingFor, commandFor } from "./lib/logitech-commands";
 import { viaMacroOp } from "./keyboard-via";
 import { xiaomiShortcut } from "./more-controls";
 import { encodeMacroSector } from "@openmouse/protocol/drivers/logitech/onboard-profiles";
@@ -116,6 +117,30 @@ test("the key beside the left Shift reads back as the shortcut that was stored",
   assert.deepEqual(bindingFor("Keyboard: Ctrl+IntlBackslash"), { kind: "keyboard", key: 0x64, modifiers: 1 });
 });
 
+test("every numpad key can be picked for a Logitech button and reads back as the same key", () => {
+  assert.deepEqual(NUMPAD.map((key) => key.usage).sort((a, b) => a - b), Array.from({ length: 16 }, (_, i) => 0x54 + i));
+  const offered = LOGITECH_COMMANDS.find((section) => section.title === "Numpad")!.options.map((option) => option.value);
+  for (const { name, usage } of NUMPAD) {
+    assert.ok(offered.includes(`Keyboard: ${name}`), name);
+    assert.deepEqual(bindingFor(`Keyboard: Ctrl+${name}`), { kind: "keyboard", key: usage, modifiers: 1 });
+    assert.equal(commandFor("Custom", [0x80, 2, 0, usage]), `Keyboard: ${name}`);
+    assert.equal(commandFor("Custom", [0x80, 2, 1, usage]), `Keyboard: Ctrl+${name}`);
+  }
+});
+
+test("numpad keys are stored in macros and read back", async () => {
+  let stored: number[][] = [[]];
+  const client = {
+    readStatus: async () => ({ via: { protocolVersion: 12 } }),
+    readMacros: async () => ({ count: 1, bufferSize: 200, macros: stored }),
+    writeMacros: async (next: number[][]) => { stored = next; },
+  };
+  const steps = [s("Numpad0", true, 20), s("Numpad0", false, 30), s("NumpadAdd", true, 20), s("NumpadAdd", false, 30)];
+  await viaMacroOp(client, "save", { slot: 0, steps });
+  assert.deepEqual(await viaMacroOp(client, "read", { slot: 0 }), steps);
+  assert.deepEqual(stepsToChords([s("NumpadEnter", true), s("NumpadEnter", false)]).map((chord) => chord.key), [0x58]);
+});
+
 test("a macro of the most steps the editor allows fits one sector with every delay set", () => {
   const { maxSteps } = macroPanel(logitech({ logitechMacroSupport: { sectorSize: 255, buttonCount: 5 } }))!;
   const taps = (steps: number) => Array.from({ length: steps / 2 }, () => [s("A", true, 20), s("A", false, 20)]).flat();
@@ -172,6 +197,7 @@ test("a custom Xiaomi shortcut reads back as the keys that were stored", () => {
   assert.equal(xiaomiShortcut("Custom (Ctrl+Y)"), "Keyboard: Ctrl+Y");
   assert.equal(xiaomiShortcut("Custom (Ctrl+Shift+ONE)"), "Keyboard: Ctrl+Shift+1");
   assert.equal(xiaomiShortcut("Custom (SQR BRKT OPEN)"), "Keyboard: BracketLeft");
+  assert.equal(xiaomiShortcut("Custom (NUMPAD 1)"), "Keyboard: Numpad1");
   assert.equal(xiaomiShortcut("Custom (R-Ctrl+Y)"), "Custom (R-Ctrl+Y)");
   assert.equal(xiaomiShortcut("Back"), "Back");
   assert.equal(xiaomiShortcut(null), null);
