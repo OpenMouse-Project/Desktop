@@ -222,7 +222,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Chapel", "Часовня"),
     ("Character", "Характер"),
     ("Character ramp (--ascii-chars, lightest → densest, Unicode supported)", "Набор символов (--ascii-chars, от светлого к плотному, поддерживается Unicode)"),
-    ("Charge level reached", "Заданный уровень заряда достигнут"),
+    ("Charge level reached", "Уровень заряда достигнут"),
     ("Charge level, on wireless mice.", "Уровень заряда для беспроводных мышей."),
     ("Charge rate", "Скорость зарядки"),
     ("Charging", "Заряжается"),
