@@ -188,6 +188,7 @@ pub(super) struct ProfileOverride {
 }
 
 const FOCUS_SETTLE: Duration = Duration::from_millis(400);
+const ENTER_SETTLE: Duration = Duration::from_millis(150);
 const LEAVE_SETTLE: Duration = Duration::from_millis(1500);
 const ART_RETRY_COOLDOWN: Duration = Duration::from_secs(60);
 const ART_MANUAL_RETRY_COOLDOWN: Duration = Duration::from_secs(15);
@@ -597,12 +598,21 @@ impl AppView {
         self.focus_gen += 1;
         let gen = self.focus_gen;
         let leaves_profile = self.focused_game.as_deref().is_some_and(|game| self.follows_focus(game));
-        let settle = focus_settle(leaves_profile, crate::foreground::REPORTED);
+        let settle = focus_settle(leaves_profile, focused.is_some(), crate::foreground::REPORTED);
+        let entered = focused.clone().filter(|_| !leaves_profile);
         cx.spawn(async move |view, cx| {
             let executor = cx.background_executor().clone();
+            let reported = std::time::Instant::now();
             executor.timer(settle).await;
+            while let Some(game) = entered.as_ref().filter(|_| reported.elapsed() < FOCUS_SETTLE) {
+                let waiting = view.update(cx, |v: &mut Self, _| v.focus_gen == gen && !v.foreground_names_game(game));
+                if !waiting.unwrap_or(false) {
+                    break;
+                }
+                executor.timer(Duration::from_millis(100)).await;
+            }
             let settled = std::time::Instant::now();
-            while leaves_profile && mouse_is_busy(settled) {
+            while leaves_profile && mouse_is_busy(settled, false) {
                 executor.timer(Duration::from_millis(100)).await;
             }
             let _ = view.update(cx, |v: &mut Self, cx| {
@@ -640,7 +650,7 @@ impl AppView {
                         return;
                     }
                 }
-                v.mouse_wait_from = leaves_profile.then_some(settled);
+                v.mouse_wait_from = Some(settled);
                 v.apply_focus_settle(focused, cx);
                 v.mouse_wait_from = None;
             });
@@ -1367,6 +1377,7 @@ impl AppView {
         let away = moves && self.left_onboard(device);
         let wired = self.host_readout(device).is_some_and(|r| r.connection.as_deref() == Some("Wired"));
         let home = crate::profiles::restores().get(&holder).and_then(home_sector);
+        let mouse_wait_from = self.mouse_wait_from.unwrap_or_else(std::time::Instant::now);
         let (game_id, device) = pair.clone();
         cx.spawn(async move |view, cx| {
             let mut stored: Option<StoredProfile> = None;
@@ -1401,7 +1412,9 @@ impl AppView {
                     let error = errors.pop().unwrap_or_else(|| "The mouse did not say which profile it is running.".into());
                     v.apply_failed(&game_id, &v.game_name(&game_id), &device, auto, &error, cx);
                 } else {
+                    v.mouse_wait_from = Some(mouse_wait_from);
                     v.apply_profile_with(&game_id, &device, profile, auto, stored, cx);
+                    v.mouse_wait_from = None;
                 }
                 if !auto && v.devices.writing.is_none() {
                     v.resync_profiles(cx);
@@ -1690,6 +1703,7 @@ impl AppView {
         let stays = !game_id.is_empty() && (buttons_first || self.in_session(&self.holder(device)));
         let service = self.hid_service();
         let mouse_wait_from = self.mouse_wait_from;
+        let short_wait = !game_id.is_empty() && writes_fast(&key);
         cx.spawn(async move |view, cx| {
             if overlay {
                 if !os_only {
@@ -1700,11 +1714,11 @@ impl AppView {
                     // moving mouse cannot starve the transition forever.
                     let executor = cx.background_executor().clone();
                     let started = std::time::Instant::now();
-                    while mouse_is_busy(mouse_wait_from.unwrap_or(started))
+                    while mouse_is_busy(mouse_wait_from.unwrap_or(started), short_wait)
                         || started.elapsed() < std::time::Duration::from_secs(5)
                             && view.update(cx, |v: &mut Self, _| v.waits_for_window(&game_id, &profile)).unwrap_or(false)
                     {
-                        executor.timer(std::time::Duration::from_millis(100)).await;
+                        executor.timer(std::time::Duration::from_millis(if short_wait { 30 } else { 100 })).await;
                     }
                 }
                 // The wait can outlive the transition that queued this
@@ -2306,12 +2320,26 @@ struct StoredProfile {
     keys: Vec<(Option<usize>, u8)>,
 }
 
-fn mouse_is_busy(since: std::time::Instant) -> bool {
-    since.elapsed() < Duration::from_millis(2500) && !crate::active_mouse::quiet_for(Duration::from_millis(600))
+fn writes_fast(device: &str) -> bool {
+    device.starts_with("046d:")
 }
 
-fn focus_settle(leaves_profile: bool, reported: bool) -> Duration {
-    if leaves_profile && reported { LEAVE_SETTLE } else { FOCUS_SETTLE }
+fn mouse_wait(short: bool) -> (Duration, Duration) {
+    let (still, longest) = if short { (100, 400) } else { (600, 2500) };
+    (Duration::from_millis(still), Duration::from_millis(longest))
+}
+
+fn mouse_is_busy(since: std::time::Instant, short: bool) -> bool {
+    let (still, longest) = mouse_wait(short);
+    since.elapsed() < longest && !crate::active_mouse::quiet_for(still)
+}
+
+fn focus_settle(leaves_profile: bool, enters_game: bool, reported: bool) -> Duration {
+    match (reported, leaves_profile, enters_game) {
+        (true, true, _) => LEAVE_SETTLE,
+        (true, false, true) => ENTER_SETTLE,
+        _ => FOCUS_SETTLE,
+    }
 }
 
 fn is_setting(id: &str) -> bool {
@@ -2413,7 +2441,7 @@ pub(super) fn drop_covered_buttons<'a>(profile: &mut crate::profiles::GameProfil
 
 #[cfg(test)]
 mod tests {
-    use super::{aim_buttons, drop_covered_buttons, focus_settle, keyed_in, return_buttons, stored_profile, ArtRetryTracker, BTreeMap, BTreeSet, FOCUS_SETTLE, LEAVE_SETTLE};
+    use super::{aim_buttons, drop_covered_buttons, focus_settle, keyed_in, mouse_wait, return_buttons, stored_profile, writes_fast, ArtRetryTracker, BTreeMap, BTreeSet, ENTER_SETTLE, FOCUS_SETTLE, LEAVE_SETTLE};
     use crate::games::Game;
     use serde_json::json;
 
@@ -2577,9 +2605,21 @@ mod tests {
 
     #[test]
     fn a_game_is_entered_fast_and_left_slowly() {
-        assert_eq!(focus_settle(false, true), FOCUS_SETTLE);
-        assert_eq!(focus_settle(true, true), LEAVE_SETTLE);
-        assert_eq!(focus_settle(true, false), FOCUS_SETTLE);
+        assert_eq!(focus_settle(false, true, true), ENTER_SETTLE);
+        assert_eq!(focus_settle(false, false, true), FOCUS_SETTLE);
+        assert_eq!(focus_settle(true, false, true), LEAVE_SETTLE);
+        assert_eq!(focus_settle(true, true, true), LEAVE_SETTLE);
+        assert_eq!(focus_settle(true, false, false), FOCUS_SETTLE);
+        assert_eq!(focus_settle(false, true, false), FOCUS_SETTLE);
+    }
+
+    #[test]
+    fn only_logitech_mice_get_the_short_wait() {
+        assert!(writes_fast("046d:c54f"));
+        for slow in ["1d57:fa60", "1d57:fa55", "3367:1970", "1532:00b6", "3554:f510"] {
+            assert!(!writes_fast(slow));
+        }
+        assert!(mouse_wait(true).1 < mouse_wait(false).0);
     }
 
     fn game_with_an_action(row: usize, focus_only: bool) -> crate::profiles::GameProfile {
