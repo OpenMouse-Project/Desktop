@@ -163,6 +163,8 @@ struct StoredSettings {
     /// Percentage at or below which a low-battery alert fires.
     #[serde(default = "default_low_battery_threshold")]
     low_battery_threshold: u8,
+    #[serde(default = "default_full_charge_threshold")]
+    full_charge_threshold: u8,
     #[serde(default)]
     light_colors: Vec<String>,
     #[serde(default)]
@@ -201,6 +203,10 @@ fn default_tray_battery_theme() -> String {
 }
 fn default_low_battery_threshold() -> u8 {
     20
+}
+
+fn default_full_charge_threshold() -> u8 {
+    100
 }
 
 fn default_autopilot_threshold() -> u8 {
@@ -281,6 +287,7 @@ impl Default for StoredSettings {
             low_battery_alert: true,
             full_charge_alert: true,
             low_battery_threshold: default_low_battery_threshold(),
+            full_charge_threshold: default_full_charge_threshold(),
             light_colors: Vec::new(),
             battery_autopilot_enabled: false,
             autopilot_low_battery_threshold: default_autopilot_threshold(),
@@ -347,6 +354,7 @@ pub struct Settings {
     pub low_battery_alert: bool,
     pub full_charge_alert: bool,
     pub low_battery_threshold: u8,
+    pub full_charge_threshold: u8,
     pub light_colors: Vec<String>,
     pub battery_autopilot_enabled: bool,
     pub autopilot_low_battery_threshold: u8,
@@ -469,6 +477,7 @@ impl Settings {
             low_battery_alert: stored.low_battery_alert,
             full_charge_alert: stored.full_charge_alert,
             low_battery_threshold: stored.low_battery_threshold.clamp(5, 50),
+            full_charge_threshold: stored.full_charge_threshold.clamp(50, 100),
             light_colors: stored.light_colors.iter().filter_map(|color| crate::lights::parse_hex(color)).map(crate::lights::hex).collect(),
             battery_autopilot_enabled: stored.battery_autopilot_enabled,
             autopilot_low_battery_threshold: stored.autopilot_low_battery_threshold.clamp(10, 40),
@@ -540,6 +549,7 @@ impl Settings {
             low_battery_alert: self.low_battery_alert,
             full_charge_alert: self.full_charge_alert,
             low_battery_threshold: self.low_battery_threshold,
+            full_charge_threshold: self.full_charge_threshold,
             light_colors: self.light_colors.clone(),
             battery_autopilot_enabled: self.battery_autopilot_enabled,
             autopilot_low_battery_threshold: self.autopilot_low_battery_threshold,
@@ -670,6 +680,15 @@ mod device_override_tests {
         let encoded = serde_json::to_string(&settings).expect("serialize settings");
         let decoded: StoredSettings = serde_json::from_str(&encoded).expect("deserialize settings");
         assert!(!decoded.rescue_hotkey);
+    }
+
+    #[test]
+    fn the_charge_alert_level_starts_at_full_and_is_remembered() {
+        let mut settings: StoredSettings = serde_json::from_str("{}").expect("old settings load");
+        assert_eq!((settings.full_charge_threshold, StoredSettings::default().full_charge_threshold), (100, 100));
+        settings.full_charge_threshold = 80;
+        let encoded = serde_json::to_string(&settings).expect("serialize settings");
+        assert_eq!(serde_json::from_str::<StoredSettings>(&encoded).expect("deserialize settings").full_charge_threshold, 80);
     }
 
     #[test]

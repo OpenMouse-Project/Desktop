@@ -33,7 +33,7 @@ const TICK: Duration = Duration::from_millis(125);
 enum OverlayKind {
     Message { text: String, error: bool },
     Battery { device: String, percent: u8 },
-    Charged { device: String },
+    Charged { device: String, percent: u8 },
     Dpi { device: String, title: String },
 }
 
@@ -96,13 +96,13 @@ impl Render for OverlayView {
                 Some(*percent),
                 (AsciiPattern::Clouds, 1.0, 0.75, true),
             ),
-            OverlayKind::Charged { device } => (
+            OverlayKind::Charged { device, percent } => (
                 Icon::new(IconName::BatteryFull),
                 theme.success,
                 deep(theme.success, 0x15803d),
-                t("Fully charged").to_string(),
+                t(if *percent >= 100 { "Fully charged" } else { "Charge level reached" }).to_string(),
                 Some(format!("{device} · {}", t("Ready to unplug"))),
-                Some(100),
+                Some(*percent),
                 (AsciiPattern::Stars, 3.0, 1.0, false),
             ),
             OverlayKind::Dpi { device, title } => {
@@ -223,9 +223,10 @@ pub fn show_charged(
     cx: &mut App,
     previous: Option<AnyWindowHandle>,
     device: String,
+    percent: u8,
     corner: OverlayCorner,
 ) -> Option<AnyWindowHandle> {
-    show_kind(cx, previous, OverlayKind::Charged { device }, corner)
+    show_kind(cx, previous, OverlayKind::Charged { device, percent }, corner)
 }
 
 /// Shows the DPI a mouse just switched to with its own button.

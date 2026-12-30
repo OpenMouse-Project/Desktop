@@ -160,7 +160,7 @@ pub(super) struct BatteryLog {
     /// start charging or rise comfortably above the threshold.
     alerted: std::collections::HashSet<String>,
     charged: std::collections::HashSet<String>,
-    charging: std::collections::HashSet<String>,
+    charging: HashMap<String, Option<u8>>,
     use_base: HashMap<String, u64>,
     /// Whether changes should be written to disk (off in `Default::default()` for tests).
     persist: bool,
@@ -340,17 +340,22 @@ impl BatteryLog {
 
     fn note_charging(&mut self, key: &str) {
         self.alerted.remove(key);
-        self.charging.insert(key.to_string());
+        self.charging.entry(key.to_string()).or_default();
     }
 
-    pub(super) fn should_alert_full(&mut self, key: &str, percent: u8, charging: bool, full: bool) -> bool {
-        let was_charging = if charging { !self.charging.insert(key.to_string()) } else { self.charging.remove(key) };
-        if percent < 95 {
+    pub(super) fn should_alert_full(&mut self, key: &str, percent: u8, charging: bool, full: bool, threshold: u8) -> bool {
+        let before = self.charging.remove(key);
+        let started = before.flatten().unwrap_or(percent);
+        if charging {
+            self.charging.insert(key.to_string(), Some(started));
+        }
+        let above_from_the_start = charging && before.flatten().is_none() && (threshold..95).contains(&percent);
+        if above_from_the_start || percent < threshold.saturating_sub(5) {
             self.charged.remove(key);
             return false;
         }
-        let done = (charging && percent >= 100) || (full && was_charging);
-        done && self.charged.insert(key.to_string())
+        let reached = charging && (percent >= 100 || percent >= threshold && started < threshold);
+        (reached || full && before.is_some()) && self.charged.insert(key.to_string())
     }
 }
 
@@ -1095,8 +1100,8 @@ impl AppView {
 
     /// Fires a one-shot alert for any connected wireless device at or below the
     /// configured low-battery threshold.
-    pub(super) fn notify_full_charge(&mut self, name: &str, cx: &mut Context<Self>) {
-        self.overlay = crate::overlay::show_charged(cx, self.overlay.take(), name.to_string(), self.settings.overlay_corner);
+    pub(super) fn notify_full_charge(&mut self, name: &str, percent: u8, cx: &mut Context<Self>) {
+        self.overlay = crate::overlay::show_charged(cx, self.overlay.take(), name.to_string(), percent, self.settings.overlay_corner);
         if self.settings.overlay_sound {
             crate::audio::play(crate::audio::Chime::Success);
         }
@@ -1116,6 +1121,7 @@ impl AppView {
 
     pub(super) fn check_low_battery_alerts(&mut self, cx: &mut Context<Self>) {
         let threshold = self.settings.low_battery_threshold;
+        let charged_at = self.settings.full_charge_threshold;
         let readings = self.fresh_levels();
         if !self.settings.low_battery_alert {
             self.battery.reset_alerts();
@@ -1123,8 +1129,8 @@ impl AppView {
         for (key, name, percent, charging, full) in readings {
             let overlay_open = self.overlay.is_some_and(|handle| handle.update(cx, |_, _, _| ()).is_ok());
             let hold_full = self.settings.full_charge_alert && overlay_open;
-            if !hold_full && self.battery.should_alert_full(&key, percent, charging, full) && self.settings.full_charge_alert {
-                self.notify_full_charge(&name, cx);
+            if !hold_full && self.battery.should_alert_full(&key, percent, charging, full, charged_at) && self.settings.full_charge_alert {
+                self.notify_full_charge(&name, if full { 100 } else { percent }, cx);
             }
             if self.settings.low_battery_alert && self.battery.should_alert(&key, percent, charging, threshold) {
                 self.notify_low_battery(&name, percent, cx);
@@ -2208,7 +2214,7 @@ mod tests {
         assert!(view.fresh_levels().is_empty());
         view.devices.tiles[0].status = status("Full", Some(100));
         let [(_, _, percent, charging, full)] = view.fresh_levels().try_into().unwrap();
-        assert!(view.battery.should_alert_full(key, percent, charging, full));
+        assert!(view.battery.should_alert_full(key, percent, charging, full, 100));
         for unread in [status("Unknown", None), TileStatus::Idle] {
             view.devices.tiles[0].status = unread;
             assert!(!view.take_charge(&charge(key, true, false)));
@@ -2726,29 +2732,54 @@ mod tests {
     #[test]
     fn full_charge_alert_fires_once_and_rearms_below_95() {
         let mut log = BatteryLog::default();
-        assert!(!log.should_alert_full("m", 99, true, false));
-        assert!(!log.should_alert_full("m", 100, false, false));
-        assert!(log.should_alert_full("m", 100, true, false));
-        assert!(!log.should_alert_full("m", 100, true, false));
-        assert!(!log.should_alert_full("m", 100, false, false));
-        assert!(!log.should_alert_full("m", 97, false, false));
-        assert!(!log.should_alert_full("m", 100, true, false));
-        assert!(!log.should_alert_full("m", 94, false, false));
-        assert!(log.should_alert_full("m", 100, true, false));
-        assert!(log.should_alert_full("other", 100, true, false));
-        assert!(!log.should_alert_full("ends-early", 98, true, false));
-        assert!(log.should_alert_full("ends-early", 99, false, true));
-        assert!(!log.should_alert_full("ends-early", 100, false, true));
-        assert!(!log.should_alert_full("full-at-start", 100, false, true));
+        assert!(!log.should_alert_full("m", 99, true, false, 100));
+        assert!(!log.should_alert_full("m", 100, false, false, 100));
+        assert!(log.should_alert_full("m", 100, true, false, 100));
+        assert!(!log.should_alert_full("m", 100, true, false, 100));
+        assert!(!log.should_alert_full("m", 100, false, false, 100));
+        assert!(!log.should_alert_full("m", 97, false, false, 100));
+        assert!(!log.should_alert_full("m", 100, true, false, 100));
+        assert!(!log.should_alert_full("m", 94, false, false, 100));
+        assert!(log.should_alert_full("m", 100, true, false, 100));
+        assert!(log.should_alert_full("other", 100, true, false, 100));
+        assert!(!log.should_alert_full("ends-early", 98, true, false, 100));
+        assert!(log.should_alert_full("ends-early", 99, false, true, 100));
+        assert!(!log.should_alert_full("ends-early", 100, false, true, 100));
+        assert!(!log.should_alert_full("full-at-start", 100, false, true, 100));
         log.note_charging("charged-unread");
-        assert!(log.should_alert_full("charged-unread", 100, false, true));
+        assert!(log.should_alert_full("charged-unread", 100, false, true, 100));
         assert!(log.should_alert("lifted-early", 15, false, 20));
         assert!(!log.should_alert("lifted-early", 15, false, 20));
         log.note_charging("lifted-early");
         assert!(log.should_alert("lifted-early", 15, false, 20));
         log.note_charging("taken-off");
-        assert!(!log.should_alert_full("taken-off", 97, false, false));
-        assert!(!log.should_alert_full("taken-off", 100, false, true));
+        assert!(!log.should_alert_full("taken-off", 97, false, false, 100));
+        assert!(!log.should_alert_full("taken-off", 100, false, true, 100));
+    }
+
+    #[test]
+    fn charge_alert_fires_once_at_the_chosen_level() {
+        let mut log = BatteryLog::default();
+        let mut run = |key: &str, levels: &[(u8, bool)]| levels.iter().map(|(percent, charging)| log.should_alert_full(key, *percent, *charging, false, 80)).collect::<Vec<_>>();
+        assert_eq!(run("passes", &[(60, false), (62, true), (79, true), (82, true), (90, true), (100, true)]), [false, false, false, true, false, false]);
+        assert_eq!(run("wobbles", &[(79, true), (80, true), (79, false), (79, true), (80, true)]), [false, true, false, false, false]);
+        assert_eq!(run("again", &[(78, true), (80, true), (74, false), (74, true), (81, true)]), [false, true, false, false, true]);
+        assert_eq!(run("above", &[(85, false), (85, true), (99, true), (100, true), (100, true)]), [false, false, false, true, false]);
+        assert_eq!(run("above after an alert", &[(70, true), (80, true), (88, false), (86, true), (100, true)]), [false, true, false, false, true]);
+        assert_eq!(run("on battery", &[(100, false), (85, false), (80, false)]), [false; 3]);
+        log.note_charging("heard first");
+        assert!(!log.should_alert_full("heard first", 85, true, false, 80));
+        assert!(log.should_alert_full("stops early", 78, true, false, 80) || log.should_alert_full("stops early", 79, false, true, 80));
+    }
+
+    #[test]
+    fn a_new_charge_alert_level_counts_for_the_charge_that_is_running() {
+        let mut log = BatteryLog::default();
+        assert!(!log.should_alert_full("m", 60, true, false, 100));
+        assert!(!log.should_alert_full("m", 86, true, false, 100));
+        assert!(log.should_alert_full("m", 86, true, false, 85));
+        assert!(!log.should_alert_full("m", 87, true, false, 100));
+        assert!(log.should_alert_full("m", 100, true, false, 100));
     }
 
     #[test]
