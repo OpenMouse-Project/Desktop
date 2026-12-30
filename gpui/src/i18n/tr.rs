@@ -1389,6 +1389,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("The keyboard relearns how far each key travels. Press every key all the way down, then stop calibration.", "Klavye her tuşun hareket mesafesini yeniden öğrenir. Her tuşa sonuna kadar basın, ardından kalibrasyonu durdurun."),
     ("The keyboard sent nothing to save.", "Klavye kaydedilecek hiçbir veri göndermedi."),
     ("The left button doesn't left-click right now. Press {label} to give it back.", "Sol tuş şu anda sol tıklama yapmıyor. Geri vermek için {label} tuşuna basın."),
+    ("The lighting stays as it is, because changing it would switch off the buttons.", "Aydınlatma olduğu gibi kalır, çünkü değiştirmek düğmeleri devre dışı bırakır."),
     ("The magnetic switches need calibrating. Do that in the web app, with the mouse on its cable.", "Manyetik anahtarların kalibre edilmesi gerekiyor. Bunu fare kablosuyla bağlıyken web uygulamasında yapın."),
     ("The maker's name above the mouse's. Minimal and Compact leave it out.", "Fare adının üstündeki üretici adı. Minimal ve Kompakt modlarda gizlenir."),
     ("The mouse can't report its buttons, so every button is set to what is shown here.", "Fare tuşlarını bildiremiyor, bu yüzden her tuş burada gösterilen değere ayarlanır."),

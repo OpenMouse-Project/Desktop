@@ -80,7 +80,11 @@ impl GameProfile {
     }
 
     pub fn stored_records(&self) -> bool {
-        self.stored_settings() || self.controls.keys().any(|id| id.starts_with("logi.button."))
+        self.stored_settings() || self.sets_buttons()
+    }
+
+    pub fn sets_buttons(&self) -> bool {
+        self.controls.keys().any(|id| id.starts_with("logi.button."))
     }
 
     pub fn live_settings(&self) -> bool {

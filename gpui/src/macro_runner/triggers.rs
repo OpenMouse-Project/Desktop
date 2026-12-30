@@ -374,6 +374,10 @@ impl Link for KeyLink {
     fn send(&self, event: KeyEvent) {
         inject::send(event);
     }
+
+    fn name(&self, control: u16) -> String {
+        u8::try_from(control).ok().and_then(spare).map_or_else(|| format!("key 0x{control:02x}"), key_name)
+    }
 }
 
 static QUEUE: OnceLock<Arc<Queue>> = OnceLock::new();
@@ -540,6 +544,12 @@ mod tests {
         let rows: BTreeSet<usize> = (2..16).collect();
         let taken = Keys::read(None).take_game_keys("m:1", &rows, &BTreeSet::new());
         assert_eq!(taken.keys().copied().collect::<Vec<_>>(), (2..2 + usize::from(KEYS)).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn the_log_names_a_button_by_its_spare_key() {
+        let link = KeyLink::new(Default::default());
+        assert_eq!([0x68, 0x6f, 0x04].map(|key| link.name(key)), ["F13", "F20", "key 0x04"]);
     }
 
     #[test]

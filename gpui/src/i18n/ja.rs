@@ -1389,6 +1389,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("The keyboard relearns how far each key travels. Press every key all the way down, then stop calibration.", "キーボードが各キーのストロークを再学習します。すべてのキーを奥まで押し込んでからキャリブレーションを終了してください。"),
     ("The keyboard sent nothing to save.", "キーボードから保存するデータが送信されませんでした。"),
     ("The left button doesn't left-click right now. Press {label} to give it back.", "現在、左ボタンは左クリックに設定されていません。戻すには {label} を押してください。"),
+    ("The lighting stays as it is, because changing it would switch off the buttons.", "ライティングを変更するとボタンが無効になるため、現在の設定のままにします。"),
     ("The magnetic switches need calibrating. Do that in the web app, with the mouse on its cable.", "磁気スイッチのキャリブレーションが必要です。マウスを有線接続し、Web アプリで実行してください。"),
     ("The maker's name above the mouse's. Minimal and Compact leave it out.", "マウス名の上に表示するメーカー名。ミニマルとコンパクトでは非表示になります。"),
     ("The mouse can't report its buttons, so every button is set to what is shown here.", "このマウスは現在のボタン設定を読み取れないため、すべてのボタンがここに表示された内容で設定されます。"),

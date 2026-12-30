@@ -1389,6 +1389,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("The keyboard relearns how far each key travels. Press every key all the way down, then stop calibration.", "تعيد لوحة المفاتيح تعلم مسافة حركة كل مفتاح. اضغط كل مفتاح للآخر، ثم أوقف المعايرة."),
     ("The keyboard sent nothing to save.", "لم ترسل لوحة المفاتيح شيئاً للحفظ."),
     ("The left button doesn't left-click right now. Press {label} to give it back.", "الزر الأيسر لا ينفّذ النقر الأيسر حالياً. اضغط {label} لاستعادته."),
+    ("The lighting stays as it is, because changing it would switch off the buttons.", "تبقى الإضاءة كما هي، لأن تغييرها سيوقف عمل الأزرار."),
     ("The magnetic switches need calibrating. Do that in the web app, with the mouse on its cable.", "تحتاج المفاتيح المغناطيسية إلى معايرة. قم بذلك في تطبيق الويب مع توصيل الماوس بالكابل."),
     ("The maker's name above the mouse's. Minimal and Compact leave it out.", "اسم الشركة المصنّعة فوق اسم الماوس. يُخفى في الوضعين المختصر والمدمج."),
     ("The mouse can't report its buttons, so every button is set to what is shown here.", "لا يمكن للماوس الإبلاغ عن أزراره، لذا يُضبط كل زر حسب الظاهر هنا."),

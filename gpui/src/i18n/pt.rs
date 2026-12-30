@@ -1389,6 +1389,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("The keyboard relearns how far each key travels. Press every key all the way down, then stop calibration.", "O teclado reaprende o curso de cada tecla. Pressione cada tecla até o fim e depois pare a calibração."),
     ("The keyboard sent nothing to save.", "O teclado não enviou nada para salvar."),
     ("The left button doesn't left-click right now. Press {label} to give it back.", "O botão esquerdo não está clicando com o botão esquerdo agora. Pressione {label} para restaurá-lo."),
+    ("The lighting stays as it is, because changing it would switch off the buttons.", "A iluminação fica como está, porque alterá-la desativaria os botões."),
     ("The magnetic switches need calibrating. Do that in the web app, with the mouse on its cable.", "Os switches magnéticos precisam de calibração. Faça isso no app web, com o mouse conectado ao cabo."),
     ("The maker's name above the mouse's. Minimal and Compact leave it out.", "O nome do fabricante acima do nome do mouse. Minimal e Compacto o omitem."),
     ("The mouse can't report its buttons, so every button is set to what is shown here.", "O mouse não consegue informar seus botões, então todos os botões são definidos conforme mostrado aqui."),

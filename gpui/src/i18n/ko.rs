@@ -1389,6 +1389,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("The keyboard relearns how far each key travels. Press every key all the way down, then stop calibration.", "키보드가 각 키의 이동 거리를 다시 학습합니다. 모든 키를 끝까지 누른 뒤 보정을 중지하세요."),
     ("The keyboard sent nothing to save.", "키보드에서 저장할 데이터를 보내지 않았습니다."),
     ("The left button doesn't left-click right now. Press {label} to give it back.", "현재 왼쪽 버튼이 왼쪽 클릭으로 동작하지 않습니다. 복원하려면 {label}을(를) 누르세요."),
+    ("The lighting stays as it is, because changing it would switch off the buttons.", "조명을 변경하면 버튼이 작동하지 않으므로 조명은 그대로 유지됩니다."),
     ("The magnetic switches need calibrating. Do that in the web app, with the mouse on its cable.", "마그네틱 스위치 보정이 필요합니다. 마우스를 유선으로 연결한 상태에서 웹 앱으로 보정하세요."),
     ("The maker's name above the mouse's. Minimal and Compact leave it out.", "마우스 이름 위에 표시되는 제조사 이름입니다. 미니멀 및 컴팩트 레이아웃에서는 표시되지 않습니다."),
     ("The mouse can't report its buttons, so every button is set to what is shown here.", "마우스가 현재 버튼 설정을 보고할 수 없으므로 모든 버튼이 여기에 표시된 값으로 설정됩니다."),

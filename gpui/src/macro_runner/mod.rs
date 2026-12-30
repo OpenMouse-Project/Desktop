@@ -78,6 +78,13 @@ pub trait Link: Send + Sync + 'static {
     fn drain(&self, device: &str) -> Result<Vec<TakeoverEvent>, String>;
     fn stop(&self, device: &str) -> bool;
     fn send(&self, event: KeyEvent);
+    fn name(&self, control: u16) -> String {
+        match control {
+            0x08 => "Back".into(),
+            0x10 => "Forward".into(),
+            _ => format!("button 0x{control:02x}"),
+        }
+    }
 }
 
 pub struct MacroStore {
@@ -431,6 +438,7 @@ fn play(
     let mut applied: BTreeMap<String, (Macros, bool)> = BTreeMap::new();
     let mut players: BTreeMap<String, BTreeMap<u16, Player>> = BTreeMap::new();
     let mut owed: BTreeMap<String, Option<(Instant, u32)>> = BTreeMap::new();
+    let mut heard: BTreeSet<(String, u16)> = BTreeSet::new();
     let hand_back = |owed: &mut BTreeMap<String, Option<(Instant, u32)>>, device: String, tries: Option<u32>| {
         if link.stop(&device) {
             owed.remove(&device);
@@ -447,6 +455,7 @@ fn play(
         }
     };
     loop {
+        let mut first = None;
         let now = Instant::now();
         let next = players
             .values()
@@ -494,6 +503,11 @@ fn play(
                     if let Err(error) = link.sync(&device, &plan_for(&macros, from_host)) {
                         crate::logging::log(&format!("[macros] could not take over {device}: {error}"));
                     }
+                    if !macros.is_empty() {
+                        let names: Vec<String> = macros.keys().map(|control| link.name(*control)).collect();
+                        crate::logging::log(&format!("[macros] {device}: waiting for {}", names.join(", ")));
+                    }
+                    heard.retain(|(known, _)| *known != device);
                     players.insert(device.clone(), macros.iter().map(|(c, m)| (*c, player_for(m))).collect());
                     applied.insert(device, (macros, from_host));
                 }
@@ -521,6 +535,8 @@ fn play(
                 } else if let Some(player) = players.get_mut(&event.control) {
                     let at = Instant::now();
                     if event.down {
+                        let fresh = heard.insert((device.clone(), event.control));
+                        first = fresh.then(|| (device.clone(), event.control, macros[&event.control] == TakeoverMacro::default()));
                         player.press(at);
                     } else {
                         player.release(at);
@@ -552,6 +568,10 @@ fn play(
             for event in player.due(now) {
                 link.send(event);
             }
+        }
+        if let Some((device, control, empty)) = first {
+            let what = if empty { "it has no macro right now" } else { "its macro plays" };
+            crate::logging::log(&format!("[macros] {device}: {} arrived, {what}", link.name(control)));
         }
     }
 }
@@ -622,7 +642,7 @@ fn give_buttons_back() {
     let Some(hid) = HID.get() else { return };
     let keys = triggers::game_keys();
     for (device, mut restore) in crate::profiles::restores() {
-        if !keys.contains_key(&device) && !restore.stored_settings() {
+        if !keys.contains_key(&device) && !restore.stored_records() {
             continue;
         }
         let mut stored = restore.take_stored_buttons().to_js();
