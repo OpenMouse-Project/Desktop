@@ -1665,6 +1665,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("{name} is already in your list.", "{name} 已在你的列表中。"),
     ("{name} is running in the background", "{name} 正在后台运行"),
     ("{name} profile applied", "已应用 {name} 的配置"),
+    ("{name} profile applied, lighting unchanged", "已应用 {name} 的配置，灯光保持不变"),
     ("{name} was disconnected.", "{name} 已断开连接。"),
     ("{name} {why} - defaults restored", "{name} {why}——已恢复默认设置"),
     ("{name} · {percent}% (Charging)", "{name} · {percent}%（充电中）"),

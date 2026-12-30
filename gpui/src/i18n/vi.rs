@@ -1665,6 +1665,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("{name} is already in your list.", "{name} đã có trong danh sách của bạn."),
     ("{name} is running in the background", "{name} đang chạy nền"),
     ("{name} profile applied", "Đã áp dụng hồ sơ {name}"),
+    ("{name} profile applied, lighting unchanged", "Đã áp dụng hồ sơ {name}, đèn được giữ nguyên"),
     ("{name} was disconnected.", "{name} đã bị ngắt kết nối."),
     ("{name} {why} - defaults restored", "{name} {why} - đã khôi phục mặc định"),
     ("{name} · {percent}% (Charging)", "{name} · {percent}% (Đang sạc)"),

@@ -1665,6 +1665,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("{name} is already in your list.", "{name} уже есть в вашем списке."),
     ("{name} is running in the background", "{name} работает в фоновом режиме"),
     ("{name} profile applied", "Применён профиль {name}"),
+    ("{name} profile applied, lighting unchanged", "Применён профиль {name}, подсветка без изменений"),
     ("{name} was disconnected.", "Устройство {name} отключено."),
     ("{name} {why} - defaults restored", "{name}: {why} — восстановлены настройки по умолчанию"),
     ("{name} · {percent}% (Charging)", "{name} · {percent}% (Зарядка)"),

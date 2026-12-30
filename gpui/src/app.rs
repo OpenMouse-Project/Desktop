@@ -180,7 +180,7 @@ pub struct AppView {
     profile_failed: std::collections::BTreeSet<(String, String)>,
     off_host: std::collections::BTreeSet<String>,
     unheard: std::collections::BTreeMap<(String, String), bool>,
-    mode_checked: std::collections::BTreeSet<String>,
+    mode_checked: std::collections::BTreeMap<String, bool>,
     units: std::collections::BTreeMap<String, String>,
     focused_game: Option<String>,
     /// Bumped on every focus change; a debounced focus settle only applies

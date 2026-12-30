@@ -1665,6 +1665,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("{name} is already in your list.", "{name} はすでに一覧にあります。"),
     ("{name} is running in the background", "{name} がバックグラウンドで実行中です"),
     ("{name} profile applied", "{name} プロファイルを適用しました"),
+    ("{name} profile applied, lighting unchanged", "{name} プロファイルを適用しました（ライティングは変更なし）"),
     ("{name} was disconnected.", "{name} の接続が切れました。"),
     ("{name} {why} - defaults restored", "{name} ({why}) — デフォルトを復元しました"),
     ("{name} · {percent}% (Charging)", "{name} · {percent}%（充電中）"),

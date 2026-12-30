@@ -673,6 +673,8 @@ impl AppView {
         overrides.retain(|o| self.profile_for(&o.game_id, &o.device).is_none_or(|p| self.in_force(&o.game_id, &p)));
         self.profile_overrides = overrides;
         self.check_modes(cx);
+        let relit: Vec<String> = self.reachable().into_iter().filter(|d| self.light_is_due(d)).collect();
+        self.profile_overrides.retain(|o| !relit.contains(&o.device));
         self.sync_game_macros(cx);
         let running: Vec<String> = self.games.iter().filter(|g| g.running).map(|g| g.id.clone()).collect();
         let devices = self.reachable();
@@ -710,7 +712,7 @@ impl AppView {
                 if !profile.is_meaningful() || !self.in_force(&game, &profile) {
                     continue;
                 }
-                if !devices.contains(device) && (profile.has_device_overrides() || !profile.button_macros.is_empty()) {
+                if relit.contains(device) || !devices.contains(device) && (profile.has_device_overrides() || !profile.button_macros.is_empty()) {
                     continue;
                 }
                 let pair = (game.clone(), device.clone());
@@ -887,6 +889,7 @@ impl AppView {
         let units: Vec<(String, String)> = self.devices.tiles.iter().filter_map(|t| Some((t.key.clone(), self.unit_of(&t.key)?))).collect();
         self.units.extend(units);
         let hosts = self.hosts();
+        let taken: BTreeSet<String> = self.lent_to_game.keys().filter(|key| self.left_onboard(key)).cloned().collect();
         let AppMacros { all, lent, keyed, unheard } = self.app_macros(&hosts, &self.held());
         self.tell_unheard(unheard, cx);
         self.off_host = keyed.keys().filter(|key| self.left_onboard(key)).cloned().collect();
@@ -895,7 +898,8 @@ impl AppView {
         let before = std::mem::replace(&mut self.lent_to_game, lent);
         for key in before.into_keys().filter(|key| !self.lent_to_game.contains_key(key) && !self.host_chosen(key)).collect::<Vec<_>>() {
             self.forget_onboard(&key);
-            self.show_handed_back(&key, "Onboard".into(), cx);
+            let mode = self.host_readout(&key).and_then(|r| r.mode.clone()).filter(|_| !taken.contains(&key));
+            self.show_handed_back(&key, mode.unwrap_or_else(|| "Onboard".into()), cx);
         }
     }
 
@@ -906,7 +910,7 @@ impl AppView {
         self.unheard = told;
         let reachable = self.reachable();
         for (device, game) in unheard {
-            if !reachable.contains(&device) || !self.host_chosen(&device) && !self.mode_checked.contains(&device) || self.applying(&device) {
+            if !reachable.contains(&device) || !self.host_chosen(&device) && self.mode_checked.get(&device) != Some(&true) || self.applying(&device) {
                 continue;
             }
             let name = self.game_name(&game);
@@ -935,17 +939,28 @@ impl AppView {
                 continue;
             }
             let sure = self.host_chosen(&device) || !self.runs_from_software(&device);
-            if sure || self.applying(&device) || !self.mode_checked.insert(device.clone()) {
+            if sure || self.applying(&device) || self.mode_checked.contains_key(&device) {
                 continue;
             }
+            self.mode_checked.insert(device.clone(), false);
             let pair = (String::new(), device.clone());
             self.profile_inflight.push(pair.clone());
             let service = self.hid_service();
             cx.spawn(async move |view, cx| {
-                let read = service.connect_battery(&device).await.ok().and_then(Result::ok);
-                let onboard = read.is_some_and(|d| d.status.get("deviceMode").and_then(serde_json::Value::as_str) == Some("Onboard"));
+                let mut read = service.connect_battery(&device).await;
+                for _ in 0..10 {
+                    if !matches!(&read, Ok(Err(error)) if error.contains("busy")) {
+                        break;
+                    }
+                    cx.background_executor().timer(Duration::from_millis(500)).await;
+                    read = service.connect_battery(&device).await;
+                }
+                let onboard = matches!(&read, Ok(Ok(d)) if d.status.get("deviceMode").and_then(serde_json::Value::as_str) == Some("Onboard"));
                 let _ = view.update(cx, |v: &mut Self, cx| {
                     v.profile_inflight.retain(|p| p != &pair);
+                    if let Some(answered) = v.mode_checked.get_mut(&device) {
+                        *answered = true;
+                    }
                     if let Some(TileStatus::Connected(r)) = v.devices.tiles.iter_mut().find(|t| t.key == device).map(|t| &mut t.status).filter(|_| onboard) {
                         r.mode = Some("Onboard".into());
                     }
@@ -1225,6 +1240,15 @@ impl AppView {
         self.games.iter().filter_map(mine).flat_map(|p| p.controls.into_keys()).collect()
     }
 
+    fn light_is_due(&self, device: &str) -> bool {
+        let failed = self.profile_failed.iter().any(|(_, d)| d == device);
+        if failed || self.applying(device) || !self.in_session(device) {
+            return false;
+        }
+        let playing: Vec<_> = self.games.iter().filter_map(|g| self.profile_for(&g.id, device).filter(|p| self.in_force(&g.id, p))).collect();
+        playing.iter().any(|p| p.auto_apply && p.lighting.is_some()) && !playing.iter().any(|p| self.game_needs_key(device, p))
+    }
+
     fn acts(&self, device: &str, profile: &crate::profiles::GameProfile) -> bool {
         let buttons = self.stored_buttons(device);
         let covered: BTreeSet<String> = profile.button_macros.keys().filter_map(|c| buttons.stored_row(*c)).map(button_id).collect();
@@ -1249,7 +1273,7 @@ impl AppView {
         let mut lent = BTreeMap::new();
         let mut keyed: BTreeMap<String, BTreeMap<usize, crate::macro_runner::TakeoverMacro>> = BTreeMap::new();
         let mut unheard = BTreeSet::new();
-        for device in &devices {
+        for device in devices.iter().filter(|d| self.mode_checked.get(*d) != Some(&false)) {
             let buttons = self.stored_buttons(device);
             let playing: Vec<(&String, crate::profiles::GameProfile)> = running
                 .iter()
@@ -1448,6 +1472,7 @@ impl AppView {
                 .filter(|(row, _)| row.is_none_or(|row| !known.contains(&row) && !held.contains_key(&row)))
                 .map(|(_, key)| *key)
                 .chain(profile.controls.values().filter_map(|v| triggers::key_in_command(v.as_str()?)))
+                .chain(saved.controls.iter().filter(|(id, _)| !known.iter().any(|row| button_id(*row) == **id)).filter_map(|(_, old)| triggers::key_in(old.get("raw")?)))
                 .collect();
             let keys = triggers::take_game_keys(device, &known, &in_use);
             for (row, key) in &keys {
@@ -1899,7 +1924,11 @@ impl AppView {
                             v.apply_failed(&game_id, &name, &key, false, &skipped.join("; "), cx);
                         } else if let Some(text) = success.filter(|_| !(os_only && deferred_pointer_speed)) {
                             let kept = applied.get("lightingKept").is_some();
-                            let text = if kept { format!("{text} {}", crate::i18n::t(LIGHTING_KEPT)) } else { text };
+                            let text = match (kept, overlay) {
+                                (true, true) => crate::i18n::tf("{name} profile applied, lighting unchanged", &[("name", &name)]),
+                                (true, false) => format!("{text} {}", crate::i18n::t(LIGHTING_KEPT)),
+                                _ => text,
+                            };
                             v.announce(text, false, overlay, cx);
                         }
                         v.refresh_presence(cx);
@@ -2554,6 +2583,21 @@ mod tests {
             });
             assert_eq!(seen, applied);
         }
+    }
+
+    #[test]
+    fn macros_wait_until_the_mouse_has_said_which_mode_it_is_in() {
+        let mut view = view_with_a_mouse();
+        let none = BTreeSet::new();
+        view.games = vec![Game { running: true, ..discovered_game("a", None, None) }];
+        view.profiles.set("a", "046d:c54f", game_with_macros(&[0x08, 0x40]), false);
+        put_in(&mut view, "Host");
+        let told = [(None, false), (Some(false), true), (Some(true), false)].map(|(answered, waits)| {
+            view.mode_checked = answered.map(|a| ("046d:c54f".to_string(), a)).into_iter().collect();
+            let macros = view.app_macros(&none, &none);
+            (macros.all.is_empty() && macros.unheard.is_empty()) == waits
+        });
+        assert_eq!(told, [true; 3]);
     }
 
     #[test]
