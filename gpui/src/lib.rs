@@ -10,6 +10,7 @@ pub mod autostart;
 mod game_watcher;
 pub mod games;
 mod fine_timer;
+mod foreground;
 pub mod hid;
 pub mod i18n;
 pub mod hid_access;
