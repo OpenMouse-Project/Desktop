@@ -16,6 +16,8 @@ const PROCESS_INTERVAL: Duration = Duration::from_secs(2);
 const INSTALL_INTERVAL: Duration = Duration::from_secs(60);
 const PROCESS_INTERVAL_INACTIVE: Duration = Duration::from_secs(2);
 const WAKE_GAP: Duration = Duration::from_millis(250);
+const FOLLOW_INTERVAL: Duration = Duration::from_millis(500);
+const FOLLOW_LOOKS: u8 = 3;
 
 /// Serializes periodic and manual install scans so an earlier scan can never
 /// race past a newer scan and overwrite freshly discovered games.
@@ -104,6 +106,7 @@ impl GameWatcher {
             let mut last_focused: Option<String> = None;
             let mut last_macros = crate::macro_runner::library::changed_at();
             let mut windows = crate::foreground::changes();
+            let mut follow = 0u8;
             loop {
                 windows.forget();
                 let started = Instant::now();
@@ -155,16 +158,23 @@ impl GameWatcher {
                     break;
                 }
                 let elapsed = started.elapsed();
-                {
+                let rest = |usual: Duration| {
+                    let interval = if follow > 0 { FOLLOW_INTERVAL } else { usual };
+                    interval.saturating_sub(elapsed)
+                };
+                follow = {
                     let pause = ACTIVITY.sleep(
                         cx.background_executor(),
-                        PROCESS_INTERVAL.saturating_sub(elapsed),
-                        PROCESS_INTERVAL_INACTIVE.saturating_sub(elapsed),
+                        rest(PROCESS_INTERVAL),
+                        rest(PROCESS_INTERVAL_INACTIVE),
                     );
                     let window = windows.next();
                     futures::pin_mut!(pause, window);
-                    futures::future::select(pause, window).await;
-                }
+                    match futures::future::select(pause, window).await {
+                        futures::future::Either::Left(_) => follow.saturating_sub(1),
+                        futures::future::Either::Right(_) => FOLLOW_LOOKS,
+                    }
+                };
                 let elapsed = started.elapsed();
                 if elapsed < WAKE_GAP {
                     cx.background_executor().timer(WAKE_GAP - elapsed).await;

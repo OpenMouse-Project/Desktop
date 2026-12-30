@@ -580,6 +580,14 @@ impl AppView {
         profile.in_force(self.games.iter().any(|g| g.id == game && g.running), self.focused_game.as_deref() == Some(game))
     }
 
+    fn follows_focus(&self, game: &str) -> bool {
+        self.devices.tiles.iter().any(|t| self.profile_for(game, &t.key).is_some_and(|p| p.auto_apply && p.focus_only))
+    }
+
+    fn waits_for_window(&self, game: &str, profile: &crate::profiles::GameProfile) -> bool {
+        crate::foreground::REPORTED && profile.focus_only && !game.is_empty() && self.in_force(game, profile) && !self.foreground_names_game(game)
+    }
+
     pub(crate) fn set_focused_game(&mut self, focused: Option<String>, cx: &mut Context<Self>) {
         // Debounce focus flicks (quick alt-tab away and back): each real
         // transition starts a profile apply/restore whose config writes
@@ -588,7 +596,7 @@ impl AppView {
         // for; a newer focus change supersedes it via the generation.
         self.focus_gen += 1;
         let gen = self.focus_gen;
-        let settle = focus_settle(self.focused_game.is_some(), focused.is_some(), crate::foreground::REPORTED);
+        let settle = focus_settle(self.focused_game.as_deref().is_some_and(|game| self.follows_focus(game)), crate::foreground::REPORTED);
         cx.spawn(async move |view, cx| {
             cx.background_executor().timer(settle).await;
             let _ = view.update(cx, |v: &mut Self, cx| {
@@ -1685,6 +1693,8 @@ impl AppView {
                     let started = std::time::Instant::now();
                     while started.elapsed() < std::time::Duration::from_millis(2500)
                         && !crate::active_mouse::quiet_for(std::time::Duration::from_millis(600))
+                        || started.elapsed() < std::time::Duration::from_secs(5)
+                            && view.update(cx, |v: &mut Self, _| v.waits_for_window(&game_id, &profile)).unwrap_or(false)
                     {
                         executor.timer(std::time::Duration::from_millis(100)).await;
                     }
@@ -2288,8 +2298,8 @@ struct StoredProfile {
     keys: Vec<(Option<usize>, u8)>,
 }
 
-fn focus_settle(in_game: bool, to_game: bool, reported: bool) -> Duration {
-    if reported && in_game && !to_game { LEAVE_SETTLE } else { FOCUS_SETTLE }
+fn focus_settle(leaves_profile: bool, reported: bool) -> Duration {
+    if leaves_profile && reported { LEAVE_SETTLE } else { FOCUS_SETTLE }
 }
 
 fn is_setting(id: &str) -> bool {
@@ -2555,10 +2565,9 @@ mod tests {
 
     #[test]
     fn a_game_is_entered_fast_and_left_slowly() {
-        assert_eq!(focus_settle(false, true, true), FOCUS_SETTLE);
-        assert_eq!(focus_settle(true, true, true), FOCUS_SETTLE);
-        assert_eq!(focus_settle(true, false, true), LEAVE_SETTLE);
-        assert_eq!(focus_settle(true, false, false), FOCUS_SETTLE);
+        assert_eq!(focus_settle(false, true), FOCUS_SETTLE);
+        assert_eq!(focus_settle(true, true), LEAVE_SETTLE);
+        assert_eq!(focus_settle(true, false), FOCUS_SETTLE);
     }
 
     fn game_with_an_action(row: usize, focus_only: bool) -> crate::profiles::GameProfile {
