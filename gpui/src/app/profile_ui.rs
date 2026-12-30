@@ -1146,6 +1146,13 @@ impl AppView {
         }
     }
 
+    pub(super) fn game_needs_key(&self, device: &str, profile: &crate::profiles::GameProfile) -> bool {
+        let stores = self.host_readout(device).is_none_or(|r| r.onboard_profiles_writable);
+        let lit = profile.auto_apply && profile.lighting.is_some();
+        let buttons = if stores && !lit { self.stored_buttons(device) } else { super::button_map::StoredButtons::Standard };
+        profile.button_macros.keys().any(|c| buttons.needs_key(*c))
+    }
+
     pub(super) fn app_macros(&self, hosts: &BTreeSet<String>, held: &BTreeSet<String>) -> AppMacros {
         let running: Vec<String> = self.games.iter().filter(|g| g.running).map(|g| g.id.clone()).collect();
         let devices: BTreeSet<String> = self.devices.tiles.iter().map(|t| t.key.clone()).chain(held.iter().cloned()).collect();
@@ -1157,11 +1164,11 @@ impl AppView {
         let mut keyed: BTreeMap<String, BTreeMap<usize, crate::macro_runner::TakeoverMacro>> = BTreeMap::new();
         for device in &devices {
             let buttons = self.stored_buttons(device);
-            let playing: Vec<(&String, crate::macro_runner::Macros)> = running
+            let playing: Vec<(&String, crate::profiles::GameProfile)> = running
                 .iter()
-                .filter_map(|game| Some((game, self.profile_for(game, device).filter(|p| self.in_force(game, p))?.button_macros)))
+                .filter_map(|game| Some((game, self.profile_for(game, device).filter(|p| self.in_force(game, p))?)))
                 .collect();
-            let asking: Vec<_> = playing.iter().filter(|(_, macros)| macros.keys().any(|c| crate::macro_runner::needs_key(*c))).collect();
+            let asking: Vec<_> = playing.iter().filter(|(_, profile)| self.game_needs_key(device, profile)).collect();
             let failed = !asking.is_empty() && asking.iter().all(|(game, _)| self.profile_failed.contains(&(game.to_string(), device.clone())));
             let unset = failed && self.game_buttons.get(device).is_none_or(|b| b.written.is_empty());
             let by_key = !hosts.contains(device) && !unset && (held.contains(device) || !asking.is_empty() && !self.runs_from_software(device));
@@ -1169,7 +1176,8 @@ impl AppView {
             for (row, body) in own.into_iter().filter_map(|(control, body)| Some((buttons.stored_row(control)?, body))) {
                 keyed.entry(device.clone()).or_default().insert(row, body);
             }
-            for (game, macros) in playing {
+            for (game, profile) in playing {
+                let macros = profile.button_macros;
                 if !by_key && !hosts.contains(device) && macros.keys().any(|c| crate::macro_runner::HOST_BUTTONS.contains(c)) {
                     lent.insert(device.clone(), self.game_name(game));
                 }
@@ -2324,6 +2332,36 @@ mod tests {
         assert_eq!(rows(&view.app_macros(&none, &none)), [5, 6]);
         view.profiles.set("a", "046d:c54f", game_with_macros(&[0x20]), false);
         assert_eq!(rows(&view.app_macros(&none, &none)), [4]);
+    }
+
+    #[test]
+    fn a_g502_x_stays_onboard_with_macros_on_back_and_forward_unless_the_game_lights_it() {
+        let mut view = view_with_a_mouse();
+        let none = BTreeSet::new();
+        let on = |view: &super::AppView| {
+            let on = view.app_macros(&none, &none);
+            (rows(&on), on.all.len(), on.lent.len())
+        };
+        let (by_key, in_host) = ((vec![3, 5], 0, 0), (vec![], 1, 1));
+        view.games = vec![Game { running: true, ..discovered_game("a", None, None) }];
+        view.profiles.set("a", "046d:c54f", game_with_macros(&[0x08, 0x10]), false);
+        assert_eq!(on(&view), in_host);
+        view.devices.tiles[0].default_name = "G502 X LIGHTSPEED".into();
+        assert_eq!(on(&view), by_key);
+        view.profile_failed.insert(("a".into(), "046d:c54f".into()));
+        assert_eq!(on(&view), in_host);
+        view.profile_failed.clear();
+        for (writable, expected) in [(true, &by_key), (false, &in_host)] {
+            let status = json!({ "brand": "Logitech", "deviceMode": "Onboard", "onboardProfileFormat": { "supported": true, "writable": writable } });
+            view.devices.tiles[0].status = super::TileStatus::Connected(super::DeviceReadout::from_status(&status, None, Default::default()));
+            assert_eq!(&on(&view), expected);
+        }
+        view.devices.tiles[0].status = super::TileStatus::Idle;
+        for (auto_apply, expected) in [(false, &by_key), (true, &in_host)] {
+            let lit = crate::profiles::GameProfile { lighting: Some(json!({ "color": "#ff0000" })), auto_apply, ..game_with_macros(&[0x08, 0x10]) };
+            view.profiles.set("a", "046d:c54f", lit, false);
+            assert_eq!(&on(&view), expected);
+        }
     }
 
     #[test]

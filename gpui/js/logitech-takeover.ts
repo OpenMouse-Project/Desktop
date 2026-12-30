@@ -20,6 +20,7 @@ type Queued = { control: number; down: boolean; time: number; stored?: number[] 
 type Session = { touched: number; release: () => void; ready: Promise<void>; done: Promise<void> };
 
 const HOST_BITS = [0x08, 0x10];
+const G502_X_HOST_BITS = [0x08, 0x20];
 const SIDE_ROWS = [3, 4];
 const G502_X_SIDE_ROWS = [3, 5];
 const IDLE_MS = 1500;
@@ -50,6 +51,10 @@ export class Takeover {
   private stored = new Map<string, { sector?: number; raw: Array<number[] | undefined>; fresh: boolean }>();
 
   constructor(private open: (key: string) => Promise<TakeoverClient>, private options: TakeoverOptions = {}) {}
+
+  private isG502X(key: string): boolean {
+    return /G502\s*X/i.test(this.options.modelOf?.(key) ?? "");
+  }
 
   private async setMode(client: TakeoverClient, key: string, mode: Mode) {
     await client.setOnboardMode(mode);
@@ -223,7 +228,7 @@ export class Takeover {
     const profiles = await client.readOnboardProfiles();
     const before = this.stored.get(key)?.sector;
     const running = profiles.find((profile) => profile.isCurrent) ?? profiles.find((profile) => profile.sector === before);
-    const rows = /G502\s*X/i.test(this.options.modelOf?.(key) ?? "") ? G502_X_SIDE_ROWS : SIDE_ROWS;
+    const rows = this.isG502X(key) ? G502_X_SIDE_ROWS : SIDE_ROWS;
     const raw = HOST_BITS.map((_, i) => running?.buttonAssignments.find((b) => b.button === rows[i])?.raw);
     this.stored.set(key, { sector: running?.sector, raw, fresh: true });
   }
@@ -261,8 +266,9 @@ export class Takeover {
         await this.setMode(client, key, "Host");
         await client.startButtonListener();
         unsubscribe.push(client.onButtonChange((buttons) => {
+          const sent = this.isG502X(key) ? G502_X_HOST_BITS : HOST_BITS;
           HOST_BITS.forEach((bit, i) => {
-            const down = (buttons & bit) !== 0;
+            const down = (buttons & sent[i]!) !== 0;
             if (down === held.has(bit)) return;
             if (down) held.add(bit); else held.delete(bit);
             this.push(key, bit, down, plan.hostButtons.includes(bit) ? undefined : this.stored.get(key)?.raw[i]);

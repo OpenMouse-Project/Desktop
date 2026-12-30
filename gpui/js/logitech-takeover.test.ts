@@ -438,12 +438,31 @@ test("a side button without a macro reports what the mouse has stored on it", as
 
 test("a G502 X answers Forward with the button stored after DPI Shift", async () => {
   const [back, copy, paste] = [[0x80, 0x01, 0x00, 0x08], [0x80, 0x02, 0x01, 0x06], [0x80, 0x02, 0x01, 0x19]];
-  for (const [model, stored] of [["G502 X PLUS", paste], ["G502 X LIGHTSPEED", paste], ["G502 HERO", copy], [undefined, copy]] as const) {
+  for (const [model, stored, forward] of [["G502 X PLUS", paste, 0x20], ["G502 X LIGHTSPEED", paste, 0x20], ["G502 HERO", copy, 0x10], [undefined, copy, 0x10]] as const) {
     const mouse = fakeMouse({ sides: [back, copy, paste], model });
     await mouse.takeover.sync("m", { controls: [], hostButtons: [0x08] }, "Onboard");
     await mouse.takeover.drain("m");
-    mouse.host(0x10);
+    mouse.host(forward);
     assert.deepEqual((await mouse.takeover.drain("m")).map((event) => event.stored), [stored], String(model));
+    await mouse.takeover.stop("m");
+  }
+});
+
+test("a G502 X plays the Forward macro on Forward and nothing on DPI Shift", async () => {
+  const [back, forward, dpiShift] = [0x08, 0x20, 0x10];
+  for (const model of ["G502 X", "G502 X PLUS", "G502 X LIGHTSPEED"]) {
+    const mouse = fakeMouse({ model });
+    await mouse.takeover.sync("m", { controls: [], hostButtons: [0x08, 0x10] });
+    await mouse.takeover.drain("m");
+    mouse.host(dpiShift);
+    mouse.host(0);
+    assert.deepEqual(strip(await mouse.takeover.drain("m")), [], model);
+    mouse.host(dpiShift | forward);
+    mouse.host(forward | back);
+    mouse.host(0);
+    assert.deepEqual(strip(await mouse.takeover.drain("m")), [
+      { control: 0x10, down: true }, { control: 0x08, down: true }, { control: 0x08, down: false }, { control: 0x10, down: false },
+    ], model);
     await mouse.takeover.stop("m");
   }
 });
