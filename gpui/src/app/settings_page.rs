@@ -209,6 +209,7 @@ impl AppView {
                     this.check_low_battery_alerts(cx);
                 } else if switch_id == "full-charge-switch" {
                     this.settings.full_charge_alert = *enabled;
+                    this.check_low_battery_alerts(cx);
                 } else if switch_id == "instant-apply-switch" {
                     this.settings.instant_apply = *enabled;
                     if *enabled {
@@ -783,6 +784,35 @@ impl AppView {
             .child(settings_group("Battery Autopilot", autopilot_card, cx))
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn with_alert_threshold(
+        &self,
+        card: Div,
+        id: &'static str,
+        description: &'static str,
+        levels: [u8; 5],
+        current: u8,
+        pick: fn(&mut Self, u8),
+        show: fn(&mut Self, &str, u8, &mut Context<Self>),
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let mut chips = segmented(cx);
+        for level in levels {
+            chips = chips.child(self.chip(format!("{id}-{level}"), format!("{level}%"), current == level, cx, move |this, cx| {
+                pick(this, level);
+                this.settings.save();
+                this.check_low_battery_alerts(cx);
+            }));
+        }
+        let test = Button::new(SharedString::from(format!("test-{id}"))).compact().label(crate::i18n::t("Test")).on_click(cx.listener(move |this, _, _, cx| {
+            let name = this.active_battery_mouse_name().unwrap_or_else(|| crate::i18n::t("Wireless Mouse").to_string());
+            show(this, &name, current, cx);
+        }));
+        card.child(settings_divider(cx))
+            .child(settings_row(IconName::Bell, "Alert threshold", description, cx).child(test))
+            .child(h_flex().w_full().pl(px(ROW_INDENT)).child(chips))
+    }
+
     fn render_notifications_card(&self, cx: &mut Context<Self>) -> Div {
         let mut tray_card = settings_card(cx).child(self.render_switch_row(
             "tray-battery-switch",
@@ -854,64 +884,50 @@ impl AppView {
                 .child(themes);
         }
 
-        let mut battery_card = settings_card(cx)
-            .child(self.render_switch_row(
-                "full-charge-switch",
-                IconName::BatteryFull,
-                "Fully charged alerts",
-                "Show an on-screen notice when a charging mouse reaches 100%.",
-                self.settings.full_charge_alert,
+        let mut battery_card = settings_card(cx).child(self.render_switch_row(
+            "full-charge-switch",
+            IconName::BatteryFull,
+            "Fully charged alerts",
+            "Show an on-screen notice when a charging mouse reaches your threshold.",
+            self.settings.full_charge_alert,
+            cx,
+        ));
+        if self.settings.full_charge_alert {
+            battery_card = self.with_alert_threshold(
+                battery_card,
+                "full-charge",
+                "Notifies once when charging reaches this level, or at 100% if it started above.",
+                [80, 85, 90, 95, 100],
+                self.settings.full_charge_threshold,
+                |this, level| this.settings.full_charge_threshold = level,
+                Self::notify_full_charge,
                 cx,
-            ))
-            .child(settings_divider(cx))
-            .child(self.render_switch_row(
-                "low-battery-switch",
-                IconName::BatteryLow,
-                "Low battery alerts",
-                "Show an on-screen warning when a wireless mouse drops to or below your threshold.",
-                self.settings.low_battery_alert,
-                cx,
-            ));
+            );
+        }
+        battery_card = battery_card.child(settings_divider(cx)).child(self.render_switch_row(
+            "low-battery-switch",
+            IconName::BatteryLow,
+            "Low battery alerts",
+            "Show an on-screen warning when a wireless mouse drops to or below your threshold.",
+            self.settings.low_battery_alert,
+            cx,
+        ));
 
         if self.settings.low_battery_alert {
-            let threshold = self.settings.low_battery_threshold;
-            let mut chips = segmented(cx);
-            for level in [10u8, 15, 20, 25, 30] {
-                chips = chips.child(self.chip(
-                    format!("low-battery-{level}"),
-                    format!("{level}%"),
-                    threshold == level,
-                    cx,
-                    move |this, cx| {
-                        this.settings.low_battery_threshold = level;
-                        this.settings.save();
-                        this.battery.reset_alerts();
-                        this.refresh_tray_battery();
-                        this.check_low_battery_alerts(cx);
-                    },
-                ));
-            }
-            let test = Button::new("test-low-battery")
-                .compact()
-                .label(crate::i18n::t("Test"))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    let name = this
-                        .active_battery_mouse_name()
-                        .unwrap_or_else(|| crate::i18n::t("Wireless Mouse").to_string());
-                    this.notify_low_battery(&name, threshold, cx);
-                }));
-            battery_card = battery_card
-                .child(settings_divider(cx))
-                .child(
-                    settings_row(
-                        IconName::Bell,
-                        "Alert threshold",
-                        "Notifies once at or below this level, then resets after charging.",
-                        cx,
-                    )
-                    .child(test),
-                )
-                .child(h_flex().w_full().pl(px(ROW_INDENT)).child(chips));
+            battery_card = self.with_alert_threshold(
+                battery_card,
+                "low-battery",
+                "Notifies once at or below this level, then resets after charging.",
+                [10, 15, 20, 25, 30],
+                self.settings.low_battery_threshold,
+                |this, level| {
+                    this.settings.low_battery_threshold = level;
+                    this.battery.reset_alerts();
+                    this.refresh_tray_battery();
+                },
+                Self::notify_low_battery,
+                cx,
+            );
         }
 
         let mut overlay_card = settings_card(cx)
@@ -1060,7 +1076,7 @@ impl AppView {
             (3, IconName::Pin, "Keep the icon on the taskbar", "Show the tray icon next to the clock.", "pin taskbar windows"),
             (3, IconName::Clock, "Show time left in the battery tooltip", "Add hours of use left or time until full to the tooltip.", "estimate eta"),
             (3, IconName::Palette, "Tray icon theme", "How the battery icon is drawn in the taskbar.", "minimal classic pill"),
-            (3, IconName::BatteryFull, "Fully charged alerts", "Show an on-screen notice when a charging mouse reaches 100%.", "charge complete"),
+            (3, IconName::BatteryFull, "Fully charged alerts", "Show an on-screen notice when a charging mouse reaches your threshold.", "charge complete threshold level"),
             (3, IconName::BatteryLow, "Low battery alerts", "Show an on-screen warning when a mouse drops below your threshold.", "warning threshold"),
             (3, IconName::Bell, "Game notifications", "Show a message when a game with a profile launches or closes.", "overlay toast hud"),
             (3, IconName::Gauge, super::dpi_toast::SWITCH_TITLE, super::dpi_toast::SWITCH_TEXT, "overlay card stage sensitivity"),

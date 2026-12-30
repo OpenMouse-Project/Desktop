@@ -1,4 +1,4 @@
-//! `cargo run --example overlay_demo -- [corner] [error|battery|critical|charged] [dark|oled|light]`
+//! `cargo run --example overlay_demo -- [corner] [error|battery|critical|charged|level] [dark|oled|light]`
 //! shows only the game overlay toast for a few seconds, so its placement and look can be checked on their own.
 use gpui_kit::*;
 use openmouse_gpui::{native_window::OverlayCorner, overlay, theme::{self, ThemeChoice}};
@@ -23,7 +23,8 @@ fn main() {
         match kind.as_str() {
             "battery" => overlay::show_battery(cx, None, device, 18, corner),
             "critical" => overlay::show_battery(cx, None, device, 9, corner),
-            "charged" => overlay::show_charged(cx, None, device, corner),
+            "charged" => overlay::show_charged(cx, None, device, 100, corner),
+            "level" => overlay::show_charged(cx, None, device, 80, corner),
             "error" => overlay::show(cx, None, "Couldn't apply \"Counter-Strike 2\" profile. The mouse is asleep.".to_string(), true, corner),
             _ => overlay::show(cx, None, "Applied \"Counter-Strike 2\" profile - 800 DPI, 1000 Hz.".to_string(), false, corner),
         };
