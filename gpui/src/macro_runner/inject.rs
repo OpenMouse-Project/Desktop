@@ -52,7 +52,8 @@ pub fn send(event: KeyEvent) {
         return submit(INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi } });
     }
     let usage = u8::try_from(event.usage).ok();
-    let (vk, scan) = match (usage.and_then(super::keymap::scan_code), media_key(event.usage)) {
+    let printable = usage.and_then(|usage| super::keymap::scan_code(usage).or_else(|| super::keymap::numpad_scan(usage)));
+    let (vk, scan) = match (printable, media_key(event.usage)) {
         (Some(scan), _) => (0, u32::from(scan)),
         (None, Some(vk)) => (vk, 0),
         (None, None) => {
@@ -123,6 +124,8 @@ mod tests {
         assert_eq!((right_ctrl.scan, right_ctrl.scancode, right_ctrl.extended), (0x1d, true, true));
         let left = keyboard_input(0x25, 0x4b, true);
         assert_eq!((left.scan, left.scancode, left.extended), (0x4b, true, true));
+        let numpad = [0xe035, 0xe01c, 0x4f].map(|scan| keyboard_input(0, scan, false)).map(|key| (key.scan, key.scancode, key.extended));
+        assert_eq!(numpad, [(0x35, true, true), (0x1c, true, true), (0x4f, true, false)]);
         let mute = keyboard_input(0xad, 0, false);
         assert_eq!((mute.vk, mute.scancode, mute.extended), (0xad, false, true));
         let unknown = keyboard_input(0xff, 0, true);

@@ -903,6 +903,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Now: {now}", "الحالي: {now}"),
     ("Number", "الرقم"),
     ("Number of stages", "عدد المراحل"),
+    ("Numpad", "لوحة الأرقام"),
     ("Oct", "أكتوبر"),
     ("Off", "إيقاف"),
     ("Off keeps one actuation point. The trigger modes move it with the key.", "الإيقاف يُبقي نقطة تفعيل واحدة. أوضاع التفعيل تحركها مع المفتاح."),

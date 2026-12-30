@@ -903,6 +903,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Now: {now}", "Hiện tại: {now}"),
     ("Number", "Số"),
     ("Number of stages", "Số mức"),
+    ("Numpad", "Bàn phím số"),
     ("Oct", "Th10"),
     ("Off", "Tắt"),
     ("Off keeps one actuation point. The trigger modes move it with the key.", "Tắt sẽ giữ một điểm nhận cố định. Các chế độ kích hoạt sẽ di chuyển điểm nhận theo phím."),

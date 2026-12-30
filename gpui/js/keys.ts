@@ -1,11 +1,20 @@
 // Keyboard keys by the names the app's key capture reports, as USB HID usages.
 
+const NUMPAD_OPERATORS = [["Divide", "/"], ["Multiply", "*"], ["Subtract", "-"], ["Add", "+"], ["Enter", "Enter"]];
+
+export const NUMPAD: readonly { name: string; label: string; usage: number }[] = [
+  ...[..."1234567890"].map((digit, i) => ({ name: `Numpad${digit}`, label: `Numpad ${digit}`, usage: 0x59 + i })),
+  ...NUMPAD_OPERATORS.map(([name, sign], i) => ({ name: `Numpad${name}`, label: `Numpad ${sign}`, usage: 0x54 + i })),
+  { name: "NumpadDecimal", label: "Numpad .", usage: 0x63 },
+];
+
 export const NAMED: Record<string, number> = {
   Enter: 0x28, Escape: 0x29, Backspace: 0x2a, Tab: 0x2b, Space: 0x2c, Minus: 0x2d, Equal: 0x2e,
   BracketLeft: 0x2f, BracketRight: 0x30, Backslash: 0x31, Semicolon: 0x33, Quote: 0x34, Backquote: 0x35,
   Comma: 0x36, Period: 0x37, Slash: 0x38, CapsLock: 0x39, PrintScreen: 0x46, ScrollLock: 0x47, Pause: 0x48,
   Insert: 0x49, Home: 0x4a, PageUp: 0x4b, Delete: 0x4c, End: 0x4d, PageDown: 0x4e,
   ArrowRight: 0x4f, ArrowLeft: 0x50, ArrowDown: 0x51, ArrowUp: 0x52, NumLock: 0x53, IntlBackslash: 0x64,
+  ...Object.fromEntries(NUMPAD.map(({ name, usage }) => [name, usage])),
 };
 
 export function hidUsage(name: string): number {

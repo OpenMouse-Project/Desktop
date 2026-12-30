@@ -6,7 +6,7 @@
 // or a media key ("Media: 233", a consumer usage).
 
 import { LOGITECH_BUTTON_ACTIONS, type LogitechButtonAction, type LogitechButtonBinding } from "@openmouse/protocol/drivers/logitech/onboard-profiles";
-import { MODIFIER_BITS, parseShortcut } from "../keys";
+import { MODIFIER_BITS, NAMED, NUMPAD, parseShortcut } from "../keys";
 
 export interface CommandSection {
   title: string;
@@ -63,6 +63,7 @@ export const LOGITECH_COMMANDS: readonly CommandSection[] = [
         "ScrollLock", "Pause", "ArrowLeft", "ArrowRight", "ArrowDown", "ArrowUp"].map(key),
     ],
   },
+  { title: "Numpad", options: [...NUMPAD.map(({ name }) => key(name)), key("NumLock")] },
   {
     title: "System",
     options: [
@@ -93,13 +94,7 @@ const NAMES = new Map<number, string>([
   [0x27, "0"],
   ...Array.from({ length: 12 }, (_, i): [number, string] => [0x3a + i, `F${i + 1}`]),
   ...Array.from({ length: 12 }, (_, i): [number, string] => [0x68 + i, `F${i + 13}`]),
-  ...Object.entries({
-    Enter: 0x28, Escape: 0x29, Backspace: 0x2a, Tab: 0x2b, Space: 0x2c, Minus: 0x2d, Equal: 0x2e, BracketLeft: 0x2f,
-    BracketRight: 0x30, Backslash: 0x31, Semicolon: 0x33, Quote: 0x34, Backquote: 0x35, Comma: 0x36, Period: 0x37,
-    Slash: 0x38, CapsLock: 0x39, PrintScreen: 0x46, ScrollLock: 0x47, Pause: 0x48, Insert: 0x49, Home: 0x4a,
-    PageUp: 0x4b, Delete: 0x4c, End: 0x4d, PageDown: 0x4e, ArrowRight: 0x4f, ArrowLeft: 0x50, ArrowDown: 0x51,
-    ArrowUp: 0x52, NumLock: 0x53, IntlBackslash: 0x64,
-  }).map(([name, usage]): [number, string] => [usage, name]),
+  ...Object.entries(NAMED).map(([name, usage]): [number, string] => [usage, name]),
 ]);
 
 /**

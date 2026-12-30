@@ -7,7 +7,7 @@
 import { ATK_R1_BUTTONS, ATK_R1_MACRO_MOUSE_BUTTON, ATK_R1_MACRO_START_TYPES } from "@openmouse/protocol/atk";
 import { XIAOMI_BUTTON_NAMES, XIAOMI_KEY_COMBOS } from "@openmouse/protocol/xiaomi";
 import { callClientMethod } from "./generic-write";
-import { hidUsage } from "./keys";
+import { NAMED, hidUsage } from "./keys";
 import { withLogitechClient } from "./native-hid/logitech-actions";
 import type { HidInterfaceInfo } from "./native-hid/tauri-hid-device";
 
@@ -133,9 +133,7 @@ export const nameOf = (usage: number): string => {
   const modifier = Object.keys(MODIFIERS).find((k) => MODIFIERS[k] === usage || MODIFIERS[k]! + 4 === usage);
   if (modifier) return modifier;
   const candidates = [..."ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890", ...Array.from({ length: 24 }, (_, i) => `F${i + 1}`),
-    "Enter", "Escape", "Backspace", "Tab", "Space", "Minus", "Equal", "BracketLeft", "BracketRight", "Backslash",
-    "Semicolon", "Quote", "Backquote", "Comma", "Period", "Slash", "CapsLock", "PrintScreen", "ScrollLock", "Pause",
-    "Insert", "Home", "PageUp", "Delete", "End", "PageDown", "ArrowRight", "ArrowLeft", "ArrowDown", "ArrowUp", "NumLock", "IntlBackslash"];
+    ...Object.keys(NAMED)];
   const found = candidates.find((name) => hidUsage(name) === usage);
   if (!found) throw new Error("This macro uses a key the app can't show, so it is left as it is.");
   return found;

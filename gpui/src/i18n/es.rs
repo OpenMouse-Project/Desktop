@@ -903,6 +903,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Now: {now}", "Actual: {now}"),
     ("Number", "Número"),
     ("Number of stages", "Número de niveles"),
+    ("Numpad", "Teclado numérico"),
     ("Oct", "Oct"),
     ("Off", "Desactivado"),
     ("Off keeps one actuation point. The trigger modes move it with the key.", "Desactivado mantiene un punto de actuación fijo. Los modos de disparo lo mueven con la tecla."),

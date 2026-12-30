@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { razerDecodeAction, razerEncodeAction, razerFormatAction } from "@openmouse/protocol/razer";
+import { razerDecodeAction, razerEncodeAction, razerFormatAction, razerKeyLabel } from "@openmouse/protocol/razer";
 
+import { describeControls } from "./controls";
+import { NUMPAD } from "./keys";
 import { moreControls } from "./more-controls";
 
 /** A Naga X side button as `readLayoutButtonActions` reports it after a remap to right click. */
@@ -25,4 +27,18 @@ test("a remapped MMO side button can be given its factory key back", () => {
     assert.ok(written.includes(key), `${key} is not offered`);
   }
   assert.equal(new Set(options.map((o) => o.value)).size, options.length, "two options share a value");
+});
+
+test("a numpad key on an older Razer mouse is offered and shows as the picked one", () => {
+  for (const { name, usage } of NUMPAD) {
+    const status = (mods: number) => ({
+      driverName: "RazerHidClient",
+      methods: ["setKeyboardMapping"],
+      razerButtonControls: ["back"],
+      razerButtonMappings: { back: razerKeyLabel({ kind: "keyboard", mods, usage }) },
+    });
+    const choice = (mods: number) => describeControls("Razer", status(mods), {} as any).buttons.flatMap((section) => section.controls).find((c) => c.id.endsWith(".back") && c.options)!;
+    assert.equal(choice(0).current, `key:0:${usage}`, name);
+    assert.equal(choice(1).options!.find((o) => o.value === choice(1).current)?.label, `Keyboard: Ctrl+${name}`);
+  }
 });

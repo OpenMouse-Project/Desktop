@@ -903,6 +903,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Now: {now}", "当前：{now}"),
     ("Number", "编号"),
     ("Number of stages", "档位数"),
+    ("Numpad", "数字小键盘"),
     ("Oct", "10月"),
     ("Off", "关"),
     ("Off keeps one actuation point. The trigger modes move it with the key.", "关闭时只有一个触发点；触发模式会让触发点随按键移动。"),
