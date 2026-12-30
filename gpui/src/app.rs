@@ -179,6 +179,8 @@ pub struct AppView {
     game_buttons: std::collections::BTreeMap<String, profile_ui::GameButtons>,
     profile_failed: std::collections::BTreeSet<(String, String)>,
     off_host: std::collections::BTreeSet<String>,
+    unheard: std::collections::BTreeMap<(String, String), bool>,
+    mode_checked: std::collections::BTreeMap<String, bool>,
     units: std::collections::BTreeMap<String, String>,
     focused_game: Option<String>,
     /// Bumped on every focus change; a debounced focus settle only applies
@@ -396,6 +398,8 @@ impl AppView {
             game_buttons: Default::default(),
             profile_failed: Default::default(),
             off_host: Default::default(),
+            unheard: Default::default(),
+            mode_checked: Default::default(),
             units: Default::default(),
             focused_game: None,
             focus_gen: 0,
@@ -687,6 +691,8 @@ impl Default for AppView {
             game_buttons: Default::default(),
             profile_failed: Default::default(),
             off_host: Default::default(),
+            unheard: Default::default(),
+            mode_checked: Default::default(),
             units: Default::default(),
             focused_game: None,
             focus_gen: 0,
@@ -1161,6 +1167,9 @@ impl AppView {
                 .await;
             let _ = view.update(cx, |v: &mut Self, cx| {
                 if v.conflicting_apps != found {
+                    for app in &found {
+                        crate::logging::log(&format!("[app] {} is running too ({})", app.name, app.processes.join(", ")));
+                    }
                     v.conflicting_apps = found;
                     cx.notify();
                 }

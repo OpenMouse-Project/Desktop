@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 const F13: u8 = 0x68;
 const VK_F13: u32 = 0x7c;
 pub const KEYS: u8 = if cfg!(target_os = "macos") { 8 } else { 12 };
+const LINUX_SHORTCUTS: [u8; 5] = [0x68, 0x6f, 0x70, 0x71, 0x72];
 const WAIT: Duration = Duration::from_millis(50);
 const STALE: Duration = Duration::from_secs(1);
 const REPEAT: Duration = Duration::from_secs(2);
@@ -43,16 +44,24 @@ pub struct Keys {
     path: Option<std::path::PathBuf>,
     taken: BTreeMap<String, u8>,
     picked: BTreeSet<u8>,
+    linux: bool,
 }
 
 impl Keys {
     fn load() -> Self {
-        Self::read(dirs::config_dir().map(|dir| dir.join("openmouse").join("logitech-trigger-keys.json")))
+        let path = dirs::config_dir().map(|dir| dir.join("openmouse").join("logitech-trigger-keys.json"));
+        Keys { linux: cfg!(target_os = "linux"), ..Self::read(path) }
     }
 
     fn read(path: Option<std::path::PathBuf>) -> Self {
         let taken = path.as_deref().and_then(crate::settings::read_json).unwrap_or_default();
-        Keys { path, taken, picked: BTreeSet::new() }
+        Keys { path, taken, picked: BTreeSet::new(), linux: false }
+    }
+
+    fn in_order(&self) -> impl Iterator<Item = u8> {
+        let last = |key: &u8| self.linux && LINUX_SHORTCUTS.contains(key);
+        let (last, first): (Vec<u8>, Vec<u8>) = (F13..F13 + KEYS).partition(last);
+        first.into_iter().chain(last)
     }
 
     fn get(&self, place: &str) -> Option<u8> {
@@ -62,7 +71,7 @@ impl Keys {
     fn pick(&mut self, place: &str, bridge: &BTreeSet<u8>) -> Option<u8> {
         let own = self.get(place).filter(|key| !bridge.contains(key));
         let key = own.or_else(|| {
-            (F13..F13 + KEYS).find(|k| !bridge.contains(k) && !self.picked.contains(k) && !self.taken.values().any(|t| t == k))
+            self.in_order().find(|k| !bridge.contains(k) && !self.picked.contains(k) && !self.taken.values().any(|t| t == k))
         })?;
         self.picked.insert(key);
         Some(key)
@@ -365,6 +374,10 @@ impl Link for KeyLink {
     fn send(&self, event: KeyEvent) {
         inject::send(event);
     }
+
+    fn name(&self, control: u16) -> String {
+        u8::try_from(control).ok().and_then(spare).map_or_else(|| format!("key 0x{control:02x}"), key_name)
+    }
 }
 
 static QUEUE: OnceLock<Arc<Queue>> = OnceLock::new();
@@ -531,6 +544,26 @@ mod tests {
         let rows: BTreeSet<usize> = (2..16).collect();
         let taken = Keys::read(None).take_game_keys("m:1", &rows, &BTreeSet::new());
         assert_eq!(taken.keys().copied().collect::<Vec<_>>(), (2..2 + usize::from(KEYS)).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn the_log_names_a_button_by_its_spare_key() {
+        let link = KeyLink::new(Default::default());
+        assert_eq!([0x68, 0x6f, 0x04].map(|key| link.name(key)), ["F13", "F20", "key 0x04"]);
+    }
+
+    #[test]
+    fn linux_borrows_the_keys_with_a_desktop_shortcut_last() {
+        let names = |linux: bool| Keys { linux, ..Keys::read(None) }.in_order().map(key_name).collect::<Vec<_>>();
+        let plain: Vec<String> = (13..13 + KEYS).map(|n| format!("F{n}")).collect();
+        assert_eq!(names(false), plain);
+        let quiet = ["F14", "F15", "F16", "F17", "F18", "F19"];
+        assert_eq!(names(true)[..6], quiet);
+        if KEYS == 12 {
+            assert_eq!(names(true)[6..], ["F24", "F13", "F20", "F21", "F22", "F23"]);
+        }
+        let mut keys = Keys { linux: true, ..Keys::read(None) };
+        assert_eq!(keys.take_game_keys("m:1", &BTreeSet::from([3, 5]), &BTreeSet::from([0x69])), BTreeMap::from([(3, 0x6a), (5, 0x6b)]));
     }
 
     #[test]

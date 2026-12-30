@@ -472,7 +472,7 @@ impl AppView {
                         .items_center()
                         .gap_2()
                         .children((!toast.error).then(|| Icon::new(IconName::Check).size(px(16.)).text_color(accent)))
-                        .child(toast.text.clone()),
+                        .child(div().min_w_0().child(toast.text.clone())),
                 )
                 .into_any_element(),
         )

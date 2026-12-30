@@ -303,15 +303,14 @@ impl AppView {
     }
 
     fn full_for_macro(&self, game: &str, device: &str, control: u16) -> Option<usize> {
-        use crate::macro_runner::{needs_key, triggers};
+        use crate::macro_runner::triggers;
         let buttons = self.stored_buttons(device);
         let mut profile = self.profile_for(game, device).unwrap_or_default();
-        let mut controls: Vec<u16> = profile.button_macros.keys().copied().collect();
-        if game == HOST_PROFILE || controls.contains(&control) {
+        if game == HOST_PROFILE || profile.button_macros.contains_key(&control) {
             return None;
         }
-        controls.push(control);
-        let rows: Vec<usize> = controls.iter().filter_map(|c| buttons.stored_row(*c)).collect();
+        profile.button_macros.insert(control, Default::default());
+        let rows: Vec<usize> = profile.button_macros.keys().filter_map(|c| buttons.stored_row(*c)).collect();
         super::profile_ui::drop_covered_buttons(&mut profile, &rows);
         let running = self.running_onboard().filter(|_| self.devices.onboard_key.as_deref() == Some(device));
         let kept = running.into_iter().flat_map(|p| p.button_assignments.iter().enumerate()).filter(|(row, _)| !rows.contains(row));
@@ -323,7 +322,7 @@ impl AppView {
             .chain(profile.controls.values().filter_map(|v| triggers::key_in_command(v.as_str()?)))
             .collect();
         let room = triggers::game_room(&self.holder(device), &in_use);
-        (controls.iter().any(|c| needs_key(*c)) && rows.len() > room).then_some(room)
+        (self.game_needs_key(device, &profile) && rows.len() > room).then_some(room)
     }
 
     fn takeover_put(&mut self, control: i64, saved: Option<TakeoverMacro>, cx: &mut Context<Self>) -> bool {

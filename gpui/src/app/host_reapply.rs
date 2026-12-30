@@ -115,6 +115,7 @@ impl AppView {
 
     pub(super) fn mouse_is_back(&mut self, key: &str, cx: &mut Context<Self>) {
         crate::macro_runner::global(&self.hid_service()).woke(key);
+        self.mode_checked.remove(key);
         let owed = crate::macro_runner::HostMarks::load().get(key);
         let Some(mode) = owed.filter(|_| !self.lent_to_game.contains_key(key) && !self.host_chosen(key)) else { return };
         self.show_handed_back(key, mode, cx);

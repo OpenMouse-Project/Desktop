@@ -184,6 +184,7 @@ pub(super) struct ProfileOverride {
     pub(super) pending_pointer_speed: Option<u8>,
     pub(super) buttons_only: bool,
     again: bool,
+    left_out: bool,
 }
 
 const ART_RETRY_COOLDOWN: Duration = Duration::from_secs(60);
@@ -542,6 +543,7 @@ impl AppView {
                 self.apply_focus_settle(Some(id.to_string()), cx);
             } else {
                 self.focused_game = Some(id.to_string());
+                self.note_outranked();
             }
             self.focus_gen += 1;
         }
@@ -633,9 +635,18 @@ impl AppView {
         .detach();
     }
 
+    fn note_outranked(&self) {
+        let Some(game) = &self.focused_game else { return };
+        let macros = self.devices.tiles.iter().any(|t| self.profile_for(game, &t.key).is_some_and(|p| !p.button_macros.is_empty()));
+        if macros && self.foreground_names_game(game) && crate::proc::foreground_pid().is_some_and(crate::proc::outranks_us) {
+            crate::logging::log(&format!("[macros] {} runs with more rights than OpenMouse, so Windows can keep button macros from working in it", self.game_name(game)));
+        }
+    }
+
     fn apply_focus_settle(&mut self, focused: Option<String>, cx: &mut Context<Self>) {
         self.profile_failed.clear();
         let Some(left) = std::mem::replace(&mut self.focused_game, focused) else {
+            self.note_outranked();
             self.sync_profiles(None, cx);
             self.reconcile_battery_autopilot(cx);
             return;
@@ -648,6 +659,7 @@ impl AppView {
             .collect();
         self.profile_overrides.retain(|o| !(o.game_id == left && gone.contains(&o.device)));
         let name = self.game_name(&left);
+        self.note_outranked();
         self.sync_profiles((!gone.is_empty()).then_some((name.as_str(), "in background")), cx);
         self.reconcile_battery_autopilot(cx);
     }
@@ -660,6 +672,9 @@ impl AppView {
         let mut overrides = std::mem::take(&mut self.profile_overrides);
         overrides.retain(|o| self.profile_for(&o.game_id, &o.device).is_none_or(|p| self.in_force(&o.game_id, &p)));
         self.profile_overrides = overrides;
+        self.check_modes(cx);
+        let relit: Vec<String> = self.reachable().into_iter().filter(|d| self.light_is_due(d)).collect();
+        self.profile_overrides.retain(|o| !relit.contains(&o.device));
         self.sync_game_macros(cx);
         let running: Vec<String> = self.games.iter().filter(|g| g.running).map(|g| g.id.clone()).collect();
         let devices = self.reachable();
@@ -697,7 +712,7 @@ impl AppView {
                 if !profile.is_meaningful() || !self.in_force(&game, &profile) {
                     continue;
                 }
-                if !devices.contains(device) && (profile.has_device_overrides() || !profile.button_macros.is_empty()) {
+                if relit.contains(device) || !devices.contains(device) && (profile.has_device_overrides() || !profile.button_macros.is_empty()) {
                     continue;
                 }
                 let pair = (game.clone(), device.clone());
@@ -705,7 +720,7 @@ impl AppView {
                 if taken || self.profile_inflight.contains(&pair) || self.profile_inflight.contains(&(String::new(), device.clone())) {
                     continue;
                 }
-                let keyed = self.in_session(device) || !self.keyed_rows(device).is_empty();
+                let keyed = self.in_session(device) || !self.keyed_rows(device).is_empty() || self.acts(device, &profile);
                 if keyed && self.applying(device) || self.holders(device).iter().any(|h| self.applying(h)) {
                     continue;
                 }
@@ -777,6 +792,9 @@ impl AppView {
             if !restore.is_meaningful() {
                 crate::profiles::set_restore(&device, None);
                 continue;
+            }
+            if restore.lighting.is_some() && self.starts_onboard(&device) {
+                restore.controls.insert(HOME_MODE.into(), serde_json::json!("Onboard"));
             }
             let returns_later = self.lent_to_game.contains_key(&device) && restore.controls.remove(HOME_MODE).is_some();
             if returns_later && !restore.is_meaningful() {
@@ -871,14 +889,85 @@ impl AppView {
         let units: Vec<(String, String)> = self.devices.tiles.iter().filter_map(|t| Some((t.key.clone(), self.unit_of(&t.key)?))).collect();
         self.units.extend(units);
         let hosts = self.hosts();
-        let AppMacros { all, lent, keyed } = self.app_macros(&hosts, &self.held());
+        let taken: BTreeSet<String> = self.lent_to_game.keys().filter(|key| self.left_onboard(key)).cloned().collect();
+        let AppMacros { all, lent, keyed, unheard } = self.app_macros(&hosts, &self.held());
+        self.tell_unheard(unheard, cx);
         self.off_host = keyed.keys().filter(|key| self.left_onboard(key)).cloned().collect();
         crate::macro_runner::global(&self.hid_service()).set_games(all, hosts, keyed.keys().cloned().collect());
         triggers::play_in_games(&keyed);
         let before = std::mem::replace(&mut self.lent_to_game, lent);
         for key in before.into_keys().filter(|key| !self.lent_to_game.contains_key(key) && !self.host_chosen(key)).collect::<Vec<_>>() {
             self.forget_onboard(&key);
-            self.show_handed_back(&key, "Onboard".into(), cx);
+            let mode = self.host_readout(&key).and_then(|r| r.mode.clone()).filter(|_| !taken.contains(&key));
+            self.show_handed_back(&key, mode.unwrap_or_else(|| "Onboard".into()), cx);
+        }
+    }
+
+    fn tell_unheard(&mut self, unheard: BTreeSet<(String, String)>, cx: &mut Context<Self>) {
+        let mut told = std::mem::take(&mut self.unheard);
+        told.retain(|(_, game), _| self.games.iter().any(|g| g.running && &g.id == game));
+        told.values_mut().for_each(|now| *now = false);
+        self.unheard = told;
+        let reachable = self.reachable();
+        for (device, game) in unheard {
+            if !reachable.contains(&device) || !self.host_chosen(&device) && self.mode_checked.get(&device) != Some(&true) || self.applying(&device) {
+                continue;
+            }
+            let name = self.game_name(&game);
+            if self.tell_left_out(&device, &game, &name, cx) {
+                crate::logging::log(&format!("[macros] {name} on {device}: the mouse is in Host mode, so only macros on Back and Forward can play"));
+            }
+            self.unheard.insert((device, game), true);
+        }
+    }
+
+    fn tell_left_out(&mut self, device: &str, game: &str, name: &str, cx: &mut Context<Self>) -> bool {
+        let pair = (device.to_string(), game.to_string());
+        let new = !self.unheard.contains_key(&pair);
+        if new {
+            self.unheard.insert(pair, false);
+            self.announce(crate::i18n::tf("Couldn't apply {name} profile", &[("name", name)]), true, true, cx);
+        }
+        new
+    }
+
+    fn check_modes(&mut self, cx: &mut Context<Self>) {
+        for device in self.reachable() {
+            let asked = self.games.iter().filter(|g| g.running).any(|g| self.profile_for(&g.id, &device).is_some_and(|p| self.game_needs_key(&device, &p)));
+            if !asked {
+                self.mode_checked.remove(&device);
+                continue;
+            }
+            let sure = self.host_chosen(&device) || !self.runs_from_software(&device);
+            if sure || self.applying(&device) || self.mode_checked.contains_key(&device) {
+                continue;
+            }
+            self.mode_checked.insert(device.clone(), false);
+            let pair = (String::new(), device.clone());
+            self.profile_inflight.push(pair.clone());
+            let service = self.hid_service();
+            cx.spawn(async move |view, cx| {
+                let mut read = service.connect_battery(&device).await;
+                for _ in 0..10 {
+                    if !matches!(&read, Ok(Err(error)) if error.contains("busy")) {
+                        break;
+                    }
+                    cx.background_executor().timer(Duration::from_millis(500)).await;
+                    read = service.connect_battery(&device).await;
+                }
+                let onboard = matches!(&read, Ok(Ok(d)) if d.status.get("deviceMode").and_then(serde_json::Value::as_str) == Some("Onboard"));
+                let _ = view.update(cx, |v: &mut Self, cx| {
+                    v.profile_inflight.retain(|p| p != &pair);
+                    if let Some(answered) = v.mode_checked.get_mut(&device) {
+                        *answered = true;
+                    }
+                    if let Some(TileStatus::Connected(r)) = v.devices.tiles.iter_mut().find(|t| t.key == device).map(|t| &mut t.status).filter(|_| onboard) {
+                        r.mode = Some("Onboard".into());
+                    }
+                    v.resync_profiles(cx);
+                });
+            })
+            .detach();
         }
     }
 
@@ -949,7 +1038,7 @@ impl AppView {
     }
 
     fn applied(&self, game: &str, device: &str, profile: &crate::profiles::GameProfile) -> bool {
-        self.profile_overrides.iter().any(|o| o.game_id == game && o.device == device && !(o.buttons_only && profile.auto_apply))
+        self.profile_overrides.iter().any(|o| o.game_id == game && o.device == device && !(o.buttons_only && profile.auto_apply) && (!o.left_out || self.runs_from_software(device)))
     }
 
     fn waiting(&self, device: &str) -> bool {
@@ -977,7 +1066,7 @@ impl AppView {
     }
 
     fn in_session(&self, device: &str) -> bool {
-        triggers::game_keys().contains_key(device) || crate::profiles::restores().get(device).is_some_and(|r| r.stored_settings())
+        triggers::game_keys().contains_key(device) || crate::profiles::restores().get(device).is_some_and(|r| r.stored_settings() || r.sets_buttons() && !self.runs_from_software(device))
     }
 
     fn holders(&self, device: &str) -> Vec<String> {
@@ -1146,6 +1235,34 @@ impl AppView {
         }
     }
 
+    fn wanted_controls(&self, device: &str) -> BTreeSet<String> {
+        let mine = |g: &crate::games::Game| self.profile_for(&g.id, device).filter(|p| p.auto_apply && self.in_force(&g.id, p));
+        self.games.iter().filter_map(mine).flat_map(|p| p.controls.into_keys()).collect()
+    }
+
+    fn light_is_due(&self, device: &str) -> bool {
+        let failed = self.profile_failed.iter().any(|(_, d)| d == device);
+        if failed || self.applying(device) || !self.in_session(device) {
+            return false;
+        }
+        let playing: Vec<_> = self.games.iter().filter_map(|g| self.profile_for(&g.id, device).filter(|p| self.in_force(&g.id, p))).collect();
+        playing.iter().any(|p| p.auto_apply && p.lighting.is_some()) && !playing.iter().any(|p| self.game_needs_key(device, p))
+    }
+
+    fn acts(&self, device: &str, profile: &crate::profiles::GameProfile) -> bool {
+        let buttons = self.stored_buttons(device);
+        let covered: BTreeSet<String> = profile.button_macros.keys().filter_map(|c| buttons.stored_row(*c)).map(button_id).collect();
+        profile.auto_apply && profile.controls.keys().any(|id| id.starts_with(ONBOARD_BUTTON) && !covered.contains(id))
+    }
+
+    pub(super) fn game_needs_key(&self, device: &str, profile: &crate::profiles::GameProfile) -> bool {
+        let stores = self.host_readout(device).is_none_or(|r| r.onboard_profiles_writable);
+        let acts = stores && self.acts(device, profile);
+        let lit = profile.auto_apply && profile.lighting.is_some();
+        let buttons = if stores && !lit { self.stored_buttons(device) } else { super::button_map::StoredButtons::Standard };
+        acts || profile.button_macros.keys().any(|c| buttons.needs_key(*c))
+    }
+
     pub(super) fn app_macros(&self, hosts: &BTreeSet<String>, held: &BTreeSet<String>) -> AppMacros {
         let running: Vec<String> = self.games.iter().filter(|g| g.running).map(|g| g.id.clone()).collect();
         let devices: BTreeSet<String> = self.devices.tiles.iter().map(|t| t.key.clone()).chain(held.iter().cloned()).collect();
@@ -1155,34 +1272,41 @@ impl AppView {
             .collect();
         let mut lent = BTreeMap::new();
         let mut keyed: BTreeMap<String, BTreeMap<usize, crate::macro_runner::TakeoverMacro>> = BTreeMap::new();
-        for device in &devices {
+        let mut unheard = BTreeSet::new();
+        for device in devices.iter().filter(|d| self.mode_checked.get(*d) != Some(&false)) {
             let buttons = self.stored_buttons(device);
-            let playing: Vec<(&String, crate::macro_runner::Macros)> = running
+            let playing: Vec<(&String, crate::profiles::GameProfile)> = running
                 .iter()
-                .filter_map(|game| Some((game, self.profile_for(game, device).filter(|p| self.in_force(game, p))?.button_macros)))
+                .filter_map(|game| Some((game, self.profile_for(game, device).filter(|p| self.in_force(game, p))?)))
                 .collect();
-            let asking: Vec<_> = playing.iter().filter(|(_, macros)| macros.keys().any(|c| crate::macro_runner::needs_key(*c))).collect();
+            let asking: Vec<_> = playing.iter().filter(|(_, profile)| self.game_needs_key(device, profile)).collect();
             let failed = !asking.is_empty() && asking.iter().all(|(game, _)| self.profile_failed.contains(&(game.to_string(), device.clone())));
             let unset = failed && self.game_buttons.get(device).is_none_or(|b| b.written.is_empty());
             let by_key = !hosts.contains(device) && !unset && (held.contains(device) || !asking.is_empty() && !self.runs_from_software(device));
+            let software = !by_key && (hosts.contains(device) || self.runs_from_software(device));
             let own = if by_key { self.own_macros(device) } else { Default::default() };
             for (row, body) in own.into_iter().filter_map(|(control, body)| Some((buttons.stored_row(control)?, body))) {
                 keyed.entry(device.clone()).or_default().insert(row, body);
             }
-            for (game, macros) in playing {
+            for (game, profile) in playing {
+                let macros = profile.button_macros;
                 if !by_key && !hosts.contains(device) && macros.keys().any(|c| crate::macro_runner::HOST_BUTTONS.contains(c)) {
                     lent.insert(device.clone(), self.game_name(game));
                 }
                 for (control, body) in macros {
                     match buttons.stored_row(control) {
                         Some(row) if by_key => drop(keyed.entry(device.clone()).or_default().insert(row, body)),
-                        _ if crate::macro_runner::needs_key(control) => {}
+                        _ if crate::macro_runner::needs_key(control) => {
+                            if software {
+                                unheard.insert((device.clone(), game.clone()));
+                            }
+                        }
                         _ => drop(all.entry(device.clone()).or_default().insert(control, body)),
                     }
                 }
             }
         }
-        AppMacros { all, lent, keyed }
+        AppMacros { all, lent, keyed, unheard }
     }
 
     /// The game closed: put back what each of its profiles replaced.
@@ -1211,13 +1335,14 @@ impl AppView {
             drop_covered_buttons(&mut profile, &held);
         }
         let session = self.in_session(&holder);
+        let actions = profile.sets_buttons();
+        let moves = !rows.is_empty() || auto && actions && !self.runs_from_software(device);
         let stores = if auto {
-            session || !rows.is_empty()
+            session || moves
         } else {
-            profile.live_settings() && (session || profile.lighting.is_none() && self.runs_stored_profile(device))
+            profile.live_settings() && (session || (profile.lighting.is_none() || actions) && self.runs_stored_profile(device))
         };
-        let actions = auto && profile.controls.keys().any(|id| id.starts_with(ONBOARD_BUTTON));
-        if !stores && !actions {
+        if !stores {
             return self.apply_profile_with(game_id, device, profile, auto, None, cx);
         }
         if !auto && self.busy(cx) {
@@ -1226,15 +1351,14 @@ impl AppView {
         let pair = (game_id.to_string(), device.to_string());
         self.profile_inflight.push(pair.clone());
         let service = self.hid_service();
-        let tries = if stores { 6 } else { 1 };
-        let away = !rows.is_empty() && self.left_onboard(device);
+        let away = moves && self.left_onboard(device);
         let wired = self.host_readout(device).is_some_and(|r| r.connection.as_deref() == Some("Wired"));
-        let home = crate::profiles::restores().get(&holder).filter(|_| stores).and_then(home_sector);
+        let home = crate::profiles::restores().get(&holder).and_then(home_sector);
         let (game_id, device) = pair.clone();
         cx.spawn(async move |view, cx| {
             let mut stored: Option<StoredProfile> = None;
             let mut errors: Vec<String> = Vec::new();
-            for n in 0..tries {
+            for n in 0..6 {
                 if n > 0 {
                     cx.background_executor().timer(Duration::from_millis(500)).await;
                 }
@@ -1260,7 +1384,7 @@ impl AppView {
                     return;
                 }
                 let known = stored.as_ref().is_some_and(|s| !s.buttons.is_empty());
-                if stores && (stored.is_none() || session && !known) {
+                if stored.is_none() || session && !known {
                     let error = errors.pop().unwrap_or_else(|| "The mouse did not say which profile it is running.".into());
                     v.apply_failed(&game_id, &v.game_name(&game_id), &device, auto, &error, cx);
                 } else {
@@ -1306,6 +1430,8 @@ impl AppView {
         let buttons_only = !profile.auto_apply;
         let again = auto && self.applied(game_id, device, &profile);
         let mut unstored = false;
+        let mut left_alone = false;
+        let mut left_out = false;
         if let Some(read) = stored.as_ref().filter(|s| !auto && !s.buttons.is_empty()) {
             let holder = self.holder(device);
             store_settings(&mut profile, read, &crate::profiles::restores().remove(&holder).unwrap_or_default(), false);
@@ -1323,7 +1449,15 @@ impl AppView {
             let held = triggers::game_keys().remove(device).unwrap_or_default();
             let mut stored = stored.unwrap_or_default();
             let (buttons, sent) = (std::mem::take(&mut stored.buttons), std::mem::take(&mut stored.keys));
-            let keyed = self.in_session(device) || !rows.is_empty() && !buttons.is_empty();
+            let session = self.in_session(device);
+            let software = !session && self.runs_from_software(device);
+            if software && profile.sets_buttons() {
+                crate::logging::log(&format!("[profiles] {name} on {device}: buttons left alone, the mouse is in Host mode and does not use its stored buttons"));
+                profile.controls.retain(|id, _| !id.starts_with(ONBOARD_BUTTON));
+                (left_alone, left_out) = (true, true);
+            }
+            let acts = profile.sets_buttons();
+            let keyed = session || (!rows.is_empty() || acts) && !buttons.is_empty();
             let saved = all_restores.get(device).cloned().unwrap_or_default();
             let known: BTreeSet<usize> = rows
                 .iter()
@@ -1338,17 +1472,18 @@ impl AppView {
                 .filter(|(row, _)| row.is_none_or(|row| !known.contains(&row) && !held.contains_key(&row)))
                 .map(|(_, key)| *key)
                 .chain(profile.controls.values().filter_map(|v| triggers::key_in_command(v.as_str()?)))
+                .chain(saved.controls.iter().filter(|(id, _)| !known.iter().any(|row| button_id(*row) == **id)).filter_map(|(_, old)| triggers::key_in(old.get("raw")?)))
                 .collect();
             let keys = triggers::take_game_keys(device, &known, &in_use);
             for (row, key) in &keys {
                 profile.controls.insert(button_id(*row), serde_json::json!(key_command(*key)));
             }
-            let mut set_by: BTreeSet<String> = profile.live_settings().then(|| game_id.to_string()).into_iter().collect();
+            let mut set_by: BTreeSet<String> = (profile.live_settings() || acts).then(|| game_id.to_string()).into_iter().collect();
             if keyed {
                 let borrowed = profile.dpi.is_none();
                 for ProfileOverride { game_id: id, .. } in self.profile_overrides.iter().rev().filter(|o| o.device == device && o.game_id != game_id) {
                     let Some(other) = self.profile_for(id, device).filter(|p| p.auto_apply && self.in_force(id, p)) else { continue };
-                    if other.live_settings() {
+                    if other.live_settings() || self.acts(device, &other) {
                         set_by.insert(id.clone());
                     }
                     if profile.dpi.is_none() {
@@ -1455,15 +1590,25 @@ impl AppView {
             profile.controls.retain(|id, _| !id.starts_with(ONBOARD_BUTTON) || restore.controls.contains_key(id));
             if profile.controls.len() < buttons {
                 crate::logging::log(&format!("[profiles] {name} on {device}: buttons left alone, the profile they belong to could not be read"));
+                left_alone = true;
+            }
+            if left_alone && !again {
+                self.tell_left_out(device, game_id, &name, cx);
             }
             aim_buttons(&mut profile, &restore);
             return_buttons(&mut profile, &restore, held.keys().filter(|row| !keys.contains_key(row)));
+            if keyed {
+                let wanted = self.wanted_controls(device);
+                for (id, old) in restore.controls.iter().filter(|(id, _)| id.starts_with(ONBOARD_BUTTON) && !wanted.contains(*id)) {
+                    profile.controls.entry(id.clone()).or_insert_with(|| old.clone());
+                }
+            }
             if restore.is_meaningful() {
                 crate::profiles::set_restore(device, Some(restore));
             } else {
                 crate::profiles::set_restore(device, None);
             }
-            if !rows.is_empty() || !held.is_empty() || self.game_buttons.contains_key(device) {
+            if !rows.is_empty() || !held.is_empty() || keyed && acts || self.game_buttons.contains_key(device) {
                 let buttons = self.game_buttons.entry(device.to_string()).or_default();
                 buttons.sent_by = set_by;
                 let before = std::mem::replace(&mut buttons.asked, rows.clone());
@@ -1484,6 +1629,7 @@ impl AppView {
                 pending_pointer_speed: None,
                 buttons_only,
                 again,
+                left_out,
             })
         } else {
             None
@@ -1502,7 +1648,8 @@ impl AppView {
         let success = if !auto {
             Some(crate::i18n::tf("Applied \"{name}\" profile - {described}.", &[("name", &name), ("described", &described)]))
         } else {
-            (profile.auto_apply && !again).then(|| crate::i18n::tf("{name} profile applied", &[("name", &name)]))
+            let whole = !left_alone && self.unheard.get(&(device.to_string(), game_id.to_string())) != Some(&true);
+            (profile.auto_apply && !again && whole).then(|| crate::i18n::tf("{name} profile applied", &[("name", &name)]))
         };
         self.apply_profile_inner(game_id, &name, device, profile, override_, success, auto, cx);
     }
@@ -1526,7 +1673,8 @@ impl AppView {
         }
         let (game_id, name, key) = (game_id.to_string(), name.to_string(), device.to_string());
         let os_only = !profile.has_device_overrides() && profile.pointer_speed.is_some();
-        let stays = !game_id.is_empty() && self.in_session(&self.holder(device));
+        let buttons_first = !overlay && profile.sets_buttons() && self.runs_stored_profile(device);
+        let stays = !game_id.is_empty() && (buttons_first || self.in_session(&self.holder(device)));
         let service = self.hid_service();
         cx.spawn(async move |view, cx| {
             if overlay {
@@ -1656,7 +1804,8 @@ impl AppView {
                 let restoring = game_id.is_empty();
                 let running = v.in_force(&game_id, &profile);
                 let same = |x: &ProfileOverride| x.game_id == game_id && x.device == key;
-                let taken = override_.as_ref().is_some_and(|o| v.profile_overrides.iter().any(|x| same(x) && (o.buttons_only || !x.buttons_only)));
+                let taken = override_.as_ref().is_some_and(|o| v.profile_overrides.iter().any(|x| same(x) && !x.left_out && (o.buttons_only || !x.buttons_only)));
+                let left_out = override_.as_ref().is_some_and(|o| o.left_out);
                 let orphaned = override_.as_ref().is_some_and(|o| !running || o.again && !taken);
                 let restored = restoring && matches!(result, Ok(Ok(_))) && pointer_speed_err.is_none();
                 let mut claim_deferred_speed = false;
@@ -1774,6 +1923,12 @@ impl AppView {
                         } else if refused {
                             v.apply_failed(&game_id, &name, &key, false, &skipped.join("; "), cx);
                         } else if let Some(text) = success.filter(|_| !(os_only && deferred_pointer_speed)) {
+                            let kept = applied.get("lightingKept").is_some();
+                            let text = match (kept, overlay) {
+                                (true, true) => crate::i18n::tf("{name} profile applied, lighting unchanged", &[("name", &name)]),
+                                (true, false) => format!("{text} {}", crate::i18n::t(LIGHTING_KEPT)),
+                                _ => text,
+                            };
                             v.announce(text, false, overlay, cx);
                         }
                         v.refresh_presence(cx);
@@ -1782,7 +1937,7 @@ impl AppView {
                     Ok(Err(error)) => v.apply_failed(&game_id, &name, &key, overlay, &error, cx),
                     Err(_) => v.apply_failed(&game_id, &name, &key, overlay, "device runtime stopped", cx),
                 }
-                if orphaned || restored || claim_deferred_speed || !overlay {
+                if orphaned || restored || claim_deferred_speed || left_out || !overlay {
                     if key.starts_with("mock:") {
                         v.resync_profiles(cx);
                     } else if skip_read_back {
@@ -2109,11 +2264,13 @@ impl AppView {
 }
 
 const ONBOARD_BUTTON: &str = "logi.button.primary.";
+const LIGHTING_KEPT: &str = "The lighting stays as it is, because changing it would switch off the buttons.";
 
 pub(super) struct AppMacros {
     pub(super) all: BTreeMap<String, crate::macro_runner::Macros>,
     lent: BTreeMap<String, String>,
     keyed: BTreeMap<String, BTreeMap<usize, crate::macro_runner::TakeoverMacro>>,
+    unheard: BTreeSet<(String, String)>,
 }
 
 #[derive(Default)]
@@ -2327,6 +2484,135 @@ mod tests {
     }
 
     #[test]
+    fn a_g502_x_stays_onboard_with_macros_on_back_and_forward_unless_the_game_lights_it() {
+        let mut view = view_with_a_mouse();
+        let none = BTreeSet::new();
+        let on = |view: &super::AppView| {
+            let on = view.app_macros(&none, &none);
+            (rows(&on), on.all.len(), on.lent.len())
+        };
+        let (by_key, in_host) = ((vec![3, 5], 0, 0), (vec![], 1, 1));
+        view.games = vec![Game { running: true, ..discovered_game("a", None, None) }];
+        view.profiles.set("a", "046d:c54f", game_with_macros(&[0x08, 0x10]), false);
+        assert_eq!(on(&view), in_host);
+        view.devices.tiles[0].default_name = "G502 X LIGHTSPEED".into();
+        assert_eq!(on(&view), by_key);
+        view.profile_failed.insert(("a".into(), "046d:c54f".into()));
+        assert_eq!(on(&view), in_host);
+        view.profile_failed.clear();
+        for (writable, expected) in [(true, &by_key), (false, &in_host)] {
+            let status = json!({ "brand": "Logitech", "deviceMode": "Onboard", "onboardProfileFormat": { "supported": true, "writable": writable } });
+            view.devices.tiles[0].status = super::TileStatus::Connected(super::DeviceReadout::from_status(&status, None, Default::default()));
+            assert_eq!(&on(&view), expected);
+        }
+        view.devices.tiles[0].status = super::TileStatus::Idle;
+        for (auto_apply, expected) in [(false, &by_key), (true, &in_host)] {
+            let lit = crate::profiles::GameProfile { lighting: Some(json!({ "color": "#ff0000" })), auto_apply, ..game_with_macros(&[0x08, 0x10]) };
+            view.profiles.set("a", "046d:c54f", lit, false);
+            assert_eq!(&on(&view), expected);
+        }
+    }
+
+    #[test]
+    fn a_game_with_a_button_action_keeps_its_macros_off_host_mode_even_when_it_lights_the_mouse() {
+        let mut view = view_with_a_mouse();
+        let none = BTreeSet::new();
+        view.games = vec![Game { running: true, ..discovered_game("a", None, None) }];
+        let with = |action: &str, auto_apply: bool| crate::profiles::GameProfile {
+            controls: [(action.to_string(), json!("Middle click"))].into(),
+            lighting: Some(json!({ "color": "#ff0000" })),
+            auto_apply,
+            ..game_with_macros(&[0x08, 0x10])
+        };
+        for (action, auto_apply, expected) in [
+            ("logi.button.primary.7", true, vec![3, 4]),
+            ("logi.button.primary.7", false, vec![]),
+            ("logi.button.primary.3", true, vec![]),
+            ("perf.motionSync", true, vec![]),
+        ] {
+            view.profiles.set("a", "046d:c54f", with(action, auto_apply), false);
+            let on = view.app_macros(&none, &none);
+            assert_eq!((rows(&on), on.lent.is_empty()), (expected.clone(), !expected.is_empty()), "{action} {auto_apply}");
+        }
+    }
+
+    #[test]
+    fn macros_the_mouse_cannot_play_in_host_mode_are_named() {
+        let mut view = view_with_a_mouse();
+        let (none, chosen) = (BTreeSet::new(), BTreeSet::from(["046d:c54f".to_string()]));
+        view.games = vec![Game { running: true, ..discovered_game("a", None, None) }];
+        let unheard = |view: &super::AppView, hosts| view.app_macros(hosts, &none).unheard.into_iter().collect::<Vec<_>>();
+        let named = vec![("046d:c54f".to_string(), "a".to_string())];
+        view.profiles.set("a", "046d:c54f", game_with_macros(&[0x08, 0x40]), false);
+        assert_eq!((unheard(&view, &none), unheard(&view, &chosen)), (vec![], named.clone()));
+        let status = json!({ "brand": "Logitech", "deviceMode": "Host" });
+        view.devices.tiles[0].status = super::TileStatus::Connected(super::DeviceReadout::from_status(&status, None, Default::default()));
+        assert_eq!(unheard(&view, &none), named);
+        view.profiles.set("a", "046d:c54f", game_with_macros(&[0x08, 0x10]), false);
+        assert_eq!(unheard(&view, &chosen), []);
+    }
+
+    fn game_with_an_action(row: usize, focus_only: bool) -> crate::profiles::GameProfile {
+        let controls = [(super::button_id(row), json!("Middle click"))].into();
+        crate::profiles::GameProfile { controls, focus_only, auto_apply: true, ..Default::default() }
+    }
+
+    fn put_in(view: &mut super::AppView, mode: &str) {
+        let status = json!({ "brand": "Logitech", "deviceMode": mode });
+        view.devices.tiles[0].status = super::TileStatus::Connected(super::DeviceReadout::from_status(&status, None, Default::default()));
+    }
+
+    #[test]
+    fn a_button_left_out_in_host_mode_is_still_owed_once_the_mouse_runs_its_own_profile() {
+        let mut view = view_with_a_mouse();
+        let profile = game_with_an_action(7, false);
+        for (left_out, applied) in [(true, [true, false]), (false, [true, true])] {
+            view.profile_overrides = vec![super::ProfileOverride {
+                game_id: "a".into(),
+                game_name: "a".into(),
+                device: "046d:c54f".into(),
+                pointer_speed: false,
+                pending_pointer_speed: None,
+                buttons_only: false,
+                again: false,
+                left_out,
+            }];
+            let seen = ["Host", "Onboard"].map(|mode| {
+                put_in(&mut view, mode);
+                view.applied("a", "046d:c54f", &profile)
+            });
+            assert_eq!(seen, applied);
+        }
+    }
+
+    #[test]
+    fn macros_wait_until_the_mouse_has_said_which_mode_it_is_in() {
+        let mut view = view_with_a_mouse();
+        let none = BTreeSet::new();
+        view.games = vec![Game { running: true, ..discovered_game("a", None, None) }];
+        view.profiles.set("a", "046d:c54f", game_with_macros(&[0x08, 0x40]), false);
+        put_in(&mut view, "Host");
+        let told = [(None, false), (Some(false), true), (Some(true), false)].map(|(answered, waits)| {
+            view.mode_checked = answered.map(|a| ("046d:c54f".to_string(), a)).into_iter().collect();
+            let macros = view.app_macros(&none, &none);
+            (macros.all.is_empty() && macros.unheard.is_empty()) == waits
+        });
+        assert_eq!(told, [true; 3]);
+    }
+
+    #[test]
+    fn a_button_is_only_wanted_while_its_game_counts() {
+        let mut view = view_with_a_mouse();
+        view.games = ["a", "b"].map(|id| Game { running: true, ..discovered_game(id, None, None) }).into();
+        view.profiles.set("a", "046d:c54f", game_with_an_action(7, true), false);
+        view.profiles.set("b", "046d:c54f", game_with_an_action(8, false), false);
+        let wanted = |view: &super::AppView| view.wanted_controls("046d:c54f").into_iter().collect::<Vec<_>>();
+        assert_eq!(wanted(&view), [super::button_id(8)]);
+        view.focused_game = Some("a".into());
+        assert_eq!(wanted(&view), [super::button_id(7), super::button_id(8)]);
+    }
+
+    #[test]
     fn a_command_replaces_the_macro_of_its_own_button_on_a_g502_x() {
         let mut view = view_with_a_mouse();
         let behind = |view: &super::AppView| [3, 4, 5, 6].map(|row| view.macro_behind("a", "046d:c54f", &format!("logi.button.primary.{row}")));
@@ -2470,6 +2756,7 @@ mod tests {
             buttons_only: false,
 
             again: false,
+            left_out: false,
         });
         assert!(!view.other_device_overrides_pointer_speed("dev-b"));
         assert!(!view.device_owns_pointer_speed("dev-a"));
@@ -2524,6 +2811,7 @@ mod tests {
             buttons_only: false,
 
             again: false,
+            left_out: false,
         });
         view.profile_overrides.push(super::ProfileOverride {
             game_id: "game-b".into(),
@@ -2535,6 +2823,7 @@ mod tests {
             buttons_only: false,
 
             again: false,
+            left_out: false,
         });
         let running = vec!["game-a".to_string(), "game-b".to_string()];
         let devices = vec!["dev-a".to_string(), "dev-b".to_string()];
@@ -2589,6 +2878,7 @@ mod tests {
             buttons_only: false,
 
             again: false,
+            left_out: false,
         });
 
         // Game 2 lands on the same mouse: Game 1 is demoted to pending while Game 2 owns speed.
@@ -2603,6 +2893,7 @@ mod tests {
             buttons_only: false,
 
             again: false,
+            left_out: false,
         });
         assert!(!view.profile_overrides[0].pointer_speed);
         assert_eq!(view.profile_overrides[0].pending_pointer_speed, Some(6));

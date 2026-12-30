@@ -737,7 +737,7 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
     const lightingNeedsHost = Boolean(profile.stayOnboard && profile.lighting) && candidate.info.vendorId === 0x046d
       && await withLogitechClient(candidate.info, "lighting", async (client: any) => Boolean((await client.getFeature(0x8071)).index)).catch(() => true);
     if (lightingNeedsHost) {
-      console.warn("[profiles] the lighting stays as it is: changing it would switch off the button macros");
+      console.warn("[profiles] the lighting stays as it is: changing it would switch off the buttons");
       applied.lightingKept = true;
     } else if (profile.lighting && typeof profile.lighting === "object") {
       try {
