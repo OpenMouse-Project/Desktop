@@ -361,7 +361,7 @@ impl BatteryLog {
             if drained {
                 charge.low = percent;
             }
-            let raised = percent < threshold && peak < threshold;
+            let raised = peak < threshold;
             charge.alerted_peak = (!drained && !raised).then_some(peak.max(percent));
         }
         charge.low = if charging { charge.low.min(percent) } else { percent };
