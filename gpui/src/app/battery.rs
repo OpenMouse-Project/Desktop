@@ -354,23 +354,28 @@ impl BatteryLog {
         self.charges.entry(key.to_string()).or_default().plugged = true;
     }
 
+    pub(super) fn forget_charge_start(&mut self, key: &str) {
+        if let Some(charge) = self.charges.get_mut(key) {
+            charge.low = 100;
+        }
+    }
+
     pub(super) fn should_alert_full(&mut self, key: &str, percent: u8, charging: bool, full: bool, threshold: u8, show: bool) -> bool {
         let charge = self.charges.entry(key.to_string()).or_default();
-        if let Some(peak) = charge.alerted_peak {
-            let drained = percent + 5 < peak;
-            if drained {
-                charge.low = percent;
-            }
-            let raised = peak < threshold;
-            charge.alerted_peak = (!drained && !raised).then_some(peak.max(percent));
+        if charge.alerted_peak.is_some_and(|peak| percent + 5 < peak) {
+            charge.alerted_peak = None;
+            charge.low = percent;
         }
         charge.low = if charging { charge.low.min(percent) } else { percent };
         let done = full && charge.plugged && percent >= 95;
         charge.plugged = charging || full && charge.plugged && !show;
         let reached = charging && (percent >= 100 || percent >= threshold && charge.low < threshold);
-        let alert = show && (reached || done) && charge.alerted_peak.is_none();
+        let due = (reached || done) && charge.alerted_peak.is_none_or(|peak| peak < threshold);
+        let alert = due && show;
         if alert {
             charge.alerted_peak = Some(if full { 100 } else { percent });
+        } else if !due {
+            charge.alerted_peak = charge.alerted_peak.map(|peak| peak.max(percent));
         }
         alert
     }
@@ -2826,6 +2831,22 @@ mod tests {
         assert!(log.should_alert_full("raised", 85, true, false, 85, true));
         assert!(!log.should_alert_full("raised", 86, true, false, 80, true));
         assert!(log.should_alert_full("raised", 100, true, false, 100, true));
+        assert!(!log.should_alert_full("tried", 70, true, false, 80, true));
+        assert!(log.should_alert_full("tried", 82, true, false, 80, true));
+        assert!(!log.should_alert_full("tried", 82, true, false, 90, true));
+        assert!(!log.should_alert_full("tried", 82, true, false, 80, true));
+        assert!(!log.should_alert_full("tried", 91, true, false, 90, false));
+        assert!(log.should_alert_full("tried", 92, true, false, 90, true));
+    }
+
+    #[test]
+    fn a_charge_that_ended_with_the_cable_does_not_count_for_the_next_one() {
+        let mut log = BatteryLog::default();
+        assert!(!log.should_alert_full("m", 40, true, false, 85, true));
+        assert!(!log.should_alert_full("m", 70, true, false, 85, true));
+        log.forget_charge_start("m");
+        assert!(!log.should_alert_full("m", 92, true, false, 85, true));
+        assert!(log.should_alert_full("m", 100, true, false, 85, true));
     }
 
     #[test]

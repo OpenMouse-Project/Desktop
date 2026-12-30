@@ -136,6 +136,7 @@ impl AppView {
                 v.rewatch_dpi(&candidates, cx);
                 for tile in &old {
                     crate::macro_runner::triggers::mouse_left(&tile.key);
+                    v.battery.forget_charge_start(&tile.key);
                 }
                 cx.notify();
                 if std::mem::take(&mut v.devices.rescan) {
