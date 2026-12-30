@@ -640,7 +640,9 @@ impl AppView {
                         return;
                     }
                 }
+                v.mouse_wait_from = leaves_profile.then_some(settled);
                 v.apply_focus_settle(focused, cx);
+                v.mouse_wait_from = None;
             });
         })
         .detach();
@@ -1687,6 +1689,7 @@ impl AppView {
         let buttons_first = !overlay && profile.sets_buttons() && self.runs_stored_profile(device);
         let stays = !game_id.is_empty() && (buttons_first || self.in_session(&self.holder(device)));
         let service = self.hid_service();
+        let mouse_wait_from = self.mouse_wait_from;
         cx.spawn(async move |view, cx| {
             if overlay {
                 if !os_only {
@@ -1697,7 +1700,7 @@ impl AppView {
                     // moving mouse cannot starve the transition forever.
                     let executor = cx.background_executor().clone();
                     let started = std::time::Instant::now();
-                    while mouse_is_busy(started)
+                    while mouse_is_busy(mouse_wait_from.unwrap_or(started))
                         || started.elapsed() < std::time::Duration::from_secs(5)
                             && view.update(cx, |v: &mut Self, _| v.waits_for_window(&game_id, &profile)).unwrap_or(false)
                     {

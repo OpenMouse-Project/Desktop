@@ -183,6 +183,7 @@ pub struct AppView {
     mode_checked: std::collections::BTreeMap<String, bool>,
     units: std::collections::BTreeMap<String, String>,
     focused_game: Option<String>,
+    mouse_wait_from: Option<std::time::Instant>,
     /// Bumped on every focus change; a debounced focus settle only applies
     /// while its generation is still current (see `set_focused_game`).
     focus_gen: u64,
@@ -402,6 +403,7 @@ impl AppView {
             mode_checked: Default::default(),
             units: Default::default(),
             focused_game: None,
+            mouse_wait_from: None,
             focus_gen: 0,
             profile_inflight: Vec::new(),
             pointer_speed_inflight: Vec::new(),
@@ -695,6 +697,7 @@ impl Default for AppView {
             mode_checked: Default::default(),
             units: Default::default(),
             focused_game: None,
+            mouse_wait_from: None,
             focus_gen: 0,
             profile_inflight: Vec::new(),
             pointer_speed_inflight: Vec::new(),
