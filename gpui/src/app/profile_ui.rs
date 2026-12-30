@@ -596,9 +596,15 @@ impl AppView {
         // for; a newer focus change supersedes it via the generation.
         self.focus_gen += 1;
         let gen = self.focus_gen;
-        let settle = focus_settle(self.focused_game.as_deref().is_some_and(|game| self.follows_focus(game)), crate::foreground::REPORTED);
+        let leaves_profile = self.focused_game.as_deref().is_some_and(|game| self.follows_focus(game));
+        let settle = focus_settle(leaves_profile, crate::foreground::REPORTED);
         cx.spawn(async move |view, cx| {
-            cx.background_executor().timer(settle).await;
+            let executor = cx.background_executor().clone();
+            executor.timer(settle).await;
+            let settled = std::time::Instant::now();
+            while leaves_profile && mouse_is_busy(settled) {
+                executor.timer(Duration::from_millis(100)).await;
+            }
             let _ = view.update(cx, |v: &mut Self, cx| {
                 if v.focus_gen != gen {
                     return;
@@ -1691,8 +1697,7 @@ impl AppView {
                     // moving mouse cannot starve the transition forever.
                     let executor = cx.background_executor().clone();
                     let started = std::time::Instant::now();
-                    while started.elapsed() < std::time::Duration::from_millis(2500)
-                        && !crate::active_mouse::quiet_for(std::time::Duration::from_millis(600))
+                    while mouse_is_busy(started)
                         || started.elapsed() < std::time::Duration::from_secs(5)
                             && view.update(cx, |v: &mut Self, _| v.waits_for_window(&game_id, &profile)).unwrap_or(false)
                     {
@@ -2296,6 +2301,10 @@ struct StoredProfile {
     buttons: BTreeMap<String, serde_json::Value>,
     settings: BTreeMap<String, serde_json::Value>,
     keys: Vec<(Option<usize>, u8)>,
+}
+
+fn mouse_is_busy(since: std::time::Instant) -> bool {
+    since.elapsed() < Duration::from_millis(2500) && !crate::active_mouse::quiet_for(Duration::from_millis(600))
 }
 
 fn focus_settle(leaves_profile: bool, reported: bool) -> Duration {
