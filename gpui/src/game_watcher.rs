@@ -15,6 +15,7 @@ use sysinfo::{ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System, Upda
 const PROCESS_INTERVAL: Duration = Duration::from_secs(2);
 const INSTALL_INTERVAL: Duration = Duration::from_secs(60);
 const PROCESS_INTERVAL_INACTIVE: Duration = Duration::from_secs(2);
+const WAKE_GAP: Duration = Duration::from_millis(250);
 
 /// Serializes periodic and manual install scans so an earlier scan can never
 /// race past a newer scan and overwrite freshly discovered games.
@@ -102,7 +103,9 @@ impl GameWatcher {
             let mut polled_gens: HashMap<String, u64> = HashMap::new();
             let mut last_focused: Option<String> = None;
             let mut last_macros = crate::macro_runner::library::changed_at();
+            let mut windows = crate::foreground::changes();
             loop {
+                windows.forget();
                 let started = Instant::now();
                 let next_catalog = process_sync
                     .lock()
@@ -152,13 +155,20 @@ impl GameWatcher {
                     break;
                 }
                 let elapsed = started.elapsed();
-                ACTIVITY
-                    .sleep(
+                {
+                    let pause = ACTIVITY.sleep(
                         cx.background_executor(),
                         PROCESS_INTERVAL.saturating_sub(elapsed),
                         PROCESS_INTERVAL_INACTIVE.saturating_sub(elapsed),
-                    )
-                    .await;
+                    );
+                    let window = windows.next();
+                    futures::pin_mut!(pause, window);
+                    futures::future::select(pause, window).await;
+                }
+                let elapsed = started.elapsed();
+                if elapsed < WAKE_GAP {
+                    cx.background_executor().timer(WAKE_GAP - elapsed).await;
+                }
             }
         });
         let installations = cx.spawn(async move |view, cx| {

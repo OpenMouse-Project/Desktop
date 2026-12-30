@@ -187,6 +187,8 @@ pub(super) struct ProfileOverride {
     left_out: bool,
 }
 
+const FOCUS_SETTLE: Duration = Duration::from_millis(400);
+const LEAVE_SETTLE: Duration = Duration::from_millis(1500);
 const ART_RETRY_COOLDOWN: Duration = Duration::from_secs(60);
 const ART_MANUAL_RETRY_COOLDOWN: Duration = Duration::from_secs(15);
 const ART_MAX_AUTO_ATTEMPTS: u32 = 3;
@@ -584,16 +586,11 @@ impl AppView {
         // visibly stall the mouse, so a sub-second round trip should never
         // start one. The settle only runs the transition it was scheduled
         // for; a newer focus change supersedes it via the generation.
-        // The poll loop calls this at most every 2 s, so the 400 ms timer
-        // normally resolves on the next poll - the delay only matters
-        // across polls, which is exactly the flick window.
         self.focus_gen += 1;
         let gen = self.focus_gen;
-        let focused = focused.clone();
+        let settle = focus_settle(self.focused_game.is_some(), focused.is_some(), crate::foreground::REPORTED);
         cx.spawn(async move |view, cx| {
-            cx.background_executor()
-                .timer(std::time::Duration::from_millis(400))
-                .await;
+            cx.background_executor().timer(settle).await;
             let _ = view.update(cx, |v: &mut Self, cx| {
                 if v.focus_gen != gen {
                     return;
@@ -2291,6 +2288,10 @@ struct StoredProfile {
     keys: Vec<(Option<usize>, u8)>,
 }
 
+fn focus_settle(in_game: bool, to_game: bool, reported: bool) -> Duration {
+    if reported && in_game && !to_game { LEAVE_SETTLE } else { FOCUS_SETTLE }
+}
+
 fn is_setting(id: &str) -> bool {
     [STORED_DPI, STORED_RATE].contains(&id)
 }
@@ -2390,7 +2391,7 @@ pub(super) fn drop_covered_buttons<'a>(profile: &mut crate::profiles::GameProfil
 
 #[cfg(test)]
 mod tests {
-    use super::{aim_buttons, drop_covered_buttons, keyed_in, return_buttons, stored_profile, ArtRetryTracker, BTreeMap, BTreeSet};
+    use super::{aim_buttons, drop_covered_buttons, focus_settle, keyed_in, return_buttons, stored_profile, ArtRetryTracker, BTreeMap, BTreeSet, FOCUS_SETTLE, LEAVE_SETTLE};
     use crate::games::Game;
     use serde_json::json;
 
@@ -2550,6 +2551,14 @@ mod tests {
         assert_eq!(unheard(&view, &none), named);
         view.profiles.set("a", "046d:c54f", game_with_macros(&[0x08, 0x10]), false);
         assert_eq!(unheard(&view, &chosen), []);
+    }
+
+    #[test]
+    fn a_game_is_entered_fast_and_left_slowly() {
+        assert_eq!(focus_settle(false, true, true), FOCUS_SETTLE);
+        assert_eq!(focus_settle(true, true, true), FOCUS_SETTLE);
+        assert_eq!(focus_settle(true, false, true), LEAVE_SETTLE);
+        assert_eq!(focus_settle(true, false, false), FOCUS_SETTLE);
     }
 
     fn game_with_an_action(row: usize, focus_only: bool) -> crate::profiles::GameProfile {
