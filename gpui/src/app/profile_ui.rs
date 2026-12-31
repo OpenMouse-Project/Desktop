@@ -2677,7 +2677,8 @@ mod tests {
         view.profiles.set("a", "046d:c54f", game_with_an_action(7, true), false);
         view.profiles.set("b", "046d:c54f", game_with_an_action(8, false), false);
         let wanted = |view: &super::AppView| view.wanted_controls("046d:c54f").into_iter().collect::<Vec<_>>();
-        assert_eq!(wanted(&view), [super::button_id(8)]);
+        let in_background = if crate::proc::knows_focus() { vec![super::button_id(8)] } else { vec![super::button_id(7), super::button_id(8)] };
+        assert_eq!(wanted(&view), in_background);
         view.focused_game = Some("a".into());
         assert_eq!(wanted(&view), [super::button_id(7), super::button_id(8)]);
     }
