@@ -190,15 +190,42 @@ function tryCollectChanges(range, maxCount) {
   }
 }
 
-// Nightly builds follow the rolling `nightly` channel rather than stable tags.
-// Embed the changes since the previous nightly (passed by the Nightly workflow
-// as OPENMOUSE_PREV_COMMIT), or since the newest stable tag on a first/local
-// nightly build with no previous commit.
+function collectTaggedEntries(tags, overrides, maxTags = 10) {
+  const entries = [];
+  const limit = Math.min(tags.length, maxTags);
+  for (let i = 0; i < limit; i++) {
+    const tag = tags[i];
+    const version = tag.replace(/^v/, "");
+    if (overrides.has(version)) {
+      entries.push(overrides.get(version));
+      continue;
+    }
+    const prevTag = tags[i + 1] ?? null;
+    const range = prevTag ? `${prevTag}..${tag}` : tag;
+    let date = new Date().toISOString().slice(0, 10);
+    try {
+      date = git("log", "-1", "--format=%cs", tag) || date;
+    } catch {}
+    const changes = collectChanges(range);
+    entries.push({
+      version,
+      date,
+      changes: changes.length > 0 ? changes : ["Maintenance release"],
+    });
+  }
+  return entries;
+}
+
+// Nightly builds follow the rolling `nightly` channel, showing the changes
+// since the previous nightly (passed by the Nightly workflow as
+// OPENMOUSE_PREV_COMMIT) at the top, followed by any earlier nightly changes
+// since the newest stable tag and the recent stable release history.
 function generateNightlyChangelog(overrides) {
   const baseVersion = readCargoVersion();
   if (!baseVersion) return null;
   const version = currentNightlyVersion(baseVersion);
-  if (overrides.has(version)) return [overrides.get(version)];
+  const tags = tagList();
+  const latestTag = tags?.[0] ?? null;
 
   let date = new Date().toISOString().slice(0, 10);
   const head = tryGit("rev-parse", "HEAD");
@@ -207,34 +234,66 @@ function generateNightlyChangelog(overrides) {
   } catch {}
 
   const prev = (process.env.OPENMOUSE_PREV_COMMIT ?? "").trim();
-  let changes = [];
-  let sameAsPrevious = false;
-  let historyUnavailable = false;
-  if (prev && head && prev === head) {
-    sameAsPrevious = true;
-  } else if (prev && tryGit("cat-file", "-e", `${prev}^{commit}`) !== null) {
-    const collected = tryCollectChanges(`${prev}..HEAD`, 0);
-    historyUnavailable = collected === null;
-    changes = collected ?? [];
-  } else if (head) {
-    const latestTag = tagList()?.[0] ?? null;
-    const collected = tryCollectChanges(latestTag ? `${latestTag}..HEAD` : null, 0);
-    historyUnavailable = collected === null;
-    changes = collected ?? [];
-  }
+  const prevExists = Boolean(prev && tryGit("cat-file", "-e", `${prev}^{commit}`) !== null);
+  const prevIsAncestorOfTag = Boolean(
+    prevExists && latestTag && tryGit("merge-base", "--is-ancestor", prev, latestTag) !== null,
+  );
+  const usePrevRange = prevExists && !prevIsAncestorOfTag;
 
-  const fallback = historyUnavailable
-    ? "Release notes unavailable for this nightly."
-    : sameAsPrevious
-      ? "No user-facing changes since the previous nightly."
-      : "No user-facing changes since the previous release.";
-  return [
-    {
+  let currentEntry;
+  if (overrides.has(version)) {
+    currentEntry = overrides.get(version);
+  } else {
+    let changes = [];
+    let sameAsPrevious = false;
+    let historyUnavailable = false;
+    if (prev && head && prev === head) {
+      sameAsPrevious = true;
+    } else if (usePrevRange) {
+      const collected = tryCollectChanges(`${prev}..HEAD`, 0);
+      historyUnavailable = collected === null;
+      changes = collected ?? [];
+    } else if (head) {
+      const collected = tryCollectChanges(latestTag ? `${latestTag}..HEAD` : null, 0);
+      historyUnavailable = collected === null;
+      changes = collected ?? [];
+    }
+
+    const fallback = historyUnavailable
+      ? "Release notes unavailable for this nightly."
+      : sameAsPrevious
+        ? "No user-facing changes since the previous nightly."
+        : "No user-facing changes since the previous release.";
+    currentEntry = {
       version,
       date,
       changes: changes.length > 0 ? changes : [fallback],
-    },
-  ];
+    };
+  }
+
+  const entries = [currentEntry];
+
+  // Include earlier nightly commits between the latest stable tag and `prev`
+  // so nothing disappears from the timeline between the current nightly and
+  // the last stable release.
+  const earlierVersion = `${baseVersion}-nightly`;
+  if (usePrevRange && version !== earlierVersion) {
+    const earlierChanges = tryCollectChanges(latestTag ? `${latestTag}..${prev}` : prev, 0);
+    if (earlierChanges && earlierChanges.length > 0) {
+      const prevDate = tryGit("log", "-1", "--format=%cs", prev) || date;
+      entries.push({
+        version: earlierVersion,
+        date: prevDate,
+        changes: earlierChanges,
+      });
+    }
+  }
+
+  if (tags && tags.length > 0) {
+    entries.push(...collectTaggedEntries(tags, overrides));
+  }
+
+  return entries;
 }
 
 function generateChangelogFromGit(overrides) {
@@ -267,27 +326,7 @@ function generateChangelogFromGit(overrides) {
   }
 
   // Add entries for tagged releases (up to the 10 most recent).
-  const limit = Math.min(tags.length, 10);
-  for (let i = 0; i < limit; i++) {
-    const tag = tags[i];
-    const version = tag.replace(/^v/, "");
-    if (overrides.has(version)) {
-      entries.push(overrides.get(version));
-      continue;
-    }
-    const prevTag = tags[i + 1] ?? null;
-    const range = prevTag ? `${prevTag}..${tag}` : tag;
-    let date = new Date().toISOString().slice(0, 10);
-    try {
-      date = git("log", "-1", "--format=%cs", tag) || date;
-    } catch {}
-    const changes = collectChanges(range);
-    entries.push({
-      version,
-      date,
-      changes: changes.length > 0 ? changes : ["Maintenance release"],
-    });
-  }
+  entries.push(...collectTaggedEntries(tags, overrides));
 
   return entries.length > 0 ? entries : null;
 }
