@@ -35,14 +35,27 @@ pub(super) fn unit_id(t: &Tile) -> Option<&String> {
     readout(t).and_then(|r| r.unit_id.as_ref())
 }
 
+/// Razer lists one mouse under two product IDs: on its cable as
+/// "... (Wired)", on the dongle as the plain model name. Twin matching must
+/// ignore that suffix or both tiles stay on screen at once.
+fn twin_stem(name: &str) -> &str {
+    let name = name.trim();
+    for suffix in [" (Wired)", " (Wireless)"] {
+        if let Some(stem) = name.strip_suffix(suffix) {
+            return stem.trim();
+        }
+    }
+    name
+}
+
 fn same_mouse(a: &Tile, b: &Tile) -> bool {
     if a.key == b.key || a.keyboard || b.keyboard || a.brand != b.brand {
         return false;
     }
     match (readout(a).is_some(), readout(b).is_some()) {
         (true, true) => matches!((unit_id(a), unit_id(b)), (Some(x), Some(y)) if x == y),
-        (true, false) => unit_id(a).is_some() && a.default_name == b.default_name,
-        (false, true) => unit_id(b).is_some() && a.default_name == b.default_name,
+        (true, false) => unit_id(a).is_some() && twin_stem(&a.default_name) == twin_stem(&b.default_name),
+        (false, true) => unit_id(b).is_some() && twin_stem(&a.default_name) == twin_stem(&b.default_name),
         (false, false) => false,
     }
 }
@@ -254,5 +267,47 @@ impl AppView {
         }
         self.next_write(cx);
         refreshed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{DeviceReadout, Tile, TileStatus};
+    use super::{same_mouse, twin_stem};
+
+    fn mouse_tile(key: &str, name: &str) -> Tile {
+        let mut tile = Tile::test_mouse(key, None);
+        tile.brand = "Razer".into();
+        tile.default_name = name.into();
+        tile
+    }
+
+    #[test]
+    fn twin_stem_strips_the_connection_suffix() {
+        assert_eq!(twin_stem("Razer Viper Ultimate (Wired)"), "Razer Viper Ultimate");
+        assert_eq!(twin_stem("Razer Viper Ultimate (Wireless)"), "Razer Viper Ultimate");
+        assert_eq!(twin_stem("Razer Viper Ultimate"), "Razer Viper Ultimate");
+        // A parenthetical that is not a connection marker stays part of the name.
+        assert_eq!(twin_stem("DeathAdder V3 Pro (SE)"), "DeathAdder V3 Pro (SE)");
+    }
+
+    #[test]
+    fn the_two_ids_of_one_viper_ultimate_are_twins() {
+        // 1532:007a and 1532:007b are the same mouse: the cable enumerates it
+        // as "(Wired)", the dongle as the plain model name. The connected tile
+        // carries the serial; the idle one must still match on the stem.
+        let mut wired = mouse_tile("1532:007a", "Razer Viper Ultimate (Wired)");
+        wired.status = TileStatus::Connected(DeviceReadout::from_status(
+            &serde_json::json!({ "unitId": "SERIAL-REDACTED", "connectionType": "Wired" }),
+            None,
+            Default::default(),
+        ));
+        let mut wireless = mouse_tile("1532:007b", "Razer Viper Ultimate");
+        wireless.status = TileStatus::Idle;
+        assert!(same_mouse(&wired, &wireless));
+
+        // A different mouse of the same brand is not a twin.
+        let other = mouse_tile("1532:00c1", "Razer Viper V3 Pro");
+        assert!(!same_mouse(&wired, &other));
     }
 }
