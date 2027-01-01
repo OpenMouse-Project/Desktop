@@ -175,6 +175,12 @@ pub(super) struct Tile {
 }
 
 impl Tile {
+    pub(super) fn is_tartarus(&self) -> bool {
+        self.keyboard
+            && (self.key.to_ascii_lowercase().contains("1532:022b")
+                || self.default_name.eq_ignore_ascii_case("Razer Tartarus V2"))
+    }
+
     pub(super) fn keyboard_features(&self) -> KeyboardFeatures {
         match &self.status {
             TileStatus::Connected(r) if self.keyboard => r.keyboard,
@@ -194,7 +200,7 @@ impl Tile {
             (DeviceTab::Overview, !game_profile),
             (DeviceTab::Performance, !self.keyboard),
             (DeviceTab::Actuation, features.actuation),
-            (DeviceTab::Keys, features.remap),
+            (DeviceTab::Keys, features.remap || self.is_tartarus()),
             (DeviceTab::Lighting, features.lighting),
             (DeviceTab::Buttons, has(|r| !r.tabs.buttons.is_empty() || r.onboard_profiles || r.tabs.macros.is_some())),
             (DeviceTab::Lighting, lighting && !features.lighting),

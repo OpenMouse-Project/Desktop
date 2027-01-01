@@ -1196,7 +1196,9 @@ impl AppView {
             return;
         }
         apply(&mut self.devices.staged.light);
-        if self.settings.instant_apply {
+        let auto_apply = self.settings.instant_apply
+            || self.devices.tiles.get(self.devices.selected).is_some_and(Tile::is_tartarus);
+        if auto_apply {
             let value = self.effective_lighting(spec);
             self.devices.staged.light = LightEdit::default();
             self.write_setting("lighting", value, cx);
@@ -1251,6 +1253,15 @@ impl AppView {
                             v.patch_dpi_y(&key, y);
                         }
                         v.remember_host(&key, action, &applied);
+                        if action == "lighting"
+                            && v.devices.tiles.iter().any(|t| t.key == key && t.is_tartarus())
+                        {
+                            crate::tartarus::global().set_desktop_lighting(&applied);
+                            crate::logging::log(&format!(
+                                "[tartarus] overview lighting saved: {}",
+                                crate::tartarus::format_lighting_summary(&applied)
+                            ));
+                        }
                         let applied = applied.get("x").cloned().unwrap_or(applied);
                         v.refresh_presence(cx);
                         expected.push(Expected { action: action.to_string(), value: applied });
@@ -1265,7 +1276,9 @@ impl AppView {
                         v.write_failed(&key, "device runtime stopped", cx);
                     }
                 }
-                if !transport_failed {
+                let is_tartarus_light = action == "lighting"
+                    && v.devices.tiles.iter().any(|t| t.key == key && t.is_tartarus());
+                if !transport_failed && !is_tartarus_light {
                     v.read_back(&key, expected, cx);
                 }
                 v.next_write(cx);
@@ -1383,10 +1396,23 @@ impl AppView {
                         }
                     }
                     v.remember_host(&key, action, applied);
+                    if *action == "lighting"
+                        && v.devices.tiles.iter().any(|t| t.key == key && t.is_tartarus())
+                    {
+                        crate::tartarus::global().set_desktop_lighting(applied);
+                        crate::logging::log(&format!(
+                            "[tartarus] overview lighting saved: {}",
+                            crate::tartarus::format_lighting_summary(applied)
+                        ));
+                    }
                 }
                 v.refresh_presence(cx);
-                let skip_read_back = applied_values.is_empty()
-                    && failure.as_deref().is_some_and(is_transport_failure);
+                let tartarus_light_only = !applied_values.is_empty()
+                    && applied_values.iter().all(|(a, _)| *a == "lighting")
+                    && v.devices.tiles.iter().any(|t| t.key == key && t.is_tartarus());
+                let skip_read_back = tartarus_light_only
+                    || (applied_values.is_empty()
+                        && failure.as_deref().is_some_and(is_transport_failure));
                 let expected = applied_values
                     .into_iter()
                     .map(|(action, value)| Expected { action: action.to_string(), value: value.get("x").cloned().unwrap_or(value) })
@@ -1537,9 +1563,11 @@ impl AppView {
             let connected = service.connect(&key).await;
             let answered = matches!(connected, Ok(Ok(_)));
             let mut new_name = None;
+            let mut restore_tartarus_light: Option<serde_json::Value> = None;
             let _ = view.update(cx, |v: &mut Self, cx| {
                 let mut connected_now = None;
                 let custom_name = v.settings.device_overrides.get(&key).and_then(|o| o.name.clone());
+                let tartarus_owned = v.game_owns(&key);
                 let Some(tile) = v.devices.tiles.iter_mut().find(|t| t.key == key) else { return };
                 match connected {
                     Ok(Ok(device)) => {
@@ -1558,6 +1586,20 @@ impl AppView {
                         );
                         if let TileStatus::Connected(shown) = &tile.status {
                             readout.keep_newer_charge(shown, read_since);
+                        }
+                        if tile.is_tartarus() {
+                            if let Some(saved) = crate::tartarus::global().desktop_lighting() {
+                                // Always keep Overview's readout showing saved desktop lighting
+                                // (even while a game profile owns the physical keypad), and only
+                                // push the physical restore write when no game owns the device.
+                                patch_lighting(&mut readout.tabs, &saved);
+                                if !tartarus_owned && !quiet {
+                                    restore_tartarus_light = Some(saved);
+                                }
+                            }
+                            cx.background_executor()
+                                .spawn(async { crate::tartarus::global().start_if_enabled() })
+                                .detach();
                         }
                         if let Some(note) = readout.status_banner_text() {
                             crate::logging::log(&format!(
@@ -1614,6 +1656,21 @@ impl AppView {
                 v.refresh_presence(cx);
                 cx.notify();
             });
+            if let Some(saved_light) = restore_tartarus_light {
+                let still_desktop = view.update(cx, |v: &mut Self, _| !v.game_owns(&key)).unwrap_or(false);
+                if still_desktop {
+                    match service.write(&key, "Razer", "lighting", saved_light.clone()).await {
+                        Ok(Ok(_)) => crate::logging::log(&format!(
+                            "[tartarus] restored overview lighting on connect: {}",
+                            crate::tartarus::format_lighting_summary(&saved_light)
+                        )),
+                        Ok(Err(err)) => crate::logging::log(&format!(
+                            "[tartarus] failed to restore overview lighting on connect: {err}"
+                        )),
+                        Err(_) => {}
+                    }
+                }
+            }
             // Receivers share product ids, so the artwork is only knowable
             // from the name the mouse itself reports.
             if let Some(name) = new_name {
@@ -1623,13 +1680,13 @@ impl AppView {
         }))
     }
 
-    /// Every connected mouse with its readout, in list order. Keyboards are left
-    /// out: game profiles and presence are for mice.
+    /// Every connected mouse (and Razer Tartarus V2 keypad) with its readout,
+    /// in list order. Standard keyboards are left out.
     pub(super) fn connected_devices(&self) -> Vec<(String, &DeviceReadout)> {
         self.devices
             .tiles
             .iter()
-            .filter(|t| !t.keyboard)
+            .filter(|t| !t.keyboard || t.is_tartarus())
             .filter_map(|t| match &t.status {
                 TileStatus::Connected(r) => Some((t.key.clone(), r)),
                 _ => None,

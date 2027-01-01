@@ -8,6 +8,7 @@ import "./wlmouse-apply";
 import { macroOp } from "./macros";
 import { callClientMethod as genericCall } from "./generic-write";
 import { connectKeyboard, describeKeyboard, discoverKeyboardReceiver, listKeyboards, keyboardMacroOp, keyboardOp, writeKeyboard } from "./keyboards";
+import { isTartarusV2Info, writeTartarusV2 } from "./razer-tartarus";
 import { DepthStream, openTravel } from "./depth-stream";
 import { napeEditedLayer, readNapeLayer } from "./nape-controls";
 import { ALL_STAGE_SUPPORT, driverSetters, stageSupport } from "./dpi-stages";
@@ -113,7 +114,10 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
 (globalThis as any).__api = {
   async listCandidates(): Promise<string> {
     // A trailing "!" on OPENMOUSE_MOCK (e.g. "ulx!") lists only the fakes.
-    const candidates = mockWanted().endsWith("!") ? [] : await listCandidateInterfaces();
+    const rawCandidates = mockWanted().endsWith("!") ? [] : await listCandidateInterfaces();
+    // Reserve Razer Tartarus V2 (1532:022b) for the keyboard route even if HID
+    // collection metadata is empty, so mouse vendor fallback cannot claim it.
+    const candidates = rawCandidates.filter((candidate) => !isTartarusV2Info(candidate.info));
     if (!mockWanted().endsWith("!")) {
       // Mice come first, and a failure to look for keyboards leaves them listed.
       const mice = new Set(candidates.map((candidate) => candidate.info.key));
@@ -479,6 +483,37 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
     await quiet(key, true);
     const candidate = await resolveCandidate(key);
     if (isMockKey(key)) return "{}";
+    if (isTartarusV2Info(candidate.info)) {
+      const tartarusApplied: Record<string, unknown> = {};
+      const tartarusControls: Record<string, unknown> = {};
+      const tartarusErrors: string[] = [];
+      if (profile.lighting && typeof profile.lighting === "object") {
+        try {
+          tartarusApplied.lighting = await writeTartarusV2(candidate.info, "lighting", profile.lighting, true);
+        } catch (error) {
+          const msg = error instanceof Error ? error.message : String(error);
+          console.warn(`[tartarus] profile lighting failed: ${msg}`);
+          tartarusErrors.push(`Lighting: ${msg}`);
+        }
+      }
+      if (profile.controls && typeof profile.controls === "object") {
+        for (const [id, val] of Object.entries(profile.controls)) {
+          try {
+            await writeTartarusV2(candidate.info, `control:${id}`, val);
+            if (typeof val === "string" || typeof val === "number" || typeof val === "boolean") {
+              tartarusControls[id] = val;
+            }
+          } catch (error) {
+            tartarusErrors.push(`${id}: ${error instanceof Error ? error.message : String(error)}`);
+          }
+        }
+      }
+      if (tartarusErrors.length > 0) throw new Error(tartarusErrors.join("; "));
+      return JSON.stringify({
+        ...tartarusApplied,
+        ...(Object.keys(tartarusControls).length ? { controls: tartarusControls } : {}),
+      });
+    }
     const applied: Record<string, unknown> = {};
     // Confirmed per-control values (control id -> applied value), returned
     // to Rust under `controls` so it can patch the tile readout from them.

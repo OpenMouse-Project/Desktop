@@ -31,6 +31,7 @@ pub mod tray;
 pub mod profiles;
 pub mod settings;
 pub mod single_instance;
+pub mod tartarus;
 pub mod supported_catalog;
 pub mod supported_devices;
 pub mod theme;

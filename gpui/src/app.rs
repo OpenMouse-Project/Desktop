@@ -49,6 +49,7 @@ mod receiver_panel;
 mod reconnect;
 mod safety;
 mod settings_page;
+mod tartarus_panel;
 mod stage_panel;
 mod status_icons;
 mod supported_page;
@@ -277,6 +278,7 @@ pub struct AppView {
     credits_refreshed: bool,
     /// Search box on the Supported devices page, made the first time the page renders.
     supported_search: Option<(Entity<InputState>, Subscription)>,
+    tartarus_ui: tartarus_panel::TartarusUiState,
     /// Language the search box's placeholder was last set in; the placeholder
     /// is baked into the cached `InputState`, so a language switch refreshes it.
     supported_search_language: crate::i18n::Language,
@@ -473,6 +475,7 @@ impl AppView {
             credits: crate::credits::load(),
             credits_refreshed: false,
             supported_search: None,
+            tartarus_ui: Default::default(),
             supported_search_language: crate::i18n::Language::English,
             supported_brand: None,
             supported_kind: String::new(),
@@ -568,6 +571,9 @@ impl AppView {
         self.light = Default::default();
         self.text_controls.colours.clear();
         self.macros.recorder = None;
+        self.tartarus_ui.macro_recorder = None;
+        self.tartarus_ui.macro_name_input = None;
+        self.tartarus_ui.macro_recording = false;
         self.text_controls.listening.clear();
         // Theme Studio's inputs belong to the old window, and the new window
         // paints the saved theme, so drop the editor and any unsaved preview.
@@ -767,6 +773,7 @@ impl Default for AppView {
             credits: crate::credits::load(),
             credits_refreshed: false,
             supported_search: None,
+            tartarus_ui: Default::default(),
             supported_search_language: crate::i18n::Language::English,
             supported_brand: None,
             supported_kind: String::new(),
@@ -1412,6 +1419,7 @@ impl Render for AppView {
         self.ensure_text_controls(window, cx);
         self.ensure_macro_recorder(cx);
         self.prepare_supported_page(window, cx);
+        self.prepare_tartarus_panel(window, cx);
         self.prepare_marketplace_page(window, cx);
         self.ensure_name_editor(window, cx);
         self.ensure_device_name_editor(window, cx);
