@@ -16,6 +16,7 @@ import { DEVICE_DRIVERS as KEYBOARD_DRIVERS } from "@openmouse/keyboard-protocol
 import { LOGITECH_RECEIVER_PRODUCTS } from "@openmouse/keyboard-protocol/logitech";
 import { DEVICE_DRIVERS } from "@openmouse/protocol/drivers/registry";
 import { SUPPORTED_HID_FILTERS, VENDOR_ID } from "@openmouse/protocol/drivers/vendors";
+import { RAZER_PRODUCTS } from "@openmouse/protocol/razer-devices";
 import { BITMOUSE_PRODUCTS, BITMOUSE_USAGE, BITMOUSE_USAGE_PAGE } from "@openmouse/protocol/bitmouse";
 import type { MouseStatus } from "@openmouse/protocol/drivers/mouse-types";
 import { TauriHidDevice, type HidInterfaceInfo } from "./tauri-hid-device";
@@ -180,12 +181,14 @@ export function candidatesForDevice(info: HidInterfaceInfo): BrandedCandidate[] 
   // collection is specific enough to offer the driver; its own reads then
   // decide whether it answers.
   const bitmouse = bitmouseFallback(info, all, probe);
+  const razerNative = razerNativeOnlyFallback(info, all, probe);
   const withBitmouse = bitmouse && !claimed.includes(bitmouse) ? [...claimed, bitmouse] : claimed;
+  const offered = razerNative && !withBitmouse.includes(razerNative) ? [...withBitmouse, razerNative] : withBitmouse;
   // The vendor fallback only exists for hosts that cannot read report
   // descriptors. Where collections are known, a device no driver claims is not
   // in the protocol and must not be offered (it showed up as "Unknown device").
-  const eligible = withBitmouse.length > 0
-    ? withBitmouse
+  const eligible = offered.length > 0
+    ? offered
     : info.collections && info.collections.length > 0
       ? []
       : all.filter((candidate) => brandServesVendor(candidate.brand, info.vendorId));
@@ -230,6 +233,43 @@ function bitmouseFallback(
     all.find((candidate) => {
       try {
         return candidate.create(probe)?.constructor.name === "AtkBitmouseHidClient";
+      } catch {
+        return false;
+      }
+    }) ?? null
+  );
+}
+
+/**
+ * Razer products the library flags `nativeOnly`: their control collection is
+ * stripped by Chrome, so they never appear in SUPPORTED_HID_FILTERS and no
+ * WebHID driver may claim them. This host talks hidapi natively, where the
+ * collection is reachable — verified on hardware with a Viper Ultimate
+ * (`1532:007b`, status read returning battery, DPI, polling rate and firmware
+ * over the Generic Desktop Mouse interface). Offer the generic Razer driver
+ * for those PIDs' mouse-collection interfaces so native hosts are not blind
+ * to devices the library already knows how to drive.
+ */
+const RAZER_NATIVE_ONLY_PRODUCTS = new Set(
+  [...RAZER_PRODUCTS.entries()]
+    .filter(([, product]) => product.nativeOnly)
+    .map(([productId]) => productId),
+);
+
+function razerNativeOnlyFallback(
+  info: HidInterfaceInfo,
+  all: BrandedCandidate[],
+  probe: TauriHidDevice,
+): BrandedCandidate | null {
+  if (info.vendorId !== VENDOR_ID.razer || !RAZER_NATIVE_ONLY_PRODUCTS.has(info.productId)) return null;
+  const hasMouseCollection = info.collections?.some(
+    (collection) => collection.usagePage === 0x01 && collection.usage === 0x02,
+  );
+  if (!hasMouseCollection) return null;
+  return (
+    all.find((candidate) => {
+      try {
+        return candidate.create(probe)?.constructor.name === "RazerHidClient";
       } catch {
         return false;
       }
