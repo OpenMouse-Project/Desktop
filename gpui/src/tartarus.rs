@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 pub const RAZER_VID: u16 = 0x1532;
@@ -740,29 +740,36 @@ fn find_tartarus_hidraw() -> Option<PathBuf> {
     best
 }
 
-pub const UDEV_RULE_COMMAND: &str = r#"sudo tee /etc/udev/rules.d/99-razer-tartarus-v2.rules > /dev/null <<'EOF'
+pub const UDEV_RULE_COMMAND: &str = r#"sudo rm -f /etc/udev/rules.d/99-razer-tartarus-v2.rules
+sudo tee /etc/udev/rules.d/70-razer-tartarus-v2.rules > /dev/null <<'EOF'
 SUBSYSTEM=="input", KERNEL=="event*", ATTRS{idVendor}=="1532", ATTRS{idProduct}=="022b", TAG+="uaccess"
 SUBSYSTEM=="hidraw", ATTRS{idVendor}=="1532", ATTRS{idProduct}=="022b", TAG+="uaccess"
 EOF
-sudo udevadm control --reload-rules && sudo udevadm trigger"#;
+sudo udevadm control --reload-rules && sudo udevadm trigger && sudo udevadm settle"#;
 
 #[cfg(target_os = "linux")]
 pub fn install_input_udev_rule() -> Result<(), String> {
+    // Install with `70-` priority (before systemd's `73-seat-late.rules`) so `TAG+="uaccess"`
+    // grants immediate seat ACL access without requiring a reboot or re-login.
     let script = concat!(
+        "rm -f /etc/udev/rules.d/99-razer-tartarus-v2.rules && ",
         "printf 'SUBSYSTEM==\"input\", KERNEL==\"event*\", ATTRS{idVendor}==\"1532\", ATTRS{idProduct}==\"022b\", TAG+=\"uaccess\"\\n",
         "SUBSYSTEM==\"hidraw\", ATTRS{idVendor}==\"1532\", ATTRS{idProduct}==\"022b\", TAG+=\"uaccess\"\\n' ",
-        "> /etc/udev/rules.d/99-razer-tartarus-v2.rules && udevadm control --reload-rules && udevadm trigger"
+        "> /etc/udev/rules.d/70-razer-tartarus-v2.rules && udevadm control --reload-rules && udevadm trigger && udevadm settle"
     );
     let status = std::process::Command::new("pkexec")
         .args(["sh", "-c", script])
         .status()
         .map_err(|e| format!("Could not launch pkexec: {e}"))?;
-    if status.success() {
-        std::thread::sleep(std::time::Duration::from_millis(350));
-        Ok(())
-    } else {
-        Err("Permission prompt cancelled or failed.".into())
+    if !status.success() {
+        return Err("Permission prompt cancelled or failed.".into());
     }
+    std::thread::sleep(std::time::Duration::from_millis(250));
+    let nodes = linux_worker::find_tartarus_event_nodes();
+    if !nodes.is_empty() && !nodes.iter().any(|p| std::fs::File::open(p).is_ok()) {
+        return Err("Rule installed, but input nodes are still inaccessible. Try unplugging and re-plugging the Tartarus V2.".into());
+    }
+    Ok(())
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -917,76 +924,167 @@ mod linux_worker {
         out
     }
 
+    /// Tracks per-output keycode reference counts across all physical inputs so
+    /// releasing one combo (e.g. `Ctrl+A`) never releases a shared modifier (`Ctrl`)
+    /// while another input (`Ctrl+B`) still holds it, and transient wheel/turbo taps
+    /// cannot release an output key held by another input.
+    #[derive(Default)]
+    struct OutputTracker {
+        phys_held: HashMap<u16, Vec<u16>>,
+        code_refs: HashMap<u16, usize>,
+    }
+
+    impl OutputTracker {
+        fn press_codes(&mut self, vdev: &mut File, phys: u16, codes: Vec<u16>) {
+            self.release_phys(vdev, phys);
+            let mut to_emit = Vec::new();
+            for &c in &codes {
+                let entry = self.code_refs.entry(c).or_insert(0);
+                if *entry == 0 {
+                    to_emit.push((EV_KEY, c, 1));
+                }
+                *entry += 1;
+            }
+            if !to_emit.is_empty() {
+                emit(vdev, &to_emit);
+            }
+            if !codes.is_empty() {
+                self.phys_held.insert(phys, codes);
+            }
+        }
+
+        fn release_phys(&mut self, vdev: &mut File, phys: u16) {
+            let Some(codes) = self.phys_held.remove(&phys) else { return };
+            let mut to_emit = Vec::new();
+            for c in codes.into_iter().rev() {
+                if let Some(count) = self.code_refs.get_mut(&c) {
+                    if *count <= 1 {
+                        self.code_refs.remove(&c);
+                        to_emit.push((EV_KEY, c, 0));
+                    } else {
+                        *count -= 1;
+                    }
+                }
+            }
+            if !to_emit.is_empty() {
+                emit(vdev, &to_emit);
+            }
+        }
+
+        fn tap_codes(&self, vdev: &mut File, codes: &[u16]) {
+            let mut down = Vec::new();
+            let mut up = Vec::new();
+            for &c in codes {
+                if self.code_refs.get(&c).copied().unwrap_or(0) == 0 {
+                    down.push((EV_KEY, c, 1));
+                    up.push((EV_KEY, c, 0));
+                }
+            }
+            if !down.is_empty() {
+                emit(vdev, &down);
+                up.reverse();
+                emit(vdev, &up);
+            }
+        }
+
+        fn last_held_for(&self, phys: u16) -> Option<u16> {
+            self.phys_held.get(&phys).and_then(|v| v.last().copied())
+        }
+
+        fn release_all(&mut self, vdev: &mut File) {
+            let mut to_emit = Vec::new();
+            for (c, _) in self.code_refs.drain() {
+                to_emit.push((EV_KEY, c, 0));
+            }
+            self.phys_held.clear();
+            if !to_emit.is_empty() {
+                emit(vdev, &to_emit);
+            }
+        }
+    }
+
+    struct ActiveMacro {
+        macro_id: u64,
+        mode: Mode,
+        phys_held: bool,
+        player: Player,
+    }
+
     fn apply_action_press(
         vdev: &mut File,
         phys_code: u16,
         action: &TartarusAction,
         cfg_arc: &Arc<Mutex<TartarusConfig>>,
-        held: &mut HashMap<u16, Vec<u16>>,
+        profile_gen: &Arc<AtomicU64>,
+        outputs: &mut OutputTracker,
         repeaters: &mut HashMap<u16, (u16, Duration, Instant)>,
-        macro_players: &mut HashMap<u16, (u64, Mode, Player)>,
+        macro_players: &mut HashMap<u16, ActiveMacro>,
     ) {
         match action {
             TartarusAction::Default => {
-                emit(vdev, &[(EV_KEY, phys_code, 1)]);
-                held.insert(phys_code, vec![phys_code]);
+                outputs.press_codes(vdev, phys_code, vec![phys_code]);
             }
             TartarusAction::Disabled => {}
             TartarusAction::Key { code, ctrl, shift, alt, meta } => {
-                let mut seq = Vec::new();
                 let mut down_codes = Vec::new();
-                if *ctrl { seq.push((EV_KEY, EV_KEY_LEFTCTRL, 1)); down_codes.push(EV_KEY_LEFTCTRL); }
-                if *shift { seq.push((EV_KEY, EV_KEY_LEFTSHIFT, 1)); down_codes.push(EV_KEY_LEFTSHIFT); }
-                if *alt { seq.push((EV_KEY, EV_KEY_LEFTALT, 1)); down_codes.push(EV_KEY_LEFTALT); }
-                if *meta { seq.push((EV_KEY, EV_KEY_LEFTMETA, 1)); down_codes.push(EV_KEY_LEFTMETA); }
-                seq.push((EV_KEY, *code, 1));
+                if *ctrl { down_codes.push(EV_KEY_LEFTCTRL); }
+                if *shift { down_codes.push(EV_KEY_LEFTSHIFT); }
+                if *alt { down_codes.push(EV_KEY_LEFTALT); }
+                if *meta { down_codes.push(EV_KEY_LEFTMETA); }
                 down_codes.push(*code);
-                emit(vdev, &seq);
-                held.insert(phys_code, down_codes);
+                outputs.press_codes(vdev, phys_code, down_codes);
             }
             TartarusAction::MouseButton { code } => {
-                emit(vdev, &[(EV_KEY, *code, 1)]);
-                held.insert(phys_code, vec![*code]);
+                outputs.press_codes(vdev, phys_code, vec![*code]);
             }
             TartarusAction::MouseWheel { delta } => {
                 emit(vdev, &[(EV_REL, REL_WHEEL, *delta)]);
             }
             TartarusAction::Repeat { code, interval_ms } => {
-                emit(vdev, &[(EV_KEY, *code, 1)]);
-                emit(vdev, &[(EV_KEY, *code, 0)]);
+                outputs.tap_codes(vdev, &[*code]);
                 let iv = Duration::from_millis(u64::from((*interval_ms).max(15)));
                 repeaters.insert(phys_code, (*code, iv, Instant::now() + iv));
             }
             TartarusAction::Macro { macro_id, .. } => {
                 let now = Instant::now();
-                let existing_same = macro_players.get(&phys_code).is_some_and(|(id, _, _)| *id == *macro_id);
+                let existing_same = macro_players.get(&phys_code).is_some_and(|m| m.macro_id == *macro_id);
                 if !existing_same {
-                    if let Some((_, _, mut old)) = macro_players.remove(&phys_code) {
-                        for ev in old.stop() {
+                    if let Some(mut old) = macro_players.remove(&phys_code) {
+                        for ev in old.player.stop() {
                             crate::macro_runner::inject::send(ev);
                         }
                     }
                     if let Some((player, mode)) = build_macro_player(*macro_id) {
-                        macro_players.insert(phys_code, (*macro_id, mode, player));
+                        macro_players.insert(
+                            phys_code,
+                            ActiveMacro { macro_id: *macro_id, mode, phys_held: true, player },
+                        );
                     }
                 }
-                if let Some((_, _, player)) = macro_players.get_mut(&phys_code) {
-                    player.press(now);
-                    for ev in player.due(now) {
+                if let Some(entry) = macro_players.get_mut(&phys_code) {
+                    entry.phys_held = true;
+                    entry.player.press(now);
+                    for ev in entry.player.due(now) {
                         crate::macro_runner::inject::send(ev);
                     }
                 }
             }
             TartarusAction::SwitchProfile { index } => {
                 let mut led_to_sync = None;
+                let mut changed = false;
                 if let Ok(mut cfg) = cfg_arc.lock() {
                     if *index < cfg.profiles.len() {
                         cfg.active_profile = *index;
+                        cfg.runtime_game_override = None;
                         cfg.save();
+                        changed = true;
                         if cfg.sync_side_led {
                             led_to_sync = Some(cfg.current_profile().led_color);
                         }
                     }
+                }
+                if changed {
+                    profile_gen.fetch_add(1, Ordering::Relaxed);
                 }
                 if let Some(col) = led_to_sync {
                     spawn_side_led_sync(col);
@@ -994,14 +1092,20 @@ mod linux_worker {
             }
             TartarusAction::CycleProfile => {
                 let mut led_to_sync = None;
+                let mut changed = false;
                 if let Ok(mut cfg) = cfg_arc.lock() {
                     if !cfg.profiles.is_empty() {
                         cfg.active_profile = (cfg.active_profile + 1) % cfg.profiles.len();
+                        cfg.runtime_game_override = None;
                         cfg.save();
+                        changed = true;
                         if cfg.sync_side_led {
                             led_to_sync = Some(cfg.current_profile().led_color);
                         }
                     }
+                }
+                if changed {
+                    profile_gen.fetch_add(1, Ordering::Relaxed);
                 }
                 if let Some(col) = led_to_sync {
                     spawn_side_led_sync(col);
@@ -1013,30 +1117,27 @@ mod linux_worker {
     fn apply_action_release(
         vdev: &mut File,
         phys_code: u16,
-        held: &mut HashMap<u16, Vec<u16>>,
+        outputs: &mut OutputTracker,
         repeaters: &mut HashMap<u16, (u16, Duration, Instant)>,
-        macro_players: &mut HashMap<u16, (u64, Mode, Player)>,
+        macro_players: &mut HashMap<u16, ActiveMacro>,
     ) {
         repeaters.remove(&phys_code);
-        if let Some((_, _, player)) = macro_players.get_mut(&phys_code) {
+        if let Some(entry) = macro_players.get_mut(&phys_code) {
+            entry.phys_held = false;
             let now = Instant::now();
-            player.release(now);
-            for ev in player.due(now) {
+            entry.player.release(now);
+            for ev in entry.player.due(now) {
                 crate::macro_runner::inject::send(ev);
             }
         }
-        if let Some(codes) = held.remove(&phys_code) {
-            let events: Vec<(u16, u16, i32)> = codes.into_iter().rev().map(|c| (EV_KEY, c, 0)).collect();
-            if !events.is_empty() {
-                emit(vdev, &events);
-            }
-        }
+        outputs.release_phys(vdev, phys_code);
     }
 
     pub fn spawn(
         stop: Arc<AtomicBool>,
         cfg_arc: Arc<Mutex<TartarusConfig>>,
         status_arc: Arc<Mutex<TartarusStatus>>,
+        profile_gen: Arc<AtomicU64>,
     ) -> std::thread::JoinHandle<()> {
         std::thread::spawn(move || {
             let nodes = find_tartarus_event_nodes();
@@ -1108,29 +1209,46 @@ mod linux_worker {
             }
             crate::logging::log(&format!("[tartarus] key remapper active ({} input nodes grabbed)", grabbed.len()));
 
-            let mut held: HashMap<u16, Vec<u16>> = HashMap::new();
+            let mut outputs = OutputTracker::default();
             let mut repeaters: HashMap<u16, (u16, Duration, Instant)> = HashMap::new();
-            let mut macro_players: HashMap<u16, (u64, Mode, Player)> = HashMap::new();
+            let mut macro_players: HashMap<u16, ActiveMacro> = HashMap::new();
+            let mut seen_profile_gen = profile_gen.load(Ordering::Relaxed);
             let ev_size = std::mem::size_of::<InputEvent>();
             let mut raw_buf = vec![0u8; ev_size * 16];
 
             while !stop.load(Ordering::Relaxed) {
+                // Cancel obsolete macro players & repeaters whenever the active profile or
+                // game keymap override changes so Toggle/Hold macros from a closed game never stick.
+                let cur_gen = profile_gen.load(Ordering::Relaxed);
+                if cur_gen != seen_profile_gen {
+                    seen_profile_gen = cur_gen;
+                    for (_, mut entry) in macro_players.drain() {
+                        for ev in entry.player.stop() {
+                            crate::macro_runner::inject::send(ev);
+                        }
+                    }
+                    repeaters.clear();
+                }
+
                 let now = Instant::now();
                 // Tick active Turbo repeaters
                 for (code, iv, next_at) in repeaters.values_mut() {
                     if now >= *next_at {
-                        emit(&mut vdev, &[(EV_KEY, *code, 1)]);
-                        emit(&mut vdev, &[(EV_KEY, *code, 0)]);
+                        outputs.tap_codes(&mut vdev, &[*code]);
                         *next_at = now + *iv;
                     }
                 }
-                // Tick active Macro players
+                // Tick active Macro players (preserve Sequence players still waiting for physical release)
                 let mut finished_macros = Vec::new();
-                for (&phys, (_, mode, player)) in macro_players.iter_mut() {
-                    for ev in player.due(now) {
+                for (&phys, entry) in macro_players.iter_mut() {
+                    for ev in entry.player.due(now) {
                         crate::macro_runner::inject::send(ev);
                     }
-                    if player.next_deadline().is_none() && *mode != Mode::Toggle {
+                    let waiting_for_seq_release = entry.mode == Mode::Sequence && entry.phys_held;
+                    if entry.player.next_deadline().is_none()
+                        && entry.mode != Mode::Toggle
+                        && !waiting_for_seq_release
+                    {
                         finished_macros.push(phys);
                     }
                 }
@@ -1139,7 +1257,7 @@ mod linux_worker {
                 }
 
                 let has_active_timers = !repeaters.is_empty()
-                    || macro_players.values().any(|(_, _, p)| p.next_deadline().is_some());
+                    || macro_players.values().any(|e| e.player.next_deadline().is_some());
                 let poll_ms = if has_active_timers { 5 } else { 50 };
 
                 let mut pfds: Vec<libc::pollfd> = grabbed
@@ -1151,88 +1269,118 @@ mod linux_worker {
                     continue;
                 }
 
+                let mut dead_nodes = Vec::new();
                 for (i, pfd) in pfds.iter().enumerate() {
+                    if (pfd.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL)) != 0 {
+                        dead_nodes.push(i);
+                        continue;
+                    }
                     if (pfd.revents & libc::POLLIN) == 0 {
                         continue;
                     }
-                    while let Ok(n) = grabbed[i].read(&mut raw_buf) {
-                        if n < ev_size {
-                            break;
-                        }
-                        for chunk in raw_buf[..n].chunks_exact(ev_size) {
-                            let ev: InputEvent = unsafe { std::ptr::read_unaligned(chunk.as_ptr() as *const InputEvent) };
-                            if ev.kind == EV_KEY {
-                                if ev.value == 1 {
-                                    let action = key_spec_by_code(ev.code)
-                                        .and_then(|spec| cfg_arc.lock().ok().map(|c| c.effective_profile().action_for(spec.id)))
-                                        .unwrap_or(TartarusAction::Default);
-                                    apply_action_press(&mut vdev, ev.code, &action, &cfg_arc, &mut held, &mut repeaters, &mut macro_players);
-                                } else if ev.value == 0 {
-                                    apply_action_release(&mut vdev, ev.code, &mut held, &mut repeaters, &mut macro_players);
-                                } else if ev.value == 2 {
-                                    // Key repeat: repeat the last pressed key in the mapped combo if any.
-                                    if let Some(codes) = held.get(&ev.code) {
-                                        if let Some(&last) = codes.last() {
-                                            emit(&mut vdev, &[(EV_KEY, last, 2)]);
+                    loop {
+                        match grabbed[i].read(&mut raw_buf) {
+                            Ok(n) if n >= ev_size => {
+                                for chunk in raw_buf[..n].chunks_exact(ev_size) {
+                                    let ev: InputEvent = unsafe { std::ptr::read_unaligned(chunk.as_ptr() as *const InputEvent) };
+                                    if ev.kind == EV_KEY {
+                                        if ev.value == 1 {
+                                            let action = key_spec_by_code(ev.code)
+                                                .and_then(|spec| cfg_arc.lock().ok().map(|c| c.effective_profile().action_for(spec.id)))
+                                                .unwrap_or(TartarusAction::Default);
+                                            apply_action_press(&mut vdev, ev.code, &action, &cfg_arc, &profile_gen, &mut outputs, &mut repeaters, &mut macro_players);
+                                        } else if ev.value == 0 {
+                                            apply_action_release(&mut vdev, ev.code, &mut outputs, &mut repeaters, &mut macro_players);
+                                        } else if ev.value == 2 {
+                                            // Key repeat: repeat the last pressed key in the mapped combo if any.
+                                            if let Some(last) = outputs.last_held_for(ev.code) {
+                                                emit(&mut vdev, &[(EV_KEY, last, 2)]);
+                                            }
+                                        }
+                                    } else if ev.kind == EV_REL && ev.code == REL_WHEEL && ev.value != 0 {
+                                        let key_id = if ev.value > 0 { "wheel_up" } else { "wheel_down" };
+                                        let action = cfg_arc
+                                            .lock()
+                                            .ok()
+                                            .map(|c| c.effective_profile().action_for(key_id))
+                                            .unwrap_or(TartarusAction::Default);
+                                        match action {
+                                            TartarusAction::Default => emit(&mut vdev, &[(EV_REL, REL_WHEEL, ev.value)]),
+                                            TartarusAction::Disabled => {}
+                                            TartarusAction::MouseWheel { delta } => emit(&mut vdev, &[(EV_REL, REL_WHEEL, delta)]),
+                                            TartarusAction::Repeat { code, .. } => {
+                                                outputs.tap_codes(&mut vdev, &[code]);
+                                            }
+                                            TartarusAction::Key { code, ctrl, shift, alt, meta } => {
+                                                let mut seq = Vec::new();
+                                                if ctrl { seq.push(EV_KEY_LEFTCTRL); }
+                                                if shift { seq.push(EV_KEY_LEFTSHIFT); }
+                                                if alt { seq.push(EV_KEY_LEFTALT); }
+                                                if meta { seq.push(EV_KEY_LEFTMETA); }
+                                                seq.push(code);
+                                                outputs.tap_codes(&mut vdev, &seq);
+                                            }
+                                            TartarusAction::MouseButton { code } => {
+                                                outputs.tap_codes(&mut vdev, &[code]);
+                                            }
+                                            TartarusAction::Macro { .. } => {
+                                                let wheel_key = if ev.value > 0 { 0xF001 } else { 0xF002 };
+                                                apply_action_press(&mut vdev, wheel_key, &action, &cfg_arc, &profile_gen, &mut outputs, &mut repeaters, &mut macro_players);
+                                                // Scroll wheel ticks have no physical release event: complete
+                                                // the pulse immediately for non-Toggle macros so Hold/Sequence
+                                                // macros never stay stuck running.
+                                                let is_toggle = macro_players
+                                                    .get(&wheel_key)
+                                                    .is_some_and(|e| e.mode == Mode::Toggle);
+                                                if !is_toggle {
+                                                    apply_action_release(&mut vdev, wheel_key, &mut outputs, &mut repeaters, &mut macro_players);
+                                                }
+                                            }
+                                            TartarusAction::SwitchProfile { .. } | TartarusAction::CycleProfile => {
+                                                let wheel_key = if ev.value > 0 { 0xF001 } else { 0xF002 };
+                                                apply_action_press(&mut vdev, wheel_key, &action, &cfg_arc, &profile_gen, &mut outputs, &mut repeaters, &mut macro_players);
+                                            }
                                         }
                                     }
                                 }
-                            } else if ev.kind == EV_REL && ev.code == REL_WHEEL && ev.value != 0 {
-                                let key_id = if ev.value > 0 { "wheel_up" } else { "wheel_down" };
-                                let action = cfg_arc
-                                    .lock()
-                                    .ok()
-                                    .map(|c| c.effective_profile().action_for(key_id))
-                                    .unwrap_or(TartarusAction::Default);
-                                match action {
-                                    TartarusAction::Default => emit(&mut vdev, &[(EV_REL, REL_WHEEL, ev.value)]),
-                                    TartarusAction::Disabled => {}
-                                    TartarusAction::MouseWheel { delta } => emit(&mut vdev, &[(EV_REL, REL_WHEEL, delta)]),
-                                    TartarusAction::Repeat { code, .. } => {
-                                        emit(&mut vdev, &[(EV_KEY, code, 1)]);
-                                        emit(&mut vdev, &[(EV_KEY, code, 0)]);
-                                    }
-                                    TartarusAction::Key { code, ctrl, shift, alt, meta } => {
-                                        let mut seq = Vec::new();
-                                        if ctrl { seq.push((EV_KEY, EV_KEY_LEFTCTRL, 1)); }
-                                        if shift { seq.push((EV_KEY, EV_KEY_LEFTSHIFT, 1)); }
-                                        if alt { seq.push((EV_KEY, EV_KEY_LEFTALT, 1)); }
-                                        if meta { seq.push((EV_KEY, EV_KEY_LEFTMETA, 1)); }
-                                        seq.push((EV_KEY, code, 1));
-                                        emit(&mut vdev, &seq);
-                                        let up: Vec<(u16, u16, i32)> = seq.into_iter().rev().map(|(k, c, _)| (k, c, 0)).collect();
-                                        emit(&mut vdev, &up);
-                                    }
-                                    TartarusAction::MouseButton { code } => {
-                                        emit(&mut vdev, &[(EV_KEY, code, 1)]);
-                                        emit(&mut vdev, &[(EV_KEY, code, 0)]);
-                                    }
-                                    TartarusAction::Macro { .. } | TartarusAction::SwitchProfile { .. } | TartarusAction::CycleProfile => {
-                                        let wheel_key = if ev.value > 0 { 0xF001 } else { 0xF002 };
-                                        apply_action_press(&mut vdev, wheel_key, &action, &cfg_arc, &mut held, &mut repeaters, &mut macro_players);
-                                    }
-                                }
+                            }
+                            Ok(_) => break,
+                            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                            Err(_) => {
+                                dead_nodes.push(i);
+                                break;
                             }
                         }
+                    }
+                }
+
+                if !dead_nodes.is_empty() {
+                    dead_nodes.sort_unstable();
+                    dead_nodes.dedup();
+                    for idx in dead_nodes.into_iter().rev() {
+                        if idx < grabbed.len() {
+                            let f = grabbed.remove(idx);
+                            let _ = ioctl(&f, EVIOCGRAB, 0);
+                        }
+                    }
+                    if let Ok(mut st) = status_arc.lock() {
+                        st.grabbed_nodes = grabbed.len();
+                    }
+                    if grabbed.is_empty() {
+                        crate::logging::log("[tartarus] keypad input nodes disconnected — stopping remapper");
+                        break;
                     }
                 }
             }
 
             // Stop active macro players & release any held keys cleanly on shutdown
-            for (_, (_, _, mut player)) in macro_players.drain() {
-                for ev in player.stop() {
+            for (_, mut entry) in macro_players.drain() {
+                for ev in entry.player.stop() {
                     crate::macro_runner::inject::send(ev);
                 }
             }
             repeaters.clear();
-
-            // Release any held keys cleanly on shutdown
-            for (_, codes) in held.drain() {
-                let up: Vec<(u16, u16, i32)> = codes.into_iter().rev().map(|c| (EV_KEY, c, 0)).collect();
-                if !up.is_empty() {
-                    emit(&mut vdev, &up);
-                }
-            }
+            outputs.release_all(&mut vdev);
             for f in &grabbed {
                 let _ = ioctl(f, EVIOCGRAB, 0);
             }
@@ -1249,6 +1397,8 @@ mod linux_worker {
 pub struct TartarusEngine {
     config: Arc<Mutex<TartarusConfig>>,
     status: Arc<Mutex<TartarusStatus>>,
+    profile_gen: Arc<AtomicU64>,
+    lifecycle_lock: Mutex<()>,
     worker: Mutex<Option<(Arc<AtomicBool>, std::thread::JoinHandle<()>)>>,
 }
 
@@ -1258,6 +1408,8 @@ impl TartarusEngine {
         let engine = Self {
             config: Arc::new(Mutex::new(cfg.clone())),
             status: Arc::new(Mutex::new(TartarusStatus::default())),
+            profile_gen: Arc::new(AtomicU64::new(0)),
+            lifecycle_lock: Mutex::new(()),
             worker: Mutex::new(None),
         };
         if cfg.enabled {
@@ -1274,12 +1426,24 @@ impl TartarusEngine {
         self.status.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
-    pub fn start(&self) {
-        self.stop();
+    fn stop_locked(&self) {
+        if let Some((stop, handle)) = self.worker.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            stop.store(true, Ordering::Relaxed);
+            let _ = handle.join();
+        }
+    }
+
+    fn start_locked(&self) {
+        self.stop_locked();
         #[cfg(target_os = "linux")]
         {
             let stop = Arc::new(AtomicBool::new(false));
-            let handle = linux_worker::spawn(stop.clone(), self.config.clone(), self.status.clone());
+            let handle = linux_worker::spawn(
+                stop.clone(),
+                self.config.clone(),
+                self.status.clone(),
+                self.profile_gen.clone(),
+            );
             *self.worker.lock().unwrap_or_else(|e| e.into_inner()) = Some((stop, handle));
         }
         #[cfg(not(target_os = "linux"))]
@@ -1291,27 +1455,51 @@ impl TartarusEngine {
         }
     }
 
-    pub fn stop(&self) {
-        if let Some((stop, handle)) = self.worker.lock().unwrap_or_else(|e| e.into_inner()).take() {
-            stop.store(true, Ordering::Relaxed);
-            let _ = handle.join();
+    pub fn start(&self) {
+        let _guard = self.lifecycle_lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.start_locked();
+    }
+
+    /// Starts the remapper only if `config.enabled` is currently true and no live
+    /// worker is running — serialized under `lifecycle_lock` so permission installers
+    /// or reconnect hooks can never race with Disable.
+    pub fn start_if_enabled(&self) {
+        let _guard = self.lifecycle_lock.lock().unwrap_or_else(|e| e.into_inner());
+        if !self.config().enabled {
+            return;
+        }
+        let already_running = self
+            .worker
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_some_and(|(_, h)| !h.is_finished())
+            && self.status().running;
+        if !already_running {
+            self.start_locked();
         }
     }
 
+    pub fn stop(&self) {
+        let _guard = self.lifecycle_lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.stop_locked();
+    }
+
     pub fn set_enabled(&self, enabled: bool) {
+        let _guard = self.lifecycle_lock.lock().unwrap_or_else(|e| e.into_inner());
         let led_to_sync = {
             let mut guard = self.config.lock().unwrap_or_else(|e| e.into_inner());
             guard.enabled = enabled;
             guard.save();
-            (enabled && guard.sync_side_led).then(|| guard.current_profile().led_color)
+            (enabled && guard.sync_side_led).then(|| guard.effective_profile().led_color)
         };
         if enabled {
-            self.start();
+            self.start_locked();
             if let Some(col) = led_to_sync {
                 spawn_side_led_sync(col);
             }
         } else {
-            self.stop();
+            self.stop_locked();
         }
     }
 
@@ -1322,9 +1510,13 @@ impl TartarusEngine {
                 return;
             }
             guard.active_profile = index;
+            // Explicitly clear any manually applied runtime game keymap override so
+            // selecting an Overview profile always takes immediate effect.
+            guard.runtime_game_override = None;
             guard.save();
             guard.sync_side_led.then(|| guard.current_profile().led_color)
         };
+        self.profile_gen.fetch_add(1, Ordering::Relaxed);
         if let Some(col) = led_to_sync {
             spawn_side_led_sync(col);
         }
@@ -1387,6 +1579,7 @@ impl TartarusEngine {
             guard.runtime_game_override = profile;
             guard.sync_side_led.then(|| guard.effective_profile().led_color)
         };
+        self.profile_gen.fetch_add(1, Ordering::Relaxed);
         if let Some(col) = led_to_sync {
             spawn_side_led_sync(col);
         }

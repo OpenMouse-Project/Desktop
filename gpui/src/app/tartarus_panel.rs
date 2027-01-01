@@ -173,9 +173,7 @@ impl AppView {
                 &dev,
                 move |p| {
                     p.controls.remove(tartarus::GAME_PROFILE_CONTROL_ID);
-                    if prof.bindings.is_empty() {
-                        p.controls.remove(tartarus::GAME_KEYMAP_CONTROL_ID);
-                    } else if let Some(v) = val {
+                    if let Some(v) = val {
                         p.controls.insert(tartarus::GAME_KEYMAP_CONTROL_ID.into(), v);
                     }
                 },
@@ -248,16 +246,26 @@ impl AppView {
         let action = self.active_tartarus_profile().action_for(key_id);
         self.tartarus_ui.selected_key = key_id;
         self.tartarus_ui.category = Some(BindCategory::from_action(&action));
-        if let TartarusAction::Key { ctrl, shift, alt, meta, .. } = action {
-            self.tartarus_ui.mod_ctrl = ctrl;
-            self.tartarus_ui.mod_shift = shift;
-            self.tartarus_ui.mod_alt = alt;
-            self.tartarus_ui.mod_meta = meta;
-        } else {
-            self.tartarus_ui.mod_ctrl = false;
-            self.tartarus_ui.mod_shift = false;
-            self.tartarus_ui.mod_alt = false;
-            self.tartarus_ui.mod_meta = false;
+        match action {
+            TartarusAction::Key { ctrl, shift, alt, meta, .. } => {
+                self.tartarus_ui.mod_ctrl = ctrl;
+                self.tartarus_ui.mod_shift = shift;
+                self.tartarus_ui.mod_alt = alt;
+                self.tartarus_ui.mod_meta = meta;
+            }
+            TartarusAction::Repeat { interval_ms, .. } => {
+                self.tartarus_ui.mod_ctrl = false;
+                self.tartarus_ui.mod_shift = false;
+                self.tartarus_ui.mod_alt = false;
+                self.tartarus_ui.mod_meta = false;
+                self.tartarus_ui.turbo_interval_ms = interval_ms;
+            }
+            _ => {
+                self.tartarus_ui.mod_ctrl = false;
+                self.tartarus_ui.mod_shift = false;
+                self.tartarus_ui.mod_alt = false;
+                self.tartarus_ui.mod_meta = false;
+            }
         }
     }
 
@@ -401,10 +409,12 @@ impl AppView {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if editing_game {
                             this.copy_overview_to_game_tartarus(i, cx);
+                            this.select_tartarus_key(this.tartarus_ui.selected_key);
                             this.tartarus_ui.category = None;
                             this.show_toast(format!("Copied Profile {} into this game profile", i + 1), false, cx);
                         } else {
                             tartarus::global().select_profile(i);
+                            this.select_tartarus_key(this.tartarus_ui.selected_key);
                             this.tartarus_ui.category = None;
                             cx.notify();
                         }
@@ -535,7 +545,7 @@ impl AppView {
                                                 .spawn(async move {
                                                     let r = tartarus::install_input_udev_rule();
                                                     if r.is_ok() {
-                                                        tartarus::global().start();
+                                                        tartarus::global().start_if_enabled();
                                                     }
                                                     r
                                                 })
@@ -937,16 +947,17 @@ impl AppView {
                 let mut key_grid = h_flex().gap_1p5().flex_wrap();
                 for kc in tartarus::KEY_CATALOG.iter().filter(|k| k.group == self.tartarus_ui.key_group) {
                     let code = kc.code;
+                    let effective_ms = cur_rep.map(|(_, ms)| ms).unwrap_or(self.tartarus_ui.turbo_interval_ms);
                     key_grid = key_grid.child(self.chip(
                         format!("tartarus-tbind-{code}"),
                         kc.label.into(),
                         cur_rep.is_some_and(|(c, _)| c == code),
                         cx,
                         move |this, cx| {
-                            let ms = this.tartarus_ui.turbo_interval_ms;
+                            this.tartarus_ui.turbo_interval_ms = effective_ms;
                             this.set_tartarus_binding(
                                 this.tartarus_ui.selected_key,
-                                TartarusAction::Repeat { code, interval_ms: ms },
+                                TartarusAction::Repeat { code, interval_ms: effective_ms },
                                 cx,
                             );
                             cx.notify();
@@ -1173,7 +1184,13 @@ impl AppView {
                             let now = std::time::Instant::now();
                             if this.tartarus_ui.macro_live_timing {
                                 if let Some(prev_at) = this.tartarus_ui.macro_last_key_at {
-                                    let elapsed = now.duration_since(prev_at).as_millis().clamp(10, 5000) as u32;
+                                    // Subtract the fixed 20 ms key-hold duration added during playback
+                                    // so recorded key-down intervals match playback timing accurately.
+                                    let elapsed = now
+                                        .duration_since(prev_at)
+                                        .as_millis()
+                                        .saturating_sub(20)
+                                        .clamp(10, 5000) as u32;
                                     if let Some(MacroDraftStep::Combo { delay_ms, .. }) = this.tartarus_ui.macro_draft_steps.last_mut() {
                                         *delay_ms = elapsed;
                                     }

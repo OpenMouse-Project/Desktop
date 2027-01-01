@@ -571,6 +571,9 @@ impl AppView {
         self.light = Default::default();
         self.text_controls.colours.clear();
         self.macros.recorder = None;
+        self.tartarus_ui.macro_recorder = None;
+        self.tartarus_ui.macro_name_input = None;
+        self.tartarus_ui.macro_recording = false;
         self.text_controls.listening.clear();
         // Theme Studio's inputs belong to the old window, and the new window
         // paints the saved theme, so drop the editor and any unsaved preview.

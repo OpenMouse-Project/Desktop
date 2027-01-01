@@ -67,8 +67,10 @@ const TARTARUS_COLOR_MODES = ["Static", "Breathing", "Dual Breathing", "Reactive
 const TARTARUS_DUAL_COLOR_MODES = ["Dual Breathing", "Starlight"];
 const TARTARUS_SPEED_MODES = ["Reactive", "Starlight"];
 
-// Remember the last lighting state written in this session (Razer matrix effects are write-only).
+// Remember the last lighting & side-LED state written in this session (Razer matrix effects are write-only).
 const rememberedLighting = new Map<string, TartarusLightingState>();
+const brightnessUnconfirmed = new Set<string>();
+const rememberedLeds = new Map<string, { red: boolean | null; green: boolean | null; blue: boolean | null }>();
 
 function defaultLighting(brightnessPct: number): TartarusLightingState {
   return {
@@ -219,7 +221,7 @@ async function writeLedState(device: TauriHidDevice, ledId: number, on: boolean)
 function buildAdvancedSections(
   firmware: string | null,
   serial: string | null,
-  leds: { red: boolean; green: boolean; blue: boolean },
+  leds: { red: boolean | null; green: boolean | null; blue: boolean | null },
 ) {
   const infoControls: any[] = [
     { id: "kb.info.model", label: "Model", kind: "info", current: "Razer Tartarus V2 (20-Key Keypad)" },
@@ -280,9 +282,11 @@ export async function connectTartarusV2(info: HidInterfaceInfo) {
     const brArgs = await transact(device, 0x0f, 0x84, 0x03, [VARSTORE, BACKLIGHT_LED, 0x00]).catch(() => null);
     const brightnessPct = brArgs ? brightnessByteToPct(brArgs[2]) : 75;
 
-    const red = await readLedState(device, LED_PROFILE_RED).catch(() => false);
-    const green = await readLedState(device, LED_PROFILE_GREEN).catch(() => false);
-    const blue = await readLedState(device, LED_PROFILE_BLUE).catch(() => false);
+    const prevLeds = rememberedLeds.get(info.key) ?? { red: null, green: null, blue: null };
+    const red = await readLedState(device, LED_PROFILE_RED).catch(() => prevLeds.red);
+    const green = await readLedState(device, LED_PROFILE_GREEN).catch(() => prevLeds.green);
+    const blue = await readLedState(device, LED_PROFILE_BLUE).catch(() => prevLeds.blue);
+    rememberedLeds.set(info.key, { red, green, blue });
 
     const prev = rememberedLighting.get(info.key) ?? defaultLighting(brightnessPct);
     const lightingState: TartarusLightingState = { ...prev, brightness: brightnessPct };
@@ -338,9 +342,22 @@ export async function writeTartarusV2(
       };
       const eff = encodeTartarusLightingEffect(next);
       await transact(device, 0x0f, 0x02, eff.dataSize, eff.args);
-      if (next.mode !== "Off" && (forceBrightness || next.mode !== prev.mode || prev.mode === "Off" || next.brightness !== prev.brightness)) {
+      const needBrightness =
+        next.mode !== "Off"
+        && (forceBrightness
+          || brightnessUnconfirmed.has(info.key)
+          || next.mode !== prev.mode
+          || prev.mode === "Off"
+          || next.brightness !== prev.brightness);
+      if (needBrightness) {
         await delay(25);
-        await transact(device, 0x0f, 0x04, 0x03, [VARSTORE, BACKLIGHT_LED, brightnessPctToByte(next.brightness)]);
+        try {
+          await transact(device, 0x0f, 0x04, 0x03, [VARSTORE, BACKLIGHT_LED, brightnessPctToByte(next.brightness)]);
+          brightnessUnconfirmed.delete(info.key);
+        } catch (err) {
+          brightnessUnconfirmed.add(info.key);
+          throw err;
+        }
       }
       rememberedLighting.set(info.key, next);
       console.log(`[tartarus] lighting applied: mode=${next.mode} color=${next.color} brightness=${next.brightness}%`);
@@ -360,9 +377,16 @@ export async function writeTartarusV2(
     if (typeof value !== "boolean") throw new RangeError("Toggle value must be true or false.");
     return withTartarus(info, async (device) => {
       await writeLedState(device, ledId, value);
-      const red = await readLedState(device, LED_PROFILE_RED).catch(() => false);
-      const green = await readLedState(device, LED_PROFILE_GREEN).catch(() => false);
-      const blue = await readLedState(device, LED_PROFILE_BLUE).catch(() => false);
+      const prevLeds = rememberedLeds.get(info.key) ?? { red: null, green: null, blue: null };
+      const seeded = {
+        red: ledId === LED_PROFILE_RED ? value : prevLeds.red,
+        green: ledId === LED_PROFILE_GREEN ? value : prevLeds.green,
+        blue: ledId === LED_PROFILE_BLUE ? value : prevLeds.blue,
+      };
+      const red = await readLedState(device, LED_PROFILE_RED).catch(() => seeded.red);
+      const green = await readLedState(device, LED_PROFILE_GREEN).catch(() => seeded.green);
+      const blue = await readLedState(device, LED_PROFILE_BLUE).catch(() => seeded.blue);
+      rememberedLeds.set(info.key, { red, green, blue });
       const fwArgs = await transact(device, 0x00, 0x81, 0x02).catch(() => null);
       const firmware = fwArgs ? `v${fwArgs[0]}.${fwArgs[1]}` : null;
       const snArgs = await transact(device, 0x00, 0x82, 0x16).catch(() => null);

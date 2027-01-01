@@ -114,7 +114,10 @@ async function resolveCandidate(key: string): Promise<CandidateInterface> {
 (globalThis as any).__api = {
   async listCandidates(): Promise<string> {
     // A trailing "!" on OPENMOUSE_MOCK (e.g. "ulx!") lists only the fakes.
-    const candidates = mockWanted().endsWith("!") ? [] : await listCandidateInterfaces();
+    const rawCandidates = mockWanted().endsWith("!") ? [] : await listCandidateInterfaces();
+    // Reserve Razer Tartarus V2 (1532:022b) for the keyboard route even if HID
+    // collection metadata is empty, so mouse vendor fallback cannot claim it.
+    const candidates = rawCandidates.filter((candidate) => !isTartarusV2Info(candidate.info));
     if (!mockWanted().endsWith("!")) {
       // Mice come first, and a failure to look for keyboards leaves them listed.
       const mice = new Set(candidates.map((candidate) => candidate.info.key));

@@ -1587,13 +1587,19 @@ impl AppView {
                         if let TileStatus::Connected(shown) = &tile.status {
                             readout.keep_newer_charge(shown, read_since);
                         }
-                        if tile.is_tartarus() && !tartarus_owned {
+                        if tile.is_tartarus() {
                             if let Some(saved) = crate::tartarus::global().desktop_lighting() {
+                                // Always keep Overview's readout showing saved desktop lighting
+                                // (even while a game profile owns the physical keypad), and only
+                                // push the physical restore write when no game owns the device.
                                 patch_lighting(&mut readout.tabs, &saved);
-                                if !quiet {
+                                if !tartarus_owned && !quiet {
                                     restore_tartarus_light = Some(saved);
                                 }
                             }
+                            cx.background_executor()
+                                .spawn(async { crate::tartarus::global().start_if_enabled() })
+                                .detach();
                         }
                         if let Some(note) = readout.status_banner_text() {
                             crate::logging::log(&format!(

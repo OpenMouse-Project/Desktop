@@ -1823,6 +1823,13 @@ impl AppView {
                     sent["stayOnboard"] = serde_json::json!(true);
                 }
                 if is_tartarus {
+                    if game_id.is_empty() && profile.lighting.is_some() {
+                        // Always restore the latest persisted Overview lighting in case
+                        // the user edited Overview lighting while a game was running.
+                        if let Some(latest_desktop) = crate::tartarus::global().desktop_lighting() {
+                            sent["lighting"] = latest_desktop;
+                        }
+                    }
                     if let Some(ctrls) = sent.get_mut("controls").and_then(|v| v.as_object_mut()) {
                         ctrls.remove(crate::tartarus::GAME_PROFILE_CONTROL_ID);
                         ctrls.remove(crate::tartarus::GAME_KEYMAP_CONTROL_ID);
