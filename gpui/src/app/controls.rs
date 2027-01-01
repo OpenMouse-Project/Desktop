@@ -1417,7 +1417,66 @@ impl AppView {
                     move |this, cx| this.edit_lighting(|l| l.mode = Some(picked.clone()), &spec2, cx),
                 ));
             }
-            col = col.child(card("Effect").child(effects));
+            let editing_game = self.editing_profile().is_some();
+            let is_tartarus_light = if editing_game {
+                self.profile_target()
+                    .and_then(|i| self.devices.tiles.get(i))
+                    .is_some_and(Tile::is_tartarus)
+            } else {
+                self.devices.tiles.get(self.devices.selected).is_some_and(Tile::is_tartarus)
+            };
+            if is_tartarus_light {
+                let accent = cx.theme().primary;
+                let spec_reapply = spec.clone();
+                let mut effect_card = div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .p_4()
+                    .rounded_xl()
+                    .border_1()
+                    .border_color(border)
+                    .bg(surface);
+                let header_row = h_flex()
+                    .justify_between()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(fg)
+                            .child(crate::i18n::t("Effect")),
+                    )
+                    .child(if editing_game {
+                        div()
+                            .px_2()
+                            .py_0p5()
+                            .rounded_full()
+                            .border_1()
+                            .border_color(Hsla { a: 0.45, ..accent })
+                            .bg(Hsla { a: 0.12, ..accent })
+                            .text_xs()
+                            .text_color(accent)
+                            .child("Game Profile · Separate from Overview")
+                            .into_any_element()
+                    } else {
+                        Button::new("tartarus-reapply-overview")
+                            .ghost()
+                            .compact()
+                            .label("Apply Overview Lighting")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let value = this.effective_lighting(&spec_reapply);
+                                this.devices.staged.light = LightEdit::default();
+                                this.write_setting("lighting", value, cx);
+                            }))
+                            .into_any_element()
+                    });
+                effect_card = effect_card.child(header_row).child(effects);
+                col = col.child(effect_card);
+            } else {
+                col = col.child(card("Effect").child(effects));
+            }
 
             if in_mode(&spec.color_modes) {
                 col = col.child(card("Color").child(self.render_light_color(Slot::First, cx)));

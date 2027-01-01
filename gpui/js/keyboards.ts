@@ -21,6 +21,7 @@ import { listHidInterfaces, TauriHidDevice, type HidInterfaceInfo } from "./nati
 import { isHidBusyError, withHidOpenLock } from "./native-hid/hid-open-lock";
 import { forgetLogitechConnections, forgetLogitechEffects, isLogitechKeyboardControl, logitechKeyboardSections, writeLogitechKeyboard } from "./keyboard-logitech";
 import { isRazerKeyboardControl, razerSections, writeRazerKeyboard } from "./keyboard-razer";
+import { connectTartarusV2, isTartarusControl, isTartarusControlInterface, isTartarusV2Info, writeTartarusV2 } from "./razer-tartarus";
 import { forgetWootingConnections, isWootingKeyboardControl, wootingFeatures, wootingOp, wootingSections, writeWootingKeyboard } from "./keyboard-wooting";
 import { forgetSteelseriesConnections, isSteelseriesKeyboardControl, steelseriesFeatures, steelseriesOp, steelseriesSections, writeSteelseriesKeyboard } from "./keyboard-steelseries";
 import { KEYCHRON_FEATURES, forgetKeychronConnections, isKeychronKeyboardControl, keychronOp, keychronSections, writeKeychronKeyboard } from "./keyboard-keychron";
@@ -132,8 +133,28 @@ export async function listKeyboards(taken: Set<string>, previous: ReadonlyMap<st
       }
       continue;
     }
+    if (isTartarusControlInterface(info)) {
+      if (!found.some((c) => isTartarusV2Info(c.info))) {
+        found.push({
+          info: { ...info, productString: "Razer Tartarus V2" },
+          brands: ["Razer"],
+          kind: "keyboard",
+        });
+      }
+      continue;
+    }
     const driver = driverFor(info);
     if (driver) found.push({ info, brands: [driver.brand], kind: "keyboard" });
+  }
+  if (!found.some((c) => isTartarusV2Info(c.info))) {
+    const fallback = [...interfaces].reverse().find((info) => !taken.has(info.key) && isTartarusV2Info(info));
+    if (fallback) {
+      found.push({
+        info: { ...fallback, productString: "Razer Tartarus V2" },
+        brands: ["Razer"],
+        kind: "keyboard",
+      });
+    }
   }
   const active = new Set(found.map((candidate) => connectionScope(candidate.info)));
   forgetLogitechConnections(active);
@@ -359,6 +380,9 @@ async function logitechSections(client: any, info: KeyboardInterface, status: an
 }
 
 export async function connectKeyboard(info: KeyboardInterface) {
+  if (isTartarusV2Info(info)) {
+    return connectTartarusV2(info);
+  }
   return withKeyboard(info, async (client, brand) => {
     const status = await client.readStatus();
     // C541 has read-only hardware validation; settings writes need a verified
@@ -427,6 +451,9 @@ export async function keyboardOp(info: HidInterfaceInfo, op: string, args: any):
 
 /** Writes a keyboard setting and resolves to what the board then reports. */
 export async function writeKeyboard(info: KeyboardInterface, action: string, value: unknown): Promise<unknown> {
+  if (isTartarusV2Info(info) && (action === "lighting" || isTartarusControl(action))) {
+    return writeTartarusV2(info, action, value);
+  }
   if (isC541Receiver(info)) throw new Error("Keyboard settings through this receiver are read-only.");
   if (isLogitechKeyboardControl(action)) {
     return withKeyboard(info, async (client, brand) => {

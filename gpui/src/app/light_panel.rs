@@ -33,6 +33,8 @@ struct LightPicker {
     hsv: Hsv,
     color: Rgb,
     grabbed: Option<Part>,
+    live_sent_at: Option<std::time::Instant>,
+    live_last_color: Option<Rgb>,
     shade: Option<(Rgb, Arc<RenderImage>)>,
     field: Area,
     bar: Area,
@@ -98,6 +100,10 @@ impl Slot {
 }
 
 impl LightPanel {
+    pub(super) fn is_dragging_light(&self) -> bool {
+        self.pickers.iter().any(|p| p.grabbed.is_some())
+    }
+
     fn drop_pickers(&mut self, window: &mut Window) {
         for (_, old) in self.pickers.drain(..).filter_map(|picker| picker.shade) {
             let _ = window.drop_image(old);
@@ -159,7 +165,8 @@ impl AppView {
         if self.devices.open.is_none() && editing.is_none() {
             return None;
         }
-        let tile = self.devices.tiles.get(self.devices.selected)?;
+        let tile_idx = if editing.is_some() { self.profile_target()? } else { self.devices.selected };
+        let tile = self.devices.tiles.get(tile_idx)?;
         let TileStatus::Connected(r) = &tile.status else { return None };
         let spec = self.light_spec(r)?;
         let game = editing.as_ref().map(|(game, _)| game.as_str()).unwrap_or_default();
@@ -268,6 +275,8 @@ impl AppView {
             hsv: Hsv::of(color),
             color,
             grabbed: None,
+            live_sent_at: None,
+            live_last_color: None,
             shade: None,
             field: Default::default(),
             bar: Default::default(),
@@ -300,7 +309,13 @@ impl AppView {
         if let Some(picker) = self.light.pickers.iter_mut().find(|p| p.slot == slot) {
             picker.show(color, window, cx);
         }
-        self.write_light(slot, color, cx);
+        if self.editing_profile().is_none()
+            && self.devices.tiles.get(self.devices.selected).is_some_and(Tile::is_tartarus)
+        {
+            self.send_live_light_preview(slot, color, cx);
+        } else {
+            self.write_light(slot, color, cx);
+        }
     }
 
     fn write_light(&mut self, slot: Slot, color: Rgb, cx: &mut Context<Self>) {
@@ -319,23 +334,71 @@ impl AppView {
     fn grab_light(&mut self, slot: Slot, part: Part, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(picker) = self.light.pickers.iter_mut().find(|p| p.slot == slot) {
             picker.grabbed = Some(part);
+            picker.live_sent_at = None;
+            picker.live_last_color = None;
         }
         self.drag_light(slot, position, window, cx);
     }
 
     fn drag_light(&mut self, slot: Slot, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(picker) = self.light.pickers.iter_mut().find(|p| p.slot == slot) else { return };
-        if picker.follow(position) {
+        let mut live_color: Option<Rgb> = None;
+        let can_live = self.editing_profile().is_none()
+            && self.devices.writing.is_none()
+            && (self.settings.instant_apply
+                || self.devices.tiles.get(self.devices.selected).is_some_and(Tile::is_tartarus));
+        {
+            let Some(picker) = self.light.pickers.iter_mut().find(|p| p.slot == slot) else { return };
+            if !picker.follow(position) {
+                return;
+            }
             picker.write(window, cx);
-            cx.notify();
+            if can_live {
+                let now = std::time::Instant::now();
+                let due = picker.live_sent_at.is_none_or(|at| now.duration_since(at) >= Duration::from_millis(65));
+                if due && picker.live_last_color != Some(picker.color) {
+                    picker.live_sent_at = Some(now);
+                    picker.live_last_color = Some(picker.color);
+                    live_color = Some(picker.color);
+                }
+            }
         }
+        if let Some(color) = live_color {
+            self.send_live_light_preview(slot, color, cx);
+        }
+        cx.notify();
+    }
+
+    fn send_live_light_preview(&mut self, slot: Slot, color: Rgb, cx: &mut Context<Self>) {
+        let Some(open) = self.picked_light() else { return };
+        let hex_val = Some(hex(color));
+        match slot {
+            Slot::First => self.devices.staged.light.color = hex_val,
+            Slot::Second => self.devices.staged.light.color2 = hex_val,
+        }
+        let value = self.effective_lighting(&open.spec);
+        self.devices.staged.light = LightEdit::default();
+        self.write_setting("lighting", value, cx);
     }
 
     fn drop_light(&mut self, slot: Slot, cx: &mut Context<Self>) {
         let Some(picker) = self.light.pickers.iter_mut().find(|p| p.slot == slot) else { return };
         if picker.grabbed.take().is_some() {
             let color = picker.color;
-            self.write_light(slot, color, cx);
+            let already_sent = picker.live_last_color == Some(color);
+            picker.live_sent_at = None;
+            picker.live_last_color = None;
+            let auto_save_live = self.editing_profile().is_none()
+                && (self.settings.instant_apply
+                    || self.devices.tiles.get(self.devices.selected).is_some_and(Tile::is_tartarus));
+            if auto_save_live {
+                if !already_sent {
+                    self.send_live_light_preview(slot, color, cx);
+                } else {
+                    self.devices.staged.light = LightEdit::default();
+                }
+            } else {
+                self.write_light(slot, color, cx);
+            }
             cx.notify();
         }
     }

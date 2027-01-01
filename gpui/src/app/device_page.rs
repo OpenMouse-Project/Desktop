@@ -140,6 +140,9 @@ impl AppView {
 
         let content: AnyElement = match &tile.status {
             TileStatus::Connected(r) if self.devices.tab == DeviceTab::Overview => self.render_device_overview(&tile.key, r, cx),
+            TileStatus::Connected(_) if tile.is_tartarus() && self.devices.tab == DeviceTab::Keys => {
+                self.render_tartarus_keys_tab(cx)
+            }
             TileStatus::Connected(r)
                 if tile.keyboard
                     && (matches!(self.devices.tab, DeviceTab::Actuation | DeviceTab::Keys)
@@ -558,6 +561,7 @@ impl AppView {
         let mut tab_bar = segmented(cx);
         let has_profiles = matches!(&tile.status, TileStatus::Connected(r) if r.onboard_profiles);
         let features = tile.keyboard_features();
+        let is_tartarus = tile.is_tartarus();
         for tab in tile.tabs(profile_mode) {
             tab_bar = tab_bar.child(self.chip(
                 format!("tab-{}", tab.id_key()),
@@ -573,7 +577,10 @@ impl AppView {
                     if tab == DeviceTab::Buttons {
                         this.load_macro_library();
                     }
-                    if matches!(tab, DeviceTab::Actuation | DeviceTab::Keys) && (features.actuation || features.remap) || tab == DeviceTab::Lighting && features.lighting {
+                    if !is_tartarus
+                        && (matches!(tab, DeviceTab::Actuation | DeviceTab::Keys) && (features.actuation || features.remap)
+                            || tab == DeviceTab::Lighting && features.lighting)
+                    {
                         // Selections mean different things on each of these.
                         this.keyboard.clear_selection();
                         this.load_keyboard_tab(tab, cx);

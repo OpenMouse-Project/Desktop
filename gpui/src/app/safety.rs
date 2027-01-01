@@ -130,7 +130,7 @@ impl AppView {
     /// Confirms a write, with a chime if wanted. Quiet while more are waiting,
     /// so a run of edits is confirmed once.
     pub(super) fn saved(&mut self, what: &str, cx: &mut Context<Self>) {
-        if !self.devices.queued.is_empty() {
+        if !self.devices.queued.is_empty() || self.light.is_dragging_light() {
             return;
         }
         let device = if self.devices.tiles.get(self.devices.selected).is_some_and(|t| t.keyboard) { "keyboard" } else { "mouse" };

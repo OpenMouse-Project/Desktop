@@ -288,12 +288,16 @@ impl ArtRetryTracker {
 impl AppView {
     pub(super) fn leave_missing_tab(&mut self) {
         let tab = self.devices.tab;
-        let missing = self
-            .devices
-            .tiles
-            .get(self.devices.selected)
-            .is_some_and(|t| !t.keyboard && matches!(t.status, TileStatus::Connected(_)) && !t.tabs(true).contains(&tab));
-        if missing || matches!(tab, DeviceTab::Overview | DeviceTab::Profiles) {
+        if let Some(tile) = self.devices.tiles.get(self.devices.selected) {
+            if matches!(tile.status, TileStatus::Connected(_)) {
+                let allowed = tile.tabs(true);
+                if !allowed.contains(&tab) {
+                    self.devices.tab = allowed.first().copied().unwrap_or(DeviceTab::Performance);
+                    return;
+                }
+            }
+        }
+        if matches!(tab, DeviceTab::Overview | DeviceTab::Profiles) {
             self.devices.tab = DeviceTab::Performance;
         }
     }
@@ -1525,7 +1529,14 @@ impl AppView {
             let snapshot = {
                 let mut controls = std::collections::BTreeMap::new();
                 for id in profile.controls.keys() {
-                    if let Some(spec) = r.tabs.controls().find(|c| &c.id == id) {
+                    if id == crate::tartarus::GAME_PROFILE_CONTROL_ID {
+                        let cur = crate::tartarus::global().config().active_profile;
+                        controls.insert(id.clone(), serde_json::json!(cur));
+                    } else if id == crate::tartarus::GAME_KEYMAP_CONTROL_ID {
+                        // Sentinel so closing the game triggers a restore that clears
+                        // the in-memory runtime game keymap override.
+                        controls.insert(id.clone(), serde_json::Value::Null);
+                    } else if let Some(spec) = r.tabs.controls().find(|c| &c.id == id) {
                         if !spec.current.is_null() && spec.kind != "info" {
                             controls.insert(id.clone(), spec.current.clone());
                         }
@@ -1561,10 +1572,16 @@ impl AppView {
                 if live && !keyed && self.starts_onboard(device) {
                     controls.insert(HOME_MODE.into(), serde_json::json!("Onboard"));
                 }
-                let lighting = profile
-                    .lighting
-                    .as_ref()
-                    .and_then(|_| r.tabs.lighting.as_ref().and_then(snapshot_lighting).or_else(|| self.host_lighting(device)));
+                let is_tartarus_dev = self.devices.tiles.iter().any(|t| t.key == device && t.is_tartarus());
+                let lighting = profile.lighting.as_ref().and_then(|_| {
+                    if is_tartarus_dev {
+                        crate::tartarus::global()
+                            .desktop_lighting()
+                            .or_else(|| r.tabs.lighting.as_ref().and_then(snapshot_lighting))
+                    } else {
+                        r.tabs.lighting.as_ref().and_then(snapshot_lighting).or_else(|| self.host_lighting(device))
+                    }
+                });
                 let pointer_speed = profile
                     .pointer_speed
                     .and_then(|_| saved_pointer_speed.or_else(crate::pointer_speed::get));
@@ -1699,6 +1716,7 @@ impl AppView {
         }
         let (game_id, name, key) = (game_id.to_string(), name.to_string(), device.to_string());
         let os_only = !profile.has_device_overrides() && profile.pointer_speed.is_some();
+        let is_tartarus = self.devices.tiles.iter().any(|t| t.key == key && t.is_tartarus());
         let buttons_first = !overlay && profile.sets_buttons() && self.runs_stored_profile(device);
         let stays = !game_id.is_empty() && (buttons_first || self.in_session(&self.holder(device)));
         let service = self.hid_service();
@@ -1706,7 +1724,7 @@ impl AppView {
         let short_wait = !game_id.is_empty() && writes_fast(&key);
         cx.spawn(async move |view, cx| {
             if overlay {
-                if !os_only {
+                if !os_only && !is_tartarus {
                     // An auto apply/restore is one confirmed device transaction
                     // the receiver stalls input for (seconds on the X11). Land
                     // it between slides, not mid-slide or mid-click: wait for
@@ -1749,6 +1767,26 @@ impl AppView {
             let mut applied_pointer_speed = false;
             let mut deferred_pointer_speed = false;
             let mut pointer_speed_err: Option<String> = None;
+            let tartarus_keymap_idx = if is_tartarus {
+                profile
+                    .controls
+                    .get(crate::tartarus::GAME_PROFILE_CONTROL_ID)
+                    .and_then(|v| v.as_u64())
+                    .map(|n| n as usize)
+            } else {
+                None
+            };
+            let tartarus_game_keymap: Option<Option<crate::tartarus::TartarusProfile>> = if is_tartarus {
+                profile.controls.get(crate::tartarus::GAME_KEYMAP_CONTROL_ID).map(|v| {
+                    if v.is_null() {
+                        None
+                    } else {
+                        serde_json::from_value::<crate::tartarus::TartarusProfile>(v.clone()).ok()
+                    }
+                })
+            } else {
+                None
+            };
             let result = if os_only {
                 let speed = profile.pointer_speed.unwrap();
                 let (allow_speed, suppressed_by_sibling) = if !overlay {
@@ -1784,7 +1822,48 @@ impl AppView {
                 if stays {
                     sent["stayOnboard"] = serde_json::json!(true);
                 }
-                let res = service.apply_profile(&key, sent).await;
+                if is_tartarus {
+                    if let Some(ctrls) = sent.get_mut("controls").and_then(|v| v.as_object_mut()) {
+                        ctrls.remove(crate::tartarus::GAME_PROFILE_CONTROL_ID);
+                        ctrls.remove(crate::tartarus::GAME_KEYMAP_CONTROL_ID);
+                        if ctrls.is_empty() {
+                            if let Some(obj) = sent.as_object_mut() {
+                                obj.remove("controls");
+                            }
+                        }
+                    }
+                }
+                let tartarus_has_hid = !is_tartarus
+                    || profile.lighting.is_some()
+                    || sent.get("controls").and_then(|c| c.as_object()).is_some_and(|m| !m.is_empty());
+                if let Some(override_keymap) = tartarus_game_keymap {
+                    match override_keymap {
+                        Some(prof) => {
+                            let count = prof.custom_count();
+                            crate::tartarus::global().set_game_override(Some(prof));
+                            crate::logging::log(&format!(
+                                "[tartarus] activated game keymap for '{name}' ({count} custom binding(s))"
+                            ));
+                        }
+                        None => {
+                            crate::tartarus::global().set_game_override(None);
+                            crate::logging::log("[tartarus] restored overview keymap after game closed");
+                        }
+                    }
+                } else if let Some(idx) = tartarus_keymap_idx {
+                    crate::tartarus::global().set_game_override(None);
+                    crate::tartarus::global().select_profile(idx);
+                    crate::logging::log(&format!(
+                        "[tartarus] keymap profile -> Profile {} ({})",
+                        idx + 1,
+                        if game_id.is_empty() { "restored overview" } else { name.as_str() }
+                    ));
+                }
+                let res = if tartarus_has_hid {
+                    service.apply_profile(&key, sent).await
+                } else {
+                    Ok(Ok(serde_json::json!({})))
+                };
                 if stays && !matches!(res, Ok(Ok(_))) {
                     if let Ok(Ok(list)) = service.onboard_profiles(&key).await {
                         let _ = view.update(cx, |v: &mut Self, _| v.see_game_keys(&key, &list));
@@ -1863,8 +1942,34 @@ impl AppView {
                                 }
                             }
                         }
-                        if let Some(light) = profile.lighting.as_ref().filter(|_| override_.is_none() && !restoring) {
+                        let is_tartarus_tile = v.devices.tiles.iter().any(|t| t.key == key && t.is_tartarus());
+                        if let Some(light) = applied.get("lighting") {
+                            if is_tartarus_tile {
+                                if restoring {
+                                    v.patch_readout(&key, "lighting", light, cx);
+                                    crate::logging::log(&format!(
+                                        "[tartarus] restored overview lighting: {}",
+                                        crate::tartarus::format_lighting_summary(light)
+                                    ));
+                                } else {
+                                    // Keep Overview's readout & persisted desktop_lighting
+                                    // completely untouched when applying a game profile!
+                                    crate::logging::log(&format!(
+                                        "[tartarus] applied game profile '{}' lighting: {}",
+                                        name,
+                                        crate::tartarus::format_lighting_summary(light)
+                                    ));
+                                }
+                            } else {
+                                v.patch_readout(&key, "lighting", light, cx);
+                            }
+                        }
+                        if let Some(light) = profile.lighting.as_ref().filter(|_| override_.is_none() && !restoring && !is_tartarus_tile) {
                             v.remember_host(&key, "lighting", light);
+                        }
+                        if !os_only && is_tartarus_tile {
+                            skip_read_back = true;
+                            patch_applied_controls(v, &key, &applied);
                         }
                         // X11 (wired 0xfa55 / receiver 0xfa60): the apply's
                         // batched edit was ACK-confirmed by the device and
